@@ -727,6 +727,7 @@ impl JamView {
     fn set_vm(&mut self, v: JamVm, cx: &mut Context<Self>) {
         let id = v.open.as_ref().map(|o| o.id.clone());
         let id_changed = id != self.song_id;
+        self.peaks.retain(|_, p| p.is_some()); // a waveform not there yet is looked for again
         if id_changed {
             // another song: nothing of the last one's view carries over
             self.player.stop();

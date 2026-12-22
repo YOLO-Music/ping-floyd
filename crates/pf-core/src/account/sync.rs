@@ -65,9 +65,10 @@ const GONE_MAX: usize = 100;
 
 /// The saved scenes, strip presets and deleted ids: united both ways, and only a delete (`presetsGone`) removes.
 pub(crate) const LISTS: &[&str] = &["scenes", "stripPresets", "presetsGone"];
-/// Kept copies: a device that lost its own never removes the account's.
+/// Kept copies: a device that lost its own never removes the account's. Nothing removes one of these on purpose (a
+/// forgotten room goes by `roomsGone`), so a missing one is a damaged or unreadable file.
 fn never_removed(k: &str) -> bool {
-    k == "racks" || LISTS.contains(&k)
+    matches!(k, "racks" | "rooms" | "ownerKey") || k.starts_with("adminKey:") || LISTS.contains(&k)
 }
 
 /// JavaScript's `length`: UTF-16 code units.
@@ -587,14 +588,9 @@ pub(crate) fn scan(st: &impl Storage, stamps: &mut Stamps, now: u64) -> bool {
         if stamps.get(&k).and_then(|s| s.hash.clone()) == h {
             continue;
         }
-        stamps.insert(
-            k,
-            Stamp {
-                t: now,
-                hash: h,
-                up: true,
-            },
-        );
+        // past the value it replaces, so a slow clock here still counts as newer
+        let t = now.max(stamps.get(&k).map_or(0, |s| s.t + 1));
+        stamps.insert(k, Stamp { t, hash: h, up: true });
         changed = true;
     }
     changed

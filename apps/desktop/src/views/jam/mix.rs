@@ -521,7 +521,7 @@ impl JamView {
                 me.update(cx, |s, _| s.player.mixer(cmd)).ok();
             })
         };
-        (v.slots.iter())
+        (v.slots.iter().take(v.slots_shown)) // the filled ones and one to add into, as the mixer draws them
             .map(|s| {
                 let at = SlotAt {
                     strip: v.id,
@@ -537,7 +537,7 @@ impl JamView {
                             act("Remove", MixerCommand::Place { at, uid: None }).danger(),
                         ],
                     ),
-                    None => MenuItem::sub(format!("Add to {}", s.label), self.plugin_items("", Some(at), cx)),
+                    None => MenuItem::sub("Add a plug-in", self.plugin_items("", Some(at), cx)),
                 }
             })
             .collect()
