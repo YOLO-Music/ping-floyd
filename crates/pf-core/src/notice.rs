@@ -34,7 +34,7 @@ pub fn tone(text: &str) -> Tone {
         " removed everyone's access: new joins need the password or a new invite.",
     ];
     // "Ada removed Bea.": told apart from a sentence about something failing, which names what you or it did not do
-    const INFO_VERBS: [&str; 9] = [
+    const INFO_VERBS: [&str; 11] = [
         " is now ",
         " banned ",
         " removed ",
@@ -44,6 +44,8 @@ pub fn tone(text: &str) -> Tone {
         " deleted 🔊 ",
         " set the topic of #",
         " cleared the topic of #",
+        " renamed ",
+        " disconnected ",
     ];
     const NOT_NEWS: [&str; 8] = ["n't", "You ", " you", " was ", " are ", " be ", "(", ":"];
     let announced = text.ends_with('.')
@@ -82,6 +84,10 @@ mod tests {
             "Ada added #riffs.",
             "Ada deleted 🔊 lounge.",
             "Ada cleared the topic of #general.",
+            "Ada renamed the room to Night Room.",
+            "Ada renamed #riffs to #licks.",
+            "Ada renamed 🔊 lounge to den.",
+            "Ada disconnected Bea from voice.",
             "Ada let anyone join without the password.",
             "🍼 Ada turned off baby talk.",
         ] {
