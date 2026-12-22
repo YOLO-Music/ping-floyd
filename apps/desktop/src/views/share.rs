@@ -217,6 +217,7 @@ fn error(id: &'static str, e: Option<&String>, allow: Option<Allow>) -> Option<g
             .flex_col()
             .items_start()
             .gap_2()
+            .aria_label(e.clone())
             .child(div().text_color(rgb(pal().error)).child(e.clone()))
             .children(open)
     })
@@ -611,6 +612,7 @@ impl Shell {
                             .id("watchers")
                             .role(Role::Status)
                             .text_size(px(12.))
+                            .aria_label(watchers.clone())
                             .child(watchers),
                     ),
             );

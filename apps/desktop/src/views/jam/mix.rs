@@ -179,6 +179,7 @@ impl JamView {
 
     pub(super) fn mix_vm(&mut self, v: &MixerVm, cx: &mut Context<Self>) {
         self.mix.first = v.strips.len();
+        self.player.call_changed();
         let song = Some((v.song_db, v.song_muted, v.plays_for));
         if song != self.mix.song {
             self.mix.song = song;
@@ -267,7 +268,7 @@ impl JamView {
                         name.unwrap_or_default(),
                         t.mix.gain,
                         t.mix.pan,
-                        !t.pieces.is_empty(),
+                        self.player.sounds(t),
                         self.instrument_uid(&t.id),
                     )
                 });
@@ -610,7 +611,7 @@ impl JamView {
                 "All {MAX_STRIPS} strips are taken: remove an input, or another track's inserts, first."
             ));
         } else {
-            if !(self.player.tracks().iter()).any(|t| t.id.to_string().as_str() == track && !t.pieces.is_empty()) {
+            if !(self.player.tracks().iter()).any(|t| t.id.to_string().as_str() == track && self.player.sounds(t)) {
                 self.status = Some("The insert goes on once the track's takes have loaded.".into());
             }
             self.mix.adding = Some((track.to_owned(), uid));
