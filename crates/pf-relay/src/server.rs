@@ -472,6 +472,38 @@ async fn socket_task(socket: WebSocket, ip: String, host: String, shared: Shared
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use crate::room::TicketAnswer;
+
+    /// A trickle never idles long enough to be dropped: the upload's total time ends it.
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_that_trickles_past_its_time_is_ended() {
+        let jam = std::env::temp_dir().join(format!("pf-relay-trickle-{}", std::process::id()));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let shared = Shared {
+            tx,
+            next_conn: Arc::default(),
+            jam_dir: Arc::new(jam.clone()),
+        };
+        tokio::spawn(async move {
+            while let Some(e) = rx.recv().await {
+                if let Event::Http(HttpEvent::Ticket { reply, .. }) = e {
+                    let _ = reply.send(Ok(TicketAnswer::Fresh(serde_json::json!({"size": 10, "ext": "mp3"}), 0)));
+                }
+            }
+        });
+        // a byte each 45 s, under the 60 s it may go without one
+        let body = futures_util::stream::iter(0..10).then(|_| async {
+            tokio::time::sleep(Duration::from_secs(45)).await;
+            Ok::<_, std::io::Error>(vec![0u8])
+        });
+        let req = Request::post("/room/x/jam/t1")
+            .body(axum::body::Body::from_stream(body))
+            .unwrap();
+        let began = tokio::time::Instant::now();
+        assert_eq!(jamhttp::handle(req, shared).await.status(), StatusCode::REQUEST_TIMEOUT);
+        assert!(began.elapsed() < Duration::from_secs(90), "{:?}", began.elapsed());
+        let _ = std::fs::remove_dir_all(&jam);
+    }
 
     #[test]
     fn one_address_never_takes_every_connection() {
