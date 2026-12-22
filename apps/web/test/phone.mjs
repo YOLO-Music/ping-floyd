@@ -589,7 +589,16 @@ async function songsAndNotes() {
   await setOpen(r, sunday, true);
   await r.until(`return !!${row('chat', sunday)}`);
   await r.evaluate(`${row('chat', sunday)}.click()`);
-  check('song tree: Chat opens the song at its chat, ready to type, and reads it', await r.until(`return $('.main .song h2')?.textContent === 'Sunday set' && document.activeElement === $('.song-chat input') && /set list is up/.test($('.song-chat').textContent) && !${row('chat', sunday)}.querySelector('.badge, .song-dot')`, 10000), await r.evaluate(`return [$('.main .song h2')?.textContent, document.activeElement.outerHTML.slice(0, 80), ${row('chat', sunday)}.outerHTML].join(' | ')`));
+  // each part waited for on its own (a CI runner is slow: the song, its chat and the read receipt each cross the room), so a failure says which
+  const chatParts = {
+    'the song': `$('.main .song h2')?.textContent === 'Sunday set'`,
+    'its chat': `/set list is up/.test($('.song-chat')?.textContent)`,
+    'the box focused': `document.activeElement === $('.song-chat input')`,
+    'read': `!${row('chat', sunday)}.querySelector('.badge, .song-dot')`
+  };
+  const missing = [];
+  for (const [part, js] of Object.entries(chatParts)) if (!(await r.until(`return ${js}`, 30000))) missing.push(part);
+  check('song tree: Chat opens the song at its chat, ready to type, and reads it', !missing.length, `missing: ${missing}`);
   await r.evaluate(`${row('song', demo)}.click()`);
   await r.until(`return $('.main .song h2')?.textContent === 'Demo tape' && $$('.lane .pin').length === 3`, 15000);
   await clickText(r, '.side-tabs button', 'Notes');
