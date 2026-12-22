@@ -231,7 +231,11 @@ impl Render for Menu {
                 .items_center()
                 .gap_2()
                 .rounded(gpui::rems(4. / 16.))
-                .text_color(rgb(if danger { 0x00f3_8ba8 } else { 0x00cd_d6f4 }))
+                .text_color(rgb(if danger {
+                    crate::palette::pal().error
+                } else {
+                    crate::palette::pal().text
+                }))
                 .when(lit, |d| d.bg(rgb(crate::palette::pal().row)))
                 .hover(|s| s.bg(rgb(crate::palette::pal().row)))
                 .child(div().w(gpui::rems(1.)).child(match check {

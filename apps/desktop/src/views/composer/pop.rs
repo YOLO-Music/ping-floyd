@@ -1,5 +1,6 @@
 //! The suggestion list over the message box while typing `@` someone, `#` a channel, `:` an emoji or a `/` command:
 //! ↑ ↓ move, Tab or Enter picks, Escape hides it (admin.ts `showSuggest`).
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled,
     Window, div, rgb,
@@ -173,7 +174,8 @@ impl Shell {
                 .gap_2()
                 .px_2()
                 .py_1()
-                .bg(rgb(if on { pal().row } else { pal().deep }))
+                .whitespace_nowrap()
+                .when(on, |d| d.bg(rgb(pal().row)))
                 .child(it.label.clone())
                 .child(div().text_color(rgb(pal().muted)).child(it.help.clone()))
                 .on_click(cx.listener(move |s, _, w, cx| s.pick(i, w, cx)))
@@ -186,10 +188,12 @@ impl Shell {
                 .absolute()
                 .bottom_full()
                 .left_0()
-                .right_0()
+                .min_w_full()
                 .occlude()
                 .rounded(gpui::rems(6. / 16.))
-                .bg(rgb(pal().deep))
+                .border_1()
+                .border_color(rgb(pal().row))
+                .bg(rgb(pal().panel))
                 .children(rows)
                 .into_any_element(),
         )

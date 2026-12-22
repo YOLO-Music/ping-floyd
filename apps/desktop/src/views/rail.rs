@@ -168,7 +168,7 @@ impl Shell {
     pub(super) fn leave_room(&mut self, cx: &mut Context<Self>) {
         self.unless_busy(
             "You're in a call. Leave it and the room?".into(),
-            "Leave",
+            "Leave room",
             |s, cx| {
                 s.send_command(Command::Leave);
                 cx.notify();
@@ -287,7 +287,7 @@ impl Shell {
             items.push(MenuItem::new("Copy invite link", act(Self::copy_invite)));
         }
         if current {
-            items.push(MenuItem::new("Leave", act(|s, _, cx| s.leave_room(cx))));
+            items.push(MenuItem::new("Leave room", act(|s, _, cx| s.leave_room(cx))));
         }
         let mut forget = MenuItem::new("Forget room", act(Self::forget_room));
         forget.danger = true;

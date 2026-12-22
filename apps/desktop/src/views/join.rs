@@ -621,7 +621,7 @@ impl Shell {
                     }),
             );
         }
-        let mut row = div().flex().justify_center().gap_2();
+        let mut row = div().flex().flex_wrap().justify_center().gap_2();
         if self.adding {
             let t = this.clone();
             row = row.child(quiet("back", "Back to the room").on_click(move |_, _, cx| {

@@ -410,7 +410,7 @@ fn dock((muted, deafened): (bool, bool), (sharing, camera, click): (bool, bool, 
         },
         DockButton {
             id: "leave-voice",
-            label: "Leave",
+            label: "Leave voice",
             pressed: None,
             apart: true,
             action: CallAction::LeaveVoice,
