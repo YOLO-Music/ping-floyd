@@ -137,6 +137,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.reads.clear();
         self.pins_known.clear();
         self.signed_in = false;
+        self.who = None;
         self.req = None;
         self.resume = None;
         self.reconnecting = 0;
@@ -166,6 +167,46 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.people = PeopleVm::default();
         self.jam.reset();
         self.jam_timer = None;
+    }
+
+    /// The next person's never get the last one's direct messages, nor their id: friends' apps would take what one wrote
+    /// for the other's.
+    fn someone_else(&mut self) {
+        self.resume = None;
+        self.who = None;
+        self.chat.dms.clear();
+        self.dm_outgoing.clear();
+    }
+
+    /// Who this connection is for. A signed-in one the account server didn't answer for says nothing.
+    fn note_who(&mut self, identity: Option<&str>) {
+        let now = match identity {
+            Some(i) => crate::account::who_of(i),
+            None => (!self.identity.signed_in()).then(String::new),
+        };
+        if now.is_some() {
+            if self.who.is_some() && self.who != now {
+                self.someone_else();
+            }
+            self.who = now;
+        }
+    }
+
+    pub(super) fn reidentify(&mut self, key: Option<String>) {
+        let Some(req) = &mut self.req else { return };
+        (req.key, req.identity) = (key, None);
+        self.room.key = None;
+        // as a leave: friends hang up on the old id at once, and the room forgets that account. Back in voice when it lets us in
+        let voice = self.voice.clone();
+        self.hang_up();
+        self.voice = voice;
+        self.send(&ClientMsg::Leave);
+        self.someone_else();
+        if self.joined {
+            self.closed();
+        } else {
+            self.connect();
+        }
     }
 
     // ---- the socket ----
@@ -209,6 +250,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             LinkEv::Connected(Ok((conn, identity))) => {
                 let ping = Box::pin(self.clock.sleep(PING));
                 self.signed_in = identity.is_some();
+                self.note_who(identity.as_deref());
                 self.link = Link::Up { conn, ping };
                 let join = self.join_msg(identity);
                 self.send(&join);

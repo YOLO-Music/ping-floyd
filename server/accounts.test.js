@@ -375,6 +375,91 @@ test("settings: Next's effect racks are only kept encrypted, outside the 64 KB, 
   assert.equal((await call('settings', { token: reset.token, enc: 'v1' }, ip)).settings.racks, undefined);
 });
 
+test('direct message history (#625): sealed rows apart from the settings, written only over the rev they came from, bounded, and gone with the key', async () => {
+  const ip = '10.0.78.1';
+  const pw = 'message password 1';
+  const up = await call('signup', { user: 'dm-user', password: pw }, ip);
+  const token = up.token;
+  const other = (await call('login', { user: 'dm-user', password: pw }, ip)).token;
+  const key = await syncKey(pw, up.ksalt);
+  const id = (n) => String(n).padEnd(43, 'x');
+  const seal = (n, text) => sealValue(key, `dm:${id(n)}`, text);
+  const [one, two, mine] = [await seal(1, 'one'), await seal(1, 'one, two'), await seal(1, 'one, mine')];
+  const dms = (body, t = token) => call('dms', { token: t, ...body }, ip);
+
+  assert.equal((await call('settings', { token }, ip)).dms, true); // Next asks only a server that says so
+  assert.deepStrictEqual((await dms({ set: { [id(1)]: { v: one, base: 0 } } })).revs, { [id(1)]: 1 });
+  const row = (await call('peek', { user: 'dm-user' }, ip)).rowsWritten;
+  assert.equal(row, 1, 'a new conversation costs one row');
+  assert.deepStrictEqual((await dms({ set: { [id(1)]: { v: two, base: 1 } } }, other)).revs, { [id(1)]: 2 });
+  assert.equal((await call('peek', { user: 'dm-user' }, ip)).rowsWritten, 1, 'a changed one too');
+  // made from rev 1: refused, with what's there now
+  const stale = await dms({ set: { [id(1)]: { v: mine, base: 1 } } });
+  assert.deepStrictEqual([stale.revs, stale.rows], [{}, { [id(1)]: { v: two, rev: 2 } }]);
+  assert.deepStrictEqual((await dms({ set: { [id(9)]: { v: mine, base: 4 } } })).rows, { [id(9)]: null });
+  assert.deepStrictEqual((await dms({})).rows, { [id(1)]: { v: two, rev: 2 } });
+  assert.deepStrictEqual((await dms({ known: { [id(1)]: 2 } })).rows, {});
+
+  // junk
+  const plain = '{"lines":[]}';
+  for (const set of [{}, [], { short: { v: one, base: 0 } }, { [id(2)]: { v: plain, base: 0 } }, { [id(2)]: { v: one } }, { [id(2)]: null }])
+    assert.equal((await dms({ set })).status, 400, JSON.stringify(set));
+  assert.equal((await call('dms', { token: 'nope', set: {} }, ip)).status, 401);
+
+  // today's app: its settings never show them, and its saves leave them alone
+  const old = await call('settings', { token, set: { name: { v: 'Dee', t: 5 } } }, ip);
+  assert.deepStrictEqual(Object.keys(old.settings), ['name']);
+  assert.equal(Object.keys((await dms({})).rows).length, 1);
+
+  // the account's 2 MB: a conversation too many is said, not kept; smaller ones and rewrites that shrink still go
+  const big = await seal(3, 'x'.repeat(98000));
+  let full = [];
+  for (let n = 10; n < 30 && !full.length; n++) full = (await dms({ set: { [id(n)]: { v: big, base: 0 } } }, n % 2 ? token : other)).full;
+  assert.equal(full.length, 1);
+  assert.deepStrictEqual((await dms({ set: { [id(10)]: { v: one, base: 1 } } })).revs, { [id(10)]: 2 });
+
+  // an old one making room goes before the one that needs it, whatever their order in the request
+  assert.deepStrictEqual((await dms({ set: { [id(40)]: { v: big, base: 0 } } })).full, []);
+  assert.deepStrictEqual((await dms({ set: { [id(41)]: { v: big, base: 0 } } })).full, [id(41)]);
+  const swap = await dms({ set: { [id(41)]: { v: big, base: 0 }, [id(11)]: { v: one, base: 1 } } });
+  assert.deepStrictEqual([swap.full, Object.keys(swap.revs).sort()], [[], [id(11), id(41)]]);
+
+  // a full account comes in parts, each going on from what arrived, and all of it once
+  const known = {};
+  let parts = 0;
+  for (let more = true; more; parts++) {
+    const a = await dms({ known });
+    const size = Object.values(a.rows).reduce((n, r) => n + r.v.length, 0);
+    assert.ok(size > 0 && size <= 256 * 1024, `a part of ${size}`);
+    for (const [k, r] of Object.entries(a.rows)) {
+      assert.ok(!(k in known), 'none twice');
+      known[k] = r.rev;
+    }
+    more = a.more;
+  }
+  assert.ok(parts > 5, `${parts} parts`);
+  assert.deepStrictEqual(await dms({ known }).then((a) => [a.rows, a.more]), [{}, false]);
+
+  // a password change drops them in the same write (the old key sealed them), and a wrong password doesn't
+  await call('password', { token, password: 'wrong password 1', next: 'message password 2' }, ip);
+  assert.equal((await dms({})).more, true, 'all still there');
+  assert.equal((await call('password', { token, password: pw, next: 'message password 2' }, ip)).status, 200);
+  assert.deepStrictEqual((await dms({})).rows, {});
+  assert.equal((await dms({ set: { [id(1)]: { v: one, base: 0 } } }, other)).status, 401);
+  await dms({ set: { [id(1)]: { v: one, base: 0 } } });
+  const back = await call('recover', { user: 'dm-user', code: up.recovery, password: 'message password 3' }, '10.0.78.2');
+  assert.deepStrictEqual((await dms({}, back.token)).rows, {});
+
+  // 500 conversations at most, and 1,000 written a day; the settings' own ration isn't touched
+  const many = (base) => Object.fromEntries(Array.from({ length: 500 }, (_, n) => [id(n + 1000), { v: one, base }]));
+  assert.equal(Object.keys((await dms({ set: many(0) }, back.token)).revs).length, 500);
+  assert.deepStrictEqual((await dms({ set: { [id(1)]: { v: one, base: 0 } } }, back.token)).full, [id(1)]);
+  const last = await dms({ set: many(1) }, back.token);
+  assert.ok(Object.keys(last.revs).length < 500, 'some of today went before');
+  assert.equal((await dms({ set: { [id(1499)]: { v: one, base: 1 } } }, back.token)).status, 429);
+  assert.equal((await call('settings', { token: back.token, set: { name: { v: 'Dee', t: 9 } } }, ip)).settings.name.v, 'Dee');
+});
+
 test('settings: roomsGone (#765) is kept when well formed; a plain rooms list keeps its save times', async () => {
   const ip = '10.0.5.8';
   const { token } = await call('signup', { user: 'roomie', password: 'roomie password' }, ip);
@@ -930,7 +1015,7 @@ test('settings writes are rationed a day: per account, then all accounts togethe
     ip: '127.0.0.1',
     persist: false,
     logLevel: 'error',
-    vars: { SYNC_WRITES_ACCOUNT: '3', SYNC_WRITES_ALL: '5' },
+    vars: { SYNC_WRITES_ACCOUNT: '3', SYNC_WRITES_ALL: '5', DM_READS: '4' },
     experimental: { disableExperimentalWarning: true }
   });
   const at = async (what, body, ip) => {
@@ -947,6 +1032,12 @@ test('settings writes are rationed a day: per account, then all accounts togethe
     assert.equal((await at('settings', { token: ann }, '10.2.0.3')).settings.name.v, 'N2'); // reading is not a write
     for (let i = 0; i < 2; i++) assert.equal((await write(bob, i)).status, 200, String(i)); // 5 in all
     assert.deepStrictEqual([(await write(bob, 2)).status, (await write(bob, 3)).error], [429, 'Sync is busy today. Try again later.']);
+    // reading direct messages is, per account (here one row a call), and the settings go on
+    for (let i = 0; i < 4; i++) assert.equal((await at('dms', { token: ann }, '10.2.0.4')).status, 200, String(i));
+    const fifth = await at('dms', { token: ann }, '10.2.0.4');
+    assert.deepStrictEqual([fifth.status, fifth.error], [429, 'Sync is busy today. Try again later.']);
+    assert.equal((await at('dms', { token: bob }, '10.2.0.4')).status, 200);
+    assert.equal((await at('settings', { token: ann }, '10.2.0.4')).status, 200);
   } finally {
     await small.stop();
   }
@@ -1185,7 +1276,10 @@ test('invites waiting (#548): 20 at most, the oldest give way; gone after 30 day
     assert.equal((await c.next('grant')).error, undefined);
     c.ws.close();
   }
-  assert.deepStrictEqual(await waits(), Array.from({ length: 20 }, (_, i) => `waits-${i + 2}`));
+  assert.deepStrictEqual(
+    await waits(),
+    Array.from({ length: 20 }, (_, i) => `waits-${i + 2}`)
+  );
   // no route leaves one, and none without a session
   for (const what of ['leaveInvite', 'leaveinvite', 'waiting']) assert.equal((await call(what, { token: ann.token, account: who.slice(2) }, ip)).status, 404);
   assert.equal((await call('invites', { token: 'x'.repeat(43) }, ip)).status, 401);

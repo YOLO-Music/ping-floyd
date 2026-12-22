@@ -148,6 +148,9 @@ pub struct SettingsAnswer {
     /// This server keeps effect racks (#1093); absent from one that doesn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub racks: Option<bool>,
+    /// This server keeps direct message history (#625); absent from one that doesn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dms: Option<bool>,
 }
 
 /// `POST /account/identity`: `aud` is a room's `ws:` or `wss:` origin.

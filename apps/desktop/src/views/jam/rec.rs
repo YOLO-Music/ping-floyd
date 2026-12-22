@@ -77,6 +77,8 @@ pub(super) struct Rec {
     bt_said: bool,
     /// The status line says why this recording lost or cut a take: nothing lesser replaces it.
     lost: bool,
+    /// It says where a take has a short silence: the take is safe, but nothing lesser replaces that either.
+    silence: bool,
     phase: Phase,
     /// When each armed strip was last heard and whether it says No signal; whether that's being listened for.
     heard: RefCell<BTreeMap<String, (Instant, bool)>>,
@@ -661,8 +663,10 @@ mod tests {
             .update(cx, |s, _, cx| {
                 s.jam.update(cx, |j, _| {
                     let mut said = |takes: &mut [Take]| {
-                        (j.rec.lost, j.status) = (false, None);
+                        (j.rec.lost, j.rec.silence, j.status) = (false, false, None);
                         j.rec_landed(takes);
+                        let failed = j.status.as_ref().is_some_and(|s| s.contains("couldn't"));
+                        assert_eq!(j.rec.lost, failed, "a take with a gap is safe: another song may open");
                         j.status.clone().unwrap()
                     };
                     let slow = "The disk was too slow for a moment, so this take";

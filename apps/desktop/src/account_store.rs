@@ -30,6 +30,11 @@ const MIXER: [&str; 6] = [
 fn is_mixer(k: &str) -> bool {
     MIXER.contains(&k.split(':').next().unwrap_or_default())
 }
+/// The inbox's keys (`inbox:`, `inboxIn:`, `inboxSync:<user>`, `inboxPull`).
+fn is_dms(k: &str) -> bool {
+    k.starts_with("inbox")
+}
+
 /// The synced keys `me.json` holds (today's `localStorage` names).
 const ME: [&str; 9] = [
     "dnd",
@@ -76,6 +81,8 @@ pub struct SyncStorage {
     mixer: FileStorage,
     /// `notify.json`: the notification settings by today's keys, shared with the `Notifier`.
     notify: FileStorage,
+    /// `dms.json`: the direct message history, shared with the inbox, and what the account holds of it.
+    dms: FileStorage,
     /// Files whose last read or write here failed: not written from a value that was never seen, and told by `unsure`.
     failed: Arc<Mutex<BTreeSet<&'static str>>>,
 }
@@ -88,6 +95,7 @@ impl SyncStorage {
             own: FileStorage::open(dir.join("account.json")),
             seen: FileStorage::open(dir.join("reads.json")),
             notify: FileStorage::open(dir.join("notify.json")),
+            dms: FileStorage::open(dir.join("dms.json")),
             mixer: FileStorage::open(dir.join("mixer.json")),
             dir,
             failed: Arc::default(),
@@ -123,9 +131,10 @@ impl SyncStorage {
         self.notify.clone()
     }
 
-    /// `dms.json`: the direct message history, this device's own (never synced).
+    /// The inbox's store: the account syncs what the inbox keeps, and leaves there what it brings.
+    #[must_use]
     pub fn dm_store(&self) -> FileStorage {
-        FileStorage::open(self.dir.join("dms.json"))
+        self.dms.clone()
     }
 
     /// The mixer's store: the mixer and the account share it, so what one saves the other reads.
@@ -266,6 +275,7 @@ impl Storage for SyncStorage {
             "rooms" => self.text("rooms.json"),
             "saved" => self.text("saved.json"),
             k if is_mixer(k) => self.mixer.get(k),
+            k if is_dms(k) => self.dms.get(k),
             k if ME.contains(&k) => self.me_get(k),
             "theme" | "accent" => self.pref_get(key),
             k if is_notify(k) => self.notify.get(k),
@@ -286,6 +296,7 @@ impl Storage for SyncStorage {
             "theme" | "accent" => self.pref_set(key, Some(value)),
             k if is_notify(k) => self.notify.set(k, value),
             k if is_mixer(k) => self.mixer.set(k, value),
+            k if is_dms(k) => self.dms.set(k, value),
             _ => {
                 if let Some(url) = key.strip_prefix(ADMIN) {
                     if let Some(mut keys) = self.admin_keys() {
@@ -312,6 +323,7 @@ impl Storage for SyncStorage {
             "theme" | "accent" => self.pref_set(key, None),
             k if is_notify(k) => self.notify.remove(k),
             k if is_mixer(k) => self.mixer.remove(k),
+            k if is_dms(k) => self.dms.remove(k),
             _ => {
                 if let Some(url) = key.strip_prefix(ADMIN) {
                     if let Some(mut keys) = self.admin_keys()
@@ -332,6 +344,7 @@ impl Storage for SyncStorage {
     fn keys(&self) -> Vec<String> {
         let mut keys = self.own.keys();
         keys.extend(self.notify.keys());
+        keys.extend(self.dms.keys());
         keys.extend(ME.into_iter().filter(|k| self.me_get(k).is_some()).map(String::from));
         keys.extend(
             ["theme", "accent", "saved"]
@@ -367,7 +380,9 @@ impl Storage for SyncStorage {
         }
         // these are kept in memory, blank for the whole run if they couldn't be read at launch
         !failed.is_empty()
-            || (["account.json", "mixer.json", "notify.json"].iter()).any(|f| writable(&self.dir.join(f)).is_err())
+            || self.dms.failing()
+            || (["account.json", "mixer.json", "notify.json", "dms.json"].iter())
+                .any(|f| writable(&self.dir.join(f)).is_err())
     }
 
     fn lost(&self, key: &str) -> bool {
@@ -427,6 +442,26 @@ mod tests {
         s.remove("racks");
         assert_eq!(mixer.get("racks"), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_inbox_and_the_account_share_one_history_file() {
+        let dir = std::env::temp_dir().join(format!("pf-acct-dms-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = SyncStorage::open(dir.clone());
+        s.dm_store().set("inbox:sam", "{}");
+        s.set("inboxIn:sam 1", "[]");
+        assert_eq!(s.get("inbox:sam").as_deref(), Some("{}"));
+        assert!(
+            s.dm_store().keys().contains(&"inboxIn:sam 1".to_owned()) && s.keys().contains(&"inbox:sam".to_owned())
+        );
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        assert!(!s.unsure());
+        // the disk refuses it: a password change must not count on it being there
+        std::fs::remove_dir_all(&dir).unwrap();
+        s.set("inbox:sam", "{}");
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        assert!(s.unsure());
     }
 
     #[test]
