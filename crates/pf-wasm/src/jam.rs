@@ -1,6 +1,7 @@
 //! The jam room's song on the page: what the song plays (pf-core's `playable`), as JSON the page schedules on Web Audio.
 
-use pf_core::jam::pass::playable;
+use pf_core::jam::pass::{Span, passes_of, playable, take_place};
+use pf_core::jam::record;
 
 /// Per track, the pieces it plays (a file's window on the timeline, gain and fades, in samples); `[]` for text that
 /// isn't a song.
@@ -13,6 +14,53 @@ pub fn plan(song: &str) -> String {
 #[wasm_bindgen::prelude::wasm_bindgen(js_name = jamPlan)]
 pub fn jam_plan(song: &str) -> String {
     plan(song)
+}
+
+fn span(start: f64, end: f64) -> Option<Span> {
+    (end > start).then_some(Span { start, end })
+}
+
+/// How a browser take starts (pf-core's `record::start`, from a stop): `{"from", "lead"}`, where the song plays from and
+/// the click alone before it. Samples; `loop_end` not past `loop_start`: no loop; `bars` of count-in.
+#[allow(clippy::too_many_arguments)]
+pub fn start(now: f64, bar: f64, bars: u32, loop_start: f64, loop_end: f64) -> String {
+    let s = record::start(&record::Transport {
+        now,
+        playing: false,
+        bar,
+        count_in: bars,
+        snap: true,
+        cycle: span(loop_start, loop_end),
+        punch: None,
+    });
+    serde_json::json!({ "from": s.from, "lead": s.lead, "at": s.cut.map(|c| c.start) }).to_string()
+}
+
+/// Where a browser take lands (pf-core's `passes_of` and `take_place`): the upload's `start`, `in` and `length` (and
+/// `lanes`, `lane` for a loop take). Frame `head` of the file was recorded as the playhead passed `at`, `recorded`
+/// frames follow it, `latency` is the round trip. `"null"`: stopped during the count-in.
+pub fn place(at: f64, recorded: f64, latency: f64, loop_start: f64, loop_end: f64, head: f64) -> String {
+    let passes = passes_of(at, recorded, latency, span(loop_start, loop_end), head);
+    let t = take_place(&passes, span(at, f64::MAX)); // cut to the record point, as desktop's takes are
+    let Some(p) = t.place else { return "null".into() };
+    let mut v = serde_json::json!(p);
+    if let Some(lanes) = t.lanes {
+        v["lanes"] = serde_json::json!(lanes);
+        v["lane"] = serde_json::json!(t.lane);
+    }
+    v.to_string()
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = takeStart)]
+pub fn take_start_js(now: f64, bar: f64, bars: u32, loop_start: f64, loop_end: f64) -> String {
+    start(now, bar, bars, loop_start, loop_end)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = takePlace)]
+pub fn take_place_js(at: f64, recorded: f64, latency: f64, loop_start: f64, loop_end: f64, head: f64) -> String {
+    place(at, recorded, latency, loop_start, loop_end, head)
 }
 
 /// A scheduled jam as a calendar file (pf-core's .ics builder): `{"name": "<title>.ics", "text": "BEGIN:VCALENDAR…"}`.
@@ -58,6 +106,23 @@ mod tests {
         assert_eq!(v["name"], "Riff night.ics");
         assert!(text.starts_with("BEGIN:VCALENDAR\r\n") && text.contains("SUMMARY:Riff\\, night\r\n"));
         assert!(text.contains("LOCATION:Ping Floyd: band\\, Stage"));
+    }
+
+    #[test]
+    fn a_take_counts_in_and_lands_where_it_was_heard() {
+        let v: serde_json::Value = serde_json::from_str(&super::start(0.0, 96000.0, 1, 0.0, 0.0)).unwrap();
+        assert_eq!(
+            (v["from"].as_f64(), v["lead"].as_f64(), v["at"].as_f64()),
+            (Some(0.0), Some(96000.0), Some(0.0))
+        );
+        // the record point is frame 1000 of the file and the round trip 480: the sound for bar 1 is at frame 1480
+        let p: serde_json::Value =
+            serde_json::from_str(&super::place(96000.0, 48000.0, 480.0, 0.0, 0.0, 1000.0)).unwrap();
+        assert_eq!(
+            (p["start"].as_f64(), p["in"].as_f64(), p["length"].as_f64()),
+            (Some(96000.0), Some(1480.0), Some(47520.0))
+        );
+        assert_eq!(super::place(0.0, 0.0, 480.0, 0.0, 0.0, 1000.0), "null");
     }
 
     #[test]

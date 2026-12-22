@@ -33,6 +33,8 @@ pub struct Layout {
     /// The inspector beside the tracks: shown or hidden by you; until then, open in a wide window.
     pub inspector_open: Option<bool>,
     pub bottom: Option<Bottom>,
+    /// Show notes is off: no pins, flags or shaded ranges on this device.
+    pub hide_notes: bool,
     /// The default height (Settings > Jam room); a song with its own choice below overrides it.
     pub size: TrackSize,
     /// Song id → the height chosen there, kept per song on this device.
@@ -46,6 +48,7 @@ impl Default for Layout {
         Self {
             inspector_open: None,
             bottom: None,
+            hide_notes: false,
             size: TrackSize::M,
             sizes: std::collections::BTreeMap::new(),
             tracks: std::collections::BTreeMap::new(),

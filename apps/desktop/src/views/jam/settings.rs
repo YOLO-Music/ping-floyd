@@ -180,6 +180,12 @@ impl JamView {
                 }
             }))
             .child(self.count_in_choice(cx))
+            .child(switch("jam-set-notes", "Show notes", "", !self.vm.layout.hide_notes, {
+                let me = cx.weak_entity();
+                move |_, _, cx| {
+                    me.update(cx, JamView::toggle_show_notes).ok();
+                }
+            }))
             .child(switch("jam-set-follow", "Follow the playhead", "", self.follow, {
                 let me = cx.weak_entity();
                 move |_, _, cx| {
