@@ -2,8 +2,8 @@
 //! bylines grouped as today, each message's tools bar and menu (react, reply, forward, copy, pin, edit, delete),
 //! replies' quotes, polls, the jump pill and the New bar. Rows are a `gpui::list`: only the visible ones are built.
 mod row;
-pub(super) use row::message_head;
 use row::render_row;
+pub(super) use row::{message_head, poll_card};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -50,7 +50,19 @@ pub(super) fn new_list() -> ListState {
     l
 }
 
-/// "Ann is typing…" under the list.
+/// The line under a chat's messages saying who is typing; empty, it keeps its height. The song's chat draws it too.
+pub(super) fn typing_line(names: &[String]) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id("typing")
+        .role(Role::Status)
+        .h(gpui::rems(18. / 16.))
+        .text_size(gpui::rems(12. / 16.))
+        .text_color(rgb(pal().muted))
+        .when_some(typing_text(names), |d, t| {
+            d.debug_selector(|| "typing-line".into()).aria_label(t.clone()).child(t)
+        })
+}
+
 fn typing_text(names: &[String]) -> Option<String> {
     match names {
         [] => None,
@@ -98,6 +110,7 @@ impl Shell {
     /// Shows channel `i`: its New line over what came since it was last read, then marks it read.
     pub(super) fn open_channel(&mut self, i: usize, cx: &mut Context<Self>) {
         self.channel = i;
+        self.unread_held = None;
         self.tell_jam_channel(cx);
         self.selected_key = None;
         self.hovered = None;
@@ -123,6 +136,7 @@ impl Shell {
     pub(super) fn mark_read(&self) {
         if let Some(c) = self.chat.channels.get(self.channel)
             && c.unread > 0
+            && self.unread_held.as_deref() != Some(&c.name)
             && !self.notify_ui.main_away()
             && self.channel_shown()
             && self.list.is_following_tail()
@@ -131,6 +145,13 @@ impl Shell {
                 channel: c.name.clone(),
             });
         }
+    }
+
+    /// Mark unread from message `id` on. An open chat would read itself again at once, so it's held until you come
+    /// back to it (or something else reads it).
+    pub(super) fn mark_unread(&mut self, channel: String, id: MsgId) {
+        self.unread_held = Some(channel.clone());
+        self.send_command(Command::MarkUnread { channel, id });
     }
 
     pub(super) fn react(&mut self, key: &str, emoji: &str) {
@@ -214,7 +235,7 @@ impl Shell {
             Action::Forward => self.forward_dialog(Src { channel, id }, window, cx),
             Action::CopyText => cx.write_to_clipboard(ClipboardItem::new_string(tools::quote_text(&m.text))),
             Action::CopyLink => cx.write_to_clipboard(ClipboardItem::new_string(tools::link_of(&channel, &id))),
-            Action::MarkUnread => self.send_command(Command::MarkUnread { channel, id }),
+            Action::MarkUnread => self.mark_unread(channel, id),
             Action::Pin | Action::Unpin => self.send_command(Command::Pin {
                 channel,
                 id,
@@ -454,20 +475,8 @@ impl Shell {
                     .child(line),
             );
         }
-        let typing = self
-            .chat
-            .channels
-            .get(self.channel)
-            .and_then(|c| typing_text(&c.typing));
-        col = col.child(
-            div()
-                .id("typing")
-                .role(Role::Status)
-                .h(gpui::rems(18. / 16.))
-                .text_size(gpui::rems(12. / 16.))
-                .text_color(rgb(pal().muted))
-                .when_some(typing, |d, t| d.aria_label(t.clone()).child(t)),
-        );
+        let typing = self.chat.channels.get(self.channel).map_or(&[][..], |c| &c.typing);
+        col = col.child(typing_line(typing));
         if let Some(r) = &self.reply {
             col = col.child(
                 div()

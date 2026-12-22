@@ -149,10 +149,7 @@ pub(super) fn message_row(
                     if e.modifiers().alt
                         && let Some(id) = id.clone()
                     {
-                        s.send_command(Command::MarkUnread {
-                            channel: channel.clone(),
-                            id,
-                        });
+                        s.mark_unread(channel.clone(), id);
                     }
                     s.selected_key = Some(k.clone());
                     w.focus(&s.messages_focus, cx);
@@ -228,7 +225,11 @@ pub(super) fn message_row(
         row = row.child(body(ctx, m, cx));
     }
     if let Some(p) = &m.poll {
-        row = row.child(poll_card(&this, channel, m, p));
+        let t = this.clone();
+        let send = move |c, cx: &mut App| {
+            t.update(cx, |s, _| s.send_command(c)).ok();
+        };
+        row = row.child(poll_card(send, channel, m, p));
     }
     if let Some(r) = &m.riff {
         row = row.child(crate::views::player::riff_card(r, &ctx.riff, &key, &this));
@@ -312,7 +313,13 @@ pub(super) fn body(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> AnyElement {
     b
 }
 
-pub(super) fn poll_card(this: &WeakEntity<Shell>, channel: &str, m: &MessageVm, p: &PollVm) -> AnyElement {
+/// A poll and its votes; `send` takes the vote. The song's chat draws it too.
+pub(in crate::views) fn poll_card(
+    send: impl Fn(Command, &mut App) + Clone + 'static,
+    channel: &str,
+    m: &MessageVm,
+    p: &PollVm,
+) -> AnyElement {
     let total: usize = p.options.iter().map(|o| o.who.len()).sum();
     let mut card = div()
         .p_2()
@@ -331,9 +338,11 @@ pub(super) fn poll_card(this: &WeakEntity<Shell>, channel: &str, m: &MessageVm, 
         let pct = if total == 0 { 0. } else { n as f32 / total as f32 };
         let i32_ = u32::try_from(i).unwrap_or(0);
         let mine = p.my_vote == Some(i32_);
-        let (t, channel, id) = (this.clone(), channel.to_owned(), m.id.clone());
+        let (send, channel, id) = (send.clone(), channel.to_owned(), m.id.clone());
+        let selector = format!("poll-{}-{i}", m.key);
         let mut opt = div()
-            .id(SharedString::from(format!("poll-{}-{i}", m.key)))
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{} {n}", o.text)))
             .aria_toggled(mine.into())
@@ -357,21 +366,19 @@ pub(super) fn poll_card(this: &WeakEntity<Shell>, channel: &str, m: &MessageVm, 
                 div()
                     .relative()
                     .flex()
-                    .child(div().flex_1().child(o.text.clone()))
+                    .child(div().flex_1().min_w(px(0.)).child(o.text.clone()))
                     .child(n.to_string()),
             );
         if !p.closed {
             opt = opt.on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 if let Some(id) = id.clone() {
-                    t.update(cx, |s, _| {
-                        s.send_command(Command::Vote {
-                            channel: channel.clone(),
-                            id,
-                            option: if mine { None } else { Some(i32_) },
-                        });
-                    })
-                    .ok();
+                    let vote = Command::Vote {
+                        channel: channel.clone(),
+                        id,
+                        option: if mine { None } else { Some(i32_) },
+                    };
+                    send(vote, cx);
                 }
             });
         }

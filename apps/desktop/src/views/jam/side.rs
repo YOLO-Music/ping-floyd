@@ -6,11 +6,14 @@ use gpui::{
     StatefulInteractiveElement, Styled, Toggled, Window, div, prelude::*, rgb,
 };
 use pf_core::Command;
+use pf_core::chat::tools::Action;
 use pf_core::{ChannelVm, ChatVm, MessageVm};
 use pf_proto::{MsgId, Reply};
 
 use super::{JamView, btn, u};
 use crate::palette::pal;
+use crate::views::chat::{poll_card, typing_line};
+use crate::views::composer::TypingNote;
 use crate::widgets::button::tool_btn;
 use crate::widgets::{MenuItem, TextInput};
 
@@ -38,6 +41,9 @@ pub(super) struct SongChat {
     pub input: gpui::Entity<TextInput>,
     pub compose: Compose,
     pub picked: Option<MsgId>,
+    /// The chat you marked unread while looking at it: not read on sight again until you leave.
+    pub held: Option<String>,
+    typing: TypingNote,
     pub scroll: ScrollHandle,
     /// The last message we scrolled to, so a new one (not a redraw) moves the list.
     pub scrolled: Option<usize>,
@@ -51,8 +57,12 @@ const QUICK: [&str; 5] = ["👍", "❤️", "😂", "🔥", "🎸"];
 impl SongChat {
     pub fn new(cx: &mut Context<JamView>) -> Self {
         let me = cx.weak_entity();
+        let typing = me.clone();
         let input = cx.new(|cx| {
-            TextInput::new("Song chat message", "Message the song", cx).on_submit(move |t, _, cx| {
+            let input = TextInput::new("Song chat message", "Message the song", cx).on_change(move |t, _, cx| {
+                typing.update(cx, |s, _| s.chat_typed(t)).ok();
+            });
+            input.on_submit(move |t, _, cx| {
                 let t = t.to_owned();
                 me.update(cx, |s, cx| s.chat_submit(&t, cx)).ok();
             })
@@ -62,6 +72,8 @@ impl SongChat {
             input,
             compose: Compose::New,
             picked: None,
+            held: None,
+            typing: TypingNote::default(),
             scroll: ScrollHandle::new(),
             scrolled: None,
         }
@@ -103,7 +115,8 @@ impl JamView {
     }
 
     /// Mark as read on a song (today's song menu): its chat.
-    pub(super) fn song_read(&self, id: &str) {
+    pub(super) fn song_read(&mut self, id: &str) {
+        self.sc.held = None;
         self.chat_cmd(Command::MarkRead {
             channel: format!("jam:{id}"),
         });
@@ -190,11 +203,18 @@ impl JamView {
     }
 
     pub(super) fn set_chat(&mut self, chat: ChatVm, cx: &mut Context<Self>) {
+        let was = self.song_channel().map_or(0, |c| c.unread);
         self.sc.chat = chat;
+        // another song, or read elsewhere since it was marked unread: the hold is over
+        let now = self.song_channel().map_or(0, |c| c.unread);
+        if self.sc.held != self.chan_name() || was > 0 && now == 0 {
+            self.sc.held = None;
+        }
         // read as it arrives while the panel is open
         if self.side == Side::Chat
             && let (Some(ch), Some(name)) = (self.song_channel(), self.chan_name())
             && ch.unread > 0
+            && self.sc.held.is_none()
         {
             self.chat_cmd(Command::MarkRead { channel: name });
         }
@@ -203,6 +223,7 @@ impl JamView {
 
     pub(super) fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui::Focusable as _;
+        self.sc.held = None;
         if self.side == Side::Chat {
             self.side = Side::None;
             window.focus(&self.focus, cx);
@@ -215,6 +236,23 @@ impl JamView {
             window.focus(&h, cx);
         }
         cx.notify();
+    }
+
+    /// The message box changed: "typing" to the room, unless it's an old message being edited.
+    fn chat_typed(&mut self, text: &str) {
+        if !matches!(self.sc.compose, Compose::Edit(_))
+            && let Some(c) = self.chan_name().and_then(|n| self.sc.typing.typed(n, text))
+        {
+            self.chat_cmd(c);
+        }
+    }
+
+    /// Mark unread from message `id` on, as a channel's does.
+    fn chat_mark_unread(&mut self, id: MsgId) {
+        if let Some(channel) = self.chan_name() {
+            self.sc.held = Some(channel.clone());
+            self.chat_cmd(Command::MarkUnread { channel, id });
+        }
     }
 
     /// Enter in the message box.
@@ -318,7 +356,17 @@ impl JamView {
         }
         // a shared spot is a button, not the raw `jam:<song>@<bar>` token (#1194)
         let (text, spots) = split_spots(&m.text);
-        row = row.child(div().text_size(u(13.)).child(text));
+        // a poll's card says its question
+        match &m.poll {
+            Some(p) => {
+                let commands = self.commands.clone();
+                let send = move |c, _: &mut gpui::App| {
+                    let _ = commands.send(c);
+                };
+                row = row.child(div().text_size(u(13.)).child(poll_card(send, &channel, m, p)));
+            }
+            None => row = row.child(div().text_size(u(13.)).child(text)),
+        }
         for (k, (song, bar)) in spots.into_iter().enumerate() {
             row = row.child(
                 btn(
@@ -359,7 +407,11 @@ impl JamView {
         if let Some(id) = m.id.clone() {
             row = row.on_click(cx.listener({
                 let id = id.clone();
-                move |s, _, _, cx| {
+                move |s, e: &gpui::ClickEvent, _, cx| {
+                    // Alt + click marks it unread from here, as in a channel
+                    if e.modifiers().alt {
+                        s.chat_mark_unread(id.clone());
+                    }
                     s.sc.picked = if s.sc.picked.as_ref() == Some(&id) {
                         None
                     } else {
@@ -397,6 +449,19 @@ impl JamView {
                         cx.notify();
                     },
                 )));
+                let uid = id.clone();
+                tools = tools.child(
+                    btn(
+                        ("jam-unread", i),
+                        Action::MarkUnread.label(),
+                        Action::MarkUnread.label(),
+                    )
+                    .debug_selector(|| "jam-unread".into())
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.chat_mark_unread(uid.clone());
+                    })),
+                );
                 let (ch, pid, pinned) = (channel.clone(), id.clone(), m.pinned);
                 tools = tools.child(
                     btn(("jam-pin", i), if pinned { "Unpin" } else { "Pin" }, "Pin or unpin").on_click(cx.listener(
@@ -443,6 +508,7 @@ impl JamView {
             return None;
         }
         let msgs: Vec<MessageVm> = self.song_channel().map_or_else(Vec::new, |c| c.messages.clone());
+        let typing = self.song_channel().map_or_else(Vec::new, |c| c.typing.clone());
         let n = msgs.len();
         if self.sc.scrolled != Some(n) {
             self.sc.scrolled = Some(n);
@@ -528,6 +594,7 @@ impl JamView {
                             )
                         }),
                 ))
+                .child(typing_line(&typing).px_2().flex_none())
                 .children(bar)
                 .child(div().p_2().child(self.sc.input.clone())),
         )
