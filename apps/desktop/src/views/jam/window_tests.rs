@@ -646,10 +646,10 @@ fn a_play_for_everyone_of_another_song_waits_while_you_record(cx: &mut TestAppCo
         .update(&mut v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(vm, cx)))
         .unwrap();
     while h.commands.try_recv().is_ok() {}
-    jam(&h, &mut v, |j, _, _| {
+    jam(&h, &mut v, |j, _, cx| {
         j.wait_for_lock();
         j.played("s1", "Bob", false);
-        j.join("s2".into());
+        j.join("s2".into(), cx);
     });
     while let Ok(c) = h.commands.try_recv() {
         assert!(!matches!(c, Command::Jam(JamCmd::Open(_) | JamCmd::JoinPlay)), "{c:?}");
@@ -853,4 +853,41 @@ fn a_join_offer_goes_with_its_play(cx: &mut TestAppContext) {
         .update(&mut v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(other, cx)))
         .unwrap();
     assert!(jam(&h, &mut v, |j, _, _| j.join_wait.is_none()));
+}
+
+/// #629: Song settings edits the song for everyone, keeps yours on this device, and asks before a delete.
+#[gpui::test]
+fn song_settings_holds_the_songs_and_your_own(cx: &mut TestAppContext) {
+    let (mut h, mut v) = jam_window("jam-settings", &json!([track(1, "")]), cx);
+    let dir = jam(&h, &mut v, |j, w, cx| {
+        j.toggle_bars(w, cx);
+        j.dir.clone().unwrap()
+    });
+    draw(&mut v);
+    sent(&mut h);
+    jam(&h, &mut v, |j, _, cx| {
+        j.menu_name(" Red ");
+        j.menu_name("  ");
+        j.toggle_follow(cx);
+    });
+    let ops: Vec<Value> = sent(&mut h)
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Jam(JamCmd::Op(o)) => Some(o),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ops, [json!({ "do": "edit", "name": "Red" })]);
+    // another launch: still off
+    jam(&h, &mut v, |j, _, _| {
+        j.follow = true;
+        j.dir = Some(dir);
+        j.rec_load(Some("s1"));
+        assert!(!j.follow);
+    });
+    draw(&mut v);
+    let at = v.debug_bounds("jam-set-delete").unwrap().center();
+    v.simulate_click(at, Modifiers::none());
+    draw(&mut v);
+    assert!(jam(&h, &mut v, |j, _, _| j.bars.is_none() && j.ask.is_some()));
 }
