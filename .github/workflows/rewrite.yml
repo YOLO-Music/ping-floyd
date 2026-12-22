@@ -130,6 +130,33 @@ jobs:
         timeout-minutes: 5
         env:
           PF_RELAY_BIN: ${{ github.workspace }}/target/debug/pf-relay
+  # The web app's browser checks (#1464): pf-wasm and apps/web built, then phone.mjs in headless Chrome (muted, fake
+  # mic) against local wrangler dev. No secrets, nothing is deployed. Not a required check.
+  web-app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install # version and the wasm32 target from rust-toolchain.toml
+      - uses: Swatinem/rust-cache@v2 # also keeps ~/.cargo/bin: wasm-bindgen is built once
+      - name: wasm-bindgen CLI (the crate's exact version)
+        run: |
+          V=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')
+          [ "$(wasm-bindgen --version 2>/dev/null)" = "wasm-bindgen $V" ] || cargo install wasm-bindgen-cli --version "$V" --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+      - run: npm ci --ignore-scripts # Vite and Svelte for apps/web (no scripts: skips Electron's download)
+      - working-directory: server
+        run: npm ci
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 # Chromium's sandbox, as relay-parity's
+      - run: node apps/web/test/phone.mjs # it builds the web app and starts wrangler dev and Chrome itself
+        timeout-minutes: 20
+
   # Velopack packages for Next (ADR-015, #888), uploaded as artifacts with their SHA256SUMS-<os>.txt, which publishing
   # must attach to the release for install.sh/install.ps1 (#964). Build-only: publishing next-v0.N.M
   # pre-releases to GitHub Releases is not wired yet.

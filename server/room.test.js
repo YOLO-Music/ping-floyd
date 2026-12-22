@@ -4175,3 +4175,67 @@ test('jam req and batch (room server): req echoed to the sender only and on a re
   c.send({ t: 'jam', do: 'batch', song: s2, ops: [{ do: 'edit', name: 'z' }] });
   assert.match((await c.next('notice')).text, /Slow down/);
 });
+
+test("renaming a text channel costs the rows it rewrites (#667): refused before anything changes when the sender's day or the room's can't take it", async () => {
+  const w = await unstable_dev('worker.ts', {
+    config: 'wrangler.toml',
+    ip: '127.0.0.1',
+    persist: false,
+    logLevel: 'error',
+    vars: { ADDR_WRITES: '30', RENAME_ROWS: '30' },
+    experimental: { disableExperimentalWarning: true }
+  });
+  const open = [];
+  const c = (ip) => open[open.push(client('renames', { port: w.port, ip })) - 1];
+  try {
+    const a = c('198.51.100.90');
+    await a.join('ann', 'pw'); // 1
+    const { key } = await a.next('welcome');
+    const say = async (channel, text) => {
+      a.send({ t: 'chat', channel, text });
+      while ((await a.next('chat')).msg.text !== text);
+    };
+    const rename = (name, to) => a.send({ t: 'admin', do: 'renamechannel', name, to });
+    a.send({ t: 'admin', do: 'newchannel', name: 'big' }); // 2
+    await a.next('channels');
+    for (let i = 0; i < 10; i++) await say('big', `b${i}`); // 12
+    await sleep(2100); // chat's own ration
+    for (let i = 0; i < 4; i++) await say('general', `g${i}`); // 16
+    rename('big', 'huge'); // 22 rows: a rename needs min(rows, half the day) left, and 13 are
+    let note;
+    while (!/renam/i.test((note = (await a.next('notice')).text)));
+    assert.match(note, /^Not renamed/);
+    const d = c('198.51.100.91');
+    await d.join('dan', 'pw');
+    const { channels, history } = await d.next('welcome');
+    assert.deepEqual([channels, history.big.length, history.huge], [['general', 'random', 'big'], 10, undefined]); // nothing changed
+    rename('general', 'lobby'); // 4 messages: 10 rows, not 1
+    assert.equal((await a.next('channelRenamed')).to, 'lobby');
+    let left = 0;
+    for (; left < 30; left++) {
+      a.send({ t: 'chat', channel: 'big', text: `x${left}`, nonce: `n${left}` });
+      if (!(await a.next('chat', 1000))) break; // refused: no message comes back
+    }
+    assert.ok(left < 6, `the rename's rows were charged: ${left} messages still fitted`);
+    // the room's own day of rewritten rows (RENAME_ROWS 30): another admin address has a fresh budget, not a fresh room
+    const e = c('198.51.100.92');
+    e.send({ t: 'join', name: 'ann2', password: 'pw', key });
+    await e.next('welcome');
+    const again = (name, to) => e.send({ t: 'admin', do: 'renamechannel', name, to });
+    for (const [from, to] of [['lobby', 'hall'], ['hall', 'yard']]) {
+      again(from, to); // 20, then 30 rows
+      assert.equal((await e.next('channelRenamed')).to, to);
+    }
+    again('yard', 'shed');
+    let full;
+    while (!/renamed:/i.test((full = (await e.next('notice')).text)));
+    assert.match(full, /^Not renamed/);
+    d.send({ t: 'admin', do: 'renamechannel', name: 'big', to: 'huge' }); // dan isn't an admin: the usual answer
+    let told;
+    while (!/admins/.test((told = (await d.next('notice')).text)));
+    assert.equal(told, 'Only room admins can do that.');
+  } finally {
+    for (const x of open) x.ws.close();
+    await w.stop();
+  }
+});
