@@ -631,6 +631,14 @@ impl MixerWindow {
         if strip || auto {
             let clip = self.clipping(id, Instant::now());
             let hot = !clip && self.hot(id, Instant::now());
+            // an input with no gate has Trim, Buffer and Late: a third each
+            let thirds = |d: gpui::Stateful<gpui::Div>| {
+                if s.gate.is_none() {
+                    d.flex_basis(gpui::relative(0.3))
+                } else {
+                    d
+                }
+            };
             let trim = if clip { "Clipping" } else { s.trim_text.as_str() };
             let mut well = div()
                 .debug_selector(move || format!("well-{}", id.0))
@@ -647,6 +655,7 @@ impl MixerWindow {
                         s.trim_db.abs() > 0.0,
                         trim,
                     )
+                    .map(thirds)
                     .when(clip, |d| d.bg(look::tint(RED, 0.35)))
                     .when(hot, |d| d.bg(look::tint(AMBER, 0.35)))
                     .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
@@ -729,6 +738,7 @@ impl MixerWindow {
                             d.buffer_note.is_some(),
                             &d.buffer.to_string(),
                         )
+                        .map(thirds)
                         .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
                     )
                     .child(
@@ -741,6 +751,7 @@ impl MixerWindow {
                             d.late.is_some(),
                             d.late.as_deref().unwrap_or("–"),
                         )
+                        .map(thirds)
                         .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
                     );
             }

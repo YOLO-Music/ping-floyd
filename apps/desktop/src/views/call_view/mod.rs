@@ -809,16 +809,18 @@ impl Shell {
     pub(super) fn output_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let vm = self.mixer.vm.borrow().clone();
         // during a take nothing here can be picked: what you hear on, and why, as lines
-        let items = (vm.output_devices.iter())
+        // the picker's order and names, as a plain menu
+        let items = (pf_core::device_groups(&vm.output_devices, false).into_iter())
+            .flat_map(|g| g.rows)
             .filter(|_| !vm.taking)
             .map(|d| {
                 let commands = self.mixer.commands.clone();
-                let pick = Some(d.id.clone()).filter(|id| !id.is_empty());
+                let pick = Some(d.id).filter(|id| !id.is_empty());
                 let pick = pf_core::MixerCommand::OutputDevice(pick);
-                MenuItem::new(d.name.clone(), move |_, _| {
+                MenuItem::new(d.full, move |_, _| {
                     let _ = commands.send(pick.clone());
                 })
-                .hint(d.detail.clone())
+                .hint(d.note)
                 .checked(d.picked)
             })
             .collect();
