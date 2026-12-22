@@ -2073,3 +2073,45 @@ fn a_track_the_room_hasnt_answered_for_is_not_duplicated_or_kept_armed(cx: &mut 
     assert!(!due, "kept now");
     assert_eq!(waits(&h, cx), (false, false));
 }
+
+#[gpui::test]
+fn rv_a_fader_drag_stays_on_its_track(cx: &mut TestAppContext) {
+    let two = json!([track(1, ""), track(2, "")]);
+    let (mut h, mut v) = jam_window("rv-fader", &two, cx);
+    let put = |h: &Harness, v: &mut VisualTestContext, vm: JamVm| {
+        h.window.update(v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(vm, cx))).unwrap();
+        draw(v);
+    };
+    let mut guessed = open(&two);
+    guessed.open.as_mut().unwrap().pending = 1;
+    put(&h, &mut v, guessed);
+    let at = v.debug_bounds("rv-vol1").unwrap().center();
+    sent(&mut h);
+    v.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    draw(&mut v);
+    println!("press {:?}", jam_ops(&mut h, &mut v));
+    let mut real = open(&json!([track(1, ""), track(2, "Bob"), track(3, "")]));
+    real.open.as_mut().unwrap().moves = vec![(1, [(2, 3)].into())];
+    put(&h, &mut v, real);
+    v.simulate_mouse_move(at + point(px(6.), px(0.)), MouseButton::Left, Modifiers::none());
+    let ops = jam_ops(&mut h, &mut v);
+    println!("move {ops:?}");
+    assert!(ops.iter().all(|o| o["track"] != json!(2)), "{ops:?}");
+}
+
+#[gpui::test]
+fn rv_a_fader_drag_survives_a_friends_delete(cx: &mut TestAppContext) {
+    let (mut h, mut v) = jam_window("rv-fader2", &json!([track(1, ""), track(2, ""), track(3, "Bob")]), cx);
+    draw(&mut v);
+    let at = v.debug_bounds("rv-vol1").unwrap().center();
+    v.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    draw(&mut v);
+    sent(&mut h);
+    let vm = open(&json!([track(2, ""), track(3, "Bob")]));
+    h.window.update(&mut v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(vm, cx))).unwrap();
+    draw(&mut v);
+    v.simulate_mouse_move(at + point(px(6.), px(0.)), MouseButton::Left, Modifiers::none());
+    let ops = jam_ops(&mut h, &mut v);
+    println!("deleted above: {ops:?}");
+    assert!(!ops.is_empty() && ops.iter().all(|o| o["track"] == json!(2)), "{ops:?}");
+}

@@ -180,6 +180,7 @@ impl JamView {
                 cx,
                 color_of(t, i),
             )
+            .debug_selector(move || format!("rv-vol{i}"))
             .flex_1()
             .min_w(u(30.))
             .h(u(16.))
