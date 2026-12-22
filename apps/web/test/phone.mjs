@@ -425,10 +425,10 @@ async function inviteByWho() {
   check('invite: the card leaves the message box clear, wide and on a phone', (await bea.evaluate(covers)) && (await size(390, 844, true), await sleep(300), await bea.evaluate(covers)));
   await clickText(bea, '.invited button', 'Accept');
   check('invite: Accept joins with no password, on this same server', (await inRoom(bea, den)) && (await bea.evaluate(`return location.origin === '${at}' && !$('.invited') && !JSON.parse(localStorage.rooms).find((r) => r.address === '${den}').password`)));
-  // the person card; bea's app only watches the shared room now
-  await ann.evaluate(`$$('.people .person').find((x) => x.textContent.includes('bea')).click()`);
+  // the person card; bea's app only watches the shared room now (between leaving and watching it, they're off the list)
   const offered = `$$('[aria-label="Invite to"] button').map((b) => b.textContent.trim()).join()`;
-  check('invite: their card offers the rooms they are not in', await ann.until(`return ${offered} === '${attic}'`, 10000), await ann.evaluate(`return ${offered}`));
+  const openCard = `if (!$('[aria-label="Invite to"]')) $$('.people .person').find((x) => x.textContent.includes('bea'))?.click();`;
+  check('invite: their card offers the rooms they are not in', await ann.until(`${openCard} return ${offered} === '${attic}'`, 20000), await ann.evaluate(`return ${offered}`));
   await ann.shot('web-invite-card');
   await bea.evaluate(`__notes.length = 0; document.hasFocus = () => false; dispatchEvent(new Event('blur'))`);
   await clickText(ann, '[aria-label="Invite to"] button', attic);
