@@ -123,6 +123,9 @@ impl Shell {
         let jam_on = self.pane == super::Pane::Jam && self.jam_window.is_none(); // popped out: the row brings that window up
         // today's Jams list's song look, on the one row (a muted song chat never: paint_unread tells the jam room)
         let (songs_new, song_mentions) = self.jam.read(cx).songs_look();
+        // each song listed under the row shows its own count: the row counts only while none is listed
+        let songs = self.render_songs(window, cx);
+        let song_mentions = if songs.is_none() { song_mentions } else { 0 };
         let jam_name = match (jam_on, song_mentions, songs_new) {
             (true, ..) => "Back to chat".to_owned(),
             (false, 0, false) => "Jam room".to_owned(),
@@ -195,7 +198,7 @@ impl Shell {
             .child(voice_list)
             .child(heading("Jams").child(icon("flask-conical", 14., rgb(AMBER))))
             .child(jam_row)
-            .children(self.render_songs(window, cx));
+            .children(songs);
         if self.room.phase != pf_core::Phase::Joined {
             scroll = scroll.child(crate::widgets::notice::line("reconnecting", "Reconnecting…".into()).p_2());
         }

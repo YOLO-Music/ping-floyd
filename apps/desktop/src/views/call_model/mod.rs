@@ -262,8 +262,8 @@ pub enum CallAction {
     /// A friend's quick popover (their Voice and Instrument faders).
     OpenEars(MemberId),
     CloseEars,
-    /// Deafen's right-click or arrow: the output devices.
-    OutputMenu,
+    /// Deafen's right-click or arrow, pressed there: the output devices.
+    OutputMenu(gpui::Point<gpui::Pixels>),
     /// What we hear of a friend, kept by their name.
     SetEars {
         name: String,
@@ -330,7 +330,7 @@ impl CallAction {
             | CallAction::Share(_)
             | CallAction::Camera(_)
             | CallAction::Mixer
-            | CallAction::OutputMenu
+            | CallAction::OutputMenu(_)
             | CallAction::Click(_)
             | CallAction::Soundboard => None,
         }

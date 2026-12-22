@@ -600,13 +600,16 @@ impl Host {
         } else {
             Vec::new()
         };
-        let endpoints: Vec<DeviceInfo> = match listed(input.backend) {
+        let mut endpoints: Vec<DeviceInfo> = match listed(input.backend) {
             Ok(all) => all
                 .into_iter()
                 .filter(|d| if outs_only { d.outputs >= 2 } else { d.inputs > 0 })
                 .collect(),
             Err(reason) => return self.fail("open", None, reason),
         };
+        if !outs_only {
+            policy::default_first(&mut endpoints, default_input(input.backend).as_deref());
+        }
         let others: Vec<&str> = input.others.iter().map(String::as_str).collect();
         let picked = if outs_only {
             let default = default_output(input.backend);
@@ -635,12 +638,15 @@ impl Host {
                 return self.fail("open", None, reason);
             }
         };
+        // the app asks before it knows which device this is (a fresh strip: a Mac's built-in mic is 1 in, 0 out)
+        let duplex = kind != BackendKind::Wasapi;
+        let (inputs, outputs) = policy::channels(&device, input.inputs, input.outputs, duplex);
         let config = match buffer(input.buffer) {
             Ok(buffer) => StreamConfig {
                 sample_rate: SampleRate(input.sample_rate),
                 buffer,
-                inputs: input.inputs,
-                outputs: input.outputs,
+                inputs,
+                outputs,
             },
             Err(reason) => return self.fail("open", None, reason),
         };

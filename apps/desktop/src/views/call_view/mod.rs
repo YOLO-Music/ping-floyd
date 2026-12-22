@@ -378,13 +378,14 @@ fn call_dock(s: &CallScreen, on: &OnAction) -> gpui::Stateful<gpui::Div> {
                 return vec![button.into_any_element()];
             }
             let (right, arrow) = (on.clone(), on.clone());
-            let button = button.on_mouse_down(gpui::MouseButton::Right, move |_, w, cx| {
+            let button = button.on_mouse_down(gpui::MouseButton::Right, move |e, w, cx| {
                 w.prevent_default(); // else the button takes the focus back from the menu
-                right(CallAction::OutputMenu, w, cx);
+                right(CallAction::OutputMenu(e.position), w, cx);
             });
             let arrow = output_arrow()
                 .ml(gpui::rems(-6. / 16.))
-                .on_click(move |_, w, cx| arrow(CallAction::OutputMenu, w, cx));
+                // from the keyboard the position is the arrow's own
+                .on_click(move |e, w, cx| arrow(CallAction::OutputMenu(e.position()), w, cx));
             vec![button.into_any_element(), arrow.into_any_element()]
         }))
 }
@@ -725,7 +726,7 @@ impl Shell {
                 pf_core::ShareCommand::StopShare
             }),
             CallAction::Mixer => self.toggle_mixer(cx),
-            CallAction::OutputMenu => self.output_menu(window.mouse_position(), window, cx),
+            CallAction::OutputMenu(at) => self.output_menu(*at, window, cx),
             // the shared metronome lives in the jam room's core; the dock only starts and stops it
             // starting asks for the tempo and beats first (today's together popover); stopping needs no question
             CallAction::Click(true) => self.ask_click(window, cx),
@@ -807,12 +808,13 @@ impl Shell {
     /// The Output setting as a menu, by Deafen.
     pub(super) fn output_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let vm = self.mixer.vm.borrow().clone();
-        let mut items: Vec<MenuItem> = (vm.output_devices.iter())
+        // during a take nothing here can be picked: what you hear on, and why, as lines
+        let items = (vm.output_devices.iter())
+            .filter(|_| !vm.taking)
             .map(|d| {
                 let commands = self.mixer.commands.clone();
                 let pick = Some(d.id.clone()).filter(|id| !id.is_empty());
                 let pick = pf_core::MixerCommand::OutputDevice(pick);
-                // during a take core refuses it; the line below says why
                 MenuItem::new(d.name.clone(), move |_, _| {
                     let _ = commands.send(pick.clone());
                 })
@@ -820,15 +822,20 @@ impl Shell {
                 .checked(d.picked)
             })
             .collect();
-        let none = items
-            .is_empty()
-            .then(|| vm.devices_text.clone().unwrap_or_else(|| "No output device".into()));
-        let why = (vm.taking).then(|| "Stop the take to change the output".to_owned());
-        // a menu row doesn't wrap: what's wrong, then what happens instead
-        let problem = vm.output_problem.iter().flat_map(|p| p.split(": ")).map(str::to_owned);
-        let lines = none.into_iter().chain(why).chain(problem);
-        items.extend(lines.map(|line| MenuItem::new(line, |_, _| {})));
+        let mut notes: Vec<gpui::SharedString> = Vec::new();
+        if vm.taking {
+            let on = vm.output_devices.iter().find(|d| d.picked);
+            notes.extend(on.map(|d| format!("You hear on {}", d.name).into()));
+            notes.push("Stop the take to change the output".into());
+        }
+        if vm.output_devices.is_empty() {
+            notes.push(vm.devices_text.unwrap_or_else(|| "No output device".into()).into());
+        }
+        notes.extend(vm.output_problem.map(Into::into));
         self.open_menu("Output device", at, items, window, cx);
+        if let Some(m) = &self.menu {
+            m.menu.update(cx, |m, _| m.notes = notes);
+        }
     }
 
     fn voice_menu(&mut self, name: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1064,7 +1071,9 @@ impl Shell {
         if self.voice_ui.show_chat {
             return None;
         }
-        let s = call_screen(&self.people, &self.voice_ui.feed)?;
+        let mut s = call_screen(&self.people, &self.voice_ui.feed)?;
+        // a song's jam voice goes by the song's name
+        s.channel = self.voice_name(s.channel);
         let me = s.tiles.iter().find(|t| t.you).map(|t| t.id.clone());
         let extras = self.call_extras(me, window, cx);
         Some(call_area(&s, extras, &self.voice_ui.measured, &Self::on_action(cx)))
