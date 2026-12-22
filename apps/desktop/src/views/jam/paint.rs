@@ -1,5 +1,6 @@
 //! Drawing the timeline: the ruler, lanes, regions, waveforms and notes.
 use super::dragging::ghost_row;
+use super::groups::paint_groups;
 use super::model::{CYCLE_H, Clip, Geo, LANE_H, MARK_H, NAME_H, PUNCH_H, RULER_H, Row, Song, peak_span, ticks};
 use super::others::Other;
 use super::xfer::Ghost;
@@ -119,13 +120,16 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             q(a.r(xa, RULER_H, xb - xa, h - RULER_H), alpha(CYCLE, 0.06));
         }
     }
+    let mut band = |(x, y, w, h): (f32, f32, f32, f32), c| q(a.r(x, y, w, h), c);
+    paint_groups(&p.song, &p.rows, &g, |y| RULER_H + y - p.y0, &mut band);
     for o in &p.others {
         let (Some(r), Some(y)) = (p.rows.get(o.row), p.tops.get(o.row)) else {
             continue;
         };
         let top = RULER_H + y - p.y0;
         let (l, rr) = (g.x(o.start).max(0.0) as f32, g.x(o.end).min(g.width) as f32);
-        if rr > l && top + r.h > RULER_H && top < h {
+        // none for a folded group's track: it has no row
+        if rr > l && r.h > 0. && top + r.h > RULER_H && top < h {
             let top = top.max(RULER_H);
             let height = RULER_H + y - p.y0 + r.base - 2. - top;
             st.set((REGION_R.min((rr - l) / 2.), 0.));
@@ -142,7 +146,7 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
     for ti in order {
         let (t, r, y) = (&p.song.tracks[ti], &p.rows[ti], &p.tops[ti]);
         let top = RULER_H + y - p.y0;
-        if top + r.h < RULER_H || top > h {
+        if r.h <= 0. || top + r.h < RULER_H || top > h {
             continue;
         }
         q(a.r(0., top + r.h - 1., w, 1.), rgb(pal().row));

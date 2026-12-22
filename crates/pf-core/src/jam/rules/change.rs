@@ -1,5 +1,6 @@
 //! `jamChange` (rules.ts): one change to one song. Kept one function, so the two read side by side.
 
+use super::groups;
 use super::{
     CLIPS, CLOSED, COLORS, COMP, GAIN_MAX, HELD, HOUR, LOOP_BARS, Lock, MARKERS, Me, Opts, SEGMENTS, SONG_NOTES,
     SONG_TEXT, SONGS, TRACKS, bpm_of, by_key_of, clips_of, comment, comment_at, comp_of, cut_comp, dry, end_of, eq_of,
@@ -154,6 +155,7 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Me, o: &Opts) -> Value {
             set(&mut s, "comments", c);
         }
         set(&mut s, "changed", now.clone());
+        groups::grouped(&mut s);
         json!({ "song": s })
     };
     let with_track = |t: Value, extra: Vec<(&str, Option<Value>)>| -> Value {
@@ -555,28 +557,11 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Me, o: &Opts) -> Value {
             }
             changed(all, vec![("next", Some(n(next2)))])
         }
-        "order" => {
-            let ok = get(msg, "tracks").and_then(Value::as_array).is_some_and(|ids| {
-                let prims: Vec<&Value> = ids.iter().filter(|x| !x.is_object() && !x.is_array()).collect();
-                let dup = prims
-                    .iter()
-                    .enumerate()
-                    .any(|(i, a)| prims[..i].iter().any(|b| same(Some(a), Some(b))));
-                ids.len() == tracks.len()
-                    && !dup
-                    && tracks.iter().all(|t| ids.iter().any(|x| same(Some(x), get(t, "id"))))
-            });
-            if !ok {
-                return err("The tracks changed meanwhile: try again.");
-            }
-            let ids = list(msg, "tracks");
-            changed(
-                ids.iter()
-                    .filter_map(|id| tracks.iter().find(|t| same(get(t, "id"), Some(id))).cloned())
-                    .collect(),
-                Vec::new(),
-            )
-        }
+        "group" => groups::change(song, msg, &changed),
+        "order" => match groups::reordered(tracks, get(msg, "tracks")) {
+            Some(tracks) => changed(tracks, Vec::new()),
+            None => err("The tracks changed meanwhile: try again."),
+        },
         "clip" => {
             let (Some(track), Some(clip)) = (track, clip) else {
                 return err("That take is gone.");

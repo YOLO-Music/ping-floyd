@@ -6000,3 +6000,81 @@ test('jam dry upload (#476): in a song only its maker may edit, the maker’s dr
   put(jamAdd(songs, jamChange(songs, { do: 'dry', song: songs[0].id, key: 'k', size: 5, ext: 'flac' }, alice).upload, 'drb', alice));
   assert.equal(songs[0].tracks[0].clips[0].dry.blob, 'drb');
 });
+
+// Track groups (#672)
+const groupMaker = { id: 1, name: 'alice' };
+const groupRoom = () => {
+  let songs = [require('../shared/rules.ts').jamChange([], { do: 'new', name: 'Kit' }, groupMaker).song];
+  const go = (msg, me = groupMaker, o) => {
+    const c = require('../shared/rules.ts').jamChange(songs, { song: songs[0].id, ...msg }, me, o);
+    if (c.song) songs = [c.song];
+    return c;
+  };
+  for (const n of ['Kick', 'Bass', 'Snare', 'Hat']) go({ do: 'addtrack', name: n });
+  const [kick, bass, snare, hat] = songs[0].tracks.map((t) => t.id);
+  return { go, song: () => songs[0], order: () => songs[0].tracks.map((t) => t.id), kick, bass, snare, hat };
+};
+
+test('jam groups (#672): make one, its tracks gathered where its first is; rename, recolour, add, take out, ungroup', () => {
+  const r = groupRoom(),
+    { kick, bass, snare, hat } = r;
+  const next = r.song().next;
+  r.go({ do: 'group', tracks: [kick, snare], name: ' Drums ', color: 3 });
+  assert.deepEqual(r.song().groups, [{ id: next, name: 'Drums', color: 3, tracks: [kick, snare] }]);
+  assert.equal(r.song().next, next + 1);
+  assert.deepEqual(r.order(), [kick, snare, bass, hat]);
+  r.go({ do: 'group', group: next, name: 'Kit' });
+  r.go({ do: 'group', group: next, color: 5 });
+  r.go({ do: 'group', group: next, tracks: [hat, kick, snare] });
+  assert.deepEqual(r.song().groups, [{ id: next, name: 'Kit', color: 5, tracks: [kick, snare, hat] }]);
+  assert.deepEqual(r.order(), [kick, snare, hat, bass]);
+  r.go({ do: 'group', group: next, tracks: [kick], order: [kick, bass, snare, hat] });
+  assert.deepEqual([r.song().groups[0].tracks, r.order()], [[kick], [kick, bass, snare, hat]]);
+  r.go({ do: 'group', group: next, tracks: [] });
+  assert.equal('groups' in r.song(), false);
+  // an undo (or redo) brings it back under the number it had
+  r.go({ do: 'group', group: next, name: 'Kit', color: 5, tracks: [kick, snare] });
+  assert.deepEqual(r.song().groups, [{ id: next, name: 'Kit', color: 5, tracks: [kick, snare] }]);
+});
+
+test('jam groups (#672): no track in two, no empty one, refusals', () => {
+  const r = groupRoom(),
+    { kick, bass, snare, hat } = r;
+  const a = r.go({ do: 'group', tracks: [kick, bass] }).song.groups[0];
+  assert.deepEqual([a.name, a.color], ['Group', 0]);
+  r.go({ do: 'group', tracks: [bass, snare] });
+  assert.deepEqual(
+    r.song().groups.map((g) => g.tracks),
+    [[kick], [bass, snare]]
+  );
+  r.go({ do: 'group', tracks: [kick] });
+  assert.equal(r.song().groups.length, 2, 'the one left empty is gone');
+  for (const [msg, error] of [
+    [{ tracks: [] }, 'Which tracks?'],
+    [{ tracks: [999] }, 'That track is gone.'],
+    [{ tracks: 'all' }, 'Which tracks?'],
+    [{ group: 999, tracks: [kick] }, 'That group is gone.'],
+    [{ group: 999, name: 'x' }, 'That group is gone.'],
+    [{ tracks: [hat], order: [hat] }, 'The tracks changed meanwhile: try again.']
+  ])
+    assert.equal(r.go({ do: 'group', ...msg }).error, error, JSON.stringify(msg));
+  assert.equal(require('../shared/rules.ts').JAM.TRACKS, 16, 'as many groups as tracks, no limit of their own');
+});
+
+test('jam groups (#672): a deleted track leaves its group, a copy joins it, a reorder keeps each group together', () => {
+  const r = groupRoom(),
+    { kick, bass, snare, hat } = r;
+  r.go({ do: 'group', tracks: [kick, snare], name: 'Drums' });
+  r.go({ do: 'duptrack', track: snare });
+  const copy = r.song().groups[0].tracks.at(-1);
+  assert.deepEqual(r.order(), [kick, snare, copy, bass, hat]);
+  // today's app moves tracks one at a time and knows no groups
+  r.go({ do: 'order', tracks: [kick, bass, snare, copy, hat] });
+  assert.deepEqual(r.order(), [kick, snare, copy, bass, hat]);
+  r.go({ do: 'order', tracks: [bass, kick, snare, copy, hat] });
+  assert.deepEqual(r.order(), [bass, kick, snare, copy, hat]);
+  r.go({ do: 'edit', bpm: 90 });
+  assert.equal(r.song().groups.length, 1, 'other changes keep them');
+  for (const track of [kick, snare, copy]) r.go({ do: 'deltrack', track });
+  assert.equal('groups' in r.song(), false);
+});

@@ -780,7 +780,7 @@ fn a_friends_drag_is_drawn_until_they_let_go_leave_or_go_quiet() {
     let (mut r, _) = Room::new();
     let ann: pf_proto::Member =
         serde_json::from_value(json!({ "id": 2, "name": "bob", "admin": false, "voice": false })).unwrap();
-    r.jam.roster(&[ann.clone()], 100);
+    r.jam.roster(std::slice::from_ref(&ann), 100);
     let at = json!([{ "track": 1, "start": 48_000, "length": 96_000 }]);
     let drag = |r: &mut Room, song: &str, at: &Value, now: u64| {
         let f = json!({ "t": "jamDrag", "id": 2, "song": song, "at": at });

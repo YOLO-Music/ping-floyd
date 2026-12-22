@@ -90,11 +90,12 @@ impl JamView {
             .filter_map(|o| {
                 let top = RULER_H + tops.get(o.row)? - self.y0;
                 let x = self.geo.x(o.label).max(0.0);
-                (x < self.geo.width && top + heights.get(o.row)? - 14. >= RULER_H).then(|| {
+                let h = *heights.get(o.row)?;
+                (h > 0. && x < self.geo.width && top + h - 14. >= RULER_H).then(|| {
                     div()
                         .absolute()
                         .left(u(x as f32 + 4.))
-                        .top(u(top + heights[o.row] - 15.))
+                        .top(u(top + h - 15.))
                         .text_size(u(10.))
                         .whitespace_nowrap()
                         .text_color(rgb(o.color))

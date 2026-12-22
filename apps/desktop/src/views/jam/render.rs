@@ -3,9 +3,9 @@ use super::bar::tracks_label;
 use super::heads::slots;
 use super::keys::{
     AddMarker, AddNote, Back, BackBar, BackFine, BarBack, BarFwd, Copy, Delete, EditNotes, Enter, Escape, Fit,
-    FitTracks, Fwd, FwdBar, FwdFine, GainDown, GainUp, Join, NextChange, OpenKeys, Paste, PlayStop, Record, Redo,
-    SelectAll, Shorter, Split, Taller, ToStart, ToggleClick, ToggleCycle, ToggleInspector, ToggleMix, Undo, ZoomIn,
-    ZoomOut,
+    FitTracks, Fwd, FwdBar, FwdFine, GainDown, GainUp, GroupTracks, Join, NextChange, OpenKeys, Paste, PlayStop,
+    Record, Redo, SelectAll, Shorter, Split, Taller, ToStart, ToggleClick, ToggleCycle, ToggleInspector, ToggleMix,
+    Undo, ZoomIn, ZoomOut,
 };
 use super::model::{
     CYCLE_H, Drag, MARK_H, PUNCH_H, RATE, RULER_H, cycle_after, gain_ops, join_ops, preview, rows, split_ops,
@@ -312,7 +312,6 @@ impl Render for JamView {
             .flex_col()
             .child(strip)
             .children(self.space.clone())
-            .children(self.render_ask(cx))
             .child(
                 div()
                     .flex_1()
@@ -334,6 +333,7 @@ impl Render for JamView {
             .child(div().flex_1().min_h(u(0.)).flex().children(inspector).child(main))
             .children(export)
             .children(menu)
+            .children(self.plugin_pick.clone())
             .children(pin)
             .children(keys)
     }
@@ -393,6 +393,7 @@ impl JamView {
             .on_action(cx.listener(|s, _: &Undo, _, _| s.send(JamCmd::Undo)))
             .on_action(cx.listener(|s, _: &Redo, _, _| s.send(JamCmd::Redo)))
             .on_action(cx.listener(|s, _: &ToggleInspector, _, cx| s.toggle_inspector(cx)))
+            .on_action(cx.listener(|s, _: &GroupTracks, _, cx| s.group_picked(cx)))
             .on_action(cx.listener(|s, _: &ToggleClick, _, cx| s.toggle_metronome(cx)))
             .on_action(cx.listener(|s, _: &OpenKeys, w, cx| s.toggle_keys(w, cx)))
             .on_action(cx.listener(|s, _: &Escape, window, cx| {
@@ -405,7 +406,7 @@ impl JamView {
                 if s.close_pin(window, cx) {
                     return cx.notify();
                 }
-                if s.ask.is_none() && s.export.is_none() && s.roll_escape(window, cx) {
+                if s.export.is_none() && s.roll_escape(window, cx) {
                     return;
                 }
                 // the rename box's own Escape never runs: this one comes first, and hands the keys back
@@ -423,7 +424,6 @@ impl JamView {
                     && s.mark_drag.take().is_none()
                     && s.note_drag.take().is_none()
                     && s.mark.take().is_none()
-                    && s.ask.take().is_none()
                     && !s.close_export(cx)
                 {
                     s.sel.clear();
