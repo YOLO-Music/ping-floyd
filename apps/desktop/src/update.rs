@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 
 pub mod velopack;
 
+use crate::widgets::{a11y::focus_ring, button::quiet};
 use gpui::{
-    App, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, rgb,
+    App, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, rgb,
 };
 
 /// Where an update is.
@@ -189,19 +190,10 @@ pub fn update_box(state: &UpdateState, on_press: impl Fn(&mut Window, &mut App) 
     }
     if let Some(label) = b.button {
         col = col.child(
-            div()
-                .id("update-button")
-                .role(Role::Button)
-                .aria_label(label)
-                .focusable()
-                .tab_stop(true)
-                .px_3()
-                .py_1()
-                .min_w(gpui::rems(120. / 16.))
-                .rounded(gpui::rems(6. / 16.))
-                .bg(rgb(crate::palette::pal().row))
-                .on_click(move |_, w, cx| on_press(w, cx))
-                .child(label),
+            quiet("update-button", label)
+                .flex()
+                .justify_center()
+                .on_click(move |_, w, cx| on_press(w, cx)),
         );
     }
     if let Some(url) = b.link {
@@ -212,6 +204,7 @@ pub fn update_box(state: &UpdateState, on_press: impl Fn(&mut Window, &mut App) 
                 .aria_label("Download from the release page")
                 .focusable()
                 .tab_stop(true)
+                .map(focus_ring)
                 .self_center()
                 .cursor_pointer()
                 .underline()
