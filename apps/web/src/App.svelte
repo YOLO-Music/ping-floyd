@@ -7,7 +7,6 @@
   import Invited from './Invited.svelte';
   import Notify from './Notify.svelte';
   import Account from './Account.svelte';
-  import Effects from './Effects.svelte';
   import { restoreMe } from './me.js';
   import { rec } from './record.svelte.js';
   import { invite, doneInvite } from './invite.svelte.js';
@@ -102,6 +101,7 @@
     document.body.classList.toggle('phone', ui.phone);
     document.body.classList.toggle('typing-open', ui.phone && ui.typing);
     document.body.classList.toggle('in-voice', inRoom && !!myVoice());
+    document.body.classList.toggle('babytalk', inRoom && !!core.room.babytalk);
     document.body.dataset.tab = ui.tab;
   });
 
@@ -125,4 +125,3 @@
 {/if}
 <Notify />
 <Account />
-<Effects />

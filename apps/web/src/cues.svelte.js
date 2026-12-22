@@ -13,6 +13,8 @@ const wake = () => {
   if (ctx.state !== 'running') ctx.resume().catch(() => {});
 };
 for (const e of ['pointerup', 'touchend', 'click', 'keydown']) addEventListener(e, wake, { capture: true });
+/** The cues' context while the browser allows sound (effects.svelte.js plays on it too). */
+export const running = () => (ctx?.state === 'running' ? ctx : null);
 
 const STATE = { mute: [660, 440], unmute: [440, 660], deafen: [440, 294, 220], undeafen: [220, 294, 440], disconnect: [494, 330, 247] };
 

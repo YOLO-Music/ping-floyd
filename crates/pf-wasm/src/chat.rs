@@ -1,6 +1,7 @@
 //! The message box and message text for the web page: pf-core's format and compose, with offsets in the page's UTF-16
 //! units (pf-core's are UTF-8 bytes). Everything goes as JSON; the page draws it as text, never markup.
 
+use pf_core::chat::beth;
 use pf_core::chat::compose::{self, Edit, Mark};
 use pf_core::chat::emoji;
 use pf_core::chat::{format, suggest};
@@ -150,4 +151,21 @@ pub fn emoji_find(search: &str, room: &str) -> String {
         .map(|x| json!({"e": x.e, "name": x.name, "pic": x.pic}))
         .collect();
     json!(out).to_string()
+}
+
+/// The picture `name` has while baby talk is on (the room's seed): an SVG, the same in every app.
+#[wasm_bindgen(js_name = babyFace)]
+#[must_use]
+pub fn baby_face(seed: f64, name: &str) -> String {
+    beth::baby_face(seed, name)
+}
+
+/// Whether this message is one that set off the party: the room's `phrase`, or the original when none.
+#[wasm_bindgen(js_name = bethSays)]
+#[must_use]
+pub fn beth_says(text: &str, phrase: Option<String>) -> bool {
+    match phrase {
+        Some(p) => beth::ee_hit(text, &[p]).is_some(),
+        None => beth::is_beth(text),
+    }
 }
