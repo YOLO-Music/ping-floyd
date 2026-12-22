@@ -50,7 +50,10 @@ const DIFFERENT = {
   textRename: { host: false, relay: true, worker: true },
   // the daily write budget (worker.ts ADDR_WRITES): the room server's and pf-relay's (rows 346-347); host.ts has none.
   // A key with a relay value is read for pf-relay, else the host's.
-  writeCap: { host: false, relay: true, worker: true }
+  writeCap: { host: false, relay: true, worker: true },
+  // a seamless reconnect under another name is checked like a join's (#1448); today's host.ts lets any name back in.
+  // pf-relay checks it too, but not between clients of one address, as all are here: crates/pf-relay/tests/bounds.rs does
+  resumeName: { host: false, worker: true }
   // A private server (accounts.ts isPrivate: the ALLOWED_DISCORD secret) refuses joins and peeks without an allowed
   // account's identity (privateServer); host.ts never does, on purpose: Host is how everyone else runs rooms. Both run
   // here without the secret, so they agree; accounts.test.js checks the private server.
@@ -473,6 +476,14 @@ const cases = {
     assert.match(refused.nonce, /^r-\d+$/);
     assert.doesNotMatch(JSON.stringify((await member(s, 'carol')).welcome), /n-1/);
   },
+  'a reply to an id no message has: the message comes without it, and the room still opens': async (s) => {
+    const a = await member(s, 'alice');
+    a.send({ t: 'chat', channel: 'general', text: 'far', reply: { id: 2 ** 32, name: 'bob', text: 'x' } });
+    const { msg } = await a.next('chat');
+    assert.deepEqual([msg.text, msg.reply], ['far', undefined]);
+    const b = await member(s, 'bob');
+    assert.equal(b.welcome.history.general[0].text, 'far');
+  },
   'message tools: replies, reactions, edits (own only), deletes (an admin may), pins and the pins list': async (s) => {
     const [a, b] = await adminAndMember(s);
     const update = async () => (await Promise.all([a.next('update'), b.next('update')]))[0].msg; // both see each change
@@ -875,6 +886,15 @@ const cases = {
         [b.id, 'bob']
       ]
     );
+  },
+  "a seamless reconnect can't take the name of someone here": async (s, D) => {
+    await member(s, 'alice', undefined, '10.0.0.1');
+    const b = await member(s, 'bob', undefined, '10.0.0.2');
+    const c = connect(s, '10.0.0.3');
+    await c.join('Alice', 'pw', { ownerKey: 'another-installs-owner-key-0123456789', resume: { id: b.id, secret: b.welcome.resume } });
+    const got = await Promise.race([c.next('welcome'), c.next('error')]);
+    if (D.resumeName) assert.match(got.msg, /already called Alice/);
+    else assert.equal(got.t, 'welcome');
   },
   'two reconnects with one secret at once: one gets the id back, the other is a new join that still needs a free name': async (s) => {
     const a = await member(s, 'alice');

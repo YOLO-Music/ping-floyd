@@ -83,8 +83,8 @@ const WRITES_FULL = 'Slow down: your connection has saved a lot in this room tod
 const today = (w, day) => (w?.day === day ? w.n : 0); // a socket's writes, if counted today
 // messages that may write, each one of the sender's budget; not a kick or ban (an admin can always remove someone, and
 // each needs a join, which counts), nor opening a song (a read)
-const WRITES = new Set(['chat', 'forward', 'react', 'edit', 'delete', 'pin', 'vote', 'avatar', 'profile', 'event', 'board', 'emoji', 'sticker', 'jam', 'admin', 'read']);
-const FREE = new Set(['sticker:get', 'jam:open', 'admin:kick', 'admin:ban', 'admin:disconnect']);
+const WRITES = new Set(['chat', 'forward', 'react', 'edit', 'delete', 'pin', 'vote', 'avatar', 'profile', 'event', 'board', 'emoji', 'sticker', 'jam', 'admin', 'read', 'drive']);
+const FREE = new Set(['sticker:get', 'drive:status', 'jam:open', 'admin:kick', 'admin:ban', 'admin:disconnect']);
 // Jam audio stored in all rooms together (the free plan's 5 GB of Durable Object storage is the whole account's, and
 // anyone can make rooms): the quota object keeps each room's total and the open tickets' bytes (JAM_ACCOUNT_MAX: tests)
 const ACCOUNT_MAX = 3.5 * 2 ** 30;
@@ -157,6 +157,7 @@ export class Room extends DurableObject {
   declare jamUploading: number;
   declare trashing: boolean;
   declare tables: boolean;
+  declare life: number | undefined;
   declare roomCore: ReturnType<typeof createRoom>; // core(): its rations and caches are in memory too
   constructor(ctx, env) {
     super(ctx, env);
@@ -223,6 +224,7 @@ export class Room extends DurableObject {
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     this.tables = false;
+    this.life = (this.life ?? 0) + 1; // an upload still on its way belongs to the room that was (jamHttp)
     this.roomCore = undefined;
   }
   // An admin deleted the room (Room settings' Danger zone): erased first (storage calls hold the input gate: no join
@@ -820,8 +822,8 @@ export class Room extends DurableObject {
     const name = nameFrom(msg.name) || 'anon';
     // a lite join never replaces a full one (another device's call). Checked now, so this install's old socket is gone
     // before TURN counts who is here, and again below, after the waits
-    const nameCheck = () => this.core().clash(name, [byKey, ...byKeys], me.ip, !!lite, (m) => signed && m.who === who && m.dev !== signed.dev);
-    const clash = !resuming && nameCheck();
+    const nameCheck = (back?: number) => this.core().clash(name, [byKey, ...byKeys], me.ip, !!lite, (m) => signed && m.who === who && m.dev !== signed.dev, back);
+    const clash = nameCheck(resuming?.id);
     if (clash) return this.reject(ws, clash);
     // TURN logins only where a call can come: someone else is here (not this member's own old socket), or the room is
     // over a day old (rooms from before `made` count as old), so a stranger making rooms gets none
@@ -835,7 +837,7 @@ export class Room extends DurableObject {
     // gate holds other joins), so two joins with one secret never both get its id, and a resume another join used
     // meanwhile is a new join after all: rationed and name-checked like one (this install's newest socket wins, as on host.js).
     const again = await this.resumeOk(asked);
-    const late = !again && ((resuming && joinRation()) || nameCheck());
+    const late = (!again && resuming && joinRation()) || nameCheck(again?.id);
     if (late) return this.reject(ws, late);
     const back = again ? this.core().resumed(again.id) : undefined;
     const next = (await this.ctx.storage.get('nextId')) ?? 1;
@@ -1272,6 +1274,7 @@ export class Room extends DurableObject {
     // a chat file's upload shows its progress (files.js: an XHR upload listener), which makes the browser ask first
     if (ticket && req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...cors, 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Max-Age': '86400' } });
     if (!ticket || req.method !== 'POST') return no(404, 'Not found.');
+    const life = this.life; // the room this upload is for
     const up = await this.ctx.storage.get(`jamUp:${ticket}`);
     if (!up) {
       // a retry of an upload whose answer was lost (#1078): its blob, never a second copy
@@ -1297,7 +1300,11 @@ export class Room extends DurableObject {
     let n = 0,
       fill = 0,
       got = 0;
+    const here = () => {
+      if (this.life !== life) throw { status: 410, error: 'The room was deleted.' };
+    };
     const flush = () => {
+      here();
       if (!n && !up.file && !audioOk(up.ext, buf.subarray(0, fill), up.size > fill)) throw { status: 415, error: `That file isn't ${up.ext} audio.` };
       if (fill) this.sql('INSERT INTO jam_chunks VALUES (?, ?, ?)', id, n++, buf.slice(0, fill).buffer);
       fill = 0;
@@ -1320,6 +1327,7 @@ export class Room extends DurableObject {
       flush();
       // the songs (and riffs) as they are now
       const chat = (up.riff || up.file) && (await this.chats(up.channel));
+      here();
       const add = () =>
         up.riff
           ? riffAdd(this.jamSongs(), up, id, me, chat, this.jamBudget())
@@ -1340,7 +1348,7 @@ export class Room extends DurableObject {
       return Response.json({ blob: id }, { headers: cors });
     } catch (e) {
       try {
-        this.sql('DELETE FROM jam_chunks WHERE blob = ?', id);
+        if (this.life === life) this.sql('DELETE FROM jam_chunks WHERE blob = ?', id); // a deleted room kept no rows
       } catch {}
       await this.ctx.storage.delete(`jamDone:${ticket}`); // nothing landed: a retry asks a new ticket
       if (e.status) return no(e.status, e.error);
@@ -1575,7 +1583,7 @@ export class Room extends DurableObject {
         return all({ t: 'notice', text: `${me.name} let ${msg.invites === 'admins' ? 'only admins' : 'members'} give access to the room.` });
       }
       case 'revoke': {
-        if (!this.sql('DELETE FROM grants WHERE who = ? RETURNING who', String(msg.who)).length) return tell('They have no access to remove.');
+        if (!this.sql('DELETE FROM grants WHERE who = ? RETURNING who', str(msg.who)).length) return tell('They have no access to remove.');
         await this.rekey(msg.who); // their peek key ends too (as after a kick); everyone else here gets the new one
         return tell('Their access is removed. They can still join with the password, if the room has one.');
       }

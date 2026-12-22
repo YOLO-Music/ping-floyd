@@ -33,6 +33,35 @@ test.after(() => worker?.stop());
 const { client: connect } = require('./test-client');
 const client = (room, o = {}) => connect(room, { port: worker.port, ...o }); // the shared worker unless a test starts its own
 
+test('an upload under way when its room is deleted lands nowhere: 410, and the next room of that name has none of it (#1448)', async () => {
+  const a = client('gone-mid');
+  await a.join('ann', 'pw');
+  await a.next('welcome');
+  const body = Buffer.alloc(4000);
+  body.set([0xff, 0xfb, 0x90, 0x64]); // an mp3 frame header
+  a.send({ t: 'jam', do: 'riff', channel: 'general', size: body.length, length: 5, peaks: [0.5], req: 1 });
+  const { ticket } = await a.next('jamTicket');
+  let post;
+  const answer = new Promise((ok, no) => {
+    post = require('node:http').request({ host: '127.0.0.1', port: worker.port, method: 'POST', path: `/room/gone-mid/jam/${ticket}`, headers: { 'Content-Length': body.length } }, (res) => {
+      let s = '';
+      res.on('data', (c) => (s += c));
+      res.on('end', () => ok([res.statusCode, JSON.parse(s).error]));
+    });
+    post.on('error', no);
+  });
+  post.write(body.subarray(0, 2000));
+  await sleep(500);
+  a.send({ t: 'admin', do: 'deleteroom' });
+  await a.closed;
+  const b = client('gone-mid', { ip: '10.0.0.11' });
+  await b.join('bob', 'another'); // made again before the upload ends
+  await b.next('welcome');
+  post.end(body.subarray(2000));
+  assert.deepEqual(await answer, [410, 'The room was deleted.']);
+  assert.equal(await b.next('chat', 500), undefined);
+});
+
 test('scheduled jams: one storage value, to everyone and in a welcome; Going by name; its maker deletes it (by ownerKey), nobody else; rationed; never a byKey (#401)', async () => {
   const raw = []; // everything any client gets
   const listen = (x) => {
@@ -885,6 +914,10 @@ test('the daily write budget (#523): one address saves at most ADDR_WRITES messa
     a2.send({ t: 'chat', channel: 'general', text: 'four', nonce: 'n4' });
     const no = await a2.next('notice');
     assert.deepEqual([no.text, no.nonce], ['Slow down: your connection has saved a lot in this room today. Messages and changes work again at 00:00 UTC.', 'n4']);
+    a2.send({ t: 'drive', do: 'unlink' }); // Drive changes count too; asking how it is doesn't (#1448)
+    assert.match((await a2.next('notice')).text, /saved a lot/);
+    a2.send({ t: 'drive', do: 'status' });
+    assert.equal((await a2.next('drive')).linked, false);
     const late = c(A); // a new join from it is refused too
     await late.join('cat', 'pw');
     assert.match((await late.next('error')).msg, /saved a lot/);
