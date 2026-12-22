@@ -3,12 +3,12 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred,
-    div, rgb, rgba,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Pixels,
+    Point, SharedString, Window, anchored, deferred,
 };
 
 use super::Shell;
+use crate::widgets::modal::modal;
 use crate::widgets::{Menu, MenuItem};
 
 /// Builds a dialog's body each frame from the shell's current state.
@@ -102,67 +102,8 @@ impl Shell {
             .map(|d| (d.title.clone(), d.body.clone(), d.focus.clone()))
         {
             let inner = body(self, window, cx);
-            let card = div()
-                .id("dialog")
-                .role(Role::Dialog)
-                .aria_label(title.clone())
-                .track_focus(&focus)
-                .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| {
-                    if e.keystroke.key == "escape" {
-                        s.close_modal(w, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .w(gpui::rems(440. / 16.))
-                .max_h(gpui::relative(0.9))
-                .p(gpui::rems(24. / 16.))
-                .rounded(gpui::rems(12. / 16.))
-                .bg(rgb(crate::palette::pal().deep))
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .child(div().flex_1().text_size(gpui::rems(18. / 16.)).child(title))
-                        .child(
-                            div()
-                                .id("dialog-x")
-                                .role(Role::Button)
-                                .aria_label("Close")
-                                .focusable()
-                                .tab_stop(true)
-                                .px_2()
-                                .child(crate::widgets::icon("x", 14., gpui::rgb(super::pal().muted)))
-                                .on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))),
-                        ),
-                )
-                .child(crate::widgets::scroll(
-                    "dialog-bar",
-                    div()
-                        .id("dialog-body")
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(inner),
-                ));
-            out.push(
-                div()
-                    .id("scrim")
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .bg(rgba(0x0000_0099))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|s, _, w, cx| s.close_modal(w, cx)))
-                    .child(card)
-                    .into_any_element(),
-            );
+            let close = cx.listener(|s, (): &(), w, cx| s.close_modal(w, cx));
+            out.push(modal(title, inner, &focus, move |w, cx| close(&(), w, cx)));
         }
         if let Some(m) = &self.menu {
             out.push(

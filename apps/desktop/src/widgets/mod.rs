@@ -7,12 +7,21 @@ pub mod text_field;
 pub mod fader;
 
 pub mod a11y;
+pub mod button;
 pub mod icons;
+pub mod lamp;
 mod list;
 mod menu;
+pub mod modal;
+pub mod notice;
+pub mod popover;
 mod scroll;
+pub mod segmented;
 mod slider;
+pub mod strip;
+pub mod switch;
 pub mod title_bar;
+pub mod tooltip;
 
 pub use icons::icon;
 pub use list::{list, list_picking, list_picking_with, virtual_list};
