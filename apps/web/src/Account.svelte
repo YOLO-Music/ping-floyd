@@ -5,7 +5,7 @@
   // (Discord, password, recovery code, devices, sign out, Server access), the core's two questions and the recovery code.
   // pf-core does every call and encrypts room passwords, admin keys and the jam key on this device before they go up: the
   // key comes from the password in the browser and is never sent, so the page only hands the core what was typed.
-  import { core, signin, account, discordSignIn, settled, notice } from './core.svelte.js';
+  import { core, signin, account, inbox, discordSignIn, settled, notice } from './core.svelte.js';
   import { copyText } from './clip.js';
   import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
@@ -42,7 +42,7 @@
     if (managing) untrack(() => account('devices'));
   });
   const close = () => ((signin.dialog = null), (signin.card = null), (signin.error = ''), (password = current = next = phrase = code = ''), (confirmingOut = false), settled());
-  const answer = (name, yes) => (account(name, yes), (signin.ask = null), settled());
+  const answer = (name, yes) => (account(name, yes), name === 'removeSecrets' && yes && inbox('wipe'), (signin.ask = null), settled());
   async function copy() {
     const ok = await copyText(signin.recovery);
     notice(ok ? 'Recovery code copied.' : "Couldn't copy it: select it and copy by hand.", ok);

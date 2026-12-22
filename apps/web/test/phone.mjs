@@ -1778,6 +1778,67 @@ async function inboxAcross() {
   await sleep(7000); // past a retry
   check('inbox: a waiting message for a guest who left goes to no new guest with their name or id', (await o.evaluate(waiting)) && (await Promise.all(others.map((p) => p.evaluate(`return !$('.room-icon.dms .badge') && !localStorage['inbox:']?.includes('first gus')`)))).every(Boolean), id + ' ' + (await lines(o)));
   for (const p of others) await p.close();
+  // half-typed in a conversation: still there after a change of room
+  const box = `$('.inbox .composer textarea')`;
+  await o.evaluate(`const i = ${box}; i.value = 'half a thought'; i.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await click(o, '.room-icon[title="annex"]');
+  await inRoom(o, 'annex');
+  await click(o, '.room-icon.dms');
+  check('inbox: a half-typed message is still there after switching rooms', await o.until(`return ${box}?.value === 'half a thought'`), await o.evaluate(`return ${box}?.value`));
+  await o.evaluate(`const i = ${box}; i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true }))`);
+
+  // Ann's rooms are open (one of them behind) and Zoe signs in: nothing crosses, either way
+  const signUp = async (p, name) => {
+    await p.until(`return !!$('.acct-form')`);
+    await clickText(p, '.sheet .segment button', 'Create account');
+    await fill(p, '[aria-label=Username]', name);
+    await fill(p, '[aria-label=Password]', 'a long enough pw 1');
+    await p.evaluate(`$('.acct-form').requestSubmit()`);
+    await p.until(`return !!$('[data-recovery]')`, 30000);
+    await clickText(p, '.sheet button', 'I saved it');
+    await p.key('Escape');
+  };
+  const account = async (p) => {
+    await click(p, '[aria-label="Settings"]');
+    await p.until(`return !!$('[data-account]')`);
+    await click(p, '[data-account]');
+  };
+  const z = await page(false, await fresh());
+  await z.go(at);
+  await z.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
+  await click(z, '#account-open');
+  await signUp(z, 'ann_w');
+  await enter(z, 'depot', 'ann');
+  await click(z, '.room-icon.add');
+  await enter(z, 'annex', 'ann');
+  await click(o, '.room-icon[title="depot"]');
+  await inRoom(o, 'depot');
+  await o.until(`return $$('.members .person').some((p) => p.textContent.includes('ann'))`, 20000);
+  await o.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
+  await o.until(`return !!$('.person-card')`);
+  await clickText(o, '.person-card button', 'Message');
+  await o.until(`return $('.composer textarea')?.placeholder === 'Message @ann'`);
+  await say(o, 'for ann');
+  await z.until(`return !!localStorage['inbox:ann_w']?.includes('for ann')`, 20000);
+  const otto = await z.evaluate(`return Object.keys(JSON.parse(localStorage['inbox:ann_w']).convs)[0]`);
+  check('inbox: a send leaves no words behind outside the history', await o.evaluate(`return Object.entries(localStorage).every(([k, v]) => !k.startsWith('inboxSent:') || !v.includes('for ann'))`));
+  await account(z);
+  await z.until(`return !!$('.sheet')`);
+  await clickText(z, '.sheet .rows button', 'Sign out');
+  await z.until(`return $$('.sheet button').some((b) => b.textContent.trim() === 'Remove them')`, 20000);
+  await clickText(z, '.sheet button', 'Remove them');
+  check('inbox: "Remove them" takes the history with it', await z.until(`return !localStorage['inbox:ann_w']`), await z.evaluate(`return localStorage['inbox:ann_w']`));
+  await z.until(`return !$('.sheet')`);
+  await account(z);
+  await signUp(z, 'zoe_w');
+  await z.until(`return !$('.sheet') && localStorage.accountUser === 'zoe_w'`);
+  // as if Zoe had written to otto before, and it still waits
+  await z.evaluate(`localStorage['inbox:zoe_w'] = JSON.stringify({ convs: { [${JSON.stringify(otto)}]: { name: 'otto', unread: 0, lines: [{ id: 1, mine: true, text: 'from zoe', ts: Date.now(), waiting: true }] } }, next: 2 }); dispatchEvent(new StorageEvent('storage', { key: 'inbox:zoe_w' }))`);
+  await say(o, 'still for ann');
+  await sleep(7000); // past a retry
+  check("inbox: after a change of account, a room that still knows the last one brings nothing in", await z.evaluate(`return !localStorage['inbox:zoe_w'].includes('still for ann') && !$('.room-icon.dms .badge')`), await z.evaluate(`return localStorage['inbox:zoe_w']`));
+  check('inbox: …and sends nothing of the new one out', (await z.evaluate(`return localStorage['inbox:zoe_w'].includes('"waiting":true')`)) && !(await lines(o)).includes('from zoe'), await lines(o));
+  await z.close();
   await ivy.close();
   await o.close();
 }

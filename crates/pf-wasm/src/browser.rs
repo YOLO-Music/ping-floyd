@@ -120,7 +120,7 @@ impl Socket for WebSock {
 
 /// `fetch` to the account server (same origin: its Discord proof cookie goes too), as today's `accountCall`.
 #[derive(Clone, Copy, Default)]
-struct WebHttp;
+pub(crate) struct WebHttp;
 
 impl Http for WebHttp {
     fn fetch(&self, url: String, body: Option<String>) -> impl Future<Output = Result<HttpAnswer, Error>> + use<> {
@@ -201,7 +201,7 @@ pub struct App {
     /// The background rooms' rosters by URL, for "Also in" (#550).
     lites: Lites,
     /// Who we are to a room, for the saved rooms kept live in the background.
-    identity: pf_core::AccountIdentity<WebHttp, LocalStore, WebClock>,
+    identity: crate::inbox::Identified,
 }
 
 impl App {
@@ -226,6 +226,10 @@ impl App {
     #[wasm_bindgen(constructor)]
     pub fn new(on_update: js_sys::Function, origin: &str, device: &str) -> App {
         let (account, identity, run) = pf_core::spawn_account(origin, device, WebHttp, LocalStore, WebClock);
+        let identity = crate::inbox::Identified {
+            inner: identity,
+            who: std::rc::Rc::default(),
+        };
         spawn_local(run);
         let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, identity.clone(), KeepPeople(LocalStore));
         spawn_local(run);
@@ -250,6 +254,7 @@ impl App {
             on_update.clone(),
             origin,
             account.vm.clone(),
+            identity.who.clone(),
             (core.people.clone(), core.commands.clone()),
             core.chat,
             lites.clone(),

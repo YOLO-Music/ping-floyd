@@ -2,7 +2,7 @@
 // reload loses nothing. Channels' are saved on this device for 7 days (today's chat-send.ts); a DM is never stored, so
 // its draft lives as long as the page.
 import { untrack } from 'svelte';
-import { session, put } from './core.svelte.js';
+import { core, session, put } from './core.svelte.js';
 
 const AGE = 7 * 864e5;
 function read() {
@@ -13,7 +13,8 @@ function read() {
   }
 }
 const drafts = $state(read());
-const key = (conv) => `${session.url} ${conv}`;
+// a DM's goes by its conversation, whichever room we're in, and is only its writer's
+const key = (conv) => (conv.startsWith('dm:') ? `${core.account.signedIn?.user ?? ''} ${conv}` : `${session.url} ${conv}`);
 
 export const draftOf = (conv) => drafts[key(conv)];
 
