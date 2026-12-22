@@ -6,11 +6,80 @@ use serde_json::{Value, json};
 
 use super::{
     CLOSED, Cx, HOUR, JAM_CLIPS, JAM_DRIVE_MAX, JAM_EXTS, JAM_FILE_MAX, JAM_LANES, JAM_PRE_MAX, JAM_SEGMENTS,
-    JAM_TAIL_MAX, JAM_TRACKS, JamCaps, Lock, Place, by_key_into, byk, clips_arr, clips_of, copy_key, del, eqv, err,
-    files_of, fnum, freed_of, into_folder, is_int, is_midi, jam_files, jam_int, jam_room, lanes_of, mb, new_track, nn,
-    numv, place_msg, place_val, replace_at, room_check, segments_of, set, set_f, set_opt, tracks_of, truthy,
-    with_notes,
+    JAM_TAIL_MAX, JAM_TRACKS, JamCaps, Lock, Place, by_key_into, byk, clips_arr, clips_of, del, dry_key, dry_stored,
+    eqv, err, files_of, fnum, freed_of, into_folder, is_int, is_midi, jam_files, jam_int, jam_room, lanes_of, mb,
+    new_track, nn, numv, place_msg, place_val, replace_at, room_check, segments_of, set, set_f, set_opt, tracks_of,
+    truthy, with_notes,
 };
+
+/// An announced upload size that fits a file (the room's, or its Drive's), else the words.
+fn size_of(msg: &Value, caps: &JamCaps) -> Result<f64, Value> {
+    let max = if caps.drive { JAM_DRIVE_MAX } else { JAM_FILE_MAX };
+    is_int(msg.get("size"))
+        .filter(|s| (1.0..=max).contains(s))
+        .ok_or_else(|| {
+            err(if caps.drive {
+                "A file can be up to 1 GB.".to_string()
+            } else {
+                format!("A file can be up to {}.", mb(JAM_FILE_MAX))
+            })
+        })
+}
+
+fn owns(f: &Value, me: &Who) -> bool {
+    byk(f).map_or_else(
+        || f.get("by").and_then(Value::as_str) == Some(me.name.as_str()),
+        |k| my_key(Some(k), me),
+    )
+}
+
+/// The files that name dry take `key`.
+fn with_dry(files: Vec<Value>, key: &str) -> Vec<Value> {
+    files
+        .into_iter()
+        .filter(|f| f.get("dry").and_then(dry_key) == Some(key))
+        .collect()
+}
+
+fn safe_key(k: &str) -> bool {
+    (1..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// `dry`: upload a take's dry copy (#476): its maker only, once; `jam_add` sets it on every clip and lane with the key.
+pub(super) fn dry_change(cx: &Cx, songs: &[Value], msg: &Value, me: &Who, caps: &JamCaps) -> Value {
+    let here = || clips_of(cx.song).into_iter().flat_map(files_of).collect();
+    let key = msg.get("key").and_then(Value::as_str).filter(|k| safe_key(k));
+    let Some(key) = key.filter(|k| !with_dry(here(), k).is_empty()) else {
+        return err("That take is gone.");
+    };
+    if with_dry(jam_files(songs), key).iter().any(|f| !owns(f, me)) {
+        return err("Only its maker can upload a dry take.");
+    }
+    if dry_stored(songs, key).is_some() {
+        return err("That dry take is uploaded already.");
+    }
+    let ext = str_of(msg.get("ext"));
+    if !["flac", "wav"].contains(&ext) {
+        return err("A dry take is FLAC or WAV.");
+    }
+    let size = match size_of(msg, caps) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    if let Some(full) = jam_room(songs, size, me, caps) {
+        return err(full);
+    }
+    let mut u = json!({ "dryKey": key, "name": "Dry take", "ext": ext, "size": numv(size) });
+    set_opt(&mut u, "song", cx.song.get("id").cloned());
+    if caps.drive {
+        set(&mut u, "drive", Value::Bool(true));
+    }
+    // passed `jam_change`'s rule, so an editor: jam_add asks again when the bytes land
+    if str_of(cx.song.get("editors")) == "creator" {
+        set(&mut u, "editor", Value::Bool(true));
+    }
+    json!({ "upload": u })
+}
 
 pub(super) fn upload_change(cx: &Cx, songs: &[Value], msg: &Value, me: &Who, caps: &JamCaps) -> Value {
     let song = cx.song;
@@ -18,14 +87,8 @@ pub(super) fn upload_change(cx: &Cx, songs: &[Value], msg: &Value, me: &Who, cap
     let clip = cx.clip();
     // a take (into msg.track, or a new track) or an imported file (a new track named msg.name)
     let size = is_int(msg.get("size"));
-    let size_bad = size.is_none_or(|s| s < 1.0 || s > if caps.drive { JAM_DRIVE_MAX } else { JAM_FILE_MAX });
-    let size_error = || {
-        err(if caps.drive {
-            "A file can be up to 1 GB.".to_string()
-        } else {
-            format!("A file can be up to {}.", mb(JAM_FILE_MAX))
-        })
-    };
+    let size_bad = size_of(msg, caps).is_err();
+    let size_error = || size_of(msg, caps).err().unwrap_or_default();
     let sid = song.get("id").cloned().unwrap_or(Value::Null);
     let name = plain(msg.get("name"), 40);
     // `editor`: said on the ticket, as jam_add and jam_move check again when the bytes land
@@ -149,22 +212,15 @@ pub(super) fn upload_change(cx: &Cx, songs: &[Value], msg: &Value, me: &Who, cap
     let dry: Option<Option<String>> = msg.get("dry").map(|d| {
         d.get("key")
             .and_then(Value::as_str)
-            .filter(|k| {
-                (1..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            })
+            .filter(|k| safe_key(k))
             .map(str::to_string)
     });
     // a key on someone else's file: refused (their app would forget its dry copy with this clip)
-    let theirs = dry.as_ref().and_then(Option::as_ref).is_some_and(|k| {
-        jam_files(songs).iter().any(|f| {
-            f.get("dry").and_then(|d| d.get("key")).and_then(Value::as_str) == Some(k.as_str())
-                && !(if let Some(bk) = byk(f) {
-                    my_key(Some(bk), me)
-                } else {
-                    f.get("by").and_then(Value::as_str) == Some(me.name.as_str())
-                })
-        })
-    });
+    // uploaded, anyone may name it: a rebounce of it keeps the old sound one click away
+    let theirs = dry
+        .as_ref()
+        .and_then(Option::as_ref)
+        .is_some_and(|k| dry_stored(songs, k).is_none() && with_dry(jam_files(songs), k).iter().any(|f| !owns(f, me)));
     if matches!(dry, Some(None)) || theirs {
         return err("That take's dry copy has a bad name.");
     }
@@ -216,6 +272,15 @@ pub fn jam_add(songs: &[Value], up: &Value, blob: &Value, me: &Who, now: u64, ca
     ) {
         return err(full);
     }
+    if let Some(key) = up.get("dryKey").and_then(Value::as_str) {
+        return dry_add(songs, up, key, blob, me);
+    }
+    // a named dry copy that is uploaded: the stored one, whole
+    let dry = up.get("dry").filter(|d| truthy(Some(d))).map(|d| {
+        dry_key(d)
+            .and_then(|k| dry_stored(songs, k))
+            .unwrap_or_else(|| d.clone())
+    });
     let ti = tracks_of(song).iter().position(|t| eqv(t.get("id"), up.get("track")));
     let track = ti.and_then(|i| tracks_of(song).get(i));
     let mut next = fnum(song, "next");
@@ -297,9 +362,7 @@ pub fn jam_add(songs: &[Value], up: &Value, blob: &Value, me: &Who, now: u64, ca
         if truthy(up.get("drive")) {
             set(&mut file, "drive", Value::Bool(true));
         }
-        if truthy(up.get("dry")) {
-            copy_key(&mut file, up, "dry");
-        }
+        set_opt(&mut file, "dry", dry.clone());
         into_folder(f, &passes, &file, pieces)
     });
     // a clip of its own instead (the folder went, is full, or the take missed it): the take cap, as its ticket was never counted against it
@@ -351,9 +414,7 @@ pub fn jam_add(songs: &[Value], up: &Value, blob: &Value, me: &Who, now: u64, ca
     if truthy(up.get("drive")) {
         set(&mut clip, "drive", Value::Bool(true));
     }
-    if truthy(up.get("dry")) {
-        copy_key(&mut clip, up, "dry");
-    }
+    set_opt(&mut clip, "dry", dry);
     let mut t = tr;
     let mut clips = clips_arr(&t).to_vec();
     clips.push(clip);
@@ -368,6 +429,62 @@ pub fn jam_add(songs: &[Value], up: &Value, blob: &Value, me: &Who, now: u64, ca
     set(&mut s, "changed", Value::from(now));
     set(&mut s, "tracks", Value::Array(tracks));
     json!({ "take": true, "song": s }) // room.rs jam_done says so in the song's chat
+}
+
+/// A dry take's bytes are stored as `blob`: `{ songs }` with it on every clip and lane that names the key (a duplicated
+/// song's too; their `changed` times stay), or `{ error }`.
+fn dry_add(songs: &[Value], up: &Value, key: &str, blob: &Value, me: &Who) -> Value {
+    if with_dry(jam_files(songs), key).is_empty() {
+        return err("That take is gone.");
+    }
+    if dry_stored(songs, key).is_some() {
+        return err("That dry take is uploaded already.");
+    }
+    let put = |x: &Value| -> Value {
+        let mut y = x.clone();
+        if let Some(mut d) = x.get("dry").filter(|d| dry_key(d) == Some(key)).cloned() {
+            set(&mut d, "blob", blob.clone());
+            set_opt(&mut d, "ext", up.get("ext").cloned());
+            set_opt(&mut d, "size", up.get("size").cloned());
+            set(&mut d, "by", Value::String(me.name.clone()));
+            if truthy(up.get("drive")) {
+                set(&mut d, "drive", Value::Bool(true));
+            }
+            set(&mut y, "dry", d);
+        }
+        y
+    };
+    let out: Vec<Value> = songs
+        .iter()
+        .filter(|s| !with_dry(clips_of(s).into_iter().flat_map(files_of).collect(), key).is_empty())
+        .map(|s| map_files(s, &put))
+        .collect();
+    json!({ "songs": out })
+}
+
+/// `song` with `f` over every clip and lane.
+fn map_files(song: &Value, f: &dyn Fn(&Value) -> Value) -> Value {
+    let tracks: Vec<Value> = tracks_of(song)
+        .iter()
+        .map(|t| {
+            let mut t2 = t.clone();
+            let clips = clips_arr(t)
+                .iter()
+                .map(|c| {
+                    let mut c2 = f(c);
+                    if truthy(c.get("lanes")) {
+                        set(&mut c2, "lanes", Value::Array(lanes_of(c).iter().map(f).collect()));
+                    }
+                    c2
+                })
+                .collect();
+            set(&mut t2, "clips", Value::Array(clips));
+            t2
+        })
+        .collect();
+    let mut n = song.clone();
+    set(&mut n, "tracks", Value::Array(tracks));
+    n
 }
 
 /// A move's bytes are on the Drive as `file`: `{ song }` with every clip and lane that plays the stored blob swapped to the
@@ -394,36 +511,22 @@ pub fn jam_move(songs: &[Value], up: &Value, file: &Value, locks: &[Lock]) -> Va
     let (Some(song), Some(f)) = (song, f.filter(|f| !truthy(f.get("drive")))) else {
         return err("That take is gone, or was moved already.");
     };
-    let swap = |x: &Value| -> Value {
+    let moved = |x: &Value| {
+        let mut y = x.clone();
         if eqv(x.get("blob"), up.get("blob")) {
-            let mut y = x.clone();
             set(&mut y, "blob", file.clone());
             set(&mut y, "drive", Value::Bool(true));
-            y
-        } else {
-            x.clone()
         }
+        y
     };
-    let tracks: Vec<Value> = tracks_of(song)
-        .iter()
-        .map(|t| {
-            let mut t2 = t.clone();
-            let clips = clips_arr(t)
-                .iter()
-                .map(|c| {
-                    let mut c2 = swap(c);
-                    if truthy(c.get("lanes")) {
-                        set(&mut c2, "lanes", Value::Array(lanes_of(c).iter().map(&swap).collect()));
-                    }
-                    c2
-                })
-                .collect();
-            set(&mut t2, "clips", Value::Array(clips));
-            t2
-        })
-        .collect();
-    let mut n = song.clone();
-    set(&mut n, "tracks", Value::Array(tracks));
+    let swap = |x: &Value| {
+        let mut y = moved(x);
+        if let Some(d) = x.get("dry") {
+            set(&mut y, "dry", moved(d)); // an uploaded dry take moves as any file
+        }
+        y
+    };
+    let n = map_files(song, &swap);
     let (freed, trash) = freed_of(&[f], songs.iter().map(|x| if std::ptr::eq(x, song) { &n } else { x }));
     json!({ "song": n, "freed": freed, "trash": trash })
 }

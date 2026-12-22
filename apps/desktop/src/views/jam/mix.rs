@@ -5,6 +5,7 @@
 
 mod console;
 mod rebounce;
+mod upload;
 
 #[cfg(test)]
 use rebounce::dry_take;
@@ -65,7 +66,7 @@ pub(super) struct Mix {
     pub(super) dry: Vec<Value>,
     /// What the core was last told.
     pub(super) dry_sent: Vec<Value>,
-    /// The regions with a dry copy on this computer, looked for once per song version (not every frame).
+    /// The regions with a dry copy here or uploaded (#476), looked for once per song version (not every frame).
     pub(super) dry_here: Option<std::collections::HashSet<String>>,
 }
 
@@ -263,7 +264,7 @@ impl JamView {
         }
     }
 
-    /// Whether region `c` has a dry copy on this computer (it recorded it: dry copies never leave it).
+    /// Whether region `c` can play Dry: its dry copy is on this computer (it recorded it) or uploaded to the room.
     pub(super) fn has_dry(&self, c: &super::model::Clip) -> bool {
         self.mix
             .dry_here
@@ -285,6 +286,11 @@ impl JamView {
     }
 
     fn looks_dry(&self, c: &super::model::Clip) -> bool {
+        let lanes = c.raw.get("lanes").and_then(Value::as_array);
+        let holders = || std::iter::once(&c.raw).chain(lanes.into_iter().flatten());
+        if holders().any(|x| x.pointer("/dry/blob").is_some()) {
+            return true;
+        }
         let Some(dir) = self.dir.as_deref() else { return false };
         let key = |v: &Value| {
             v.get("dry")
@@ -292,9 +298,7 @@ impl JamView {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         };
-        let lanes = c.raw.get("lanes").and_then(Value::as_array);
-        (key(&c.raw).into_iter())
-            .chain(lanes.into_iter().flatten().filter_map(key))
+        (holders().filter_map(key))
             .filter_map(|k| pf_core::jam::files::dry_file(dir, &k, "flac"))
             .any(|f| f.is_file())
     }
@@ -586,15 +590,20 @@ impl JamView {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::{db, dry_take, racks};
 
     #[test]
     fn only_a_dry_copy_names_a_dry_take() {
-        assert_eq!(dry_take("/j/dry/t-1.flac").as_deref(), Some("t-1"));
-        assert_eq!(dry_take("/j/cache/t-1.flac"), None);
-        assert_eq!(dry_take("t-1.flac"), None);
+        let none = Value::Null;
+        assert_eq!(dry_take("/j/dry/t-1.flac", &none).as_deref(), Some("t-1"));
+        assert_eq!(dry_take("/j/cache/t-1.flac", &none), None);
+        assert_eq!(dry_take("t-1.flac", &none), None);
+        // an uploaded one, downloaded: the cache's file under its blob
+        let clip = json!({ "blob": "w", "lanes": [{ "blob": "w", "dry": { "key": "t-2", "blob": "up" } }] });
+        assert_eq!(dry_take("/j/cache/up.flac", &clip).as_deref(), Some("t-2"));
+        assert_eq!(dry_take("/j/cache/w.flac", &clip), None);
     }
 
     #[test]

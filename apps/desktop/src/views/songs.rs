@@ -162,6 +162,14 @@ impl Shell {
         cx.notify();
     }
 
+    /// The song on the screen: its row is the picked one, not "Back to chat".
+    pub(super) fn open_song_shown(&self, cx: &gpui::App) -> Option<String> {
+        if self.pane != super::Pane::Jam || self.jam_window.is_some() {
+            return None;
+        }
+        self.jam.read(cx).song_label().map(|(id, _)| id)
+    }
+
     /// The songs under the Jam room row.
     pub(super) fn render_songs(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let tree = self.song_tree();
@@ -177,12 +185,15 @@ impl Shell {
             .flex_col()
             .on_key_down(cx.listener(Self::song_key));
         let mut list = Vec::new();
+        let open = self.open_song_shown(cx);
         for (at, row) in rows.iter().enumerate() {
             let (Row::Song(i) | Row::Chat(i) | Row::Voice(i)) = *row;
             let Some(song) = tree.get(i) else { continue };
             // the focus stays on the tree: the cursor's row is what a screen reader is told of
             let (id, row) = (song.id.clone(), *row);
+            let picked = matches!(row, Row::Song(_)) && open.as_ref() == Some(&song.id);
             let el = (Self::song_row(row, song, cx))
+                .when(picked, |d| d.bg(rgb(pal().row)))
                 .on_click(cx.listener(move |s, _, w, cx| s.press_song_row(&id, row, w, cx)))
                 .aria_selected(cursor == at)
                 .when(cursor == at, gpui::StatefulInteractiveElement::aria_active_descendant)

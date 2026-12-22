@@ -174,7 +174,10 @@ fn piece_of(p: &Played, path: String) -> Piece {
         p.gain,
         p.fade_in,
         p.fade_out,
-        p.dry_take.as_deref().map_or_else(String::new, |d| format!("~{d}"))
+        // a dry piece plays the take as it is until its dry file has landed: the file is part of what it is
+        p.dry_take
+            .as_deref()
+            .map_or_else(String::new, |d| format!("~{d}@{path}"))
     );
     Piece {
         id,

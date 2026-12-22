@@ -10,6 +10,7 @@ pub mod a11y;
 pub mod banner;
 pub mod button;
 pub mod chip;
+mod emoji_grid;
 pub mod icons;
 pub mod keybind;
 pub mod knob;
@@ -30,6 +31,7 @@ pub mod switch;
 pub mod title_bar;
 pub mod tooltip;
 
+pub use emoji_grid::{EmojiGrid, emoji_grid};
 pub use icons::icon;
 pub use list::{list, list_picking, list_picking_with, virtual_list};
 pub use menu::{Menu, MenuItem, Tooltip, row_face};

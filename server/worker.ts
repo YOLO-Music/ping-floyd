@@ -989,7 +989,7 @@ export class Room extends DurableObject {
   // upload's ticket. Full, but dropping the room's oldest chat files would make room: they go once the bytes land (jamHttp).
   async jamChange(me, msg: Untrusted, upload: boolean) {
     const songs = this.jamSongs();
-    const drive = msg.do === 'upload' && (await this.driveOn());
+    const drive = (msg.do === 'upload' || msg.do === 'dry') && (await this.driveOn());
     const changeOf = async (caps = {}) =>
       msg.do === 'riff'
         ? riffChange(songs, msg, me, await this.chats(msg.channel), { ...this.jamBudget(), ...caps })

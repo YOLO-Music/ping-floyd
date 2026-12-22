@@ -1,11 +1,74 @@
 //! The `upload` change.
 
 use super::{
-    DRIVE_MAX, EXTS, FILE_MAX, HOUR, LANES, Me, Opts, PRE_MAX, TAIL_MAX, err, files_of, is_midi, jam_files, jam_room,
-    mb, owns, place_of,
+    DRIVE_MAX, EXTS, FILE_MAX, HOUR, LANES, Me, Opts, PRE_MAX, TAIL_MAX, clips_of, err, files_of, is_midi, jam_files,
+    jam_room, mb, owns, place_of,
 };
 use crate::jam::js::{def, get, has, int_in, is_int, list, n, nan, obj, plain, put, same, set, str_of, truthy};
 use serde_json::{Value, json};
+
+/// An announced upload size that fits a file (the room's, or its Drive's), else the words.
+fn size_of(msg: &Value, drive: bool) -> Result<f64, Value> {
+    let max = if drive { DRIVE_MAX } else { FILE_MAX };
+    let size = get(msg, "size");
+    size.and_then(Value::as_f64)
+        .filter(|s| is_int(size) && (1.0..=max).contains(s))
+        .ok_or_else(|| {
+            err(if drive {
+                "A file can be up to 1 GB.".to_owned()
+            } else {
+                format!("A file can be up to {}.", mb(FILE_MAX))
+            })
+        })
+}
+
+/// The files that name dry take `key`.
+fn with_dry<'a>(files: &'a [Value], key: &'a str) -> impl Iterator<Item = &'a Value> {
+    (files.iter()).filter(move |f| get(f, "dry").and_then(|d| str_of(d, "key")) == Some(key))
+}
+
+fn uploaded(files: &[Value], key: &str) -> bool {
+    with_dry(files, key).any(|f| truthy(get(f, "dry").and_then(|d| get(d, "blob"))))
+}
+
+fn safe_key(k: &str) -> bool {
+    (1..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// `dry`: upload a take's dry copy (#476): its maker only, once.
+pub(super) fn dry(songs: &[Value], song: &Value, msg: &Value, me: &Me, o: &Opts) -> Value {
+    let here: Vec<Value> = clips_of(song).flat_map(files_of).collect();
+    let key = str_of(msg, "key").filter(|k| safe_key(k));
+    let Some(key) = key.filter(|k| with_dry(&here, k).next().is_some()) else {
+        return err("That take is gone.");
+    };
+    let all = jam_files(songs);
+    if with_dry(&all, key).any(|f| !owns(f, me)) {
+        return err("Only its maker can upload a dry take.");
+    }
+    if uploaded(&all, key) {
+        return err("That dry take is uploaded already.");
+    }
+    if !matches!(str_of(msg, "ext"), Some("flac" | "wav")) {
+        return err("A dry take is FLAC or WAV.");
+    }
+    let drive = o.caps.drive;
+    let size = match size_of(msg, drive) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    if let Some(full) = jam_room(songs, size, Some(&me.name), &o.caps, drive) {
+        return err(full);
+    }
+    json!({ "upload": obj([
+        ("song", get(song, "id").cloned()),
+        ("dryKey", Some(json!(key))),
+        ("name", Some(json!("Dry take"))),
+        ("ext", get(msg, "ext").cloned()),
+        ("size", get(msg, "size").cloned()),
+        ("drive", drive.then_some(Value::Bool(true))),
+    ]) })
+}
 
 #[allow(clippy::too_many_arguments)] // the closures jamChange shares with it
 pub(super) fn upload(
@@ -23,17 +86,8 @@ pub(super) fn upload(
     let caps = &o.caps;
     let drive = caps.drive;
     let size = get(msg, "size");
-    let size_bad = !is_int(size)
-        || size
-            .and_then(Value::as_f64)
-            .is_none_or(|s| s < 1.0 || s > if drive { DRIVE_MAX } else { FILE_MAX });
-    let size_error = || {
-        err(if drive {
-            "A file can be up to 1 GB.".to_owned()
-        } else {
-            format!("A file can be up to {}.", mb(FILE_MAX))
-        })
-    };
+    let size_bad = size_of(msg, drive).is_err();
+    let size_error = || size_of(msg, drive).err().unwrap_or_default();
     let size_n = size.and_then(Value::as_f64).unwrap_or(f64::NAN);
     let drive_flag = drive.then_some(Value::Bool(true));
     if has(msg, "bounce") {
@@ -168,10 +222,7 @@ pub(super) fn upload(
     };
     let lanes: Option<Vec<(f64, f64, f64)>> = lanes.map(|l| l.into_iter().flatten().collect());
     let dry = if has(msg, "dry") {
-        let key = get(msg, "dry").and_then(|d| str_of(d, "key")).filter(|k| {
-            (1..=64).contains(&k.chars().count())
-                && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        });
+        let key = get(msg, "dry").and_then(|d| str_of(d, "key")).filter(|k| safe_key(k));
         match key {
             Some(k) => Some(json!({ "key": k })),
             None => return err("That take's dry copy has a bad name."),
@@ -179,10 +230,11 @@ pub(super) fn upload(
     } else {
         None
     };
-    if let Some(d) = &dry
-        && jam_files(songs)
-            .iter()
-            .any(|f| get(f, "dry").and_then(|x| get(x, "key")) == get(d, "key") && !owns(f, me))
+    // uploaded, anyone may name it: a rebounce of it keeps the old sound one click away
+    if let Some(k) = dry.as_ref().and_then(|d| str_of(d, "key"))
+        && let all = jam_files(songs)
+        && !uploaded(&all, k)
+        && with_dry(&all, k).any(|f| !owns(f, me))
     {
         return err("That take's dry copy has a bad name.");
     }
