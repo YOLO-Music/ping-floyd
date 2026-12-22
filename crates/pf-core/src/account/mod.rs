@@ -10,6 +10,8 @@ mod person;
 pub(crate) mod seal;
 mod sync;
 
+pub use owner::is_ours;
+
 pub(crate) use sync::as_kept;
 
 use std::collections::VecDeque;
