@@ -181,11 +181,13 @@ impl UpdateBox {
 /// Draws the box; `on_press` runs the button (Check for updates, or Restart to update).
 pub fn update_box(state: &UpdateState, on_press: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Div {
     let b = UpdateBox::of(state);
-    let mut col = div().flex().flex_col().gap_1();
+    let mut col = div().max_w_full().flex().flex_col().gap_1();
     if !b.text.is_empty() {
         col = col.child(
             div()
                 .id("update-status")
+                .debug_selector(|| "update-status".into())
+                .max_w_full() // a long reason wraps in its card
                 .role(Role::Status)
                 .aria_label(b.text.clone())
                 .child(SharedString::from(b.text)),
