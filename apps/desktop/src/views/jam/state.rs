@@ -33,6 +33,7 @@ impl JamView {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // one view model, taken in step by step
     pub(super) fn set_vm(&mut self, v: JamVm, cx: &mut Context<Self>) {
         let id = v.open.as_ref().map(|o| o.id.clone());
         let id_changed = id != self.song_id;
