@@ -7,7 +7,7 @@ use gpui::{
 };
 use pf_core::{MixerCommand as C, SavedVm, SceneCommand as S, StripVm};
 
-use super::{BLUE, LIT, MixerWindow, chip, lamp, sends, x_chip};
+use super::{LIT, MixerWindow, chip, lamp, picked_chip, sends, x_chip};
 use crate::palette::pal;
 use crate::widgets::TextInput;
 
@@ -160,9 +160,7 @@ impl MixerWindow {
                         s.name
                     ))
                     .child(
-                        chip("confirm-load", format!("Load scene {}", s.name), "Load it".into())
-                            .bg(rgb(BLUE))
-                            .text_color(rgb(pal().bg))
+                        picked_chip("confirm-load", format!("Load scene {}", s.name), "Load it".into(), true)
                             .on_click(cx.listener(move |m, _, _, cx| m.load_scene(&again, cx))),
                     )
                     .child(
