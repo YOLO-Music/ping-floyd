@@ -198,6 +198,7 @@ impl<'a> Cx<'a> {
             set(&mut s, "comments", c);
         }
         set(&mut s, "changed", Value::from(self.now));
+        super::groups::grouped(&mut s);
         json!({ "song": s })
     }
 

@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)] // test helpers
 
 use pf_core::testing::{FakeNet, FakeSocket, ServerEnd, TestClock};
-use pf_core::{AudioQuality, CallEvent, Command, Core, Ears, Event, Gains, JoinRequest, RoomUrl, spawn};
+use pf_core::{AudioQuality, CallEvent, Command, Core, Ears, Event, Gains, JoinRequest, Phase, RoomUrl, spawn};
 use pf_proto::{MemberId, Signal};
 use serde_json::{Value, json};
 
@@ -37,6 +37,9 @@ async fn joined(core: &Core, net: &mut FakeNet) -> ServerEnd {
         "topics":{},"voiceChannels":["lounge","stage"],"history":{},"mine":[],"pics":{},"profiles":{},"board":[],
         "emoji":[],"jams":[],"iceServers":[{"urls":"stun:example.org"}]});
     s.to_client.send(welcome.to_string()).unwrap();
+    // a command sent before the core has read the welcome is lost, and the paused clock then runs on
+    let mut room = core.room.clone();
+    room.wait_for(|r| r.phase == Phase::Joined).await.unwrap();
     s
 }
 

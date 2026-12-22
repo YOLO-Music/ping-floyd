@@ -165,7 +165,7 @@ pub enum Drag {
 /// The track row under `y` (from the first row's top, scroll included), the nearest when it is above or below them all.
 pub fn row_at(rows: &[Row], y: f32) -> usize {
     rows.iter()
-        .position(|r| y < r.y + r.h)
+        .position(|r| r.h > 0.0 && y < r.y + r.h)
         .unwrap_or_else(|| rows.len().saturating_sub(1))
 }
 
@@ -359,7 +359,7 @@ pub fn marquee(song: &Song, rows: &[Row], (a, b): (f64, f64), (y0, y1): (f32, f3
     song.tracks
         .iter()
         .zip(rows)
-        .filter(|(_, r)| r.y < y1 && r.y + r.base > y0)
+        .filter(|(_, r)| r.h > 0.0 && r.y < y1 && r.y + r.base > y0)
         .flat_map(|(t, _)| {
             t.clips
                 .iter()
