@@ -6,13 +6,15 @@ use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, div, img, prelude::*, px, rgb,
 };
+use pf_core::chat::look::GROUP_MS;
 use pf_core::inbox::{Inbox, Line, Target, key_of};
 use pf_core::people::presence_of;
 use pf_core::{Command, DmVm, PeopleVm, PersonVm, Phase};
-use pf_proto::MemberId;
+use pf_proto::{MemberId, Ms};
 
 use super::Shell;
-use super::people::{avatar, now_ms, pic_image};
+use super::people::{avatar, now_ms, pic_image, styled_name};
+use super::time;
 use crate::mixer::FileStorage;
 use crate::palette::pal;
 use crate::rooms::{room_id, room_url};
@@ -308,7 +310,7 @@ impl Shell {
             } else {
                 "No conversations yet. Right-click someone and choose Message."
             };
-            list = list.child(div().text_color(rgb(p.muted)).child(none));
+            list = list.child(div().px_2().text_color(rgb(p.muted)).child(none));
         }
         for (i, (k, c)) in convs.into_iter().enumerate() {
             list = list.child(self.inbox_row(i, k, &c.name, c.unread, cx));
@@ -425,7 +427,14 @@ impl Shell {
             return div().flex_1();
         };
         let here = self.inbox_person(k);
-        let rows = c.lines.iter().map(|l| self.inbox_line(&c.name, l));
+        let last = c.lines.last().map(|l| l.id);
+        let rows = c.lines.iter().enumerate().map(|(i, l)| {
+            let above = i.checked_sub(1).map(|i| &c.lines[i]);
+            let cont = above.is_some_and(|a| a.mine == l.mine && l.ts.saturating_sub(a.ts) < GROUP_MS);
+            self.inbox_line(&c.name, here, l, cont)
+                // what waits is always the end: said once, under it
+                .when(l.waiting && last == Some(l.id), |d| d.child(waiting_note(l.id)))
+        });
         div()
             .flex_1()
             .min_w(px(0.))
@@ -463,9 +472,8 @@ impl Shell {
                             .overflow_y_scroll()
                             .flex()
                             .flex_col()
-                            .gap_2()
                             .px_4()
-                            .py_2()
+                            .py_4()
                             // a short conversation sits on the message box, as a channel's does
                             .child(div().flex_1())
                             .child(
@@ -479,20 +487,36 @@ impl Shell {
             .child(div().px_4().pb_4().child(self.people_ui.dm_box.clone()))
     }
 
-    fn inbox_line(&self, name: &str, l: &Line) -> gpui::Div {
-        let me = self.me_person();
-        let name = if l.mine {
-            me.map_or("You", |m| m.name.as_str())
+    fn inbox_line(&self, name: &str, here: Option<&PersonVm>, l: &Line, cont: bool) -> gpui::Div {
+        let who = if l.mine { self.me_person() } else { here };
+        let name = who.map_or(if l.mine { "You" } else { name }, |p| p.name.as_str());
+        let pic = who.and_then(|p| p.pic.as_deref());
+        let (ts, now) = (Ms(l.ts), Ms(now_ms()));
+        let when = if time::long_date(&ts) == time::long_date(&now) {
+            time::clock(&ts)
         } else {
-            name
+            time::full(&ts)
         };
-        let pic = me.filter(|_| l.mine).and_then(|m| m.pic.as_deref());
         let mut body = div()
             .flex()
             .flex_col()
             .min_w(px(0.))
-            .when(l.waiting, |b| b.opacity(0.6))
-            .child(div().text_size(gpui::rems(13. / 16.)).child(name.to_owned()));
+            .when(l.waiting, |b| b.opacity(0.6));
+        if !cont {
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(styled_name(name, who.and_then(|p| p.profile.as_ref())).font_weight(gpui::FontWeight::BOLD))
+                    .child(
+                        div()
+                            .text_size(gpui::rems(12. / 16.))
+                            .text_color(rgb(pal().muted))
+                            .child(when),
+                    ),
+            );
+        }
         if !l.text.is_empty() {
             body = body.child(l.text.clone());
         }
@@ -503,17 +527,23 @@ impl Shell {
             }
             None => {}
         }
-        if l.waiting {
-            body = body.child(
-                div()
-                    .id(SharedString::from(format!("dm-waiting-{}", l.id)))
-                    .role(Role::Status)
-                    .text_color(rgb(pal().muted))
-                    .child("Waiting to send"),
-            );
-        }
-        div().flex().gap_2().child(avatar(name, pic, None, 32.)).child(body)
+        let pic = if cont {
+            div().w(gpui::rems(40. / 16.)).flex_none().into_any_element()
+        } else {
+            avatar(name, pic, None, 40.).into_any_element()
+        };
+        (div().when(!cont, Styled::mt_4)).child(div().flex().gap_4().child(pic).child(body))
     }
+}
+
+fn waiting_note(id: u64) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(format!("dm-waiting-{id}")))
+        .role(Role::Status)
+        .pl(gpui::rems(56. / 16.))
+        .text_size(gpui::rems(12. / 16.))
+        .text_color(rgb(pal().muted))
+        .child("Waiting to send")
 }
 
 #[cfg(test)]

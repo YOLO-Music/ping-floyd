@@ -10,6 +10,8 @@ mod person;
 pub(crate) mod seal;
 mod sync;
 
+pub use owner::is_ours;
+
 pub(crate) use sync::as_kept;
 
 use std::collections::VecDeque;
@@ -295,14 +297,6 @@ impl<H: Http, St: Storage, C: Clock> Identity for AccountIdentity<H, St, C> {
 fn origin(url: &str) -> Option<String> {
     let u = url::Url::parse(url).ok()?;
     matches!(u.scheme(), "ws" | "wss" | "http" | "https").then(|| u.origin().ascii_serialization())
-}
-
-/// Whether the room at `url` is on our room server (`server`: any URL of it). Only that one checks who is signed in: a
-/// friend's hosted room can say anyone is any account.
-#[must_use]
-pub fn is_ours(url: &str, server: &str) -> bool {
-    let at = |u| origin(u).map(|o| o.replacen("ws", "http", 1));
-    at(url).is_some_and(|o| Some(o) == at(server))
 }
 
 type Sleep = BoxFuture<()>;
