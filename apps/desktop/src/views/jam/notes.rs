@@ -694,7 +694,7 @@ impl JamView {
         ibtn(
             "jam-more",
             "ellipsis",
-            "More: undo, redo, follow, snap, files, chat, notes, mix",
+            "More: undo, redo, punch, follow, snap, zoom, height, files, chat, notes, window",
             false,
             LIT,
         )
@@ -744,6 +744,40 @@ impl JamView {
                     s.set_mix(!on, cx);
                 }),
             ));
+            items.extend([
+                MenuItem::new(
+                    on(s.rec.punch, "Punch"),
+                    act(|s, _, cx| {
+                        s.rec.punch = !s.rec.punch;
+                        s.punch_default();
+                        cx.notify();
+                    }),
+                ),
+                MenuItem::new("Zoom in", act(|s, _, cx| s.zoom(1.5, cx))),
+                MenuItem::new("Zoom out", act(|s, _, cx| s.zoom(1.0 / 1.5, cx))),
+                MenuItem::new("Zoom to fit", act(|s, _, cx| s.fit(cx))).hint("Z"),
+                MenuItem::new("Click settings…", act(|s, w, cx| s.toggle_bars(w, cx))),
+            ]);
+            for (label, z) in [
+                ("S", pf_core::jam::vm::TrackSize::S),
+                ("M", pf_core::jam::vm::TrackSize::M),
+                ("L", pf_core::jam::vm::TrackSize::L),
+                ("XL", pf_core::jam::vm::TrackSize::Xl),
+            ] {
+                let me = me.clone();
+                items.push(
+                    MenuItem::new(format!("Track height {label}"), move |_, cx| {
+                        me.update(cx, |s, _| s.set_size_to(z)).ok();
+                    })
+                    .checked(s.size() == z),
+                );
+            }
+            if !s.popped {
+                items.push(MenuItem::new(
+                    "Open the song in its own window",
+                    act(|_, _, cx| cx.emit(super::popout::PopOut)),
+                ));
+            }
             s.open_menu("More", e.position(), items, window, cx);
         }))
     }

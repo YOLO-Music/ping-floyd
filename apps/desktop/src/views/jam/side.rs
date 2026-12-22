@@ -544,10 +544,8 @@ impl JamView {
         let who = self.vm.voices.get(&id).map(|v| v.join(", ")).filter(|w| !w.is_empty());
         let tip = who.map_or_else(|| label.clone(), |w| format!("{label}: {w}"));
         Some(
-            btn("jam-voice", label, &tip)
-                .flex_none()
-                .aria_toggled(if mine { Toggled::True } else { Toggled::False })
-                .when(mine, |d| d.bg(rgb(pal().accent)).text_color(rgb(pal().on_accent)))
+            super::chip("jam-voice", tip, mine, pal().accent, 26.)
+                .child(label)
                 .on_click(cx.listener(move |s, _, _, cx| {
                     let to = if s.vm.voice.as_deref() == Some(id.as_str()) {
                         None

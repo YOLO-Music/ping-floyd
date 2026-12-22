@@ -22,7 +22,7 @@ use pf_engine::{DeviceState, JamArmTake, JamTakeDone};
 use serde_json::Value;
 
 use super::model::Track;
-use super::{INK as BG, JamView, btn, ibtn, u};
+use super::{JamView, btn, ibtn, u};
 use crate::mixer::meter::Meter;
 use crate::palette::pal;
 use crate::widgets::{MenuItem, TextInput};
@@ -224,8 +224,20 @@ impl JamView {
     pub fn uploading(&self) -> Vec<String> {
         (self.vm.transfers.iter())
             .filter(|t| t.up)
-            .map(|t| t.name.clone())
+            .map(|t| self.transfer_name(t))
             .collect()
+    }
+
+    /// What an upload or download is called: its track's name; a new take has no name yet, only an id.
+    pub(super) fn transfer_name(&self, t: &pf_core::jam::vm::TransferVm) -> String {
+        let track = (t.track.as_ref()).and_then(|id| self.song.as_ref()?.tracks.iter().find(|x| &x.id == id));
+        match track {
+            Some(x) => x.name.clone(),
+            None if t.name.len() >= 12 && t.name.chars().all(|c| c.is_ascii_hexdigit() || c == '-') => {
+                "your take".into()
+            }
+            None => t.name.clone(),
+        }
     }
 
     /// The song's ←: mid-take it asks first (the shell's `StopAsk`).
@@ -808,7 +820,7 @@ impl JamView {
                 .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
                 .on_click(cx.listener(|s, _, _, cx| s.record(cx)))
                 .into_any_element(),
-            ibtn("jam-click", "audio-lines", "The metronome", self.rec.click, REC)
+            ibtn("jam-click", "metronome", "The metronome", self.rec.click, REC)
                 .aria_toggled(if self.rec.click {
                     gpui::Toggled::True
                 } else {
@@ -883,11 +895,16 @@ impl JamView {
             };
             let k = key.clone();
             out.push(
-                btn(("jam-arm", i), text, &format!("Arm {name} to record onto a new track"))
-                    .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-                    .when(on, |d| d.bg(rgb(REC)).text_color(rgb(BG)))
-                    .on_click(cx.listener(move |s, _, _, cx| s.press_arm(&k, cx)))
-                    .into_any_element(),
+                super::chip(
+                    ("jam-arm", i),
+                    format!("Arm {name} to record onto a new track"),
+                    on,
+                    REC,
+                    26.,
+                )
+                .child(text)
+                .on_click(cx.listener(move |s, _, _, cx| s.press_arm(&k, cx)))
+                .into_any_element(),
             );
         }
         out

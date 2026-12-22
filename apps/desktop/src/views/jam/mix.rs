@@ -547,7 +547,7 @@ impl JamView {
             .child(
                 ibtn(
                     "jam-mode-jam",
-                    "audio-lines",
+                    "tracks",
                     "Jam: the song, with your own inserts",
                     !on,
                     LIT,
