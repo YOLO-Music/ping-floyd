@@ -3,18 +3,24 @@
 use serde_json::{Value, json};
 
 use super::{
-    ADDR_WRITES, Conn, DAY_MS, FREE, IDLE_MS, Out, ROOM_IDLE_MS, Room, WAITING_MAX, WRITES, WRITES_FULL, hash, loopback,
+    ADDR_WRITES, Conn, DAY_MS, FREE, IDLE_MS, Line, ROOM_IDLE_MS, Room, WAITING_MAX, WRITES, WRITES_FULL, hash,
+    loopback,
 };
 use crate::rules::{chat::*, str_of};
 use subtle::ConstantTimeEq;
-use tokio::sync::mpsc::UnboundedSender;
+
+/// What a member says that nothing keeps, so no save follows. Anything not listed here is saved after.
+const UNSAVED: [&str; 19] = [
+    "voice", "mic", "clip", "status", "signal", "ring", "sound", "sounds", "time", "click", "play", "typing", "dm",
+    "pins", "search", "songNews", "jamDrag", "gifs", "preview",
+];
 
 impl Room {
     // ---------- sockets
-    pub fn open_conn(&mut self, conn: u64, ip: String, host: String, tx: UnboundedSender<Out>) {
+    pub fn open_conn(&mut self, conn: u64, ip: String, host: String, tx: Line) {
         // a stranger can't hold thousands of sockets open without a password
         if !loopback(&ip) && self.conns.values().filter(|c| c.ip == ip && !c.joined).count() >= WAITING_MAX {
-            let _ = tx.send(Out::Kill);
+            tx.kill();
             return;
         }
         let now = (self.clock)();
@@ -30,6 +36,11 @@ impl Room {
                 tx,
             },
         );
+    }
+
+    /// This socket is a member's.
+    pub fn is_in(&self, conn: u64) -> bool {
+        self.conns.get(&conn).is_some_and(|c| c.member.is_some())
     }
 
     pub fn close_conn(&mut self, conn: u64) {
@@ -48,7 +59,7 @@ impl Room {
         let now = (self.clock)();
         for c in self.conns.values() {
             if now.saturating_sub(c.seen) > IDLE_MS || (!c.joined && now.saturating_sub(c.opened) > JOIN_WAIT_MS) {
-                let _ = c.tx.send(Out::Kill);
+                c.tx.kill();
             }
         }
         for t in self.times.values_mut() {
@@ -72,7 +83,7 @@ impl Room {
             return;
         }
         for c in self.conns.values() {
-            let _ = c.tx.send(Out::Close);
+            c.tx.close();
         }
         self.erase();
     }
@@ -114,7 +125,7 @@ impl Room {
         let Some(c) = self.conns.get_mut(&conn) else { return };
         c.seen = now;
         if raw == "ping" {
-            let _ = c.tx.send(Out::Text("pong".into()));
+            c.tx.text("pong".into());
             return;
         }
         let Ok(msg) = serde_json::from_str::<Value>(raw) else {
@@ -124,7 +135,10 @@ impl Room {
             return;
         }
         match self.conns.get(&conn).and_then(|c| c.member) {
-            None => self.join(conn, &msg),
+            None => {
+                self.join(conn, &msg);
+                self.dirty |= self.is_in(conn); // its last join is saved
+            }
             Some(id) => {
                 if self.members.get(&id).is_none_or(|m| m.conn != conn) {
                     return; // removed by an admin (its socket is closing), or its id resumed on a newer socket
@@ -142,9 +156,12 @@ impl Room {
                     return;
                 }
                 self.message(id, &msg);
+                let t = str_of(msg.get("t"));
+                let get = matches!((t, str_of(msg.get("do"))), ("sticker", "get") | ("jam", "open"));
+                // a line it leaves in a song's chat marks itself (save_chat)
+                self.dirty |= !(get || UNSAVED.contains(&t));
             }
         }
-        self.dirty = true;
     }
 
     /// A message that writes spends one of its address's budget; the host's own app (its loopback admin) is exempt, as

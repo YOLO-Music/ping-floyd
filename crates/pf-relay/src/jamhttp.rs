@@ -13,7 +13,7 @@ use tokio::{io::AsyncWriteExt, sync::oneshot};
 use crate::{
     room::Room,
     rules::jam::{JAM_CHUNK, audio_ok},
-    server::{Event, Shared},
+    server::{Event, SLOWEST, Shared},
 };
 
 pub use crate::room::{HttpEvent, TicketAnswer};
@@ -164,7 +164,11 @@ pub async fn handle(req: Request, shared: Shared) -> Response {
     let blob = uuid::Uuid::new_v4().to_string(); // never reused
     let file = shared.jam_dir.join(&blob);
     pending.file = Some(file.clone());
-    let outcome = receive(req, &file, size, &ext).await;
+    // a trickle must not hold its place in the room for ever: the time a slow connection needs, and no more
+    let limit = IDLE + std::time::Duration::from_secs(size as u64 / SLOWEST);
+    let outcome = tokio::time::timeout(limit, receive(req, &file, size, &ext))
+        .await
+        .unwrap_or_else(|_| Err((408, "The upload took too long.".into())));
     if let Err((s, e)) = outcome {
         let _ = tokio::fs::remove_file(&file).await;
         return no(s, &e);

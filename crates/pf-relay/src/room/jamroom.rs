@@ -209,6 +209,7 @@ impl Room {
         let open = self
             .tickets
             .values()
+            .chain(self.underway.values())
             .filter(|t| int_of(t.get("id")) == Some(i64::from(id)))
             .count();
         if open >= jam::JAM_TICKETS {
@@ -216,6 +217,13 @@ impl Room {
                 self,
                 &format!("You have {} uploads going: wait for one to finish.", jam::JAM_TICKETS),
             );
+        }
+        // what others are sending counts too: each fits the room alone, all of them together may not
+        let size = |t: &Value| t.get("size").and_then(Value::as_f64).unwrap_or(0.0);
+        let coming: f64 = self.tickets.values().chain(self.underway.values()).map(size).sum();
+        let new = change.get("upload").map_or(0.0, size);
+        if coming > 0.0 && jam::jam_used(&self.jams, None, &self.riffs(), false) + coming + new > jam::JAM_ROOM_MAX {
+            return fail(self, "The uploads under way fill the room: wait for them to finish.");
         }
         let ticket = uuid::Uuid::new_v4().to_string();
         let mut t = change
@@ -322,6 +330,7 @@ impl Room {
                     }
                     Some(up) => {
                         self.mark_landed(&ticket, ""); // under way: a retry meanwhile waits (409)
+                        self.underway.insert(ticket.clone(), up.clone());
                         Ok(TicketAnswer::Fresh(up, self.jam_gen))
                     }
                 };
@@ -337,6 +346,7 @@ impl Room {
                 generation,
                 reply,
             } => {
+                self.underway.remove(&ticket);
                 let r = self.landed(&up, &blob, generation);
                 match &r {
                     Ok(()) => self.mark_landed(&ticket, &blob),
@@ -348,6 +358,7 @@ impl Room {
     }
 
     fn forget_landed(&mut self, ticket: &str) {
+        self.underway.remove(ticket);
         if self.landed.remove(ticket).is_some() {
             self.landed_order.retain(|t| t != ticket);
         }

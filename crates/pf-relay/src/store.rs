@@ -237,23 +237,34 @@ fn write_diff(c: &mut rusqlite::Connection, disk: &mut Disk, state: &Value) -> r
     Ok(())
 }
 
+/// A file that doesn't start as an SQLite database does.
+fn other_file(db: &Path) -> bool {
+    let mut head = [0; 16];
+    std::fs::File::open(db)
+        .and_then(|mut f| io::Read::read_exact(&mut f, &mut head))
+        .is_ok_and(|()| head != *b"SQLite format 3\0")
+}
+
 /// Reads the saved state, or `None` when there is none. A first start imports chat.json.
 pub fn load(data_file: &Path) -> Result<Option<Value>, Busy> {
     let db = db_path(data_file);
     let attempt = || -> rusqlite::Result<Option<Value>> { read(&open(&db)?) };
-    match attempt() {
-        Ok(Some(v)) => return Ok(Some(v)),
-        Ok(None) => {}
-        Err(e) if corrupt(&e) => {
+    // looked at before SQLite is: it throws away the log beside a file whose first page is damaged
+    let found = if other_file(&db) { None } else { Some(attempt()) };
+    match found {
+        Some(Ok(Some(v))) => return Ok(Some(v)),
+        Some(Ok(None)) => {}
+        Some(Err(e)) if !corrupt(&e) => return Err(Busy(e.to_string())),
+        _ => {
             // corrupt (a disk that lost a write): kept aside under its own name, so an older .bad is never replaced
             let bad = sibling(&db, &format!(".bad-{}", now_ms()));
             tracing::error!("chat history unreadable, kept as {}", bad.display());
-            std::fs::rename(&db, bad).map_err(|e| Busy(e.to_string()))?;
+            std::fs::rename(&db, &bad).map_err(|e| Busy(e.to_string()))?;
+            // the newest messages may still be in its log: kept with it, under the names SQLite looks for
             for x in ["-wal", "-shm"] {
-                let _ = std::fs::remove_file(sibling(&db, x));
+                let _ = std::fs::rename(sibling(&db, x), sibling(&bad, x));
             }
         }
-        Err(e) => return Err(Busy(e.to_string())),
     }
     // no chat.db yet: chat.json from before is imported once, all saved in one go (it stays, renamed, for good)
     let legacy = legacy_load(data_file)?;
@@ -265,6 +276,43 @@ pub fn load(data_file: &Path) -> Result<Option<Value>, Busy> {
         let _ = std::fs::rename(data_file, sibling(data_file, ".imported"));
     }
     Ok(legacy)
+}
+
+/// Audio in `jam_dir` that nothing in the room names (the app ended in the middle of an upload or a delete) goes, once a
+/// day old. Kept when in doubt: only files named as ours are, none if a history was ever put aside here (it may name them).
+pub fn sweep_audio(jam_dir: &Path, state: &str) {
+    const DAY: std::time::Duration = std::time::Duration::from_hours(24);
+    let aside = |d: &Path| {
+        std::fs::read_dir(d).map_or(true, |l| {
+            l.flatten().any(|e| e.file_name().to_string_lossy().contains(".bad-"))
+        })
+    };
+    if jam_dir.parent().is_none_or(aside) {
+        return;
+    }
+    let is_id = |b: &[u8]| {
+        b.iter().enumerate().all(|(i, c)| {
+            if [8, 13, 18, 23].contains(&i) {
+                *c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+    };
+    // every id anywhere in it, whatever it is for
+    let named: HashSet<&[u8]> = state.as_bytes().windows(36).filter(|w| is_id(w)).collect();
+    let Ok(files) = std::fs::read_dir(jam_dir) else { return };
+    for f in files.flatten() {
+        let name = f.file_name();
+        let id = name.as_encoded_bytes();
+        let old = f
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|a| a > DAY));
+        if old && id.len() == 36 && is_id(id) && !named.contains(id) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
 }
 
 /// The open database and what it holds, kept between saves; a failed save drops it, so the next one reads it afresh.
@@ -290,12 +338,14 @@ pub struct Saver {
     path: PathBuf,
     tx: watch::Sender<Option<Arc<String>>>,
     task: tokio::task::JoinHandle<Conn>,
+    failed: watch::Receiver<bool>,
 }
 
 impl Saver {
     pub fn start(data_file: PathBuf) -> Self {
         let path = db_path(&data_file);
         let (tx, mut rx) = watch::channel(None::<Arc<String>>);
+        let (fail, failed) = watch::channel(false);
         let p = path.clone();
         let task = tokio::spawn(async move {
             let mut conn: Conn = None;
@@ -315,10 +365,16 @@ impl Saver {
                 if !ok {
                     tracing::error!("chat save failed");
                 }
+                fail.send_if_modified(|f| std::mem::replace(f, !ok) == ok);
             }
             conn
         });
-        Self { path, tx, task }
+        Self { path, tx, task, failed }
+    }
+
+    /// Whether the last save failed.
+    pub fn failed(&self) -> watch::Receiver<bool> {
+        self.failed.clone()
     }
 
     pub fn save(&self, text: String) {
@@ -353,6 +409,67 @@ mod tests {
             r.get(0)
         })
         .unwrap()
+    }
+
+    #[test]
+    fn only_old_audio_that_nothing_names_goes() {
+        let dir = std::env::temp_dir().join(format!("pf-relay-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let jam = dir.join("jam");
+        std::fs::create_dir_all(&jam).unwrap();
+        let id = || uuid::Uuid::new_v4().to_string();
+        let (orphan, fresh, song, riff) = (id(), id(), id(), id());
+        let old = std::time::SystemTime::now() - std::time::Duration::from_hours(25);
+        for f in [&orphan, &fresh, &song, &riff, "notes.txt"] {
+            let file = std::fs::File::create(jam.join(f)).unwrap();
+            if *f != *fresh {
+                file.set_modified(old).unwrap();
+            }
+        }
+        let state =
+            json!({ "!jam": [{ "takes": [{ "blob": song }] }], "general": [{ "riff": { "blob": riff } }] }).to_string();
+        let left = || {
+            let mut v: Vec<String> = std::fs::read_dir(&jam)
+                .unwrap()
+                .map(|f| f.unwrap().file_name().into_string().unwrap())
+                .collect();
+            v.sort();
+            v
+        };
+        let sorted = |v: &[&str]| {
+            let mut v: Vec<String> = v.iter().map(|s| (*s).to_string()).collect();
+            v.sort();
+            v
+        };
+        // a history put aside may name it: nothing goes
+        std::fs::write(dir.join("chat.db.bad-1"), "").unwrap();
+        sweep_audio(&jam, &state);
+        assert_eq!(left().len(), 5);
+        std::fs::remove_file(dir.join("chat.db.bad-1")).unwrap();
+        sweep_audio(&jam, &state);
+        assert_eq!(left(), sorted(&[&fresh, &song, &riff, "notes.txt"]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A damaged chat.db keeps its log beside it: the newest messages may be in it alone.
+    #[test]
+    fn a_corrupt_database_is_put_aside_with_its_log() {
+        let dir = std::env::temp_dir().join(format!("pf-relay-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("chat.db"),
+            "not a database, but long enough to be looked at as one".repeat(100),
+        )
+        .unwrap();
+        std::fs::write(dir.join("chat.db-wal"), "the log").unwrap();
+        assert!(load(&dir.join("chat.json")).unwrap().is_none());
+        let kept = std::fs::read_dir(&dir).unwrap().flatten().find(|f| {
+            let n = f.file_name().into_string().unwrap();
+            n.contains(".bad-") && n.ends_with("-wal")
+        });
+        assert_eq!(std::fs::read_to_string(kept.expect("kept").path()).unwrap(), "the log");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A save writes only what changed: kept messages keep their row; trims, edits, deletes, appends, keys and a gone
