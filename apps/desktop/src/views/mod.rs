@@ -27,6 +27,7 @@ mod settings;
 mod share;
 mod shortcuts;
 mod songs;
+mod space;
 mod voice;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod composer;
@@ -400,6 +401,7 @@ pub struct Shell {
     settings_ui: Option<settings::SettingsUi>,
     /// An "are you sure?" waiting for its answer.
     confirm: Option<Confirm>,
+    space: Entity<space::SpaceBanner>,
     /// What had focus before the settings page took it.
     settings_back: Option<gpui::FocusHandle>,
     /// What the open Search dialog asked for.
@@ -529,6 +531,10 @@ impl Shell {
         let jam_engine = w.mixer.engine.client().map(|c| c.jam());
         let player = jam::play::Player::new(jam_engine, Some(w.mixer.commands.clone()), Some(w.mixer.vm.clone()));
         let jam = cx.new(|cx| jam::JamView::new(jam_tx, jam_vms, Some(jam_dir), player, jam_chat, cx));
+        let banner_store = w.account_store.notify_store();
+        let banner_commands = w.commands.clone();
+        let space = cx.new(|_| space::SpaceBanner::new(banner_store, banner_commands));
+        jam.update(cx, |j, _| j.space = Some(space.clone()));
         cx.subscribe(&jam, |s, jam, _: &jam::popout::PopOut, cx| s.pop_out_jam(jam, cx))
             .detach();
         cx.subscribe(&jam, |s, jam, _: &jam::popout::Opened, cx| {
@@ -727,6 +733,7 @@ impl Shell {
             prefs,
             settings_ui: None,
             confirm: None,
+            space,
             settings_back: None,
             asked: None,
             host_ui: host::HostUi::new(w.host, cx),
@@ -811,6 +818,7 @@ impl Shell {
             self.adding = false;
         }
         self.room = v;
+        self.space_sync(cx);
         self.sync_feed();
         self.lite_sync(cx);
         cx.notify();
@@ -898,6 +906,14 @@ impl Shell {
         }
         self.people = Rc::new(v);
         self.inbox_flush(cx);
+        self.space_sync(cx);
+        cx.notify();
+    }
+
+    /// The "running out of space" banner (#644): for this room's admins only.
+    fn space_sync(&mut self, cx: &mut Context<Self>) {
+        let (warn, room) = (self.am_admin() && self.room.drive.space.low, self.current.clone());
+        self.space.update(cx, |b, cx| b.set(room.as_deref(), warn, cx));
     }
 
     fn event(&mut self, e: Event, cx: &mut Context<Self>) {

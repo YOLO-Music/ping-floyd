@@ -3,7 +3,7 @@
 // The room sleeps between messages (WebSocket hibernation), so idle members cost nothing; 'ping' is answered without waking it.
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey, sweepFails } from './ip.js';
-import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, fileStart, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
+import { ready as driveReady, driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, fileStart, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import {
   CHANNELS,
   VOICE_CHANNELS,
@@ -146,6 +146,7 @@ export class Room extends DurableObject {
   declare heardKey: { kid: string; key: string }; // the Accounts key, asked for but not stored yet (signedIn)
   declare renameTimes: Times;
   declare reported: number;
+  declare nearlyFull: boolean; // past 80% of its storage, as the admins were last told (#644)
   declare busy: { at: number; n: Promise<number> } | null;
   declare jamUploading: number;
   declare trashing: boolean;
@@ -985,11 +986,23 @@ export class Room extends DurableObject {
           : jamChange(songs, msg, me, { ...(upload && { ...this.jamBudget(drive), ...caps }), drive, locks: jamLocksOf(this.members()) });
     let change = await changeOf();
     if (upload && !drive && /^The room is full/.test(change.error ?? '') && this.filesToDrop(Number(msg.size)).length) change = await changeOf({ roomMax: Infinity });
-    if (/room is full/.test(change.error ?? '')) change.error = this.orDrive(msg, change.error);
+    if (change.error) change.error = await this.orDrive(change.error);
     return { ...change, drive };
   }
-  orDrive(msg: Untrusted, error: string) {
-    return msg.do === 'upload' ? `${error} Or a room admin can link a Google Drive (Room settings).` : error;
+  // a "full" refusal points at Google Drive (#644), only where one can still be linked
+  async orDrive(error: string) {
+    const offer = /room is full|server is full/i.test(error) && driveReady(this.env) && !(await this.driveOn());
+    return offer ? `${error} An admin can link Google Drive for more space.` : error;
+  }
+  // the room's own storage and (linked) its Drive's, for the drive status (#644); unset: no Drive can be linked here
+  storageUse(linked: boolean) {
+    const songs = this.jamSongs();
+    return {
+      used: jamUsed(songs, undefined, this.riffs()),
+      max: roomMax(this.env),
+      ...(linked && { driveUsed: jamUsed(songs, undefined, this.kept(), true), driveMax: Number(this.env.JAM_DRIVE_MAX) || JAM.DRIVE_ROOM_MAX }),
+      ...(!driveReady(this.env) && { unset: true })
+    };
   }
   async jamTicket(ws, me, change, msg: Untrusted) {
     const { drive } = change;
@@ -1004,7 +1017,7 @@ export class Room extends DurableObject {
     if (cost) return { error: cost };
     const ticket = crypto.randomUUID();
     const full = !drive && (await this.jamReserve(ticket, change.upload.size, me.ip)); // the room's own storage
-    if (full) return { error: this.orDrive(msg, full) };
+    if (full) return { error: await this.orDrive(full) };
     // Drive: the member's app PUTs the bytes to Google's resumable session, then says { do: 'uploaded', ticket, file }
     const session = drive && (await startUpload(this, { name: `${change.upload.name || 'take'}.${change.upload.ext}`, size: change.upload.size, type: `audio/${change.upload.ext}`, ticket }));
     if (session?.error) return { error: session.error };
@@ -1294,7 +1307,7 @@ export class Room extends DurableObject {
         this.unfile(gone);
         change = add();
       }
-      if (change.error) throw { status: 409, error: change.error };
+      if (change.error) throw { status: 409, error: await this.orDrive(change.error) };
       if (change.entry)
         await this.core().post(change.entry); // a riff or a chat file: its chat message
       else await this.core().jamDone(change, me);
@@ -1307,7 +1320,7 @@ export class Room extends DurableObject {
       await this.ctx.storage.delete(`jamDone:${ticket}`); // nothing landed: a retry asks a new ticket
       if (e.status) return no(e.status, e.error);
       console.error('jam upload failed', e); // e.g. SQLITE_FULL: the account's storage is used up
-      return no(507, 'The room is full: delete a song or some takes, then try again.');
+      return no(507, await this.orDrive('The room is full: delete a song or some takes, then try again.'));
     } finally {
       this.jamUploading--;
       await this.jamReport(ticket); // stored or not, the room's total now; the ticket's reservation ends
@@ -1337,6 +1350,11 @@ export class Room extends DurableObject {
     } catch (e) {
       console.error('quota: report failed', e);
     }
+    // the admins' banner (#644) follows the room past 80% and back without them asking
+    const low = used >= 0.8 * roomMax(this.env);
+    if (low === !!this.nearlyFull) return;
+    this.nearlyFull = low;
+    for (const m of this.members().filter((m) => m.admin)) await driveMessage(this, m.ws, m, { do: 'status' });
   }
 
   async newAdmin() {

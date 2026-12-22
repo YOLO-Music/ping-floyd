@@ -297,6 +297,7 @@ impl Render for JamView {
             .flex()
             .flex_col()
             .child(strip)
+            .children(self.space.clone())
             .children(self.render_ask(cx))
             .child(
                 div()

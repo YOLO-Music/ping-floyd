@@ -9,6 +9,7 @@
   import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
+  import SpaceBanner from './ui/SpaceBanner.svelte';
 
   // list: a computer's sheet, the songs only (an open song takes the main column); onback: after its Back
   let { list = false, onback = null } = $props();
@@ -33,6 +34,7 @@
   {#if jam.open && !list}
     {#key jam.open.id}<Song onback={close} />{/key}
   {:else}
+    <SpaceBanner />
     <Schedule />
     <h3>Songs</h3>
     <form class="search new-song" onsubmit={create}>
