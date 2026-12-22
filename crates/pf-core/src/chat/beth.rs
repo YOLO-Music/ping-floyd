@@ -71,9 +71,12 @@ pub fn ee_hit<'a>(text: &str, phrases: &'a [String]) -> Option<&'a str> {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Effect {
-    /// The rainbow party; `text` is the room's phrase for its banner (none when the original matched).
+    /// The rainbow party; `text` is the room's phrase for its banner (none when the original matched), `msg` the
+    /// message that set it off (for the rainbow behind it).
     Beth {
         text: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        msg: Option<pf_proto::MsgId>,
     },
     Choco,
     Magic {
@@ -81,13 +84,27 @@ pub enum Effect {
     },
 }
 
+impl Effect {
+    /// The message behind the party, when this is one.
+    #[must_use]
+    pub fn party_message(&self) -> Option<&pf_proto::MsgId> {
+        match self {
+            Self::Beth { msg, .. } => msg.as_ref(),
+            _ => None,
+        }
+    }
+}
+
 /// Every chat effect a live message sets off, layered, at most 3.
 pub fn chat_effects(text: &str, ee: &[String], fx: &[String]) -> Vec<Effect> {
     let mut out = vec![];
     if is_beth(text) {
-        out.push(Effect::Beth { text: None });
+        out.push(Effect::Beth { text: None, msg: None });
     } else if let Some(p) = ee_hit(text, ee) {
-        out.push(Effect::Beth { text: Some(p.into()) });
+        out.push(Effect::Beth {
+            text: Some(p.into()),
+            msg: None,
+        });
     }
     if is_choco(text) {
         out.push(Effect::Choco);
@@ -225,8 +242,8 @@ mod tests {
             let got: Vec<Value> = beth::chat_effects(i[0].as_str().unwrap(), &strings(&i[1]), &strings(&i[2]))
                 .into_iter()
                 .map(|e| match e {
-                    beth::Effect::Beth { text: Some(t) } => json!({"kind": "beth", "text": t}),
-                    beth::Effect::Beth { text: None } => json!({"kind": "beth"}),
+                    beth::Effect::Beth { text: Some(t), .. } => json!({"kind": "beth", "text": t}),
+                    beth::Effect::Beth { text: None, .. } => json!({"kind": "beth"}),
                     beth::Effect::Choco => json!({"kind": "choco"}),
                     beth::Effect::Magic { fx } => json!({"kind": "magic", "fx": fx}),
                 })

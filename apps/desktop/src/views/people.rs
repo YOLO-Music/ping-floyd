@@ -183,9 +183,18 @@ pub(crate) fn dot_color(s: Shown) -> u32 {
 
 /// A round picture (or the name's coloured letter) with an optional status dot. Chat bylines use it too.
 pub(crate) fn avatar(name: &str, pic: Option<&str>, shown: Option<Shown>, size: f32) -> gpui::Div {
-    // baby talk: everyone a baby while it's on
-    let face: AnyElement = match super::effects::baby_pic(name).or_else(|| pic.and_then(pic_image)) {
-        Some(i) => img(i).size_full().rounded_full().into_any_element(),
+    // baby talk: everyone a baby while it's on, popping as it changes
+    let (baby, scale) = super::effects::avatar_pic(name);
+    // today's --baby-bg behind it
+    let pink = baby
+        .as_ref()
+        .map(|_| if pal().bg > 0x80_0000 { 0xfd_e8f0 } else { 0x5a_4150 });
+    let face: AnyElement = match baby.or_else(|| pic.and_then(pic_image)) {
+        Some(i) => img(i)
+            .size_full()
+            .rounded_full()
+            .when_some(pink, |d, c| d.bg(rgb(c)))
+            .into_any_element(),
         None => div()
             .size_full()
             .rounded_full()
@@ -197,6 +206,19 @@ pub(crate) fn avatar(name: &str, pic: Option<&str>, shown: Option<Shown>, size: 
             .justify_center()
             .child(letter_of(name))
             .into_any_element(),
+    };
+    let face = if (scale - 1.0).abs() > f32::EPSILON {
+        // grown or shrunk about its middle, the row keeps its place
+        let inset = px(size * (1.0 - scale) / 2.0);
+        div()
+            .absolute()
+            .left(inset)
+            .top(inset)
+            .size(px(size * scale))
+            .child(face)
+            .into_any_element()
+    } else {
+        face
     };
     let mut d = div().relative().flex_none().size(px(size)).child(face);
     if let Some(s) = shown {

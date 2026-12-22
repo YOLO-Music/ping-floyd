@@ -71,10 +71,11 @@ pub(super) enum FxSound {
     Magic(String),
 }
 
-/// What silences the effects' sounds: the party obeys only Deafen; the rest also the message sound's switch and Do Not
-/// Disturb (effects.ts). shortcut: "never into a take" waits for the jam's take state here, as the voice cues do.
-pub(super) fn fx_allowed(s: &FxSound, message_sound: bool, dnd: bool, deafened: bool) -> bool {
-    !deafened && (*s == FxSound::Party || (message_sound && !dnd))
+/// What silences the effects' sounds: the party obeys Deafen and never goes into a take; the rest also the message
+/// sound's switch and Do Not Disturb (effects.ts).
+#[allow(clippy::fn_params_excessive_bools)] // the four switches effects.ts reads
+pub(super) fn fx_allowed(s: &FxSound, message_sound: bool, dnd: bool, deafened: bool, taking: bool) -> bool {
+    !deafened && !taking && (*s == FxSound::Party || (message_sound && !dnd))
 }
 
 /// A built-in magic word's sound (magic.ts `MAGIC`), by its id.
@@ -501,14 +502,15 @@ pub(super) fn message(kind: Kind, custom: Option<&[f32]>) -> Vec<f32> {
 
 /// Every effect's sound set off together, mixed into one (the cue path plays one at a time); a second fanfare waits for
 /// the first's, else the two sound as one.
-pub(super) fn effects(sounds: &[FxSound]) -> Vec<f32> {
+/// `fanfare_at`: seconds from now until a fanfare already playing ends; the next one waits for it (cues.ts, #735),
+/// and it comes back as when the last one here ends.
+pub(super) fn effects(sounds: &[FxSound], fanfare_at: &mut f32) -> Vec<f32> {
     let (mut b, mut n) = (Buf::new(RATE), Noise(0x2545_f491));
-    let mut fanfare_at = 0.0;
     for s in sounds {
         match s {
             FxSound::Party | FxSound::Choco => {
-                let t = fanfare_at;
-                fanfare_at += 1.3;
+                let t = *fanfare_at;
+                *fanfare_at += 1.3;
                 fanfare(&mut b, t);
                 if *s == FxSound::Choco {
                     slurp(&mut b, t + 1.2, &mut n);
@@ -596,20 +598,33 @@ impl Shell {
     }
 
     /// Room effects that fired: their sounds, by the rules, mixed and played.
-    pub(super) fn fx_sounds(&self, sounds: &[FxSound]) {
+    pub(super) fn fx_sounds(&mut self, sounds: &[FxSound], cx: &gpui::App) {
         let (msg, dnd, deaf) = (
             self.notify_ui.core.switch(Switch::MessageSound),
             self.people_ui.me.me.status.dnd(),
             self.room.call.deafened,
         );
+        let taking = self.jam.read(cx).taking();
         let ok: Vec<FxSound> = sounds
             .iter()
-            .filter(|s| fx_allowed(s, msg, dnd, deaf))
+            .filter(|s| fx_allowed(s, msg, dnd, deaf, taking))
             .cloned()
             .collect();
-        if !ok.is_empty() {
-            self.play_sound(&effects(&ok));
+        if ok.is_empty() {
+            return;
         }
+        let now = std::time::Instant::now();
+        let wait = self
+            .notify_ui
+            .fx
+            .fanfare_until
+            .map_or(0.0, |u| u.saturating_duration_since(now).as_secs_f32());
+        let mut at = wait;
+        let buf = effects(&ok, &mut at);
+        if at > wait {
+            self.notify_ui.fx.fanfare_until = Some(now + std::time::Duration::from_secs_f32(at));
+        }
+        self.play_sound(&buf);
     }
 
     /// User settings' Choose file…: checks the file, keeps a copy on this device and makes it the message sound.
@@ -680,6 +695,27 @@ mod tests {
         s.len() as f32 / RATE as f32
     }
 
+    fn mixed(s: &[FxSound]) -> Vec<f32> {
+        effects(s, &mut 0.0)
+    }
+
+    #[test]
+    fn a_fanfare_waits_for_one_still_playing() {
+        let mut at = 0.0;
+        let first = effects(&[FxSound::Party], &mut at);
+        assert!((at - 1.3).abs() < 1e-6, "{at}");
+        // the next message, half a second on: its fanfare starts where the first ends
+        let mut at = 0.8;
+        let next = effects(&[FxSound::Party], &mut at);
+        assert!((at - 2.1).abs() < 1e-6, "{at}");
+        assert!((secs(&next) - secs(&first) - 0.8).abs() < 0.01, "{}", secs(&next));
+        assert!(peak(&next[..(RATE / 2) as usize]) < 1e-6, "silent until then");
+        // a sound with no fanfare doesn't move it
+        let mut at = 0.4;
+        effects(&[FxSound::Magic("pop".into())], &mut at);
+        assert!((at - 0.4).abs() < 1e-9);
+    }
+
     #[test]
     fn the_choice_falls_back_to_uh_oh() {
         assert_eq!(Kind::of(None, false), Kind::Uhoh);
@@ -716,14 +752,20 @@ mod tests {
     fn effects_follow_todays_rules() {
         let magic = FxSound::Magic("pop".into());
         assert!(
-            fx_allowed(&FxSound::Party, false, true, false),
+            fx_allowed(&FxSound::Party, false, true, false, false),
             "the party obeys only Deafen"
         );
-        assert!(!fx_allowed(&FxSound::Party, true, false, true));
-        assert!(fx_allowed(&magic, true, false, false));
-        assert!(!fx_allowed(&magic, false, false, false), "the message sound's switch");
-        assert!(!fx_allowed(&FxSound::Choco, true, true, false), "Do Not Disturb");
-        assert!(!fx_allowed(&FxSound::BabyOn, true, false, true), "Deafen");
+        assert!(!fx_allowed(&FxSound::Party, true, false, true, false));
+        assert!(fx_allowed(&magic, true, false, false, false));
+        assert!(
+            !fx_allowed(&magic, false, false, false, false),
+            "the message sound's switch"
+        );
+        assert!(!fx_allowed(&FxSound::Choco, true, true, false, false), "Do Not Disturb");
+        assert!(!fx_allowed(&FxSound::BabyOn, true, false, true, false), "Deafen");
+        for s in [&FxSound::Party, &magic, &FxSound::Choco, &FxSound::BabyOff] {
+            assert!(!fx_allowed(s, true, false, false, true), "never into a take: {s:?}");
+        }
     }
 
     #[test]
@@ -759,30 +801,30 @@ mod tests {
             "gg",
         ] {
             let name = magic_sound(id).unwrap();
-            let s = effects(&[FxSound::Magic(name.into())]);
+            let s = mixed(&[FxSound::Magic(name.into())]);
             assert!(s.iter().all(|v| v.is_finite()), "{name}");
             assert!(peak(&s) > 0.01, "{name} is heard: {}", peak(&s));
             assert!(secs(&s) < 3.2, "{name}: {}", secs(&s));
         }
         assert_eq!(magic_sound("nope"), None);
         assert!(
-            effects(&[FxSound::Magic("nope".into())]).is_empty(),
+            mixed(&[FxSound::Magic("nope".into())]).is_empty(),
             "an unknown sound adds nothing"
         );
     }
 
     #[test]
     fn two_fanfares_play_one_after_the_other() {
-        let party = effects(&[FxSound::Party]);
+        let party = mixed(&[FxSound::Party]);
         assert!((1.4..1.6).contains(&secs(&party)), "{}", secs(&party));
-        let both = effects(&[FxSound::Party, FxSound::Choco]);
+        let both = mixed(&[FxSound::Party, FxSound::Choco]);
         // chocolate milk's fanfare starts 1.3 s in, its splat 2.6 s after that
         assert!((4.0..4.3).contains(&secs(&both)), "{}", secs(&both));
         let at = |t: f32| peak(&both[(t * RATE as f32) as usize..((t + 0.05) * RATE as f32) as usize]);
         assert!(at(1.3) > 0.01, "the second fanfare");
-        let choco = effects(&[FxSound::Choco]);
+        let choco = mixed(&[FxSound::Choco]);
         assert!((2.7..3.0).contains(&secs(&choco)), "{}", secs(&choco));
-        for s in [effects(&[FxSound::BabyOn]), effects(&[FxSound::BabyOff])] {
+        for s in [mixed(&[FxSound::BabyOn]), mixed(&[FxSound::BabyOff])] {
             assert!(
                 peak(&s) > 0.02 && peak(&s) <= 1.0 && secs(&s) < 2.5,
                 "{} {}",

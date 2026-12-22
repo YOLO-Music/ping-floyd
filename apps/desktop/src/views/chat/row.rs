@@ -90,6 +90,23 @@ pub(in crate::views) fn message_head(by: impl IntoElement, m: &MessageVm) -> gpu
         })
 }
 
+/// The rainbow behind the party's message (`.messages li.beth`: six colours at a fifth, left to right), as five
+/// two-colour parts.
+fn rainbow() -> gpui::Div {
+    let colors = [0xe4_0303, 0xff_8c00, 0xff_ed00, 0x00_8026, 0x00_4dff, 0x75_0787];
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .children(colors.windows(2).map(|pair| {
+            let stop = |c: u32, at| gpui::linear_color_stop(gpui::rgba((c << 8) | 0x33), at);
+            div()
+                .flex_1()
+                .h_full()
+                .bg(gpui::linear_gradient(90.0, stop(pair[0], 0.0), stop(pair[1], 1.0)))
+        }))
+}
+
 #[allow(clippy::too_many_lines)] // one row's parts in reading order; splitting it only moves the lines
 pub(super) fn message_row(
     ctx: &Rc<RowCtx>,
@@ -121,6 +138,8 @@ pub(super) fn message_row(
         .flex()
         .flex_col()
         .when(lit || hovered, |d| d.bg(rgb(pal().hover)))
+        // the message that set off the party
+        .children(m.id.as_ref().filter(|id| ctx.rainbows.contains(id)).map(|_| rainbow()))
         .on_hover({
             let (t, k) = (this.clone(), key.clone());
             move |on, _, cx| {
