@@ -21,10 +21,10 @@ export const ACCENTS = [
 const dark = matchMedia('(prefers-color-scheme: dark)');
 const LIGHT = ['aubergine', 'light'];
 
-// black or white text on a colour, whichever reads better
-const onColor = (hex) => {
-  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-  return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? '#000000' : '#ffffff';
+// black or white text on a colour, whichever has the higher WCAG contrast (always 4.5:1 or more)
+export const onColor = (hex) => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#000000' : '#ffffff';
 };
 
 export const theme = () => (THEMES[localStorage.theme] ? localStorage.theme : 'dark');
