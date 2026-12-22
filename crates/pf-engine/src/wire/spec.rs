@@ -1,8 +1,6 @@
 //! Devices, strips, slots and mixes as they cross the pipe.
 
 use super::base64_bytes;
-#[cfg(doc)]
-use super::{JamTrack, Request};
 use pf_audio::{Db, InputRoute, Mix};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -34,7 +32,7 @@ pub enum AuxSource {
     },
 }
 
-/// Another device's output pair, for [`Request::Output`].
+/// Another device's output pair, for `Request::Output`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutputSpec {
@@ -80,7 +78,7 @@ pub struct DeviceSpec {
     pub outputs: u16,
 }
 
-/// A Low latency strip's input, for [`Request::OpenInput`]: the engine picks the device and how to open it.
+/// A Low latency strip's input, for `Request::OpenInput`: the engine picks the device and how to open it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InputPick {
@@ -200,9 +198,9 @@ pub enum InputSpec {
     Mono(usize),
     /// This channel and the next.
     Stereo(usize),
-    /// Aux slot `n`'s pair ([`Request::Aux`]): silence while it has no source.
+    /// Aux slot `n`'s pair (`Request::Aux`): silence while it has no source.
     Aux(usize),
-    /// Jam stem `n`'s pair: the song's track with [`JamTrack::stem`] `n`, read ahead by this strip's latency (Mix
+    /// Jam stem `n`'s pair: the song's track with `JamTrack::stem` `n`, read ahead by this strip's latency (Mix
     /// mode). Such a strip is a jam track's rack: never sent to friends, heard with the monitor off.
     Jam(usize),
 }
