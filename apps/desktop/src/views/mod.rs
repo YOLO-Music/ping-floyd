@@ -32,6 +32,7 @@ mod shortcuts;
 mod songs;
 mod space;
 mod start;
+mod stickers;
 mod toast;
 mod voice;
 pub use shortcuts::bind_keys as bind_shortcut_keys;

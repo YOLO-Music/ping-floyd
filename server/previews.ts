@@ -7,14 +7,16 @@ import { LIMITS, plain, publicPage, gifLookup, gifSite } from '../shared/rules.t
 // so results are cached per room and each member gets a few searches a minute (the app also waits for a typing pause).
 const KLIPY = 'https://api.klipy.com/v2';
 const GIF_LIMIT = 50; // results per search (KLIPY's most); More GIFs asks for the next 50 (pos)
-async function searchGifs(env, q, pos) {
+async function searchGifs(env, q, pos, stickers = false) {
   if (!env.KLIPY_API_KEY) return { error: "GIF search isn't set up on this server yet." };
   const url = new URL(`${env.KLIPY_API ?? KLIPY}/${q ? 'search' : 'featured'}`); // KLIPY_API: tests point it at a fake
   for (const [k, v] of Object.entries({
     key: env.KLIPY_API_KEY,
     client_key: 'ping-floyd',
     limit: GIF_LIMIT,
-    media_filter: 'tinygif,mediumgif,gif',
+    // stickers (#623) are the same search with searchfilter, answering the transparent formats
+    media_filter: stickers ? 'tinywebp_transparent,tinygif_transparent,gif_transparent' : 'tinygif,mediumgif,gif',
+    ...(stickers && { searchfilter: 'sticker' }),
     contentfilter: 'medium',
     ...(q && { q }),
     ...(pos && { pos })
@@ -31,9 +33,9 @@ async function searchGifs(env, q, pos) {
   const body = await res.json().catch(() => ({}));
   const results = [];
   for (const r of Array.isArray(body.results) ? body.results : []) {
-    const f = r?.media_formats ?? {};
-    const full = f.mediumgif ?? f.gif;
-    const small = f.tinygif ?? full;
+    const f = r?.media_formats ?? r?.media ?? {}; // featured stickers answer `media`
+    const full = stickers ? (f.tinywebp_transparent ?? f.tinygif_transparent ?? f.gif_transparent) : (f.mediumgif ?? f.gif);
+    const small = stickers ? full : (f.tinygif ?? full);
     if (typeof full?.url !== 'string' || typeof small?.url !== 'string') continue; // e.g. an ad
     const [w, h] = Array.isArray(full.dims) ? full.dims.map(Number) : [];
     results.push({ title: String(r.content_description ?? r.title ?? '').slice(0, 100), preview: small.url, url: full.url, w: w > 0 ? w : undefined, h: h > 0 ? h : undefined });

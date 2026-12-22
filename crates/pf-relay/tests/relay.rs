@@ -65,7 +65,7 @@ async fn an_oversized_message_ends_that_socket_only() {
     join(&mut a, "alice", "pw").await;
     assert!(next_t(&mut a, "welcome").await.is_some());
     let mut big = open(&r).await;
-    let _ = big.send(Message::text("x".repeat(300 * 1024))).await;
+    let _ = big.send(Message::text("x".repeat(400 * 1024))).await;
     // the big socket is gone; alice still chats
     assert!(
         tokio::time::timeout(Duration::from_secs(3), async {

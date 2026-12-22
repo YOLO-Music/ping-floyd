@@ -4899,6 +4899,7 @@ name = "pf-relay"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "emojis",
  "fancy-regex 0.14.0",
  "futures-util",

@@ -8,4 +8,8 @@ export type GifsAnswer = { q: string, pos?: string, results?: Array<GifResult>,
 /**
  * KLIPY's next-page token.
  */
-next?: string, error?: string, };
+next?: string, error?: string, 
+/**
+ * These are stickers (#623); an older server ignores the ask and answers GIFs without it.
+ */
+stickers?: boolean, };

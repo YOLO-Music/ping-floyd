@@ -301,6 +301,17 @@ pub enum EmojiReq {
     },
 }
 
+/// Room stickers (#623): admins add and remove them; anyone asks for one's picture.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+#[serde(rename_all = "lowercase", rename_all_fields = "camelCase")]
+#[serde(tag = "do")]
+pub enum StickerReq {
+    Add { name: String, pic: String },
+    Remove { name: String },
+    Get { name: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, optional_fields)]
 #[serde(rename_all = "lowercase", rename_all_fields = "camelCase")]
@@ -445,11 +456,16 @@ pub enum ClientMsg {
     },
     Board(BoardReq),
     Emoji(EmojiReq),
+    Sticker(StickerReq),
     Event(EventReq),
     Gifs {
         q: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pos: Option<String>,
+        /// KLIPY stickers, not GIFs (#623).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(optional, as = "Option<bool>")]
+        stickers: bool,
     },
     Preview {
         url: String,
