@@ -89,6 +89,8 @@ pub struct RoomVm {
     /// The most a room server stores of a chat file, in bytes (its welcome's `fileMax`); none on a host, where files go
     /// peer to peer only.
     pub file_max: Option<u32>,
+    /// The room makes invite links that work once (`Command::InviteLink`); else an invite carries the password.
+    pub links: bool,
     /// The room's Google Drive is linked (a room server only).
     pub drive_linked: bool,
     /// The room's linked Google Drive in full: who linked it, and why it broke.
@@ -387,6 +389,10 @@ pub enum Event {
     /// or deafened, and when it's from someone muted for us; never shown in chat. The player still skips friends' sounds
     /// (`from` isn't `RoomVm.me`) while the "sounds from friends" switch (`soundBoard`) is off.
     Sound { from: MemberId, name: String, url: String },
+    /// The invite link we asked for (`Command::InviteLink`): works once, for a week. A secret: never logged.
+    InviteLink(String),
+    /// No invite link, and why.
+    InviteRefused(String),
     /// Google's sign-in page for linking the room's Drive: open it in the system browser (Google refuses embedded ones).
     DriveSignIn(String),
     /// A friend rings us into their voice channel.

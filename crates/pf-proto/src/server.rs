@@ -55,6 +55,9 @@ pub struct FullWelcome {
     pub offline: Option<Vec<OfflineMember>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_max: Option<u32>,
+    /// The room makes invite links (`ClientMsg::Link`, worker only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
 }
@@ -78,6 +81,9 @@ pub struct LiteWelcome {
     pub room_pic: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<bool>,
+    /// The room makes invite links (`ClientMsg::Link`, worker only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
 }
@@ -390,6 +396,13 @@ pub enum ServerMsg {
     Drive(DriveAnswer),
     Magic {
         magic: MagicWords,
+    },
+    /// The invite link we asked for (`ClientMsg::Link`): its `code`, or why not.
+    Link {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     Access {
         grants: Vec<Grant>,

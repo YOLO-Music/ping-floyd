@@ -21,4 +21,8 @@ roomName?: string,
 /**
  * The room's picture, a PNG or GIF data URL (#622).
  */
-roomPic?: string, jams: Array<JamListItem>, jamKey?: string, ee?: Array<string>, open?: boolean, babytalk?: boolean, babySeed?: number, iceServers?: Array<IceServer>, offline?: Array<OfflineMember>, fileMax?: number, key?: string, };
+roomPic?: string, jams: Array<JamListItem>, jamKey?: string, ee?: Array<string>, open?: boolean, babytalk?: boolean, babySeed?: number, iceServers?: Array<IceServer>, offline?: Array<OfflineMember>, fileMax?: number, 
+/**
+ * The room makes invite links (`ClientMsg::Link`, worker only).
+ */
+links?: boolean, key?: string, };

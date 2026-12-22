@@ -7,4 +7,8 @@ import type { MsgId } from "./MsgId";
 /**
  * A lite welcome (`lite: true`): no resume, TURN, pictures, profiles, events or peek key.
  */
-export type LiteWelcome = { v: number, id: MemberId, lite: boolean, channels: Array<string>, voiceChannels: Array<string>, history: { [key in string]: Array<ChatMessage> }, mine: Array<MsgId>, latest: { [key in string]: Ms }, roomName?: string, roomPic?: string, open?: boolean, key?: string, };
+export type LiteWelcome = { v: number, id: MemberId, lite: boolean, channels: Array<string>, voiceChannels: Array<string>, history: { [key in string]: Array<ChatMessage> }, mine: Array<MsgId>, latest: { [key in string]: Ms }, roomName?: string, roomPic?: string, open?: boolean, 
+/**
+ * The room makes invite links (`ClientMsg::Link`, worker only).
+ */
+links?: boolean, key?: string, };

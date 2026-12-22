@@ -97,6 +97,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.room.baby_seed = seed.filter(|_| on);
             }
             ServerMsg::Ee { ee } => self.ee = ee,
+            ServerMsg::Link { code, error } => self.invite_answer(code.as_deref(), error),
             ServerMsg::Access { grants, invites } => {
                 self.room.grants = grants;
                 self.room.invites = Some(invites);
@@ -312,6 +313,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         }
         self.reconnecting = 0;
         self.joined = true;
+        if let Some(r) = &mut self.req {
+            r.inv = None; // used, or not needed: access is ours now, and a used code would count as a wrong password
+        }
         self.room.phase = Phase::Joined;
         self.room.me = Some(id.clone());
         match w {
@@ -319,6 +323,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.resume = None;
                 self.room.lite = true;
                 self.room.open = l.open == Some(true);
+                self.room.links = l.links == Some(true);
                 self.set_look(l.room_name, l.room_pic);
                 self.room.voice_channels = l.voice_channels;
                 self.take_key(l.key);
@@ -390,6 +395,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         let room = self.req.as_ref().map_or_else(String::new, |r| r.url.0.clone());
         self.jam.set_key(f.jam_key.clone());
         self.room.file_max = f.file_max;
+        self.room.links = f.links == Some(true);
         if f.file_max.is_some() {
             // only a room server has a Drive; it says whether one is linked
             self.send(&ClientMsg::Drive(DriveReq::Status));

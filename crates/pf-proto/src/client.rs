@@ -44,6 +44,9 @@ pub struct Join {
     pub identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<Resume>,
+    /// Worker only: an invite link's code (#545), good for one join. A secret: never logged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inv: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lite: Option<Lite>,
 }
@@ -457,6 +460,8 @@ pub enum ClientMsg {
     Grant {
         who: String,
     },
+    /// Worker only: make an invite link (#545); the answer is `ServerMsg::Link`.
+    Link,
     Drive(DriveReq),
     Admin(AdminReq),
     Jam(JamReq),

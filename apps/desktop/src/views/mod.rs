@@ -1,5 +1,6 @@
 //! The app's screens, each drawing `pf-core`'s view models (ADR-026): the join screen and the room view.
 //! The `Shell` owns what the UI shows; it sends `Command`s and never changes room state itself.
+mod access;
 mod account;
 pub mod call_model;
 pub mod call_view;
@@ -415,6 +416,8 @@ pub struct Shell {
     settings_back: Option<gpui::FocusHandle>,
     /// What the open Search dialog asked for.
     asked: Option<String>,
+    /// A pasted invite link, until its room lets us in.
+    invite: Option<pf_core::invite::Invite>,
     /// "+" in the rail: the join card over the room we are in.
     adding: bool,
     /// The room we are leaving for, while it connects (the room view's "Connecting to …" pill).
@@ -682,6 +685,7 @@ impl Shell {
             voice_ui: call_view::VoiceUi::default(),
             player: player::Player::default(),
             joining: None,
+            invite: None,
             current: None,
             current_url: None,
             entered: false,
@@ -799,6 +803,7 @@ impl Shell {
             }
             self.entered = true;
             if let Some(j) = self.joining.take() {
+                self.invite.take_if(|i| i.room == crate::rooms::room_id(&j.address)); // used, or not needed
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64);
@@ -939,6 +944,8 @@ impl Shell {
                 self.announcer.say(&s);
                 self.got_notice(&s);
             }
+            Event::InviteLink(link) => self.invite_made(&self.current.clone().unwrap_or_default(), Ok(link), cx),
+            Event::InviteRefused(why) => self.invite_made(&self.current.clone().unwrap_or_default(), Err(why), cx),
             Event::DriveSignIn(url) => cx.open_url(&url),
             Event::SessionReset => self.notice = Some("Reconnected to a new session.".into()),
             // the room made us admin: keep its key and send it with every join (today's `adminKey:<url>`)
@@ -1027,7 +1034,8 @@ impl Shell {
         let switching = self.entered;
         self.switching = switching.then(|| address.to_string());
         self.entered = switching;
-        let req = join_request(&self.server, &self.saved, name, address, password, retry);
+        let mut req = join_request(&self.server, &self.saved, name, address, password, retry);
+        req.inv = self.invite_code(address);
         self.joining = Some(Joining {
             address: address.to_string(),
             password: password.to_string(),

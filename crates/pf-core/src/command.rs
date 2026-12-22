@@ -24,6 +24,8 @@ pub struct JoinRequest {
     pub key: Option<String>,
     /// A signed identity (worker only), used for the first connect only; later ones ask the `Identity`.
     pub identity: Option<String>,
+    /// An invite link's code (#545): sent until the room lets us in, then forgotten. A secret: never logged.
+    pub inv: Option<String>,
     pub lite: Option<BTreeMap<String, u64>>,
     /// Keep trying (1, 2, 4 … 60 s) when the first connect fails, as a launch join does. A lite join always does.
     pub retry: bool,
@@ -37,6 +39,8 @@ pub enum Command {
     Join(Box<JoinRequest>),
     /// Leave the room and stay out.
     Leave,
+    /// Ask the room for an invite link (`RoomVm::links`): `Event::InviteLink`, or `Event::InviteRefused`.
+    InviteLink,
     /// Send a message to a channel. It shows at once as pending.
     SendChat {
         channel: String,

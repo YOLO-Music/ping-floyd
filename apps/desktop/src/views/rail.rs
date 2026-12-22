@@ -1,13 +1,12 @@
 //! The room rail, a room's menu, invites, "are you sure?" and admin commands (web.md, "Room switcher", "Your rooms").
 use gpui::{
-    ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
-    StatefulInteractiveElement, Styled, div, point, prelude::FluentBuilder as _, px, rgb,
+    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role, StatefulInteractiveElement, Styled,
+    div, point, prelude::FluentBuilder as _, px, rgb,
 };
-use pf_core::{Command, http_url};
+use pf_core::Command;
 use pf_proto::Voice;
 
 use super::{Confirm, Shell, Then, pal};
-use crate::invite::{invite_link, invite_of};
 use crate::rooms::{is_room, room_id};
 use crate::settings_nav::Section;
 use crate::widgets::MenuItem;
@@ -215,41 +214,6 @@ impl Shell {
             },
             cx,
         );
-    }
-
-    /// Pasted invite text fills the room and its password.
-    pub(super) fn fill_invite(&mut self, text: &str, cx: &mut Context<Self>) {
-        match invite_of(text) {
-            Some((room, pw)) => {
-                self.form_error = None;
-                self.address.update(cx, |t, cx| t.set_text(&room, cx));
-                self.password.update(cx, |t, cx| t.set_text(&pw, cx));
-            }
-            None => self.form_error = Some("That invite link isn't valid: ask for a new one.".into()),
-        }
-        cx.notify();
-    }
-
-    /// Copies the link to `address` (the password in its fragment, never sent anywhere).
-    pub(super) fn copy_invite(&mut self, address: &str, cx: &mut Context<Self>) {
-        if is_room(address) {
-            let pw = self
-                .saved
-                .find(address)
-                .map_or_else(String::new, |r| r.password.clone());
-            let origin = http_url(&self.server);
-            cx.write_to_clipboard(ClipboardItem::new_string(invite_link(&origin, &room_id(address), &pw)));
-            let name = self.saved.title(address);
-            self.info = Some(if name.eq_ignore_ascii_case(address) {
-                "Invite link copied.".into()
-            } else {
-                format!("Invite link to {name} copied (address: {}).", room_id(address))
-            });
-        } else {
-            // an invite opens a room server's room: a link can't point the app at someone's host
-            self.notice = Some("Only rooms on the room server have invite links.".into());
-        }
-        cx.notify();
     }
 
     pub(super) fn open_settings(&mut self, section: Section, cx: &mut Context<Self>) {

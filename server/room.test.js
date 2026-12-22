@@ -3786,6 +3786,179 @@ test('access by who (#544): a member gives access at most 20 times a day', async
   assert.deepStrictEqual([said.filter((t) => t === 'Access given.').length, said[20]], [20, "Slow down: you've given access to a lot of people today."]);
 });
 
+// Invite links (#545). inviteRoom(room, port?): join as a friend's app does, answering { id, key, links } or { error }
+const inviteRoom = (room, port = worker.port) => {
+  const ownerKey = (name) => `${name}-owner-key-0123456789`;
+  const whoOf = (name) => 'g:' + require('crypto').createHash('sha256').update(`who:${room}:${ownerKey(name)}`).digest('hex').slice(0, 16);
+  const join = async (name, ip, more = {}) => {
+    const c = client(room, { ip, port });
+    const raw = [];
+    c.ws.addEventListener('message', ({ data }) => raw.push(String(data)));
+    await c.send({ t: 'join', v: 2, name, password: '', ownerKey: ownerKey(name), ...more });
+    const w = await Promise.race([c.next('welcome'), c.next('error')]);
+    return Object.assign(c, { raw }, w.t === 'welcome' ? { id: w.id, key: w.key, links: w.links } : { error: w.msg });
+  };
+  // a new link's { code }, or the { error } that refused it
+  const link = async (c) => {
+    c.send({ t: 'link' });
+    const { t, ...m } = await c.next('link');
+    return m;
+  };
+  return { join, link, whoOf };
+};
+const DEAD = "That invite link doesn't work: it was used, it's over a week old, or it was taken back. Ask for a new one.";
+
+test('invite links (#545): a link lets one person in, once, with access of their own; the code reaches nobody else', async () => {
+  const { join, link, whoOf } = inviteRoom('links-once');
+  const alice = await join('alice', '10.2.0.1', { password: 'pw' });
+  assert.equal(alice.links, true, 'the welcome says the room makes links');
+  const bob = await join('bob', '10.2.0.2', { password: 'pw' });
+  const { code } = await link(bob); // a member, the default
+  assert.match(code, /^[\w-]{22}$/);
+  assert.notEqual((await link(bob)).code, code);
+  // having access already (a grant, an admin key, the right password) leaves it unused
+  bob.ws.close();
+  assert.ok((await join('bob', '10.2.0.2', { inv: code })).id);
+  assert.ok((await join('pat', '10.2.0.3', { inv: code, password: 'pw' })).id);
+  assert.ok((await join('key', '10.2.0.3', { inv: code, key: alice.key })).id);
+  // two at the same moment: one gets in
+  const both = await Promise.all([join('carol', '10.2.0.4', { inv: code }), join('dan', '10.2.0.5', { inv: code })]);
+  const [won, lost] = both[0].id ? [both[0], both[1]] : [both[1], both[0]];
+  assert.ok(won.id);
+  assert.equal(lost.error, DEAD);
+  const name = won === both[0] ? 'carol' : 'dan';
+  // the grant is the redeemer's, by whoever made the link; and a reconnect (with the used link still, or without) is in
+  alice.send({ t: 'admin', do: 'access' });
+  const { grants } = await alice.next('access');
+  assert.deepEqual(
+    grants.filter((g) => g.who === whoOf(name)).map((g) => g.by),
+    [whoOf('bob')]
+  );
+  won.ws.close();
+  const again = await join(name, '10.2.0.4', { inv: code });
+  assert.ok(again.id);
+  again.ws.close();
+  assert.ok((await join(name, '10.2.0.4')).id);
+  assert.equal((await join('eve', '10.2.0.6', { inv: code })).error, DEAD);
+  // nobody but bob was ever sent it, nor its hash
+  const hash = require('crypto').createHash('sha256').update(code).digest('hex');
+  for (const c of [alice, won, lost, again]) assert.ok(!c.raw.some((r) => r.includes(code) || r.includes(hash)));
+});
+
+test('invite links (#545): a guessed or used code counts as a wrong password for the lockout, in an invite-only room too', async () => {
+  const { join, link } = inviteRoom('links-guess');
+  const alice = await join('alice', '10.2.1.1', { password: 'pw' });
+  const { code } = await link(alice);
+  alice.send({ t: 'admin', do: 'password', password: '' });
+  await noticeLike(alice, /removed the room password/);
+  for (const inv of ['x', 'A'.repeat(22), `${code}A`, { toString: 1 }, 7]) assert.equal((await join('mal', '10.2.1.9', { inv })).error, DEAD, String(typeof inv));
+  assert.equal((await join('mal', '10.2.1.9', { inv: code })).error, 'Too many wrong passwords. Wait a minute, then try again.');
+  assert.ok((await join('bob', '10.2.1.2', { inv: code })).id, 'the lockout left the link unused');
+  // no link at all says invite-only and counts for nothing
+  for (let i = 0; i < 6; i++) assert.match((await join('eve', '10.2.1.8')).error, /invite-only/);
+});
+
+test('invite links (#545): who may make one, and a link stops with its maker: revoked, banned, no longer admin, only admins invite, everyone removed', async () => {
+  const { join, link, whoOf } = inviteRoom('links-maker');
+  const alice = await join('alice', '10.2.2.1', { password: 'pw' });
+  const admin = async (msg, re) => (alice.send({ t: 'admin', ...msg }), noticeLike(alice, re));
+  let bob = await join('bob', '10.2.2.2', { password: 'pw' });
+  let ip = 10;
+  const works = async (code) => {
+    const c = await join(`new${++ip}`, `10.2.2.${ip}`, { inv: code });
+    c.ws.close();
+    return c.id ? true : assert.equal(c.error, DEAD) ?? false;
+  };
+  // revoked: his link can't let him, or anyone, back in; nor can he make another
+  let { code } = await link(bob);
+  await admin({ do: 'revoke', who: whoOf('bob') }, /access is removed/);
+  assert.equal((await link(bob)).error, 'Only people with access to this room can invite.');
+  bob.ws.close();
+  assert.equal((await join('bob', '10.2.2.2', { inv: code })).error, DEAD);
+  assert.equal(await works(code), false);
+  // only admins invite: members' links wait, admins' work
+  bob = await join('bob', '10.2.2.2', { password: 'pw' });
+  ({ code } = await link(bob));
+  const mine = (await link(alice)).code;
+  await admin({ do: 'invites', invites: 'admins' }, /only admins/);
+  await noticeLike(bob, /only admins/);
+  assert.equal((await link(bob)).error, 'Only room admins can invite here.');
+  assert.equal(await works(code), false);
+  assert.equal(await works(mine), true);
+  // an admin's link, once they aren't admin
+  await admin({ do: 'admin', id: bob.id }, /now an admin/);
+  await bob.next('key');
+  await noticeLike(bob, /now an admin/);
+  ({ code } = await link(bob));
+  const second = (await link(bob)).code;
+  assert.equal(await works(code), true);
+  await admin({ do: 'unadmin', id: bob.id }, /no longer an admin/);
+  await noticeLike(bob, /no longer an admin/);
+  assert.equal(await works(second), false);
+  await admin({ do: 'invites', invites: 'members' }, /let members/);
+  await noticeLike(bob, /let members/);
+  // everyone's access removed: every open link goes, an admin's too
+  const [his, hers] = [(await link(bob)).code, (await link(alice)).code];
+  await admin({ do: 'revokeall' }, /removed everyone's access/);
+  assert.deepEqual([await works(his), await works(hers)], [false, false]);
+  // banned: his link stops, and a link someone else gave him doesn't let him in from another address
+  bob.ws.close();
+  bob = await join('bob', '10.2.2.2', { password: 'pw' });
+  const [banned, given] = [(await link(bob)).code, (await link(alice)).code];
+  await admin({ do: 'ban', id: bob.id }, /banned bob/);
+  assert.equal(await works(banned), false);
+  assert.equal((await join('bob', '10.2.2.2', { inv: given })).error, 'You are banned from this room.');
+  assert.equal((await join('bob', '10.2.2.3', { inv: given })).error, DEAD);
+  await admin({ do: 'unban' }, /can join again/);
+  assert.ok((await join('bob', '10.2.2.4', { inv: given })).id, 'and it was never used up');
+});
+
+test('invite links (#545): an open room, a guest with no key, a room that was never made, and one deleted and made again', async () => {
+  const room = 'links-rooms';
+  const { join, link } = inviteRoom(room);
+  assert.equal((await join('eve', '10.2.3.9', { inv: 'A'.repeat(22), password: 'x' })).error, DEAD); // and no room is made
+  const alice = await join('alice', '10.2.3.1', { password: 'pw' });
+  assert.ok(alice.key, 'the first with a password makes it');
+  const { code } = await link(alice);
+  alice.send({ t: 'admin', do: 'open', open: true });
+  await noticeLike(alice, /let anyone join/);
+  // in only because it's open: can't invite, and the reason says what to do
+  const walkin = await join('walkin', '10.2.3.2');
+  assert.equal((await link(walkin)).error, 'This room is open: anyone can join it by its name, with no link.');
+  // a link redeemed while it's open still gives access that lasts
+  const bob = await join('bob', '10.2.3.3', { inv: code });
+  assert.ok(bob.id);
+  bob.ws.close();
+  alice.send({ t: 'admin', do: 'open', open: false });
+  await noticeLike(alice, /back on/);
+  assert.ok((await join('bob', '10.2.3.3')).id);
+  assert.equal((await join('walkin2', '10.2.3.2')).error, 'Wrong password');
+  // an app that sends no owner key has no identity to give access to: refused, the link unused
+  const left = (await link(alice)).code;
+  assert.equal((await join('nokey', '10.2.3.4', { inv: left, ownerKey: undefined })).error, DEAD);
+  // deleted: its links go with it
+  alice.send({ t: 'admin', do: 'deleteroom' });
+  await alice.closed;
+  assert.equal((await join('carol', '10.2.3.5', { inv: left })).error, DEAD);
+  assert.ok((await join('mallory', '10.2.3.6', { password: 'new' })).key);
+  assert.equal((await join('carol', '10.2.3.5', { inv: left })).error, DEAD);
+});
+
+test('invite links (#545): 20 a day per person, even sent all at once; a link ends after its week', async () => {
+  const w = await unstable_dev('worker.ts', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', vars: { LINK_MS: '1500' }, experimental: { disableExperimentalWarning: true } });
+  try {
+    const { join, link } = inviteRoom('links-ration', w.port);
+    const alice = await join('alice', '10.2.4.1', { password: 'pw' });
+    const late = (await link(alice)).code;
+    await sleep(1600);
+    assert.equal((await join('bob', '10.2.4.2', { inv: late })).error, DEAD);
+    const got = await Promise.all(Array.from({ length: 22 }, () => link(alice)));
+    assert.deepEqual([got.filter((g) => g.code).length, got.at(-1).error], [20, "Slow down: you've made a lot of invite links today."]);
+  } finally {
+    await w.stop();
+  }
+});
+
 test('one account is one person (#560): its devices share a name; joining voice on one moves it from the other, which stays in the room', async () => {
   const { identityOf } = await import('./identity.ts');
   const http = (p, body, ip = '10.0.9.61') => fetch(`http://127.0.0.1:${worker.port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: JSON.stringify(body) }).then((r) => r.json());

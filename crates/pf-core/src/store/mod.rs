@@ -162,6 +162,7 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
         schedule_timer: None,
         jam_watch: crate::jam::alerts::JamWatch::default(),
         file_asks: Vec::new(),
+        invite_asked: false,
         file_req: FILE_REQ,
         ee: Vec::new(),
     };
@@ -197,6 +198,7 @@ struct Outgoing {
 }
 
 /// The one owner of session state (ADR-025).
+#[allow(clippy::struct_excessive_bools)] // unrelated facts about the session
 struct Store<S, C, I, R> {
     socket: S,
     clock: C,
@@ -293,6 +295,8 @@ struct Store<S, C, I, R> {
     /// Chat files asked to be stored: the `req` of each ask and its upload's id, and the next `req` (far above the jam
     /// room's own counter, which shares the socket's `jamTicket`s).
     file_asks: Vec<(u32, String)>,
+    /// An invite link was asked for and hasn't come: one that comes unasked never reaches the clipboard.
+    invite_asked: bool,
     file_req: u32,
 }
 
@@ -480,6 +484,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.send(&ClientMsg::Leave); // the room forgets our account (#610)
                 self.reset();
             }
+            Command::InviteLink => self.ask_invite(),
             Command::SendChat { channel, text, reply } => self.send_chat(&channel, text, reply),
             Command::SendImage {
                 channel,

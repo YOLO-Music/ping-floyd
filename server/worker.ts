@@ -67,7 +67,9 @@ const DONE_MS = 3600e3; // a landed upload's ticket answers a retry with its blo
 // day. A friend sends a few hundred; one address can never use up anyone else's.
 const ADDR_WRITES = 1000;
 const PEEK_SCAN = 100; // a peek's summary reads at most this many unread messages in all, from the channels with news (#744; PEEK_SCAN var: tests)
-const GRANTS = 20; // access given a day per giver in a room (#544)
+const GRANTS = 20; // access given a day per giver in a room (#544); invite links made a day, too (#545)
+const LINK_MS = 7 * DAY; // an invite link works once, this long (#545; LINK_MS var: tests)
+const DEAD_LINK = "That invite link doesn't work: it was used, it's over a week old, or it was taken back. Ask for a new one.";
 const WHO = /^(a:[\w-]{1,64}|g:[0-9a-f]{16})$/; // who (#551): an account's or a guest's
 const WRONG_COST = 10;
 const RENAME_ROWS = 10000; // rows all renames of text channels may rewrite in a room a UTC day, ~3 full channels (RENAME_ROWS var: tests)
@@ -168,6 +170,7 @@ export class Room extends DurableObject {
       CREATE TABLE IF NOT EXISTS jam_songs (id TEXT PRIMARY KEY, song TEXT);
       CREATE TABLE IF NOT EXISTS jam_chunks (blob TEXT, n INTEGER, data BLOB, PRIMARY KEY (blob, n)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS grants (who TEXT PRIMARY KEY, by TEXT, at INTEGER); -- access by who (#544): by is the giver's who, or password/admin (the migration)
+      CREATE TABLE IF NOT EXISTS links (hash TEXT PRIMARY KEY, by TEXT, until INTEGER, uses INTEGER, key TEXT) WITHOUT ROWID; -- invite links (#545): the code's SHA-256 only; by: its maker's who; uses: left (1, then 0: kept until it expires, for the day's ration); key: the maker's admin key's hash, if they had one
       CREATE TABLE IF NOT EXISTS resumes (id INTEGER PRIMARY KEY, hash TEXT); -- seamless reconnect: each id's resume secret, hashed
       CREATE TABLE IF NOT EXISTS reads (who TEXT, channel TEXT, ts INTEGER, PRIMARY KEY (who, channel)) WITHOUT ROWID; -- each who's last read message time per channel (#744)
       CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n);
@@ -447,7 +450,9 @@ export class Room extends DurableObject {
       guard: {
         ban: (m) => {
           this.sql('INSERT OR IGNORE INTO bans VALUES (?)', m.ip);
-          if (m.who) this.sql('DELETE FROM grants WHERE who = ?', m.who); // a ban ends their access too; a kick doesn't
+          if (!m.who) return;
+          this.sql('DELETE FROM grants WHERE who = ?', m.who); // a ban ends their access too; a kick doesn't
+          this.sql('INSERT OR IGNORE INTO bans VALUES (?)', m.who); // no invite link lets them back in from another address (redeem)
         },
         unban: () => this.sql('DELETE FROM bans')
       },
@@ -566,6 +571,8 @@ export class Room extends DurableObject {
       await this.admin(ws, me, msg);
     } else if (msg.t === 'grant') {
       await this.grant(ws, me, msg);
+    } else if (msg.t === 'link') {
+      await this.link(ws);
     } else if (msg.t === 'drive') {
       await driveMessage(this, ws, me, msg); // drive: status (anyone), link and unlink (admins)
     } else if (msg.t === 'gifs') {
@@ -747,6 +754,7 @@ export class Room extends DurableObject {
     // a room exists once made: an admin may have removed its password (invite-only, #544); rooms from before made have one
     const exists = !!stored || (await this.ctx.storage.get('made')) !== undefined;
     if (!exists && lite) return this.reject(ws, 'No such room.'); // a saved room deleted while idle: a lite join never makes one
+    if (!exists && msg.inv !== undefined) return this.reject(ws, DEAD_LINK); // a link to a room since deleted never makes it again
     if (!exists) {
       // shortcut: the first person into a new room name sets its password; pick a room name strangers won't guess.
       if (!password) return this.reject(ws, 'Set a room password: the first person into a new room picks it.');
@@ -762,6 +770,7 @@ export class Room extends DurableObject {
     const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
     const byKey = owner && (await sha(owner));
     const byKeys = await Promise.all(ownerKeysOf(msg.ownerKeysOld).map(sha)); // this install's keys from before an account's replaced it (account.js): still its own
+    const inv = msg.inv === undefined ? undefined : await sha(str(msg.inv)); // an invite link's code (#545), only ever as its hash
     // who this is (#551): a signed-in person's account (a signed identity, #541), else per room, so rooms can't link a guest
     const { aud, ...was } = me;
     const who = signed ? `a:${signed.sub}` : owner && 'g:' + (await sha(`who:${me.room}:${owner}`)).slice(0, 16);
@@ -771,11 +780,13 @@ export class Room extends DurableObject {
     // admin follows a signed-in account (#749): any device signed in to an admin account is admin; a guest has only its key
     const account = signed ? who : null;
     const admin = keyOk || (!!account && this.sql('SELECT 1 FROM admin_accounts WHERE who = ?', account).length > 0);
-    // access (#544), in order: a ban (above), an admin key, a grant for who, open, the password; else invite-only
-    const granted = !!who && this.sql('SELECT 1 FROM grants WHERE who = ?', who).length > 0;
+    // access (#544), in order: a ban (above), an admin key, a grant for who, open, the password, an invite link; else
+    // invite-only. Whoever has access already doesn't use the link up; while the room is open it still gives access that lasts
+    const granted = this.granted(who);
     const knew = !!stored && hash === stored;
-    if (!admin && !granted && !open) {
-      if (!stored) return this.reject(ws, `This room is invite-only. Ask someone in it for an invite${Number(msg.v) >= 2 ? '.' : ' or update Ping Floyd.'}`);
+    const invited = !admin && !granted && !knew && !!inv && now >= fail.until && this.redeem(inv, who, now);
+    if (!admin && !granted && !invited && !open) {
+      if (!stored && !inv) return this.reject(ws, `This room is invite-only. Ask someone in it for an invite${Number(msg.v) >= 2 ? '.' : ' or update Ping Floyd.'}`);
       if (now < fail.until) return this.reject(ws, 'Too many wrong passwords. Wait a minute, then try again.');
       if (!knew) {
         this.spend(ws, me, WRONG_COST - 1);
@@ -784,7 +795,7 @@ export class Room extends DurableObject {
         // until: the lockout's end, else when it was touched (never a lockout: until <= now), so old rows can be swept
         this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', me.ip, out ? 0 : n, out ? now + LOCKOUT.ms : now);
         sweepFails(this);
-        return this.reject(ws, 'Wrong password');
+        return this.reject(ws, inv ? DEAD_LINK : 'Wrong password');
       }
     }
     this.sql('DELETE FROM fails WHERE ip = ?', me.ip);
@@ -835,7 +846,7 @@ export class Room extends DurableObject {
       ...(back?.jamLock && { jamLock: back.jamLock }),
       admin,
       keyHash: keyOk ? keyHash : null,
-      ...((admin || granted || knew) && { pw: true }), // in on their own (the password, a key or a grant), not only through open: only they may /claim an open room or give access
+      ...((admin || granted || knew || invited) && { pw: true }), // in on their own (the password, a key, a grant or an invite link), not only through open: only they may /claim an open room or give access
       ...(jamKey && { jamKey }),
       ...(lite && { lite: true }),
       ...(byKey && { byKey }),
@@ -850,7 +861,7 @@ export class Room extends DurableObject {
     const idle = Number(this.env.ROOM_IDLE_MS) || IDLE_MS,
       alarm = await this.ctx.storage.getAlarm();
     if (!alarm || alarm < now + idle - idle / 90) await this.ctx.storage.setAlarm(now + idle);
-    if (lite) return this.core().welcome({ ws, ...self }, { lite }, key && { key });
+    if (lite) return this.core().welcome({ ws, ...self }, { lite }, { links: true, ...(key && { key }) });
     this.expireFiles(); // before the history it sends; the ledger heals below (jamReport)
     // pictures of members who left without a close (e.g. a deploy) go now
     const here = JSON.stringify(this.members().map((m) => m.id));
@@ -878,6 +889,7 @@ export class Room extends DurableObject {
       {
         iceServers,
         offline: this.offline(),
+        links: true, // it makes invite links (#545): its apps copy one instead of the password
         fileMax: CHAT_FILE.MAX, // chat files are stored here (#642); host.ts sends none: peer to peer
         ...(key && { key })
       }
@@ -1364,8 +1376,11 @@ export class Room extends DurableObject {
   }
 
   // Who may give access (#544): 'members' (the default: rooms are friends) or 'admins'
-  async invites() {
-    return (await this.ctx.storage.get('invites')) ?? 'members';
+  invites() {
+    return this.ctx.storage.kv.get('invites') ?? 'members';
+  }
+  granted(who) {
+    return !!who && this.sql('SELECT 1 FROM grants WHERE who = ?', who).length > 0;
   }
   // { t: 'grant', who }: access for that who, from an admin, or when invites is members from a member who has access now
   // (a grant: never someone only in through open, nor one revoked while still here). Rationed GRANTS a day per giver in this room (kept in fails: it survives sleep) and by the
@@ -1373,8 +1388,7 @@ export class Room extends DurableObject {
   async grant(ws, me, msg: Untrusted) {
     const tell = (text) => this.send(ws, { t: 'notice', text });
     if (typeof msg.who !== 'string' || !WHO.test(msg.who)) return tell("That isn't someone who can be given access.");
-    const has = !!me.who && this.sql('SELECT 1 FROM grants WHERE who = ?', me.who).length > 0;
-    if (!me.admin && (!has || (await this.invites()) !== 'members')) return tell('Only room admins can give access here.');
+    if (!me.admin && (!this.granted(me.who) || this.invites() !== 'members')) return tell('Only room admins can give access here.');
     const by = me.who ?? `admin:${me.id}`,
       key = `grant:${by}`,
       now = Date.now();
@@ -1387,6 +1401,49 @@ export class Room extends DurableObject {
     this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', key, live ? row.n + 1 : 1, live ? row.until : now + DAY);
     sweepFails(this);
     tell('Access given.');
+  }
+  // { t: 'link' } (#545): { t: 'link', code } to its maker only, or { t: 'link', error }: whoever may give access, GRANTS a day (counted in links
+  // itself). One write. The code is never stored, logged or sent again: only its SHA-256 is kept.
+  async link(ws) {
+    const code = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .slice(0, 22); // 128 random bits
+    const hash = await sha(code);
+    // read after that wait, and nothing waits from here on: a burst can't pass the ration, nor someone just removed
+    const me = ws.deserializeAttachment(),
+      now = Date.now(),
+      life = Number(this.env.LINK_MS) || LINK_MS;
+    if (!me?.id) return;
+    const no = (error) => this.send(ws, { t: 'link', error });
+    const has = this.granted(me.who);
+    if (!me.admin && (!has || this.invites() !== 'members'))
+      return no(
+        this.ctx.storage.kv.get('open') === true
+          ? 'This room is open: anyone can join it by its name, with no link.'
+          : has
+            ? 'Only room admins can invite here.'
+            : 'Only people with access to this room can invite.'
+      );
+    const by = me.who ?? `admin:${me.id}`;
+    if (this.sql('SELECT COUNT(*) AS n FROM links WHERE by = ? AND until > ?', by, now + life - DAY)[0]?.n >= GRANTS) return no("Slow down: you've made a lot of invite links today.");
+    const full = this.spend(ws, me);
+    if (full) return no(full);
+    this.sql('DELETE FROM links WHERE until <= ?', now); // expired ones go here, never on a join
+    this.sql('INSERT INTO links VALUES (?, ?, ?, 1, ?)', hash, by, now + life, me.keyHash ?? null);
+    this.send(ws, { t: 'link', code });
+  }
+  // A link's one use: access for who, by its maker. Not when its maker may no longer invite (removed, banned, no longer
+  // admin, or only admins invite now), nor for someone banned. Two writes. Never async: nothing may run between the look
+  // and the writes, so two joins at the same moment can't both use it.
+  redeem(hash, who, now) {
+    const l = who && this.sql('SELECT by, key FROM links WHERE hash = ? AND uses > 0 AND until > ?', hash, now)[0];
+    if (!l || this.sql('SELECT 1 FROM bans WHERE ip IN (?, ?)', who, l.by).length) return false;
+    const admin = this.sql('SELECT 1 FROM admins WHERE hash = ? UNION ALL SELECT 1 FROM admin_accounts WHERE who = ?', l.key, l.by).length > 0;
+    if (!admin && (!this.granted(l.by) || this.invites() !== 'members')) return false;
+    this.sql('UPDATE links SET uses = 0 WHERE hash = ?', hash);
+    this.sql('INSERT INTO grants VALUES (?, ?, ?)', who, l.by, now);
+    return true;
   }
 
   // Admin or not (#749): written and removed for the account and its keys, so its other devices here change too, and no
@@ -1445,7 +1502,7 @@ export class Room extends DurableObject {
       }
       // access by who (#544): the list, who may give it, taking it from one person or from everyone
       case 'access':
-        return this.send(ws, { t: 'access', grants: this.sql('SELECT who, by, at FROM grants ORDER BY at'), invites: await this.invites() });
+        return this.send(ws, { t: 'access', grants: this.sql('SELECT who, by, at FROM grants ORDER BY at'), invites: this.invites() });
       case 'invites': {
         if (msg.invites !== 'members' && msg.invites !== 'admins') return tell('Who can invite is members or admins.');
         await this.ctx.storage.put('invites', msg.invites);
@@ -1458,6 +1515,7 @@ export class Room extends DurableObject {
       }
       case 'revokeall': {
         this.sql('DELETE FROM grants');
+        this.sql('DELETE FROM links'); // open invite links too, an admin's as well: nobody comes in by an old one
         await this.rekey(); // their peek keys end too (as after a kick); everyone here gets the new one
         return all({ t: 'notice', text: `${me.name} removed everyone's access: new joins need the password or a new invite.` });
       }

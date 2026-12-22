@@ -62,6 +62,29 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             )
     }
 
+    /// `Command::InviteLink`.
+    pub(super) fn ask_invite(&mut self) {
+        if self.is_joined() {
+            self.invite_asked = true;
+            self.send(&ClientMsg::Link);
+        } else {
+            self.event(Event::InviteRefused("Not connected to the room.".into()));
+        }
+    }
+
+    /// The room's answer, only when we asked: it goes to the clipboard.
+    pub(super) fn invite_answer(&mut self, code: Option<&str>, error: Option<String>) {
+        if !std::mem::take(&mut self.invite_asked) {
+            return;
+        }
+        let url = self.req.as_ref().map_or("", |r| r.url.0.as_str());
+        let link = code.and_then(|c| crate::invite::code_link(url, c));
+        self.event(link.map_or_else(
+            || Event::InviteRefused(error.unwrap_or_else(|| "The room sent no invite link.".into())),
+            Event::InviteLink,
+        ));
+    }
+
     /// Leaves voice before we go: the room then says `gone`, so friends hang up at once instead of holding a ghost
     /// of us.
     pub(super) fn hang_up(&mut self) {
@@ -86,6 +109,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     pub(super) fn reset(&mut self) {
         self.link = Link::Down;
         self.file_asks.clear();
+        self.invite_asked = false;
         self.ghost_timer = None;
         self.voice_back = None;
         self.jam_voice_timer = None;
@@ -143,8 +167,13 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             .then(|| req.identity.clone())
             .flatten();
         let (socket, identity, timeout) = (self.socket.clone(), self.identity.clone(), self.clock.sleep(CONNECT));
+        let invited = req.inv.is_some();
         let work = async move {
             let id = identity.fresh(url.clone()).await.or(first);
+            // the link would give its access to a guest, and be used up: this account couldn't come back in with it
+            if invited && id.is_none() && identity.signed_in() {
+                return Err(Error::Connect("the account didn't answer".into()));
+            }
             let conn = socket.connect(url.0).await?;
             Ok((conn, id))
         };
@@ -210,6 +239,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             owner_key,
             owner_keys_old: (!old.is_empty()).then_some(old),
             identity,
+            inv: req.inv,
             // a lite session never resumes (the server ignores one)
             resume: if lite.is_some() { None } else { self.resume.clone() },
             lite,
@@ -226,6 +256,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 id,
                 text: "The connection to the room was lost.".into(),
             });
+        }
+        if std::mem::take(&mut self.invite_asked) {
+            self.event(Event::InviteRefused("The connection to the room was lost.".into()));
         }
         let Some(req) = &self.req else { return };
         if !self.joined
