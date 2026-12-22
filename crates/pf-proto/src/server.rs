@@ -32,6 +32,12 @@ pub struct FullWelcome {
     pub profiles: BTreeMap<String, Profile>,
     pub board: Vec<Sound>,
     pub emoji: Vec<Emoji>,
+    /// The display name an admin gave the room (#621); none: the address shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_name: Option<String>,
+    /// The room's picture, a PNG or GIF data URL (#622).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_pic: Option<String>,
     pub jams: Vec<JamListItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jam_key: Option<String>,
@@ -66,6 +72,10 @@ pub struct LiteWelcome {
     pub history: BTreeMap<String, Vec<ChatMessage>>,
     pub mine: Vec<MsgId>,
     pub latest: BTreeMap<String, Ms>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_pic: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -336,6 +346,13 @@ pub enum ServerMsg {
     },
     Emoji {
         emoji: Vec<Emoji>,
+    },
+    /// The room's display name and picture after a change; an absent one is unset.
+    RoomLook {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pic: Option<String>,
     },
     Events {
         events: Vec<RoomEvent>,

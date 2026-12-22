@@ -154,10 +154,20 @@ impl Shell {
             }
         })
         .detach();
-        let mut room = room;
+        let (mut room, address) = (room, key.to_string());
         cx.spawn(async move |this, cx| {
             while room.changed().await.is_ok() {
-                let phase = room.borrow_and_update().phase.clone();
+                let (phase, name, pic) = {
+                    let v = room.borrow_and_update();
+                    (v.phase.clone(), v.name.clone(), v.pic.clone())
+                };
+                if phase == Phase::Joined {
+                    this.update(cx, |s, cx| {
+                        s.keep_look(&address, name.as_deref(), pic.as_deref());
+                        cx.notify();
+                    })
+                    .ok();
+                }
                 tracing::info!("lite {k2}: {phase:?}");
                 if matches!(phase, Phase::Failed(_) | Phase::Removed(_)) {
                     this.update(cx, |s, cx| s.lite_refused(&k2, epoch, cx)).ok();

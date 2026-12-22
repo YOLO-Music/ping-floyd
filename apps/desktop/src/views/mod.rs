@@ -766,6 +766,9 @@ impl Shell {
                 }
                 self.current = Some(j.address);
             }
+            if let Some(room) = self.current.clone() {
+                self.keep_look(&room, v.name.as_deref(), v.pic.as_deref());
+            }
         }
         if forgets_room(&v.phase)
             && let Some(a) = self
@@ -1206,7 +1209,10 @@ impl Render for Shell {
         // zoom: spacing and inherited text sizes follow the rem size
         window.set_rem_size(px(16. * self.prefs.zoom_pct() as f32 / 100.));
         let (title, bar) = match (&self.current, self.entered) {
-            (Some(room), true) => (format!("{room} - {APP_NAME}"), room.clone()),
+            (Some(room), true) => {
+                let name = self.saved.title(room);
+                (format!("{name} - {APP_NAME}"), name)
+            }
             _ => (APP_NAME.to_string(), APP_NAME.to_string()),
         };
         if title != self.title {

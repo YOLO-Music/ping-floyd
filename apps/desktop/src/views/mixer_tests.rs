@@ -249,6 +249,55 @@ fn a_strips_settings_open_beside_it_and_move_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn every_strips_fader_and_foot_sit_at_the_same_height_whatever_it_says(cx: &mut TestAppContext) {
+    let h = shell("mixer-level", false, cx);
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let add = C::AddInput {
+        id: String::new(),
+        label: String::new(),
+        low_latency: true,
+    };
+    m.apply(add, &st);
+    m.apply(C::AddDaw, &st);
+    m.apply(C::AddApp("player".into()), &st);
+    let vm = m.vm();
+    assert_eq!(vm.strips.len(), 4, "voice, instrument, DAW, app");
+    let mut vm = vm;
+    vm.strips[0].note = Some("A long note that would take several lines of a narrow strip if it wrapped".into());
+    let (commands, _sent) = mpsc::unbounded_channel();
+    let (_vm, rx) = watch::channel(vm);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.mixer.commands = commands;
+            s.mixer.vm = rx;
+            s.toggle_mixer(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    for height in [520., 600., 680., 750.] {
+        v.simulate_resize(size(px(940.), px(height)));
+        v.run_until_parked();
+        let at = |v: &mut VisualTestContext, what: &'static str| {
+            let b = v.debug_bounds(what).unwrap_or_else(|| panic!("no {what} at {height}"));
+            (b.top(), b.bottom())
+        };
+        let fader = at(&mut v, "fader-0");
+        for other in ["fader-1", "fader-2", "fader-3", "fader-master"] {
+            assert_eq!(at(&mut v, other), fader, "{other} at {height}");
+        }
+        let foot = at(&mut v, "foot-0");
+        for other in ["foot-1", "foot-2", "foot-3"] {
+            assert_eq!(at(&mut v, other), foot, "{other} at {height}");
+        }
+        assert!(foot.1 <= px(height), "{height}: the foot is in the window");
+        assert!(fader.1 - fader.0 >= px(100.), "{height}: a fader worth reading");
+    }
+}
+
+#[gpui::test]
 fn a_small_window_shows_the_rows_that_fit(cx: &mut TestAppContext) {
     let o = open("mixer-rows-fit", cx);
     let mixer = o.window(cx);
@@ -319,7 +368,7 @@ fn a_muted_instrument_says_so_and_unmutes_and_the_x_removes_a_strip(cx: &mut Tes
     cx.run_until_parked();
     let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
     let mut v = VisualTestContext::from_window(mixer.into(), cx);
-    click(&mut v, "Unmute input 2");
+    click(&mut v, "Input 2 mute");
     click(&mut v, "Remove input 2");
     let got: Vec<C> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
     assert!(got.contains(&C::Mute { strip, on: false }), "{got:?}");

@@ -236,6 +236,8 @@ pub(crate) fn to_main<A: gpui::Action + Clone>(raise: bool) -> impl Fn(&A, &mut 
     }
 }
 
+/// A fader this tall still has 0, −12, −24 and −∞ clear of each other on the longest scale (+18).
+const SHORTEST: f32 = 80.0;
 /// The key the window's last size and place are saved under.
 const PLACE: &str = "mixerWindow";
 /// The strips' rows need this much height with the faders at their shortest: a shorter window scrolls up and down.
@@ -1410,16 +1412,9 @@ impl MixerWindow {
         if self.grows() {
             return fader::FADER_H;
         }
-        // what the tallest strip has besides its fader, measured at 100%: title bar, toolbar, head, rows, pan, readout,
-        // foot. The rows are in rems, so it grows with the zoom.
-        let rest = if strip::compact(window) {
-            // title bar, toolbar, head, peak, foot, and the rows that fit
-            220. + self.compact_fit(window).1
-        } else {
-            let slots = self.vm.strips.iter().map(|s| s.slots_shown).max().unwrap_or(1);
-            495. + 28. * slots.saturating_sub(1) as f32
-        };
-        (f32::from(window.viewport_size().height) - rest * strip::zoom(window)).clamp(fader::FADER_MIN, fader::FADER_H)
+        // the window less everything else a strip shows. Never so short that the scale loses a number that matters.
+        let rest = self.fit(window).1;
+        (f32::from(window.viewport_size().height) - rest * strip::zoom(window)).clamp(SHORTEST, fader::FADER_H)
     }
 
     #[allow(clippy::too_many_lines)] // the bus strip's element tree
@@ -1442,6 +1437,7 @@ impl MixerWindow {
             .child(crate::widgets::scroll("output-bar", scrolled))
     }
 
+    #[allow(clippy::too_many_lines)] // one strip's element tree
     fn render_master(&self, height: f32, compact: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let this = &cx.weak_entity();
         let m = &self.vm.master;
@@ -1450,34 +1446,42 @@ impl MixerWindow {
         pinned("master", "To call", compact, (pal().accent, look::LED_LISTEN))
             .child(
                 div()
-                    .text_color(rgb(pal().muted))
-                    .text_size(gpui::rems(11. / 16.))
-                    .when(compact, gpui::Styled::hidden) // the notes fold away with the strips' rows
-                    .child(m.protect_text.clone()),
-            )
-            // a quiet warning, as the dropouts chip
-            .children(self.loss.clone().map(|hint| {
-                chip("packet-loss", hint.clone(), hint)
-                    .role(Role::Status)
-                    .text_color(rgb(look::ink(AMBER)))
-            }))
-            .child(
-                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_hidden()
                     .flex()
-                    .flex_wrap()
+                    .flex_col()
                     .gap_1()
-                    .when(compact, gpui::Styled::hidden)
-                    .child(track_chip("Voice track", m.voice_strips))
-                    .child(track_chip("Instrument track", m.instrument_strips)),
+                    .child(
+                        div()
+                            .text_color(rgb(pal().muted))
+                            .text_size(gpui::rems(11. / 16.))
+                            .when(compact, gpui::Styled::hidden) // the notes fold away with the strips' rows
+                            .child(m.protect_text.clone()),
+                    )
+                    // a quiet warning, as the dropouts chip
+                    .children(self.loss.clone().map(|hint| {
+                        chip("packet-loss", hint.clone(), hint)
+                            .role(Role::Status)
+                            .text_color(rgb(look::ink(AMBER)))
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .when(compact, gpui::Styled::hidden)
+                            .child(track_chip("Voice track", m.voice_strips))
+                            .child(track_chip("Instrument track", m.instrument_strips)),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(pal().muted))
+                            .text_size(gpui::rems(11. / 16.))
+                            .when(compact, gpui::Styled::hidden)
+                            .child(m.fader_note.clone()),
+                    ),
             )
-            .child(
-                div()
-                    .text_color(rgb(pal().muted))
-                    .text_size(gpui::rems(11. / 16.))
-                    .when(compact, gpui::Styled::hidden)
-                    .child(m.fader_note.clone()),
-            )
-            .child(div().flex_1())
             .child(
                 div()
                     .h(px(look::READOUT_H))
@@ -1488,11 +1492,11 @@ impl MixerWindow {
             .child(
                 div()
                     .flex()
-                    .flex_shrink(look::FADER_YIELDS)
+                    .flex_none()
+                    .debug_selector(|| "fader-master".into())
                     .gap(px(look::FADER_GAP))
                     .h(px(height))
-                    .min_h(px(fader::FADER_MIN))
-                    .child(fader::scale(6.0))
+                    .child(fader::scale_at(6.0, height))
                     .child(look::meter(
                         "master-meter",
                         "To call level".into(),
@@ -1578,17 +1582,14 @@ fn pinned(id: &'static str, title: &'static str, compact: bool, bar: (u32, u32))
             false,
         )])
         .child(
-            div()
-                .h(px(4.))
-                .mt(px(-8.))
-                .mx(px(-8.))
-                .mb(px(4.))
-                .rounded_t(px(10.))
-                .bg(gpui::linear_gradient(
-                    90.,
-                    gpui::linear_color_stop(rgb(bar.0), 0.),
-                    gpui::linear_color_stop(rgb(bar.1), 1.),
-                )),
+            crate::widgets::strip::top_bar(gpui::linear_gradient(
+                90.,
+                gpui::linear_color_stop(rgb(bar.0), 0.),
+                gpui::linear_color_stop(rgb(bar.1), 1.),
+            ))
+            .mt(px(-8.))
+            .mx(px(-8.))
+            .mb(px(4.)),
         )
         .child(
             div()
@@ -1675,23 +1676,21 @@ mod tests {
     }
 
     #[test]
-    fn a_compact_strip_shows_as_many_rows_as_fit_in_order() {
-        let shown = |height, slots| strip::compact_rows(height, slots).0;
-        // mic, noise and gate, effects, pan
-        for (height, rows) in [
-            (300., 0),
-            (347., 0),
-            (348., 1),
-            (388., 2),
-            (424., 3),
-            (462., 4),
-            (520., 4),
-        ] {
+    fn a_strip_shows_as_many_rows_as_fit_in_order() {
+        let shown = |height: f32, slots| strip::fit_rows(height, height < 600.0, slots, 3).0;
+        // mic, noise and gate, effects, pan, channels, Low latency, track, what it says
+        for (height, rows) in [(300., 0), (342., 1), (382., 2), (418., 3), (456., 4), (520., 5)] {
             assert_eq!(shown(height, 1), rows, "{height}");
         }
-        // a taller rack drops the pan sooner, then itself
-        assert_eq!(shown(462., 2), 3);
-        assert_eq!(shown(520., 6), 2);
+        // no jump to everything at 600: the fader keeps its height
+        assert_eq!(shown(600., 1), 4);
+        assert_eq!(shown(680., 1), 7);
+        assert_eq!(shown(750., 1), 8);
+        for height in [342_u16, 520, 600, 640, 680, 750] {
+            let h = f32::from(height);
+            let left = h - strip::fit_rows(h, h < 600.0, 1, 3).1;
+            assert!(left >= 100.0, "{h}: a {left} px fader");
+        }
     }
 
     #[test]

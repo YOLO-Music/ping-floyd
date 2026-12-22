@@ -73,6 +73,8 @@ impl Shell {
         let this = cx.weak_entity();
         let room = self.current.clone().unwrap_or_default();
         let t = |cx: &Context<Self>| cx.weak_entity();
+        let title = self.saved.title(&room);
+        let pic = self.saved.pic(&room).and_then(super::people::pic_image);
         let header = div()
             .flex()
             .items_center()
@@ -82,13 +84,19 @@ impl Shell {
             .h(gpui::rems(48. / 16.))
             .border_b_1()
             .border_color(rgb(p.deep))
+            .children(pic.map(|i| {
+                gpui::img(i)
+                    .flex_none()
+                    .size(gpui::rems(28. / 16.))
+                    .rounded(gpui::rems(0.5))
+            }))
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
                     .truncate()
                     .font_weight(gpui::FontWeight::BOLD)
-                    .child(room.clone()),
+                    .child(title),
             )
             .child({
                 let t = t(cx);

@@ -175,6 +175,10 @@ pub struct Note {
     pub replies: Vec<(String, String)>,
     /// Written by us (the song's `mine`).
     pub mine: bool,
+    /// The track it was put on, and the region it travels with; `off` is its `at` as stored (from that region's start).
+    pub track: Option<Value>,
+    pub clip: Option<Value>,
+    pub off: f64,
 }
 
 /// A marker: a named flag on a whole beat.
@@ -312,6 +316,9 @@ impl Song {
                 done: c.get("done").map(|d| s(d, "by")),
                 replies: arr(c, "replies").iter().map(|r| (s(r, "by"), s(r, "text"))).collect(),
                 mine: c.get("id").is_some_and(|i| mine.contains(&i)),
+                track: c.get("track").cloned(),
+                clip: c.get("clip").cloned(),
+                off: f(c, "at"),
             })
             .collect();
         Self {
@@ -334,6 +341,18 @@ impl Song {
             notes,
             marks,
         }
+    }
+
+    /// The track whose lane a note's pin is in, and where: its region's (wherever that is now), else the one it was
+    /// put on. None (no track, or it's gone): an ordinary note on the ruler.
+    pub fn pin_of(&self, n: &Note) -> Option<(usize, f64)> {
+        if let Some(id) = &n.clip
+            && let Some((t, _, c)) = self.clips().find(|(.., c)| c.id == *id && !c.key.ends_with("+copy"))
+        {
+            return Some((t, c.start + n.off));
+        }
+        let id = n.track.as_ref()?;
+        Some((self.tracks.iter().position(|t| t.id == *id)?, n.at))
     }
 
     /// A beat and a bar in samples.

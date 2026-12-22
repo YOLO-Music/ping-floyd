@@ -3,6 +3,8 @@
   // brace, markers and note flags, a lane per track with its takes and their waveforms, and the playhead. Names and text
   // come from other people: always set as text.
   import { untrack } from 'svelte';
+  import { rec, arm } from './record.svelte.js';
+  import { core } from './core.svelte.js';
   import { player, seek, setLoop, toggleLoop, toggleSolo, piecesOf, peaksOf } from './jam-play.svelte.js';
   import { ui } from './page.svelte.js';
   import { dbText } from './db.js';
@@ -28,7 +30,7 @@
   const pps = $derived((Math.max(room, 200) / (bars * bar)) * zoom); // pixels per second: the whole song fits at zoom 1
   const width = $derived(bars * bar * pps);
   const step = $derived(Math.max(1, Math.ceil(28 / (bar * pps)))); // bars between numbers
-  const head = $derived(ui.phone ? 112 : 200);
+  const head = $derived(ui.phone ? 160 : 200); // R, M and S at 44 px
 
   const watch = (node) => {
     const seen = new ResizeObserver(() => (room = node.clientWidth - head));
@@ -198,6 +200,7 @@
                 <span class="hint">{t.by}{t.mute ? ' · muted' : ''} · {count(t)}</span>
               </button>
               <div class="keys">
+                {#if !t.sound && !core.jam.drive}<button class="lamp arm" aria-label={`Record on ${t.name}`} aria-pressed={rec.arm?.song === song.id && rec.arm.track === t.id} disabled={!!rec.state} onclick={() => arm(song.id, t.id)}>R</button>{/if}
                 <button class="lamp" aria-label={`${t.name}: muted for everyone`} aria-pressed={t.mute} disabled>M</button>
                 <button class="lamp solo" aria-label={`Solo ${t.name}`} aria-pressed={!!player.solo[t.id]} onclick={() => toggleSolo(t.id)}>S</button>
                 {#if !ui.phone}<span class="db">{dbText(t.gain ?? 1)}</span>{/if}
@@ -222,13 +225,13 @@
           {#if shown[t.id] && !ui.phone}<ul class="takes">{@render takeRows(t)}</ul>{/if}
         </li>
       {:else}
-        <li class="empty">No tracks yet. Record or import in the desktop app.</li>
+        <li class="empty">No tracks yet.</li>
       {/each}
     </ul>
     <div class="at" style:left="{head + player.pos * pps}px" aria-hidden="true"></div>
   </div>
 </div>
-<p class="hint where">{time(player.len)} long. Record in the desktop app.</p>
+<p class="hint where">{time(player.len)} long. Edit and import in the desktop app.</p>
 
 {#if ui.phone && sheeted}
   <!-- a phone's track: its takes in a bottom sheet, rows a finger can hit -->
@@ -253,7 +256,7 @@
   .playhead { position: absolute; inset: 32px 0 0; cursor: pointer; background-image: linear-gradient(90deg, #6d6f78 1px, transparent 1px), linear-gradient(90deg, #6d6f78 1px, transparent 1px); background-repeat: repeat-x; background-position: left bottom; }
   .num { position: absolute; top: 2px; padding-left: 3px; font-size: 12px; color: var(--muted); pointer-events: none; }
   .mark, .flag { position: absolute; bottom: 0; min-height: var(--tap); min-width: var(--tap); padding: 0 4px; font-size: 12px; max-width: 120px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .flag { bottom: auto; top: 32px; background: var(--accent); border-radius: 4px 4px 4px 0; }
+  .flag { bottom: auto; top: 32px; background: var(--accent); color: var(--on-accent, #fff); border-radius: 4px 4px 4px 0; }
   .flag :global(svg) { width: 12px; height: 12px; }
   .band { position: absolute; top: 32px; height: 4px; background: var(--accent); pointer-events: none; }
   .tracks { list-style: none; margin: 0; padding: 0; }
@@ -265,13 +268,14 @@
   .keys { display: flex; align-items: center; gap: 4px; padding: 0 8px 4px; }
   .lamp { min-width: var(--tap); min-height: var(--tap); padding: 0; font-weight: 700; background: var(--raised); border: 1px solid var(--line); }
   .lamp[aria-pressed='true'] { background: color-mix(in srgb, var(--red) 45%, var(--bg-2)); border-color: var(--red); }
+  .lamp.arm[aria-pressed='true'] { background: var(--red); color: #fff; }
   .lamp.solo[aria-pressed='true'] { background: color-mix(in srgb, #f0b232 45%, var(--bg-2)); border-color: #f0b232; }
   .lamp:disabled { opacity: 0.6; }
   .db { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .lane { position: relative; flex: none; min-height: 72px; background-image: linear-gradient(90deg, var(--bg-3) 1px, transparent 1px); }
   .region { position: absolute; top: 4px; bottom: 4px; display: flex; flex-direction: column; overflow: hidden; border-radius: 6px; border: 1px solid var(--tc); background: color-mix(in srgb, var(--tc) 22%, transparent); }
   .region.stale { background-image: repeating-linear-gradient(45deg, transparent 0 6px, rgba(0, 0, 0, 0.35) 6px 12px); }
-  .region-name { font-size: 12px; padding: 0 4px; white-space: nowrap; overflow: hidden; background: color-mix(in srgb, var(--tc) 45%, #000); }
+  .region-name { font-size: 12px; padding: 0 4px; white-space: nowrap; overflow: hidden; background: color-mix(in srgb, var(--tc) 45%, #000); color: #fff; }
   .region svg { flex: 1; min-height: 0; width: 100%; }
   .region path { stroke: var(--tc); stroke-width: 1px; vector-effect: non-scaling-stroke; }
   .midi { position: relative; flex: 1; margin: 2px 0; }

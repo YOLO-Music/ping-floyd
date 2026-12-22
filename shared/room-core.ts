@@ -7,7 +7,7 @@ import { CHANNELS, VOICE_CHANNELS, voiceOf, clickBack, dmEntry, forwardEntry, no
 import { isChat, chatEntry, shown, magicFx, babySeedOf, isMessageChange, messageChange, searchSpec, readsOf, newerReads, str } from './rules.ts'; // chat
 import { historyFor, jamShown, jamSongFor, jamList } from './rules.ts'; // the jam room
 import { joinName, topicsOf } from './rules.ts'; // joins
-import { adminError, boardChange, emojiChange, eventChange, eventsFor, topicChange, channelChange, eeChange, magicOf, magicChange, openNotice, babySeed, babyNotice } from './rules.ts'; // stored room settings
+import { adminError, roomNameChange, roomPicChange, boardChange, emojiChange, eventChange, eventsFor, topicChange, channelChange, eeChange, magicOf, magicChange, openNotice, babySeed, babyNotice } from './rules.ts'; // stored room settings
 
 export interface Member {
   id: number;
@@ -30,7 +30,7 @@ export interface Member {
 }
 // The room's stored settings (room server: ctx.storage.kv; hosted room: chat.db's meta rows), all synchronous so a handler
 // never awaits between its read and its write. Unset: undefined (the core supplies the defaults).
-type Kv = 'channels' | 'voiceChannels' | 'topics' | 'board' | 'emoji' | 'events' | 'ee' | 'magic' | 'babytalk' | 'open';
+type Kv = 'channels' | 'voiceChannels' | 'topics' | 'board' | 'emoji' | 'events' | 'ee' | 'magic' | 'babytalk' | 'open' | 'roomName' | 'roomPic';
 export interface RoomPort<M extends Member> {
   members(): M[]; // everyone joined, in join order
   send(m: M, msg: object): void;
@@ -95,6 +95,22 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
   const all = (msg: object) => port.members().forEach((m) => port.send(m, msg));
   const kv = port.kv;
   const voiceChannels = (): string[] => kv.get('voiceChannels') ?? VOICE_CHANNELS;
+  // the room's display name and picture (#621, #622), each left out while unset: an app from before them sees no change
+  const look = () => {
+    const roomName = kv.get('roomName'),
+      roomPic = kv.get('roomPic');
+    return { ...(roomName && { roomName }), ...(roomPic && { roomPic }) };
+  };
+  // the new one stored and everyone told both (an absent one is unset)
+  const setLook = (me: M, key: 'roomName' | 'roomPic', value: string) => {
+    const error = limit('roomLook', me, LIMITS.roomLook);
+    if (error) return void notice(me, error);
+    if ((kv.get(key) ?? '') === value) return;
+    kv.put(key, value);
+    const { roomName: name, roomPic: pic } = look();
+    all({ t: 'roomLook', ...(name && { name }), ...(pic && { pic }) });
+    return true;
+  };
   // every chat message reads these: kept in memory (the room server's reads are its daily budget), changed only here
   let magicNow, babyNow;
   const magic = () => (magicNow ??= magicOf(kv.get('magic')));
@@ -411,6 +427,16 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
       all({ t: 'notice', text: `${them.name} ${on ? 'is now an admin' : 'is no longer an admin'}.` });
     },
     unadmin: (me, msg, them) => admins.admin(me, msg, them),
+    roomname(me, msg) {
+      const change = roomNameChange(msg);
+      if (change.error !== undefined) return notice(me, change.error);
+      if (setLook(me, 'roomName', change.name)) all({ t: 'notice', text: change.name ? `${me.name} renamed the room to ${change.name}.` : `${me.name} removed the room's name.` });
+    },
+    roompic(me, msg) {
+      const change = roomPicChange(msg);
+      if (change.error !== undefined) return notice(me, change.error);
+      setLook(me, 'roomPic', change.pic);
+    },
     // a deleted text channel's messages go with it (riffs' audio too), and its topic
     newchannel: textChannel,
     deletechannel: textChannel,
@@ -516,7 +542,7 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     if (w.lite) {
       const after = Object.fromEntries(channels.map((c) => [c, port.chat.after(c, w.lite![c])]));
       const latest = Object.fromEntries(channels.map((c) => [c, port.chat.newest(c)]).filter(([, ts]) => ts));
-      port.send(me, { t: 'welcome', v: 2, id: me.id, lite: true, channels, voiceChannels: voiceChannels(), ...historyFor(after, me), latest, ...open, ...extra });
+      port.send(me, { t: 'welcome', v: 2, id: me.id, lite: true, channels, voiceChannels: voiceChannels(), ...historyFor(after, me), latest, ...open, ...look(), ...extra });
       reads(me);
       return port.roster();
     }
@@ -538,6 +564,7 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
       jamKey: me.jamKey,
       ...(ee.length && { ee }),
       ...open,
+      ...look(),
       ...(baby() && { babytalk: true, babySeed: baby() }),
       ...extra
     });

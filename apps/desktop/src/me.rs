@@ -49,6 +49,19 @@ impl MeFile {
 /// A picture file's bytes as a profile picture: a 128 px square from its middle, a JPEG data URL (~10 KB; profiles.ts
 /// `avatarFrom`). An error says why it couldn't be read.
 pub fn avatar_from(bytes: &[u8]) -> Result<String, image::ImageError> {
+    let small = square_from(bytes)?
+        .resize_exact(128, 128, image::imageops::FilterType::Triangle)
+        .into_rgb8();
+    let mut out = Cursor::new(Vec::new());
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&small)?;
+    Ok(format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(out.into_inner())
+    ))
+}
+
+/// The square from a picture's middle, the right way up.
+fn square_from(bytes: &[u8]) -> Result<image::DynamicImage, image::ImageError> {
     use image::ImageDecoder as _;
     let mut decoder = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()?
@@ -58,16 +71,40 @@ pub fn avatar_from(bytes: &[u8]) -> Result<String, image::ImageError> {
     let mut img = image::DynamicImage::from_decoder(decoder)?;
     img.apply_orientation(orientation);
     let s = img.width().min(img.height());
-    let square = img.crop_imm((img.width() - s) / 2, (img.height() - s) / 2, s, s);
-    let small = square
-        .resize_exact(128, 128, image::imageops::FilterType::Triangle)
-        .into_rgb8();
-    let mut out = Cursor::new(Vec::new());
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&small)?;
-    Ok(format!(
-        "data:image/jpeg;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(out.into_inner())
-    ))
+    Ok(img.crop_imm((img.width() - s) / 2, (img.height() - s) / 2, s, s))
+}
+
+/// A room's picture (#622): a square from the middle, 256 px, as a PNG or GIF data URL (the types a room takes) of at
+/// most 64 KB. A photo too big as a PNG is a GIF (256 colours), then smaller.
+#[must_use]
+pub fn room_pic_from(bytes: &[u8]) -> Option<String> {
+    const PIC_MAX: usize = 65536;
+    let square = square_from(bytes).ok()?;
+    if square.width() == 0 {
+        return None;
+    }
+    for side in [256u32, 192, 128, 96] {
+        let small = square
+            .resize_exact(side, side, image::imageops::FilterType::Triangle)
+            .into_rgba8();
+        for gif in [false, true] {
+            let mut out = Cursor::new(Vec::new());
+            if gif {
+                image::codecs::gif::GifEncoder::new_with_speed(&mut out, 10)
+                    .encode(&small, side, side, image::ExtendedColorType::Rgba8)
+                    .ok()?;
+            } else {
+                small.write_to(&mut out, image::ImageFormat::Png).ok()?;
+            }
+            let kind = if gif { "gif" } else { "png" };
+            let data = base64::engine::general_purpose::STANDARD.encode(out.into_inner());
+            let url = format!("data:image/{kind};base64,{data}");
+            if url.len() <= PIC_MAX {
+                return Some(url);
+            }
+        }
+    }
+    None
 }
 
 /// A room emoji from a picture: the whole picture, centred on a transparent square of 64, 48 or 32 px (the biggest whose
@@ -204,5 +241,38 @@ mod emoji_tests {
         );
         assert!(url.len() <= 8192);
         assert!(emoji_from(b"nope").is_none());
+    }
+
+    #[test]
+    fn a_room_picture_is_a_square_png_or_gif_of_at_most_64_kb() {
+        let png_of = |img: image::RgbaImage| {
+            let mut png = Cursor::new(Vec::new());
+            img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            png.into_inner()
+        };
+        let decoded = |url: &str| {
+            let b64 = url.split_once(";base64,").unwrap().1;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+            image::load_from_memory(&bytes).unwrap()
+        };
+        // a plain picture keeps 256 px as a PNG
+        let flat = room_pic_from(&png_of(image::RgbaImage::from_pixel(
+            600,
+            300,
+            image::Rgba([9, 9, 9, 255]),
+        )))
+        .unwrap();
+        assert!(flat.starts_with("data:image/png;base64,iVBORw0KGgo"));
+        assert_eq!((decoded(&flat).width(), decoded(&flat).height()), (256, 256));
+        // noise, the worst case, still fits
+        let mut n = 1u32;
+        let noise = image::RgbaImage::from_fn(512, 512, |_, _| {
+            n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            image::Rgba([(n >> 24) as u8, (n >> 16) as u8, (n >> 8) as u8, 255])
+        });
+        let url = room_pic_from(&png_of(noise)).unwrap();
+        assert!(url.len() <= 65536 && (url.starts_with("data:image/png;") || url.starts_with("data:image/gif;")));
+        assert_eq!(decoded(&url).width(), decoded(&url).height());
+        assert!(room_pic_from(b"nope").is_none());
     }
 }

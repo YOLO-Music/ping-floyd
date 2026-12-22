@@ -4,18 +4,23 @@
 //! core's, so a refusal comes back as the status line.
 
 use gpui::{
-    AppContext as _, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::*, rgb,
+    AppContext as _, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
+    SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::*, rgb,
 };
 use pf_core::Command;
 use pf_core::jam::state::JamCmd;
 use serde_json::{Value, json};
 
-use super::model::{Marker, Note, Song};
+use super::keys::{Enter, PlayStop};
+use super::members::u_px;
+use super::model::{Marker, Note, Row, Song};
 use super::side::Side;
-use super::{JamView, MARK_H, RATE, RULER_H, btn, u};
+use super::{JamView, MARK_H, RATE, RULER_H, btn, focus_ring, u};
 use crate::palette::pal;
+use pf_core::people::color_of;
+
 use crate::widgets::button::tool_btn;
+use crate::widgets::popover::popover;
 use crate::widgets::{Editor, MenuItem, TextInput};
 
 /// Which notes the panel lists.
@@ -34,8 +39,9 @@ pub(super) enum Mode {
     /// A new note at the playhead (or the cycle's range).
     #[default]
     New,
-    /// A new note where the ruler was asked for one: song samples and length.
-    At(f64, f64),
+    /// A new note where the ruler or a lane was asked for one: song samples, length, and the lane's track with the
+    /// region under the pointer (none: the whole song).
+    At(f64, f64, Option<(Value, Option<Value>)>),
     Reply(Value),
     Edit(Value),
     /// A marker's new name.
@@ -53,6 +59,12 @@ pub(super) struct NotesState {
     pub lyrics: gpui::Entity<Editor>,
     /// The song whose lyrics are being edited (another song opened: the box is closed).
     pub editing: Option<String>,
+    /// The pin whose popover is open, and where.
+    pub open: Option<(Value, gpui::Point<gpui::Pixels>)>,
+    /// What takes the keyboard in the popover, and what had it before.
+    pub focus: (gpui::FocusHandle, Option<gpui::FocusHandle>),
+    /// A chat link just followed (song, bar): that bar's notes show although notes are hidden.
+    pub peek: Option<(String, u32)>,
 }
 
 impl NotesState {
@@ -78,6 +90,9 @@ impl NotesState {
             song: None,
             lyrics,
             editing: None,
+            open: None,
+            focus: (cx.focus_handle(), None),
+            peek: None,
         }
     }
 }
@@ -91,15 +106,52 @@ fn bar_of(s: &Song, at: f64) -> u32 {
     s.bar_beat(at).0
 }
 
+/// A pin's face, in design pixels.
+const PIN: f32 = 16.;
+
+/// Lane pins as drawn: each group's row, x, and which of `s.notes` it holds. Pins that would overlap are one.
+fn pin_groups(mut pins: Vec<(usize, f64, usize)>) -> Vec<(usize, f64, Vec<usize>)> {
+    pins.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut out: Vec<(usize, f64, Vec<usize>)> = Vec::new();
+    for (t, x, i) in pins {
+        match out.last_mut() {
+            Some(g) if g.0 == t && x - g.1 < f64::from(PIN) => g.2.push(i),
+            _ => out.push((t, x, vec![i])),
+        }
+    }
+    out
+}
+
 impl JamView {
     fn note_visible(&self, n: &Note) -> bool {
-        let me = &self.vm.me;
         match self.nt.filter {
             Filter::Open => n.done.is_none(),
             Filter::Resolved => n.done.is_some(),
             Filter::Mine => n.mine,
-            Filter::AtMe => pings(&n.text, me) || n.replies.iter().any(|(_, t)| pings(t, me)),
+            Filter::AtMe => self.note_pings(n),
         }
+    }
+
+    /// Whether the timeline draws `n`. Hidden notes still show when one is open and names you, or a chat link just
+    /// led to its bar.
+    fn note_drawn(&self, s: &Song, n: &Note) -> bool {
+        !self.vm.layout.hide_notes
+            || (n.done.is_none() && self.note_pings(n))
+            || (self.nt.peek.as_ref()).is_some_and(|(id, bar)| *id == s.id && bar_of(s, n.at) == *bar)
+    }
+
+    fn note_pings(&self, n: &Note) -> bool {
+        let me = &self.vm.me;
+        pings(&n.text, me) || n.replies.iter().any(|(_, t)| pings(t, me))
+    }
+
+    /// Show notes: this device's, never the room's.
+    pub(super) fn toggle_show_notes(&mut self, cx: &mut Context<Self>) {
+        self.vm.layout.hide_notes = !self.vm.layout.hide_notes;
+        self.nt.peek = None;
+        self.nt.open = None;
+        self.send(JamCmd::Layout(self.vm.layout.clone()));
+        cx.notify();
     }
 
     /// Opens or closes the Notes panel.
@@ -115,6 +167,8 @@ impl JamView {
 
     fn set_mode(&mut self, mode: Mode, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.nt.mode = mode;
+        self.side = Side::Notes;
+        self.nt.open = None;
         self.nt.song.clone_from(&self.song_id);
         self.nt.input.update(cx, |t, cx| t.set_text(text, cx));
         let h = gpui::Focusable::focus_handle(self.nt.input.read(cx), cx);
@@ -124,18 +178,28 @@ impl JamView {
 
     /// Another song: the box forgets what it was editing, and its text.
     pub(super) fn reset_note_box(&mut self, cx: &mut Context<Self>) {
+        self.nt.open = None;
         if !matches!(std::mem::take(&mut self.nt.mode), Mode::New) {
             self.nt.input.update(cx, |t, cx| t.set_text("", cx));
         }
     }
 
-    /// N or a menu's "Add note": the Notes panel with its box focused, for `span` (else the cycle or the playhead).
-    pub(super) fn compose_note(&mut self, span: Option<(f64, f64)>, window: &mut Window, cx: &mut Context<Self>) {
+    /// N or a menu's "Add note": the Notes panel with its box focused, for `mode`.
+    pub(super) fn compose_note(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only() {
             return;
         }
-        self.side = Side::Notes;
-        self.set_mode(span.map_or(Mode::New, |(at, len)| Mode::At(at, len)), "", window, cx);
+        self.set_mode(mode, "", window, cx);
+    }
+
+    /// The track N notes: the one picked (a click on its lane or head), while the song has it.
+    fn noted_track(&self) -> Option<&super::model::Track> {
+        let id = self.track.as_ref()?;
+        self.song
+            .as_ref()?
+            .tracks
+            .iter()
+            .find(|t| t.id.to_string().as_str() == id.as_str())
     }
 
     /// Enter in the note box.
@@ -146,29 +210,46 @@ impl JamView {
         }
         let op = match std::mem::take(&mut self.nt.mode) {
             mode @ (Mode::New | Mode::At(..)) => {
-                // a spot picked on the ruler stays there: only N and the region's menu pin a note to the region
-                let picked_spot = matches!(mode, Mode::At(..));
                 // where it was asked for, else the cycle's range when it is on, else the playhead
-                let (at, len) = match (mode, self.cycle.filter(|_| self.cycle_on)) {
-                    (Mode::At(at, len), _) => (at, len),
+                let (at, len) = match (&mode, self.cycle.filter(|_| self.cycle_on)) {
+                    (Mode::At(at, len, _), _) => (*at, *len),
                     (_, Some((a, b))) => (a, (b - a).max(0.0)),
                     _ => (self.now(), 0.0),
                 };
                 let at = at.max(0.0).round();
                 let mut op = json!({ "do": "comment", "at": at, "text": text });
-                // one selected region: the note belongs to it, and travels with it (its `at` counts from the start)
-                if let Some((track, clip, start, length)) = self.anchor().filter(|_| !picked_spot) {
-                    let at = if (start..start + length).contains(&at) {
-                        at
-                    } else {
-                        start
-                    };
+                // a spot picked with the pointer is on its lane (and the region there); N and the box are on the one
+                // selected region, else the picked track, else the whole song
+                let on = match mode {
+                    Mode::At(_, _, on) => on,
+                    _ => (self.anchor().map(|(t, c)| (t, Some(c))))
+                        .or_else(|| self.noted_track().map(|t| (t.id.clone(), None))),
+                };
+                if let Some((track, clip)) = on {
                     op["track"] = track;
-                    op["clip"] = clip;
-                    op["at"] = json!((at - start).round());
+                    // on a region it travels with it: the op still says where on the timeline (the room takes the
+                    // region's start off), inside the region
+                    let region = clip.and_then(|id| {
+                        let s = self.song.as_ref()?;
+                        s.clips()
+                            .find(|(.., c)| c.id == id)
+                            .map(|(.., c)| (id, c.start, c.length))
+                    });
+                    if let Some((id, start, length)) = region {
+                        let at = if (start..start + length).contains(&at) {
+                            at
+                        } else {
+                            start
+                        };
+                        op["clip"] = id;
+                        op["at"] = json!(at.round());
+                    }
                 }
                 if len > 0.0 {
                     op["len"] = json!(len.round());
+                }
+                if self.vm.layout.hide_notes {
+                    self.status = Some("Note added. Notes are hidden: turn on Show notes to see it.".into());
                 }
                 op
             }
@@ -193,12 +274,12 @@ impl JamView {
         cx.notify();
     }
 
-    /// The one selected region a new note is anchored to: its track and region ids, start and length.
-    fn anchor(&self) -> Option<(Value, Value, f64, f64)> {
+    /// The one selected region a new note is anchored to: its track and region ids.
+    fn anchor(&self) -> Option<(Value, Value)> {
         let s = self.song.as_ref()?;
         let picked = super::model::picked(s, &self.sel);
         let [(t, c)] = picked.as_slice() else { return None };
-        Some((t.id.clone(), c.id.clone(), c.start, c.length))
+        Some((t.id.clone(), c.id.clone()))
     }
 
     /// A marker at the playhead's nearest beat, named "Marker N" (rename it in the Notes panel).
@@ -235,9 +316,13 @@ impl JamView {
         });
     }
 
-    fn note_row(n: &Note, i: usize, s: &Song, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// A note with its actions, in the panel (`of` "jam-note") or a pin's popover.
+    fn note_row(of: &str, n: &Note, i: usize, s: &Song, cx: &mut Context<Self>) -> gpui::AnyElement {
         let bar = bar_of(s, n.at);
         let mut head = format!("Bar {bar} · {}", n.by);
+        if let Some((t, _)) = s.pin_of(n) {
+            head = format!("{head} · {}", s.tracks[t].name);
+        }
         if n.edited {
             head.push_str(" (edited)");
         }
@@ -245,7 +330,7 @@ impl JamView {
             head = format!("{head} · resolved by {by}");
         }
         let mut row = div()
-            .id(format!("jam-note-{i}"))
+            .id(format!("{of}-{i}"))
             .role(Role::ListItem)
             .aria_label(SharedString::from(format!("{head}: {}", n.text)))
             .flex()
@@ -276,20 +361,20 @@ impl JamView {
         let (id, at, text, done, mine) = (n.id.clone(), n.at, n.text.clone(), n.done.is_some(), n.mine);
         let mut tools = div().flex().flex_wrap().gap_1();
         tools = tools.child(
-            btn(format!("jam-note-{i}-go"), "Jump", "Jump to this note").on_click(cx.listener(move |s, _, _, cx| {
+            btn(format!("{of}-{i}-go"), "Jump", "Jump to this note").on_click(cx.listener(move |s, _, _, cx| {
                 s.seek(at.max(0.0));
                 cx.notify();
             })),
         );
         let rid = id.clone();
         tools = tools.child(
-            btn(format!("jam-note-{i}-reply"), "Reply", "Reply to this note")
+            btn(format!("{of}-{i}-reply"), "Reply", "Reply to this note")
                 .on_click(cx.listener(move |s, _, window, cx| s.set_mode(Mode::Reply(rid.clone()), "", window, cx))),
         );
         let did = id.clone();
         tools = tools.child(
             btn(
-                format!("jam-note-{i}-done"),
+                format!("{of}-{i}-done"),
                 if done { "Reopen" } else { "Resolve" },
                 "Resolve or reopen this note",
             )
@@ -299,25 +384,24 @@ impl JamView {
         );
         let spot = format!("{}…", text.chars().take(24).collect::<String>());
         tools = tools.child(
-            btn(
-                format!("jam-note-{i}-share"),
-                "Share",
-                "Share this spot in the song's chat",
-            )
-            .on_click(cx.listener(move |s, _, _, cx| {
-                s.share_spot(bar, &spot);
-                cx.notify();
-            })),
+            btn(format!("{of}-{i}-share"), "Share", "Share this spot in the song's chat").on_click(cx.listener(
+                move |s, _, _, cx| {
+                    s.share_spot(bar, &spot);
+                    cx.notify();
+                },
+            )),
         );
         if mine {
             let (eid, etext) = (id.clone(), text);
-            tools = tools.child(btn(format!("jam-note-{i}-edit"), "Edit", "Edit your note").on_click(
+            tools = tools.child(btn(format!("{of}-{i}-edit"), "Edit", "Edit your note").on_click(
                 cx.listener(move |s, _, window, cx| s.set_mode(Mode::Edit(eid.clone()), &etext, window, cx)),
             ));
             let xid = id;
             tools = tools.child(
-                btn(format!("jam-note-{i}-del"), "Delete", "Delete your note").on_click(cx.listener(
-                    move |s, _, _, cx| {
+                btn(format!("{of}-{i}-del"), "Delete", "Delete your note").on_click(cx.listener(
+                    move |s, _, window, cx| {
+                        // the question is outside a pin's popover, which would take the click on it
+                        s.close_pin(window, cx);
                         s.ask = Some(super::Ask::Note(
                             s.asked(json!({ "do": "comment", "comment": xid.clone(), "del": true })),
                         ));
@@ -419,17 +503,20 @@ impl JamView {
             list = list.child(self.marker_row(m, i, cx));
         }
         for (i, n) in &shown {
-            list = list.child(Self::note_row(n, *i, &s, cx));
+            list = list.child(Self::note_row("jam-note", n, *i, &s, cx));
         }
         if shown.is_empty() && s.marks.is_empty() {
             list = list.child(div().p_2().text_color(rgb(pal().muted)).child("No notes here yet."));
         }
-        let what = match &self.nt.mode {
-            Mode::New => self.anchor().map(|_| "On the selected region"),
-            Mode::At(..) => Some("At the spot you picked"),
-            Mode::Reply(_) => Some("Replying to a note"),
-            Mode::Edit(_) => Some("Editing your note"),
-            Mode::Rename(_) => Some("Naming the marker"),
+        let what: Option<SharedString> = match &self.nt.mode {
+            Mode::New if self.anchor().is_some() => Some("On the selected region".into()),
+            Mode::New => self.noted_track().map(|t| format!("On “{}”", t.name).into()),
+            Mode::At(_, _, Some((id, _))) => (s.tracks.iter().find(|t| t.id == *id))
+                .map(|t| format!("At the spot you picked on “{}”", t.name).into()),
+            Mode::At(..) => Some("At the spot you picked, for the whole song".into()),
+            Mode::Reply(_) => Some("Replying to a note".into()),
+            Mode::Edit(_) => Some("Editing your note".into()),
+            Mode::Rename(_) => Some("Naming the marker".into()),
         };
         div()
             .id("jam-notes-panel")
@@ -515,7 +602,13 @@ impl JamView {
                     .child(w)
                     .child(
                         btn("jam-note-cancel", "×", "Cancel").on_click(cx.listener(|s, _, _, cx| {
-                            s.nt.mode = Mode::New;
+                            // off a track or region first: the same words for the whole song
+                            s.nt.mode = match s.nt.mode {
+                                Mode::New if s.anchor().is_some() || s.noted_track().is_some() => {
+                                    Mode::At(s.now(), 0.0, None)
+                                }
+                                _ => Mode::New,
+                            };
                             s.nt.input.update(cx, |t, cx| t.set_text("", cx));
                             cx.notify();
                         })),
@@ -600,6 +693,12 @@ impl JamView {
             format!("Notes and markers, {open} open")
         };
         tool_btn("jam-notes", "flag", &tip, on, crate::palette::pal().accent)
+            .when(open > 0, |d| {
+                d.w_auto()
+                    .px_1()
+                    .gap(u(3.))
+                    .child(div().text_size(u(11.)).child(open.to_string()))
+            })
             .on_click(cx.listener(|s, _, window, cx| s.toggle_notes(window, cx)))
     }
 
@@ -644,7 +743,8 @@ impl JamView {
                     .into_any_element(),
             );
         }
-        for (i, n) in s.notes.iter().enumerate() {
+        // a note with a lane is a pin there, not a flag
+        for (i, n) in (s.notes.iter().enumerate()).filter(|(_, n)| s.pin_of(n).is_none() && self.note_drawn(s, n)) {
             let shown = self.note_drag.as_ref().filter(|d| d.0 == n.id).map_or(n.at, |d| d.1);
             let x = g.x(shown) as f32;
             if x < -10.0 || f64::from(x) > g.width {
@@ -654,6 +754,7 @@ impl JamView {
             out.push(
                 div()
                     .id(format!("jam-flag-n{i}"))
+                    .debug_selector(move || format!("jam-flag-n{i}"))
                     .role(Role::Button)
                     .aria_label(SharedString::from(format!(
                         "Note by {} at bar {}",
@@ -686,14 +787,202 @@ impl JamView {
         out
     }
 
-    /// The shaded ranges of notes with a length, in samples `(from, to)`, for the canvas.
-    pub(super) fn note_bands(s: &Song) -> Vec<(f64, f64)> {
+    /// The shaded ranges of the drawn notes with a length, for the canvas: samples `(from, to)` and the row of the
+    /// note's lane (none: every track).
+    pub(super) fn note_bands(&self, s: &Song) -> Vec<(f64, f64, Option<usize>)> {
         s.notes
             .iter()
-            .filter(|n| n.len > 0.0 && n.done.is_none())
-            .map(|n| (n.at, n.at + n.len))
-            .filter(|(a, b)| b > a && b - a <= RATE * 3600.0)
+            .filter(|n| n.len > 0.0 && n.done.is_none() && self.note_drawn(s, n))
+            .map(|n| {
+                let (row, at) = s.pin_of(n).map_or((None, n.at), |(t, at)| (Some(t), at));
+                (at, at + n.len, row)
+            })
+            .filter(|(a, b, _)| b > a && b - a <= RATE * 3600.0)
             .collect()
+    }
+
+    /// The pins in the tracks' lanes: the writer's face at the note's time, at the foot of the track's own row (under
+    /// its take folder's name, above its lanes). `tops`: each row's place now (a lifted track takes its pins along).
+    pub(super) fn render_pins(
+        &self,
+        s: &Song,
+        rows: &[Row],
+        tops: &[f32],
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let g = self.geo;
+        let pins = s
+            .notes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| self.note_drawn(s, n))
+            .filter_map(|(i, n)| {
+                let (t, at) = s.pin_of(n)?;
+                let at = self.note_drag.as_ref().filter(|d| d.0 == n.id).map_or(at, |d| d.1);
+                let x = g.x(at);
+                (-f64::from(PIN)..=g.width).contains(&x).then_some((t, x, i))
+            })
+            .collect();
+        pin_groups(pins)
+            .into_iter()
+            .filter_map(|(t, x, of)| {
+                let (row, top) = (rows.get(t)?, *tops.get(t)?);
+                let y = RULER_H + top - self.y0 + row.base - PIN - 6.;
+                // scrolled under the ruler: gone, like the lane
+                (y >= RULER_H - 2.).then(|| Self::pin(s, t, x as f32, y, &of, cx))
+            })
+            .collect()
+    }
+
+    /// One pin, or a stack of them (`of`: indices into the song's notes).
+    fn pin(s: &Song, t: usize, x: f32, y: f32, of: &[usize], cx: &mut Context<Self>) -> gpui::AnyElement {
+        let n = &s.notes[of[0]];
+        let track = &s.tracks[t].name;
+        let color = n
+            .color
+            .map_or_else(|| color_of(&n.by), |c| super::COLORS[c % super::COLORS.len()]);
+        let color = if of.iter().all(|i| s.notes[*i].done.is_some()) {
+            pal().muted
+        } else {
+            color
+        };
+        let bar = bar_of(s, n.at);
+        let label = if of.len() > 1 {
+            format!("{} notes on {track} at bar {bar}", of.len())
+        } else {
+            let replies = match n.replies.len() {
+                0 => String::new(),
+                1 => ", 1 reply".to_owned(),
+                k => format!(", {k} replies"),
+            };
+            let done = if n.done.is_some() { ", resolved" } else { "" };
+            format!("Note by {} on {track} at bar {bar}: {}{replies}{done}", n.by, n.text)
+        };
+        let (id, at, mine) = (n.id.clone(), n.at, n.mine);
+        let one = of.len() == 1;
+        let ids: Vec<(Value, String)> = of
+            .iter()
+            .map(|i| {
+                let n = &s.notes[*i];
+                (
+                    n.id.clone(),
+                    format!("{}: {}", n.by, n.text.chars().take(40).collect::<String>()),
+                )
+            })
+            .collect();
+        let first = of[0];
+        // Enter and Space are the room's keys (start, play): on a focused pin they open it, as on a lane head
+        let key_open = {
+            let ids = ids.clone();
+            move |s: &mut Self, w: &mut Window, cx: &mut Context<Self>| s.pin_pressed(&ids, w.mouse_position(), w, cx)
+        };
+        let space_open = key_open.clone();
+        focus_ring(div().id(format!("jam-pin-n{first}")))
+            .debug_selector(move || format!("jam-pin-n{first}"))
+            .role(Role::Button)
+            .aria_label(SharedString::from(label))
+            .focusable()
+            .tab_stop(true)
+            .absolute()
+            .left(u(x - PIN / 2. - 2.))
+            .top(u(y))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .border_2()
+            .border_color(rgb(color))
+            .bg(rgb(pal().panel))
+            .cursor_pointer()
+            .child(crate::views::people::avatar(&n.by, None, None, u_px(PIN)))
+            .when(!one, |d| {
+                d.child(div().px(u(3.)).text_size(u(10.)).child(of.len().to_string()))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, _, _, cx| {
+                    // the writer's own single pin drags in time, like their flag
+                    if one && mine && !s.read_only() {
+                        s.note_drag = Some((id.clone(), at, false));
+                    }
+                    cx.stop_propagation();
+                }),
+            )
+            .on_action(cx.listener(move |s, _: &Enter, w, cx| key_open(s, w, cx)))
+            .on_action(cx.listener(move |s, _: &PlayStop, w, cx| space_open(s, w, cx)))
+            .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                // a drag that moved is sent by the mouse-up after this
+                if s.note_drag.as_ref().is_some_and(|d| d.2) {
+                    return;
+                }
+                s.note_drag = None;
+                s.pin_pressed(&ids, e.position(), w, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// A pin was chosen: its popover, or for a stack the list to choose from.
+    fn pin_pressed(
+        &mut self,
+        ids: &[(Value, String)],
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let [(id, _)] = ids {
+            return self.open_pin(id.clone(), at, window, cx);
+        }
+        let me = cx.weak_entity();
+        let items = (ids.iter().cloned())
+            .map(|(id, text)| {
+                let me = me.clone();
+                MenuItem::new(text, move |w, cx| {
+                    me.update(cx, |s, cx| s.open_pin(id.clone(), at, w, cx)).ok();
+                })
+            })
+            .collect();
+        self.open_menu("Notes here", at, items, window, cx);
+    }
+
+    fn open_pin(&mut self, id: Value, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.nt.song.clone_from(&self.song_id); // Reply and Edit are about this song's note
+        self.nt.open = Some((id, at));
+        self.nt.focus.1 = window.focused(cx);
+        window.focus(&self.nt.focus.0, cx);
+        cx.notify();
+    }
+
+    /// Closes a pin's popover, giving the keyboard back. Whether one was open.
+    pub(super) fn close_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = self.nt.open.take().is_some();
+        if open {
+            let back = self.nt.focus.1.take().unwrap_or_else(|| self.focus.clone());
+            window.focus(&back, cx);
+        }
+        open
+    }
+
+    pub(super) fn render_pin_popover(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (id, at) = self.nt.open.as_ref()?;
+        let s = self.song.clone()?;
+        let (i, n) = s.notes.iter().enumerate().find(|(_, n)| n.id == *id)?;
+        let me = cx.weak_entity();
+        let panel = popover("jam-pin-popover", format!("Note by {}", n.by), move |w, cx| {
+            me.update(cx, |s, cx| {
+                s.close_pin(w, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .debug_selector(|| "jam-pin-popover".into())
+        .track_focus(&self.nt.focus.0)
+        // the room's own keys stay out (they bind with `!Menu`): Enter and Space press the focused button
+        .key_context("Menu")
+        .w(u(300.))
+        .p_1()
+        .border_1()
+        .border_color(rgb(pal().row))
+        .child(Self::note_row("jam-pin", n, i, &s, cx));
+        Some(deferred(anchored().position(*at).snap_to_window().child(panel)).with_priority(1))
     }
 }
 
@@ -739,7 +1028,20 @@ impl JamView {
                     ]);
                 }
                 if !wide {
-                    items.push(MenuItem::new("Notes and markers", act(JamView::toggle_notes)));
+                    let open = s
+                        .song
+                        .as_ref()
+                        .map_or(0, |s| s.notes.iter().filter(|n| n.done.is_none()).count());
+                    let label = if open == 0 {
+                        "Notes and markers".to_owned()
+                    } else {
+                        format!("Notes and markers ({open} open)")
+                    };
+                    items.push(MenuItem::new(label, act(JamView::toggle_notes)));
+                    items.push(
+                        MenuItem::new("Show notes", act(|s, _, cx| s.toggle_show_notes(cx)))
+                            .checked(!s.vm.layout.hide_notes),
+                    );
                     let heights = [
                         ("S", pf_core::jam::vm::TrackSize::S),
                         ("M", pf_core::jam::vm::TrackSize::M),

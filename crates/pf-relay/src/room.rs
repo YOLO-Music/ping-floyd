@@ -139,6 +139,9 @@ pub struct Room {
     topics: chat::Obj,
     board: Vec<Value>,
     emoji: Vec<Value>,
+    /// The room's display name and picture (#621, #622); empty: unset.
+    title: String,
+    icon: String,
     events: Vec<Value>,
     ee: Vec<String>,
     magic: Value,
@@ -186,6 +189,8 @@ impl Room {
             topics: chat::Obj::new(),
             board: vec![],
             emoji: vec![],
+            title: String::new(),
+            icon: String::new(),
             events: vec![],
             ee: vec![],
             magic: text::magic_of(None),
@@ -239,6 +244,9 @@ impl Room {
             .iter()
             .filter_map(emoji_of)
             .collect();
+        let msg = json!({"name": take(l, "!roomName"), "pic": take(l, "!roomPic")});
+        self.title = room_name_change(&msg).unwrap_or_default();
+        self.icon = room_pic_change(&msg).unwrap_or_default();
         self.jams = take(l, "!jam")
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default()
@@ -299,6 +307,8 @@ impl Room {
         o.insert("!board".into(), json!(self.board));
         o.insert("!emoji".into(), json!(self.emoji));
         o.insert("!jam".into(), json!(self.jams));
+        o.insert("!roomName".into(), json!(self.title));
+        o.insert("!roomPic".into(), json!(self.icon));
         o.insert("!events".into(), json!(self.events));
         o.insert("!ee".into(), json!(self.ee));
         o.insert("!magic".into(), self.magic.clone());
@@ -812,6 +822,7 @@ impl Room {
             let (history, mine) = history_for(after, &who);
             let mut w = json!({"t": "welcome", "v": 2, "id": id, "lite": true, "channels": channels, "voiceChannels": self.voice_channels,
                 "history": history_obj(history), "mine": mine, "latest": latest});
+            self.add_look(&mut w);
             if let Some(o) = open {
                 w["open"] = o.into();
             }
@@ -855,6 +866,7 @@ impl Room {
         if let Some(k) = &self.members.get(&id).and_then(|m| m.jam_key.clone()) {
             w["jamKey"] = k.clone().into();
         }
+        self.add_look(&mut w);
         if !self.ee.is_empty() {
             w["ee"] = json!(self.ee);
         }
@@ -870,6 +882,52 @@ impl Room {
         self.send_reads(id);
         let (events, mine) = events_for(Some(&Value::Array(self.events.clone())), &who);
         self.send(id, &json!({"t": "events", "events": events, "mine": mine}));
+    }
+
+    /// The display name and picture, each left out while unset (an app from before them sees no change).
+    fn add_look(&self, w: &mut Value) {
+        for (k, v) in [("roomName", &self.title), ("roomPic", &self.icon)] {
+            if !v.is_empty() {
+                w[k] = v.as_str().into();
+            }
+        }
+    }
+
+    /// {t:'admin', do:'roomname'|'roompic'}: validated, stored, everyone told both.
+    fn set_look(&mut self, id: u32, me: &str, msg: &Value) {
+        let renaming = str_of(msg.get("do")) == "roomname";
+        let change = if renaming {
+            room_name_change(msg)
+        } else {
+            room_pic_change(msg)
+        };
+        let value = match change {
+            Ok(v) => v,
+            Err(e) => return self.notice(id, &e, None),
+        };
+        if let Some(e) = self.limit("roomLook", id, LIM_LOOK, None) {
+            return self.notice(id, e, None);
+        }
+        let slot = if renaming { &mut self.title } else { &mut self.icon };
+        if *slot == value {
+            return;
+        }
+        slot.clone_from(&value);
+        let mut w = json!({"t": "roomLook"});
+        for (k, v) in [("name", &self.title), ("pic", &self.icon)] {
+            if !v.is_empty() {
+                w[k] = v.as_str().into();
+            }
+        }
+        self.all(&w);
+        if renaming {
+            let text = if value.is_empty() {
+                format!("{me} removed the room's name.")
+            } else {
+                format!("{me} renamed the room to {value}.")
+            };
+            self.all(&json!({"t": "notice", "text": text}));
+        }
     }
 
     fn send_reads(&self, id: u32) {
@@ -1617,6 +1675,8 @@ impl Room {
             "ee",
             "magic",
             "babytalk",
+            "roomname",
+            "roompic",
         ];
         if !known.contains(&d.as_str()) {
             // the server's own: access, invites, revoke, revokeall, password, claim
@@ -1687,6 +1747,7 @@ impl Room {
             }
             "newchannel" | "deletechannel" => self.text_channel(id, &me, msg),
             "newvoice" | "deletevoice" => self.voice_channel(id, &me, msg),
+            "roomname" | "roompic" => self.set_look(id, &me.name, msg),
             "deleteroom" => {
                 if let Some(why) = self.destroy(id, &format!("{} deleted the room.", me.name)) {
                     self.notice(id, &why, None);
@@ -1856,6 +1917,8 @@ impl Room {
         self.topics.clear();
         self.board.clear();
         self.emoji.clear();
+        self.title.clear();
+        self.icon.clear();
         self.events.clear();
         self.ee.clear();
         self.magic = text::magic_of(None);
