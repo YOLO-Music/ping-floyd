@@ -213,6 +213,18 @@ impl JamView {
         matches!(self.rec.phase, Phase::Locking(_) | Phase::Recording { .. })
     }
 
+    /// Someone took the lock while we were away: the take goes on, and goes up once theirs is done. Read off the locks
+    /// each draw, so it goes when theirs or ours ends.
+    pub(super) fn taken_over(&self) -> Option<String> {
+        if !matches!(self.rec.phase, Phase::Recording { .. }) {
+            return None;
+        }
+        let locks = &self.vm.open.as_ref()?.locks;
+        let routes: Vec<Option<Value>> = self.armed().into_iter().map(|a| a.2).collect();
+        let no = record::refusal(self.src.as_ref()?, &routes, locks)?;
+        Some(format!("{no} Yours is still recording, and is saved."))
+    }
+
     /// The names of your takes still going up (they wait in the outbox when you leave).
     pub fn uploading(&self) -> Vec<String> {
         (self.vm.transfers.iter())
@@ -732,12 +744,6 @@ impl JamView {
             // or an engine restart before it
             Phase::Recording { mut takes, until, cut } => {
                 self.rec_landed(&mut takes);
-                // someone took the lock while we were away: the take goes on, and goes up once theirs is done
-                let locks = self.vm.open.as_ref().map_or_else(Vec::new, |o| o.locks.clone());
-                let routes: Vec<Option<Value>> = self.armed().into_iter().map(|a| a.2).collect();
-                if let Some(no) = self.src.as_ref().and_then(|s| record::refusal(s, &routes, &locks)) {
-                    self.status = Some(format!("{no} Yours is still recording, and is saved."));
-                }
                 let ended = !takes.is_empty() && takes.iter().all(|t| t.done);
                 let next = next(
                     ended,
