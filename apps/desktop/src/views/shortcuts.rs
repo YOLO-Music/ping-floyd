@@ -620,7 +620,7 @@ impl Shell {
                 .flex()
                 .justify_center()
                 .pt(gpui::rems(80. / 16.))
-                .bg(gpui::rgba(0x0000_0088))
+                .bg(gpui::rgba(0x0000_0099))
                 .on_click(move |_, _, cx| {
                     t.update(cx, Self::close_dialog).ok();
                 })
@@ -920,8 +920,9 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_1()
-            .p_3()
-            .bg(rgb(pal().panel))
+            .p(gpui::rems(24. / 16.))
+            .rounded(gpui::rems(12. / 16.))
+            .bg(rgb(pal().deep))
             .child(div().flex().justify_between().child("Keyboard shortcuts").child(close));
         for (acc, what) in SHORTCUTS {
             body = body.child(

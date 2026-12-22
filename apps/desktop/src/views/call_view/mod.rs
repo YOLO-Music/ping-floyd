@@ -39,6 +39,7 @@ pub(super) const TILE: u32 = 0x0018_1825; // shortcut: a fixed dark tile under t
 // the call's own colours; the rest are the theme's (its contrast test covers those, ours is below)
 pub(super) const GREEN: u32 = 0x00a6_e3a1;
 const AMBER: u32 = 0x00f9_e2af;
+const ON_TILE_MUTED: u32 = 0x00b5_bac1;
 const RED: u32 = crate::palette::RED;
 const ASPECT: f32 = 16.0 / 9.0;
 const GAP: f32 = 8.0;
@@ -148,7 +149,7 @@ fn chip(text: &'static str) -> gpui::Div {
 fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
     let mut out = Vec::new();
     if t.you {
-        out.push(div().text_color(rgb(pal().muted)).child("you").into_any_element());
+        out.push(div().text_color(rgb(ON_TILE_MUTED)).child("you").into_any_element());
     }
     if let Some(m) = t.mic.label() {
         out.push(
@@ -274,7 +275,7 @@ fn tile(t: &TileVm, w: f32, extras: &mut Extras, on: &OnAction) -> gpui::Statefu
                 .rounded_md()
                 .overflow_hidden()
                 .bg(rgba(0x0000_0099))
-                .text_color(rgb(pal().text))
+                .text_color(rgb(0x00ff_ffff))
                 .text_sm()
                 .child(
                     // the name keeps its room; marks past the edge are cut instead
@@ -342,7 +343,11 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
 /// The call view: the channel and status, the tiles fitted into what `measured` says is left, the dock under them.
 /// While someone shares (`x.stage`), the share fills the area and the tiles become a strip under it, as today.
 pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, on: &OnAction) -> gpui::Div {
-    let status_color = if s.status == Status::Connecting { AMBER } else { GREEN };
+    let status_color = if s.status == Status::Connecting {
+        pal().caution
+    } else {
+        pal().positive
+    };
     let dock = div()
         .id("call-dock")
         .role(Role::Toolbar)
@@ -509,7 +514,7 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
                 .child(crate::widgets::icon(
                     "volume-2",
                     18.,
-                    rgb(if c.here { GREEN } else { pal().muted }),
+                    rgb(if c.here { pal().positive } else { pal().muted }),
                 ))
                 .child(c.name.clone()),
         );
@@ -525,7 +530,7 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
                 .text_sm()
                 .text_color(rgb(if p.speaking { pal().text } else { pal().muted }))
                 .child(avatar(p, 24.0).border_2().border_color(if p.speaking {
-                    rgb(GREEN).into()
+                    rgb(pal().positive).into()
                 } else {
                     transparent_black()
                 }))
@@ -780,16 +785,14 @@ impl Shell {
                     .justify_end()
                     .gap_2()
                     .child(super::button("cancel", "Cancel").on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))))
-                    .child(
-                        super::button("delete", "Delete")
-                            .bg(rgb(pal().error))
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                if let Some(c) = CallAction::DeleteVoice(name.clone()).command() {
-                                    s.send_command(c);
-                                }
-                                s.close_modal(w, cx);
-                            })),
-                    )
+                    .child(crate::widgets::button::danger("delete", "Delete").on_click(cx.listener(
+                        move |s, _, w, cx| {
+                            if let Some(c) = CallAction::DeleteVoice(name.clone()).command() {
+                                s.send_command(c);
+                            }
+                            s.close_modal(w, cx);
+                        },
+                    )))
                     .into_any_element()
             },
             window,
@@ -977,6 +980,12 @@ impl Shell {
     }
 
     /// The call view, while we are in voice and haven't picked a text channel.
+    /// The middle column is the call, with its dock.
+    pub(super) fn call_shown(&self) -> bool {
+        !(self.voice_ui.show_chat || self.pane == super::Pane::Jam && self.jam_window.is_none())
+            && call_screen(&self.people, &self.voice_ui.feed).is_some()
+    }
+
     pub(super) fn render_call(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if self.voice_ui.show_chat {
             return None;
@@ -1025,7 +1034,7 @@ mod tests {
         ] {
             assert!(contrast(ink_on(c), c) >= 3.0, "{c:06x}: {}", contrast(ink_on(c), c));
         }
-        for fg in [AMBER, GREEN, pal().text, pal().muted] {
+        for fg in [pal().positive, pal().caution, pal().text, pal().muted] {
             assert!(contrast(fg, pal().deep) >= 4.5, "{fg:06x} on the well");
         }
     }

@@ -221,11 +221,7 @@ impl Render for Menu {
         let row = |i: usize, it: &MenuItem| {
             let lit = self.at == Some(i);
             let (label, danger, check) = (it.label.clone(), it.danger, it.checked);
-            let hint: Option<SharedString> = if it.sub.is_some() {
-                Some("▸".into())
-            } else {
-                it.hint.clone()
-            };
+            let hint: Option<SharedString> = if it.sub.is_some() { None } else { it.hint.clone() };
             let mut r = div()
                 .id(("menu-row", i))
                 .role(if check.is_some() {
@@ -237,16 +233,32 @@ impl Render for Menu {
                 .aria_position_in_set(i + 1)
                 .aria_size_of_set(count)
                 .map(row_face)
-                .text_color(rgb(if danger { 0x00f3_8ba8 } else { 0x00cd_d6f4 }))
-                .when(lit, |d| d.bg(rgb(crate::palette::pal().row)))
-                .child(div().w(gpui::rems(1.)).child(match check {
-                    Some(true) => "✓",
-                    _ => "",
+                .text_color(rgb(if danger {
+                    crate::palette::pal().error
+                } else {
+                    crate::palette::pal().text
                 }))
+                .when(lit, |d| d.bg(rgb(crate::palette::pal().row)))
+                .child(
+                    div().w(gpui::rems(1.)).children(
+                        match check {
+                            Some(true) => Some("check"),
+                            _ => (back && i == 0).then_some("arrow-left"),
+                        }
+                        .map(|n| crate::widgets::icon(n, 14., rgb(crate::palette::pal().text))),
+                    ),
+                )
                 .children((it.swatch).map(|c| div().flex_none().size(gpui::rems(0.75)).rounded_sm().bg(rgb(c))))
                 .child(div().flex_1().child(label));
             if let Some(on) = check {
                 r = r.aria_toggled(on.into());
+            }
+            if it.sub.is_some() {
+                r = r.child(crate::widgets::icon(
+                    "chevron-right",
+                    14.,
+                    rgb(crate::palette::pal().muted),
+                ));
             }
             if let Some(h) = hint {
                 r = r.child(div().text_color(rgb(crate::palette::pal().muted)).child(h));
@@ -255,7 +267,7 @@ impl Render for Menu {
         };
         let mut rows = Vec::with_capacity(count);
         if back {
-            rows.push(row(0, &MenuItem::new("‹ Back", |_, _| {})));
+            rows.push(row(0, &MenuItem::new("Back", |_, _| {})));
         }
         for (j, it) in items.iter().enumerate() {
             rows.push(row(j + usize::from(back), it));
@@ -278,7 +290,7 @@ impl Render for Menu {
                     Key::Close => (m.on_close)(w, cx),
                     Key::Nothing => {
                         // type-ahead: letters jump to the row that starts with them
-                        let back = (m.stack.len() > 1).then_some("‹ Back");
+                        let back = (m.stack.len() > 1).then_some("Back");
                         let items = m.items();
                         let labels = back.into_iter().chain(items.iter().map(|i| i.label.as_ref()));
                         match crate::widgets::a11y::typeahead(e.keystroke.key_char.as_deref(), labels, m.at) {

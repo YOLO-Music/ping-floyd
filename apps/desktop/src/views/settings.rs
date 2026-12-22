@@ -1,5 +1,6 @@
 //! User settings and Room settings: one window filling the app, a grouped section list with a search, one section at a time
 //! (today's settings-nav.ts). A setting is a row; on/off is a switch, a few choices are segments.
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
@@ -13,6 +14,7 @@ use crate::palette::{self, ACCENTS, Palette, Theme};
 use crate::prefs::{Prefs, ZOOMS};
 use crate::settings_nav::{self, Section};
 use crate::update::update_box;
+use crate::widgets::button::pick;
 use crate::widgets::segmented::segment as choice;
 pub(super) use crate::widgets::switch::{info, switch, titled};
 use crate::widgets::{TextInput, list_picking};
@@ -153,7 +155,10 @@ impl Shell {
         let hex = ui.hex.clone();
 
         let mut nav = div()
+            .id("settings-nav")
             .w(gpui::rems(260. / 16.))
+            .flex_none()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_1()
@@ -205,9 +210,8 @@ impl Shell {
             for s in sections {
                 let on = s == section;
                 nav = nav.child(
-                    quiet(("section", s as usize), s.label())
-                        .bg(rgb(if on { p.accent } else { p.panel }))
-                        .text_color(rgb(if on { p.on_accent } else { p.text }))
+                    pick(("section", s as usize), s.label(), on)
+                        .when(!on, |d| d.bg(rgb(p.panel)))
                         .aria_selected(on)
                         .on_click(click(&this, move |sh, cx| {
                             sh.enter_section(s, cx);
@@ -326,7 +330,7 @@ impl Shell {
                     }
                 }
             })
-            .child(nav)
+            .child(crate::widgets::scroll("settings-nav-bar", nav))
             .child(crate::widgets::scroll("settings-bar", main))
             .child(close)
             .into_any_element()
@@ -1307,17 +1311,17 @@ impl Shell {
                 card("Delete room")
                     .child("Deletes the room for everyone: its chat and its password.")
                     .child(
-                        quiet("delete-room", "Delete room")
-                            .bg(rgb(pal().error))
-                            .text_color(rgb(pal().bg))
-                            .on_click(click(this, move |s, cx| {
+                        crate::widgets::button::danger("delete-room", "Delete room").on_click(click(
+                            this,
+                            move |s, cx| {
                                 s.ask(
                                     format!("Delete {room} for everyone? Its chat and password are lost."),
                                     "Delete room",
                                     |s, _| s.admin(AdminReq::DeleteRoom),
                                     cx,
                                 );
-                            })),
+                            },
+                        )),
                     ),
             )
             .into_any_element()

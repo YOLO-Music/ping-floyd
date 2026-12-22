@@ -168,7 +168,7 @@ impl Shell {
     pub(super) fn leave_room(&mut self, cx: &mut Context<Self>) {
         self.unless_busy(
             "You're in a call. Leave it and the room?".into(),
-            "Leave",
+            "Leave room",
             |s, cx| {
                 s.send_command(Command::Leave);
                 cx.notify();
@@ -287,7 +287,7 @@ impl Shell {
             items.push(MenuItem::new("Copy invite link", act(Self::copy_invite)));
         }
         if current {
-            items.push(MenuItem::new("Leave", act(|s, _, cx| s.leave_room(cx))));
+            items.push(MenuItem::new("Leave room", act(|s, _, cx| s.leave_room(cx))));
         }
         let mut forget = MenuItem::new("Forget room", act(Self::forget_room));
         forget.danger = true;
@@ -432,14 +432,11 @@ impl Shell {
             cx.notify();
             c
         };
-        let yes = quiet("confirm-yes", yes_label)
-            .bg(rgb(p.error))
-            .text_color(rgb(p.bg))
-            .on_click(cx.listener(move |s, _, w, cx| {
-                if let Some(c) = close(s, w, cx) {
-                    (c.then)(s, cx);
-                }
-            }));
+        let yes = crate::widgets::button::danger("confirm-yes", yes_label).on_click(cx.listener(move |s, _, w, cx| {
+            if let Some(c) = close(s, w, cx) {
+                (c.then)(s, cx);
+            }
+        }));
         let no = quiet("confirm-no", no_label).on_click(cx.listener(move |s, _, w, cx| {
             if let Some(d) = close(s, w, cx).and_then(|c| c.declined) {
                 d(s, cx);
@@ -469,11 +466,12 @@ impl Shell {
                 .child(
                     div()
                         .w(gpui::rems(420. / 16.))
-                        .p_4()
+                        .p(gpui::rems(24. / 16.))
                         .gap_3()
                         .flex()
                         .flex_col()
-                        .bg(rgb(p.panel))
+                        .rounded(gpui::rems(12. / 16.))
+                        .bg(rgb(p.deep))
                         // untrusted names arrive as plain text children
                         .child(text)
                         .child(div().flex().gap_2().child(no).child(yes)),
