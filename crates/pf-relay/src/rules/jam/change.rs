@@ -1,5 +1,6 @@
 //! `jamChange`: one change to one song. Kept one function, as rules.ts has it.
 
+use super::groups;
 use crate::rules::{Who, plain, str_of};
 
 use serde_json::{Value, json};
@@ -468,27 +469,11 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Who, o: &JamOpts) -> Value 
             };
             cx.changed(tracks, vec![("next", Some(numv(next)))])
         }
-        "order" => {
-            let ids = msg.get("tracks").and_then(Value::as_array);
-            let st = tracks_of(song);
-            let ok = ids.is_some_and(|ids| {
-                ids.len() == st.len()
-                    && ids
-                        .iter()
-                        .enumerate()
-                        .all(|(i, x)| !ids.iter().take(i).any(|y| eqv(Some(x), Some(y))))
-                    && st.iter().all(|t| ids.iter().any(|x| eqv(Some(x), t.get("id"))))
-            });
-            let Some(ids) = ids.filter(|_| ok) else {
-                return hr("The tracks changed meanwhile: try again.");
-            };
-            cx.changed(
-                ids.iter()
-                    .filter_map(|id| st.iter().find(|t| eqv(t.get("id"), Some(id))).cloned())
-                    .collect(),
-                vec![],
-            )
-        }
+        "group" => groups::change(&cx, msg),
+        "order" => match groups::reordered(tracks_of(song), msg.get("tracks")) {
+            Some(tracks) => cx.changed(tracks, vec![]),
+            None => hr("The tracks changed meanwhile: try again."),
+        },
         "clip" => {
             let (Some(track), Some(clip)) = (track, clip) else {
                 return hr("That take is gone.");

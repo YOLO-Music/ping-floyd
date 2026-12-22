@@ -1239,6 +1239,35 @@ const cases = {
       ['Élan vital']
     );
   },
+  'jam track groups (#672): made, renamed, reordered, a copy joins and a deleted track leaves, the same on every server': async (s) => {
+    const a = await member(s, 'alice');
+    a.send({ t: 'jam', do: 'new', name: 'Kit' });
+    let song = (await a.next('jamSong')).song;
+    let req = 0;
+    const go = async (msg) => {
+      a.send({ t: 'jam', song: song.id, req: ++req, ...msg });
+      song = (await a.next('jamSong')).song;
+      return song;
+    };
+    for (const name of ['Kick', 'Bass', 'Snare']) await go({ do: 'addtrack', name });
+    const [kick, bass, snare] = song.tracks.map((t) => t.id);
+    const view = () => [song.tracks.map((t) => t.id), song.groups];
+    const id = song.next;
+    await go({ do: 'group', tracks: [snare, kick], name: 'Drums', color: 2 });
+    assert.deepEqual(view(), [[kick, snare, bass], [{ id, name: 'Drums', color: 2, tracks: [kick, snare] }]]);
+    await go({ do: 'duptrack', track: kick });
+    const copy = song.tracks[1].id;
+    assert.deepEqual(view(), [[kick, copy, snare, bass], [{ id, name: 'Drums', color: 2, tracks: [kick, snare, copy] }]]);
+    await go({ do: 'order', tracks: [bass, kick, snare, copy] });
+    await go({ do: 'deltrack', track: copy });
+    await go({ do: 'group', group: id, name: 'Kit', color: 4 });
+    await go({ do: 'group', group: id, tracks: [bass], order: [kick, bass, snare] });
+    assert.deepEqual(view(), [[kick, bass, snare], [{ id, name: 'Kit', color: 4, tracks: [bass] }]]);
+    await go({ do: 'group', group: id, tracks: [] });
+    assert.equal('groups' in song, false);
+    a.send({ t: 'jam', song: song.id, req: ++req, do: 'group', group: 999, tracks: [kick] });
+    assert.equal((await a.next('notice')).text, 'That group is gone.');
+  },
   'jam dry upload (#476): the maker only, its bytes over HTTP, set on every song that names the take; downloadable, freed with the last': async (s) => {
     const a = await member(s, 'alice');
     const b = await member(s, 'bob');

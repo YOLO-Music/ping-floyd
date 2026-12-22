@@ -1187,3 +1187,69 @@ fn a_dry_take_still_lands_in_a_song_only_its_maker_may_edit() {
     let r = jam_add(&songs, &up["upload"], &json!("drb"), &alice, 1, &JamCaps::default());
     assert_eq!(r["songs"][0]["tracks"][0]["clips"][0]["dry"]["blob"], "drb", "{r}");
 }
+
+/// #672: as test/host.test.js's "jam groups".
+#[test]
+fn groups_are_gathered_cleaned_up_and_come_back_under_their_number() {
+    let alice = who(1, "alice");
+    let mut songs: Vec<Value> = vec![];
+    let c = change(&songs, json!({"do":"new"}), &alice);
+    apply(&mut songs, &c);
+    let sid = songs[0]["id"].clone();
+    let go = |songs: &mut Vec<Value>, mut m: Value| {
+        m["song"] = sid.clone();
+        let c = change(songs, m, &alice);
+        if c.get("song").is_some() {
+            apply(songs, &c);
+        }
+        c
+    };
+    for _ in 0..3 {
+        go(&mut songs, json!({"do":"addtrack"}));
+    }
+    let ids: Vec<Value> = songs[0]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].clone())
+        .collect();
+    let (a, b, c) = (&ids[0], &ids[1], &ids[2]);
+    let id = songs[0]["next"].clone();
+    let order = |s: &[Value]| {
+        s[0]["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    go(&mut songs, json!({"do":"group","tracks":[c, a]}));
+    assert_eq!(
+        songs[0]["groups"],
+        json!([{"id":id,"name":"Group","color":0,"tracks":[a,c]}])
+    );
+    assert_eq!(order(&songs), [a.clone(), c.clone(), b.clone()]);
+    go(&mut songs, json!({"do":"group","group":id,"tracks":[]}));
+    assert!(songs[0].get("groups").is_none());
+    go(
+        &mut songs,
+        json!({"do":"group","group":id,"name":"Kit","color":3,"tracks":[b]}),
+    );
+    assert_eq!(
+        songs[0]["groups"],
+        json!([{"id":id,"name":"Kit","color":3,"tracks":[b]}])
+    );
+    for (m, e) in [
+        (json!({"do":"group","tracks":[]}), "Which tracks?"),
+        (json!({"do":"group","tracks":[999]}), "That track is gone."),
+        (json!({"do":"group","group":999,"name":"x"}), "That group is gone."),
+        (
+            json!({"do":"group","tracks":[a],"order":[a]}),
+            "The tracks changed meanwhile: try again.",
+        ),
+    ] {
+        assert_eq!(error_of(&go(&mut songs, m)), e);
+    }
+    go(&mut songs, json!({"do":"deltrack","track":b}));
+    assert!(songs[0].get("groups").is_none());
+}

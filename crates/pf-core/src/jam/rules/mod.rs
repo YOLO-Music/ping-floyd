@@ -21,6 +21,7 @@ mod batch;
 mod change;
 mod comments;
 mod comps;
+mod groups;
 mod notes;
 mod room_limits;
 mod uploads;

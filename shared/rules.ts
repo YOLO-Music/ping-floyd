@@ -1010,6 +1010,18 @@ function settle(old, tracks, comments) {
     return { ...x, at: commentAt(old, n), ...(track !== undefined && tracks.some((t) => t.id === track) && { track }) };
   });
 }
+// the tracks in `ids`' order, when it names exactly them
+const reordered = (tracks, ids) =>
+  Array.isArray(ids) && ids.length === tracks.length && new Set(ids).size === ids.length && tracks.every((t) => ids.includes(t.id)) ? ids.map((id) => tracks.find((t) => t.id === id)) : undefined;
+// track groups (#672): each one's tracks sit together, where its first one is; a group left with none is gone
+function grouped(song) {
+  if (!song.groups) return song;
+  const { groups: had, ...rest } = song;
+  const groups = had.map((g) => ({ ...g, tracks: g.tracks.filter((id) => song.tracks.some((t) => t.id === id)) })).filter((g) => g.tracks.length);
+  const of = (t) => groups.find((g) => g.tracks.includes(t.id));
+  const tracks = [...new Set(song.tracks.flatMap((t) => (of(t) ? song.tracks.filter((x) => of(x) === of(t)) : [t])))];
+  return { ...rest, tracks, ...(groups.length && { groups }) };
+}
 // { t: 'jam', do, song?, ... } by member me on the room's songs, locks: jamLocksOf (caps: { roomMax, memberMax }, tests make
 // them small): { song } (new or changed), { removed: id }, either with freed: [blob ids to delete] and trash: [Drive
 // files] (only blobs nothing left plays), { upload } (an upload
@@ -1058,7 +1070,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
   const mine = (x) => !!me.admin || ((x.byKey ? myKey(x, me) : x.by === me.name) && (x.lanes ?? []).every((l) => !l.by || mine(l)));
   const changed = (tracks, extra?) => {
     const comments = settle(song, tracks, extra && 'comments' in extra ? extra.comments : song.comments);
-    return { song: { ...song, ...extra, tracks, ...(comments && { comments }), changed: now } };
+    return { song: grouped({ ...song, ...extra, tracks, ...(comments && { comments }), changed: now }) };
   };
   const withTrack = (t, extra?) =>
     changed(
@@ -1181,9 +1193,10 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
       if (full) return full;
       const { byKey: _, ...rest } = track;
       const copy = { ...rest, id: song.next, name: `${plain(track.name, 35)} copy`, by: me.name, ...byKeyOf(me), clips: track.clips.map((c, i) => ({ ...c, id: song.next + 1 + i })) };
+      const groups = song.groups?.map((g) => (g.tracks.includes(track.id) ? { ...g, tracks: [...g.tracks, copy.id] } : g));
       return changed(
         song.tracks.flatMap((x) => (x === track ? [x, copy] : [x])),
-        { next: song.next + 1 + copy.clips.length }
+        { next: song.next + 1 + copy.clips.length, ...(groups && { groups }) }
       );
     }
     case 'track': {
@@ -1230,10 +1243,32 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
     }
     case 'order': {
       // anyone, even mid-take (a track's takes, lock and routes go by its id): exactly the song's track ids, reordered
-      const ids = msg.tracks;
-      if (!Array.isArray(ids) || ids.length !== song.tracks.length || new Set(ids).size !== ids.length || !song.tracks.every((t) => ids.includes(t.id)))
-        return { error: 'The tracks changed meanwhile: try again.' };
-      return changed(ids.map((id) => song.tracks.find((t) => t.id === id)));
+      const tracks = reordered(song.tracks, msg.tracks);
+      return tracks ? changed(tracks) : { error: 'The tracks changed meanwhile: try again.' };
+    }
+    case 'group': {
+      // track groups (#672), anyone: no group: a new one of `tracks`; else rename, recolour or set its tracks ([]:
+      // ungroup). A gone group's number brings it back (an undo). `order`: the tracks reordered in the same step.
+      const old = song.groups?.find((g) => g.id === msg.group);
+      const make = msg.group === undefined;
+      if (!make && !old && !(jamInt(msg.group, 1, song.next - 1) && msg.tracks?.length)) return { error: 'That group is gone.' };
+      let members = old?.tracks;
+      if (make || msg.tracks !== undefined) {
+        if (!Array.isArray(msg.tracks) || msg.tracks.length > JAM.TRACKS || (make && !msg.tracks.length)) return { error: 'Which tracks?' };
+        if (!msg.tracks.every((id) => song.tracks.some((t) => t.id === id))) return { error: 'That track is gone.' };
+        members = [...new Set(msg.tracks)];
+      }
+      const tracks = msg.order === undefined ? song.tracks : reordered(song.tracks, msg.order);
+      if (!tracks) return { error: 'The tracks changed meanwhile: try again.' };
+      const g = {
+        ...old,
+        id: old?.id ?? msg.group ?? song.next,
+        name: plain(msg.name, 40) || old?.name || 'Group',
+        color: jamInt(msg.color, 0, JAM.COLORS - 1) ?? old?.color ?? 0,
+        tracks: [...members].sort((a, b) => a - b)
+      };
+      const rest = (song.groups ?? []).map((x) => (x === old ? g : { ...x, tracks: x.tracks.filter((id) => !members.includes(id)) }));
+      return changed(tracks, { groups: old ? rest : [...rest, g], ...(make && { next: song.next + 1 }) });
     }
     case 'clip': {
       // anyone: move it (start alone: its lanes with it), trim it (in and/or length, start with them: the

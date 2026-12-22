@@ -17,7 +17,7 @@ key?: string, countIn?: number | null, loop?: import('./LoopBars').LoopBars | nu
 /**
  * `everyone` or `creator`.
  */
-editors?: string, } | { "do": "delsong", song: SongId, } | { "do": "duptrack", song: SongId, track: TrackId, } | { "do": "addtrack", song: SongId, name?: string, sound?: Instrument, } | { "do": "track", song: SongId, track: TrackId, name?: string, gain?: number, pan?: number, stereo?: boolean, mute?: boolean, color?: number, eq?: Eq, sound?: Instrument, } | { "do": "deltrack", song: SongId, track: TrackId, } | { "do": "order", song: SongId, tracks: Array<TrackId>, } | { "do": "clip", song: SongId, track: TrackId, clip: ClipId, start?: number, in?: number, length?: number, lane?: number, comp?: Array<import('./CompPiece').CompPiece> | null, gain?: number, fadeIn?: number, fadeOut?: number, notes?: Array<number>, 
+editors?: string, } | { "do": "delsong", song: SongId, } | { "do": "duptrack", song: SongId, track: TrackId, } | { "do": "group", song: SongId, group?: number, name?: string, color?: number, tracks?: Array<TrackId>, order?: Array<TrackId>, } | { "do": "addtrack", song: SongId, name?: string, sound?: Instrument, } | { "do": "track", song: SongId, track: TrackId, name?: string, gain?: number, pan?: number, stereo?: boolean, mute?: boolean, color?: number, eq?: Eq, sound?: Instrument, } | { "do": "deltrack", song: SongId, track: TrackId, } | { "do": "order", song: SongId, tracks: Array<TrackId>, } | { "do": "clip", song: SongId, track: TrackId, clip: ClipId, start?: number, in?: number, length?: number, lane?: number, comp?: Array<import('./CompPiece').CompPiece> | null, gain?: number, fadeIn?: number, fadeOut?: number, notes?: Array<number>, 
 /**
  * Another track of the song: the region moves there.
  */
