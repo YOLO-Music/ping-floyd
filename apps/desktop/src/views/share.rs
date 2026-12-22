@@ -1,7 +1,9 @@
 //! Screen share and camera (#1002): the Share screen and Camera toggles, the share picker, the camera dialog, the
 //! shares on the stage (yours, and friends' behind Watch), cameras on the call's tiles, and your share's own window.
 //! Drawn from `ShareVm` and the calls' `Remote`; clicks send `ShareCommand`s (Watch goes to the calls).
+mod windows;
 use std::sync::Arc;
+use windows::{FriendWin, PopOut, open_friend, video};
 
 use gpui::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, RenderImage,
@@ -234,39 +236,6 @@ fn with_share_volume(ears: pf_core::Ears, db: f64) -> pf_core::Ears {
         share_volume: db_gain(SHARE_VOLUME.clamp(db) as f32),
         share_muted: false,
         ..ears
-    }
-}
-
-/// A click handler that opens a friend's share or camera in its own window, or full screen.
-fn open_friend(
-    id: &MemberId,
-    kind: VideoKind,
-    full: bool,
-    cx: &mut Context<Shell>,
-) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + use<> {
-    let (id, this) = (id.clone(), cx.weak_entity());
-    move |_, _, cx| {
-        this.update(cx, |s, cx| s.open_friend_win(id.clone(), kind, full, cx))
-            .ok();
-    }
-}
-/// A video picture, or what to say instead.
-fn video(p: &Preview, instead: &'static str) -> AnyElement {
-    match p {
-        // absolute: a percent height in a plain div follows the picture's own aspect and spills out of its box
-        Some(i) => img(i.clone())
-            .absolute()
-            .inset_0()
-            .size_full()
-            .object_fit(ObjectFit::Contain)
-            .into_any_element(),
-        None => div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(instead)
-            .into_any_element(),
     }
 }
 
@@ -1008,82 +977,6 @@ impl Shell {
             .gap_2()
             .child(quiet(cancel_id, "Cancel").on_click(sends(cx, cancel)))
             .child(primary)
-    }
-}
-
-/// Your share in its own window; its × puts it back.
-pub(super) struct PopOut {
-    picture: Preview,
-    tx: mpsc::UnboundedSender<ShareCommand>,
-    title: SharedString,
-}
-
-impl Render for PopOut {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let tx = self.tx.clone();
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(0x0011_111b))
-            .text_color(rgb(pal().text))
-            .child(crate::widgets::title_bar::title_bar(self.title.clone(), window))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(video(&self.picture, "Starting your share…")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .p_2()
-                    .child(button("put-back", "Put back").on_click(move |_, _, _| {
-                        let _ = tx.send(ShareCommand::PopOut(false));
-                    })),
-            )
-    }
-}
-
-/// A friend's share in its own window (or full screen), with its picture; Put back closes it.
-pub(super) struct FriendWin {
-    picture: Preview,
-    title: SharedString,
-    shell: gpui::WeakEntity<Shell>,
-}
-
-impl Render for FriendWin {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let shell = self.shell.clone();
-        let full = window.is_fullscreen();
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(0x0011_111b))
-            .text_color(rgb(pal().text))
-            .child(crate::widgets::title_bar::title_bar(self.title.clone(), window))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(video(&self.picture, "Waiting for their picture…")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .p_2()
-                    .child(
-                        button("friend-win-full", if full { "Exit full screen" } else { "Full screen" })
-                            .on_click(|_, w, _| w.toggle_fullscreen()),
-                    )
-                    .child(button("friend-win-back", "Put back").on_click(move |_, _, cx| {
-                        shell.update(cx, super::Shell::close_friend_win).ok();
-                    })),
-            )
     }
 }
 

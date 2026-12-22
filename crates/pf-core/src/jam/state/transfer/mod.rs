@@ -14,9 +14,9 @@ use serde_json::{Value, json};
 use super::{Db, Effects, JamEvent, JamState, Open};
 use crate::jam::db::JamDb;
 use crate::jam::disk;
-use crate::jam::files::{CacheFile, DEFAULT_CAP, cache_file, evict, part_file, peak_file, take_file, wanted};
+use crate::jam::files::{CacheFile, DEFAULT_CAP, cache_file, dry_file, evict, part_file, peak_file, take_file, wanted};
 use crate::jam::js::{get, list, num, str_of};
-use crate::jam::pass::{Pass, files_of, take_place};
+use crate::jam::pass::{Pass, files_of, take_place, uploaded_dry};
 use crate::jam::record;
 use crate::jam::rules::{EXTS, LANES};
 use crate::jam::take::{Refusal, Sidecar, classify, placement};
@@ -194,18 +194,25 @@ impl JamState {
             let Ok(song) = serde_json::from_str::<Value>(&row.json) else {
                 continue;
             };
-            for f in wanted(&song, &BTreeSet::new()) {
+            for f in wanted(&song, &BTreeSet::new())
+                .into_iter()
+                .chain(uploaded_dry(&song).into_iter().map(|d| d.1))
+            {
                 let at = opened.entry(f.blob).or_default();
                 *at = (*at).max(row.opened.unwrap_or(0));
             }
         }
-        let keep: BTreeSet<String> = self
-            .open
-            .as_ref()
-            .and_then(|o| o.confirmed.as_ref())
-            .map_or_else(BTreeSet::new, |s| {
-                wanted(s, &BTreeSet::new()).into_iter().map(|f| f.blob).collect()
-            });
+        let keep: BTreeSet<String> =
+            self.open
+                .as_ref()
+                .and_then(|o| o.confirmed.as_ref())
+                .map_or_else(BTreeSet::new, |s| {
+                    wanted(s, &BTreeSet::new())
+                        .into_iter()
+                        .chain(uploaded_dry(s).into_iter().map(|d| d.1))
+                        .map(|f| f.blob)
+                        .collect()
+                });
         let files = disk::cache_list(&dir);
         let all: Vec<CacheFile> = files
             .iter()
@@ -356,6 +363,28 @@ impl JamState {
         }
         let payload = json!({ "import": true, "song": song, "ext": ext, "path": path.to_string_lossy(), "msg": msg });
         let r = self.db.0.as_ref().map(|d| d.push_out(&self.room, "file", &payload, 0));
+        self.db_ok(r);
+    }
+
+    /// Upload a take's dry copy (#476): an outbox row asking the room's `dry`, sent like any upload. The dry file stays.
+    pub(super) fn upload_dry(&mut self, key: &str) {
+        let (Some(dir), Some(song)) = (self.dir.clone(), self.open.as_ref().map(|o| o.id.clone())) else {
+            return;
+        };
+        let file = dry_file(&dir, key, "flac").and_then(|p| Some((disk::size(&p)?, p)));
+        let Some((size, path)) = file else {
+            self.status = Some("That dry take isn't on this computer.".into());
+            return;
+        };
+        let rows = self.db.0.as_ref().map(JamDb::outbox);
+        let rows = self.db_ok(rows).unwrap_or_default();
+        if rows.iter().any(|r| r.kind == "dry" && r.payload["msg"]["key"] == key) {
+            self.status = Some("That dry take is already on its way.".into());
+            return;
+        }
+        let msg = json!({ "do": "dry", "key": key, "ext": "flac", "size": size, "name": "Dry take" });
+        let payload = json!({ "song": song, "ext": "flac", "path": path.to_string_lossy(), "msg": msg });
+        let r = self.db.0.as_ref().map(|d| d.push_out(&self.room, "dry", &payload, 0));
         self.db_ok(r);
     }
 
@@ -587,6 +616,13 @@ impl JamState {
             self.moved();
             return;
         }
+        if row.as_ref().is_some_and(|r| r.kind == "dry") {
+            // the dry file stays where it is: only the row goes
+            let d = self.db.0.as_ref().map(|d| d.drop_out(up.out));
+            self.db_ok(d);
+            self.status = Some("Your dry take is uploaded.".into());
+            return;
+        }
         if let Some(r) = row.as_ref().filter(|r| r.payload["import"] == true) {
             // the user's own file stays theirs: the row goes first (a crash then never sends it twice), a copy is cached
             let d = self.db.0.as_ref().map(|d| d.drop_out(up.out));
@@ -742,6 +778,16 @@ impl JamState {
                     .retain(|b| to.file_stem().is_none_or(|s| s.to_string_lossy() != *b));
             }
             return self.move_failed(&r, text, now);
+        }
+        if r.kind == "dry" {
+            // later for the network, a ration or someone's take; any other refusal is final (the menu asks again)
+            if !crate::jam::state::is_refusal(text) || text.starts_with("Slow down") || text.contains(" is recording") {
+                return self.later(&r, text, now);
+            }
+            let d = self.db.0.as_ref().map(|d| d.drop_out(r.id));
+            self.db_ok(d);
+            self.status = Some(format!("The dry take wasn't uploaded: {text}"));
+            return;
         }
         let d = match classify(text) {
             Refusal::Retry => return self.later(&r, text, now),

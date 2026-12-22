@@ -309,3 +309,39 @@ fn hostile_songs_and_edits_never_panic() {
     }
     assert!(bad.is_empty(), "panicked on seeds {bad:?} (of {runs})");
 }
+
+/// #476: the app's copy of the rules answers the room's `dry` as both servers do.
+#[test]
+fn a_dry_upload_is_answered_as_the_room_answers_it() {
+    let me = |name: &str| Me {
+        name: name.into(),
+        ..serde_json::from_value(json!({ "name": name })).unwrap()
+    };
+    let clip = json!({ "id": 2, "blob": "w", "by": "ann", "size": 1000, "start": 0, "in": 0, "length": 9, "dry": { "key": "k" } });
+    let mut songs = vec![json!({ "id": "s", "next": 3, "tracks": [{ "id": 1, "clips": [clip] }] })];
+    let opts: Opts = serde_json::from_value(json!({ "now": 1 })).unwrap();
+    let ask = |songs: &[Value], who: &str| {
+        jam_change(
+            songs,
+            &json!({ "do": "dry", "song": "s", "key": "k", "size": 500, "ext": "flac" }),
+            &me(who),
+            &opts,
+        )
+    };
+    assert_eq!(ask(&songs, "bob")["error"], "Only its maker can upload a dry take.");
+    assert_eq!(
+        ask(&songs, "ann")["upload"],
+        json!({ "song": "s", "dryKey": "k", "name": "Dry take", "ext": "flac", "size": 500 })
+    );
+    songs[0]["tracks"][0]["clips"][0]["dry"] = json!({ "key": "k", "blob": "d", "size": 500, "by": "ann" });
+    assert_eq!(ask(&songs, "ann")["error"], "That dry take is uploaded already.");
+    // counted once, against its maker; freed with its clip
+    assert!((pf_core::jam::rules::jam_used(&songs, Some("ann"), &[], false) - 1500.0).abs() < f64::EPSILON);
+    let gone = jam_change(
+        &songs,
+        &json!({ "do": "delclip", "song": "s", "track": 1, "clip": 2 }),
+        &me("ann"),
+        &opts,
+    );
+    assert_eq!(gone["freed"], json!(["w", "d"]));
+}

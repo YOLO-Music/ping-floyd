@@ -3166,6 +3166,122 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
   assert.deepEqual([JSON.stringify(now()), clips()[0].lanes.length], [looped, 2], 'back as it was');
 });
 
+test('jam dry upload (#476): its maker only, within the caps; lands on every clip and lane with the key, counted once, freed once with the last of them', () => {
+  const { jamChange, jamAdd, jamMove, jamUsed, jamFiles } = require('../shared/rules.ts');
+  const alice = { id: 1, name: 'alice', byKey: 'ka' },
+    bob = { id: 2, name: 'bob', byKey: 'kb' };
+  let songs = [];
+  const put = (song) => (songs = songs.some((s) => s.id === song.id) ? songs.map((s) => (s.id === song.id ? song : s)) : [...songs, song]);
+  const apply = (c) => {
+    assert.ok(!c.error, c.error);
+    if (c.removed) songs = songs.filter((s) => s.id !== c.removed);
+    else (c.songs ?? [c.song]).forEach(put);
+    return c;
+  };
+  const sid = apply(jamChange(songs, { do: 'new', name: 'Dry' }, alice)).song.id;
+  apply(jamChange(songs, { do: 'addtrack', song: sid }, alice));
+  const t = songs[0].tracks[0].id;
+  const song = () => songs.find((s) => s.id === sid);
+  const clips = () => song().tracks[0].clips;
+  const take = (msg, who = alice) => jamChange(songs, { do: 'upload', song: sid, track: t, ext: 'flac', size: 1000, start: 0, in: 0, length: 96000, ...msg }, who);
+  const key = 'dry-1';
+  apply(jamAdd(songs, take({ dry: { key } }).upload, 'wet-1', alice));
+  const id = clips()[0].id;
+  const ask = (msg = {}, who = alice, caps) => jamChange(songs, { do: 'dry', song: sid, key, size: 500, ext: 'flac', ...msg }, who, caps);
+  for (const k of [undefined, 'nope', '../x', 7]) assert.equal(ask({ key: k }).error, 'That take is gone.', String(k));
+  assert.equal(ask({}, bob).error, 'Only its maker can upload a dry take.');
+  assert.equal(ask({ ext: 'mp3' }).error, 'A dry take is FLAC or WAV.');
+  for (const size of [0, 1.5, 51 * 1024 * 1024]) assert.match(ask({ size }).error, /up to/, String(size));
+  assert.match(ask({}, alice, { roomMax: 1499 }).error, /room is full/);
+  assert.match(ask({}, alice, { memberMax: 1499 }).error, /You have/);
+  assert.match(ask({}, alice, { drive: true, driveMax: 499 }).error, /Drive is full/);
+  assert.deepEqual(ask({}, alice, { drive: true }).upload, { song: sid, dryKey: key, name: 'Dry take', ext: 'flac', size: 500, drive: true });
+  const up = ask().upload;
+  assert.match(jamAdd(songs, up, 'x', alice, { roomMax: 1499 }).error, /room is full/, 'filled up meanwhile');
+  // a split, a loop take recorded over one half (alice's and bob's lanes), and a duplicated song
+  apply(jamChange(songs, { do: 'split', song: sid, track: t, clip: id, at: 48000 }, bob));
+  apply(jamAdd(songs, take({ into: id, length: 48000 }, bob).upload, 'wet-bob', bob));
+  apply(jamChange(songs, { do: 'clip', song: sid, track: t, clip: id, lane: 0 }, bob));
+  apply(jamChange(songs, { do: 'dupsong', song: sid }, bob));
+  const changed = songs.map((s) => s.changed);
+  apply(jamAdd(songs, up, 'dry-blob', alice));
+  const stored = { key, blob: 'dry-blob', ext: 'flac', size: 500, by: 'alice' };
+  const drys = () => songs.flatMap((s) => s.tracks.flatMap((x) => x.clips.flatMap((c) => [c, ...(c.lanes ?? [])]))).map((x) => x.dry).filter(Boolean);
+  assert.equal(songs.length, 2);
+  assert.ok(drys().length >= 6);
+  assert.deepEqual([...new Set(drys().map((d) => JSON.stringify(d)))], [JSON.stringify(stored)], 'every clip and lane, both songs');
+  assert.deepEqual(songs.map((s) => s.changed), changed, 'where the bytes live is no musical change');
+  // counted once, against its maker
+  assert.equal(jamUsed(songs), 2500);
+  assert.equal(jamUsed(songs, 'alice'), 1500);
+  assert.equal(jamFiles(songs).filter((f) => f.blob === 'dry-blob').length > 0, true);
+  assert.equal(ask().error, 'That dry take is uploaded already.');
+  assert.equal(jamAdd(songs, up, 'again', alice).error, 'That dry take is uploaded already.', 'two tickets: the second is refused');
+  // bob rebounces alice's uploaded dry take: it keeps the whole stored one, whatever he sent
+  apply(jamAdd(songs, take({ into: id, length: 48000, size: 10, dry: { key, blob: 'forged' } }, bob).upload, 'rebounce', bob));
+  assert.deepEqual(clips().find((c) => c.id === id).lanes.at(-1).dry, stored);
+  assert.equal(jamUsed(songs), 2510);
+  // an older app's edits carry it along untouched
+  apply(jamChange(songs, { do: 'clip', song: sid, track: t, clip: id, gain: 0.5 }, bob));
+  apply(jamChange(songs, { do: 'copy', song: sid, track: t, clip: id, start: 960000 }, bob));
+  assert.deepEqual([...new Set(drys().map((d) => JSON.stringify(d)))], [JSON.stringify(stored)]);
+  // freed only with the last clip or lane that names it, and once
+  const freed = [];
+  const run = (msg, who = { id: 9, name: 'root', admin: true }) => freed.push(...(apply(jamChange(songs, msg, who)).freed ?? []));
+  const dup = songs.find((s) => s.id !== sid).id;
+  run({ do: 'delsong', song: dup });
+  assert.deepEqual(freed, [], 'the first song still plays everything');
+  const all = clips().map((c) => c.id);
+  all.slice(1).forEach((c) => run({ do: 'delclip', song: sid, track: t, clip: c }));
+  assert.ok(!freed.includes('dry-blob'));
+  run({ do: 'delclip', song: sid, track: t, clip: all[0] });
+  assert.equal(freed.filter((b) => b === 'dry-blob').length, 1);
+  assert.equal(jamUsed(songs), 0);
+});
+
+test('jam dry upload (#476): a dellane, a track, a song and a batch free it; a move to the Drive takes it too; a take gone meanwhile is refused', () => {
+  const { jamChange, jamAdd, jamMove, jamUsed } = require('../shared/rules.ts');
+  const alice = { id: 1, name: 'alice' };
+  let songs = [];
+  const apply = (c) => {
+    assert.ok(!c.error, c.error);
+    if (c.removed) songs = songs.filter((s) => s.id !== c.removed);
+    else for (const n of c.songs ?? [c.song]) songs = [...songs.filter((s) => s.id !== n.id), n];
+    return c;
+  };
+  const sid = apply(jamChange(songs, { do: 'new', name: 'Dry' }, alice)).song.id;
+  apply(jamChange(songs, { do: 'addtrack', song: sid }, alice));
+  const t = songs[0].tracks[0].id;
+  const clip = () => songs[0].tracks[0].clips[0];
+  const take = (msg) => jamChange(songs, { do: 'upload', song: sid, track: t, ext: 'flac', size: 1000, start: 0, in: 0, length: 96000, ...msg }, alice).upload;
+  const dry = (key) => jamChange(songs, { do: 'dry', song: sid, key, size: 500, ext: 'wav' }, alice).upload;
+  apply(jamAdd(songs, take({ dry: { key: 'k1' } }), 'wet-1', alice));
+  apply(jamAdd(songs, take({ into: clip().id, dry: { key: 'k2' } }), 'wet-2', alice));
+  const late = dry('k2');
+  apply(jamAdd(songs, dry('k1'), 'dry-1', alice));
+  apply(jamAdd(songs, late, 'dry-2', alice));
+  assert.equal(jamUsed(songs), 3000);
+  const base = songs;
+  const lane = apply(jamChange(songs, { do: 'dellane', song: sid, track: t, clip: clip().id, lane: 0 }, alice));
+  assert.deepEqual([...lane.freed].sort(), ['dry-1', 'wet-1']);
+  assert.equal(jamUsed(songs), 1500);
+  for (const msg of [{ do: 'deltrack', song: sid, track: t }, { do: 'delsong', song: sid }, { do: 'batch', song: sid, ops: [{ do: 'delclip', track: t, clip: clip().id }] }]) {
+    songs = base;
+    assert.deepEqual([...apply(jamChange(songs, msg, alice)).freed].sort(), ['dry-1', 'dry-2', 'wet-1', 'wet-2'], msg.do);
+  }
+  // moved to the Drive: the dry blob swaps like any file
+  songs = base;
+  const move = jamChange(songs, { do: 'upload', song: sid, track: t, clip: clip().id, blob: 'dry-1' }, alice, { drive: true }).upload;
+  assert.deepEqual([move.size, move.ext], [500, 'wav']);
+  const moved = apply(jamMove(songs, move, 'on-drive'));
+  assert.deepEqual([moved.freed, clip().lanes[0].dry.blob, clip().lanes[0].dry.drive, clip().lanes[0].blob], [['dry-1'], 'on-drive', true, 'wet-1']);
+  assert.equal(jamUsed(songs, undefined, [], true), 500);
+  // every take with the key went while its bytes came
+  songs = base;
+  apply(jamChange(songs, { do: 'dellane', song: sid, track: t, clip: clip().id, lane: 0 }, alice));
+  assert.equal(jamAdd(songs, { ...late, dryKey: 'k1' }, 'x', alice).error, 'That take is gone.');
+});
+
 test('jam dry takes (#512): the upload names its dry copy (checked), the clip and a split carry it, a take folder lane keeps its own, the caps never count it', () => {
   const { jamChange, jamAdd } = require('../shared/rules.ts');
   const alice = { id: 1, name: 'alice' },
@@ -5870,4 +5986,17 @@ test('jam req: echoed to the sender only (on the song and on a refusal), a batch
   assert.equal((await a.next('jamSong')).song.name, 'Y', 'refused batches changed nothing');
   a.ws.close();
   b.ws.close();
+});
+
+test('jam dry upload (#476): in a song only its maker may edit, the maker’s dry take still lands (#629)', () => {
+  const { jamChange, jamAdd } = require('../shared/rules.ts');
+  const alice = { id: 1, name: 'alice' };
+  let songs = [jamChange([], { do: 'new', name: 'Dry' }, alice).song];
+  const put = (c) => (assert.ok(!c.error, c.error), (songs = c.songs ?? [c.song]));
+  put(jamChange(songs, { do: 'addtrack', song: songs[0].id }, alice));
+  const take = { do: 'upload', song: songs[0].id, track: songs[0].tracks[0].id, ext: 'flac', size: 9, start: 0, in: 0, length: 960, dry: { key: 'k' } };
+  put(jamAdd(songs, jamChange(songs, take, alice).upload, 'wet', alice));
+  put(jamChange(songs, { do: 'edit', song: songs[0].id, editors: 'creator' }, alice));
+  put(jamAdd(songs, jamChange(songs, { do: 'dry', song: songs[0].id, key: 'k', size: 5, ext: 'flac' }, alice).upload, 'drb', alice));
+  assert.equal(songs[0].tracks[0].clips[0].dry.blob, 'drb');
 });

@@ -120,6 +120,8 @@ pub enum JamCmd {
     },
     /// Mix's Wet/Dry flips and Re-amp: the open song's regions that play their dry copy (empty: all Wet).
     Dry(Vec<Value>),
+    /// Upload the dry take with this key, so everyone can flip its regions to Dry (#476): its maker only.
+    UploadDry(String),
     /// Move N takes to Google Drive (the room has one linked): the open song's files in the room's own storage, one at a
     /// time through the outbox, skipping takes on someone else's locked track.
     MoveToDrive,
@@ -272,6 +274,7 @@ impl JamState {
                 dry,
             } => self.rebounce(&song, &path, (&track, &into), (start, length), dry),
             JamCmd::Dry(clips) => self.set_dry(clips),
+            JamCmd::UploadDry(key) => self.upload_dry(&key),
             JamCmd::MoveToDrive => self.move_to_drive(),
             JamCmd::CancelMove => self.cancel_move(),
             JamCmd::Discard(out) => self.discard(out),
