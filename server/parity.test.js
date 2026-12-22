@@ -804,6 +804,25 @@ const cases = {
     b.send({ t: 'jam', do: 'comment', song: song.id, comment: 1, del: true });
     assert.deepEqual(await b.next('notice'), { t: 'notice', text: 'Only whoever wrote it (or an admin) can change a note.' });
   },
+  'song notes follow their region to another track, and keep it when the old track is deleted': async (s) => {
+    const a = await member(s, 'alice');
+    a.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const sid = (await a.next('jamSong')).song.id;
+    const jam = async (msg, ok) => {
+      a.send({ t: 'jam', song: sid, ...msg });
+      return (await until(a, 'jamSong', (m) => ok(m.song))).song;
+    };
+    const region = { do: 'midi', start: 0, length: 96000, sound: { kind: 'keys' } };
+    await jam(region, (x) => x.tracks.length === 1);
+    const [from, to] = (await jam(region, (x) => x.tracks.length === 2)).tracks;
+    const clip = from.clips[0].id;
+    await jam({ do: 'comment', at: 100, text: 'here', track: from.id, clip }, (x) => x.comments);
+    const note = (song) => [song.comments[0].clip, song.comments[0].track, song.comments[0].at];
+    const moved = await jam({ do: 'clip', track: from.id, clip, to: to.id }, (x) => x.tracks[1].clips.length === 2);
+    assert.deepEqual(note(moved), [clip, to.id, 100]);
+    const gone = await jam({ do: 'deltrack', track: from.id }, (x) => x.tracks.length === 1);
+    assert.deepEqual(note(gone), [clip, to.id, 100]);
+  },
   'riff tickets: refusals as {t:"jamTicket", req, error}, a ticket when it fits, at most 4 open per member': async (s) => {
     const a = await member(s, 'alice');
     const ask = async (req, more) => {

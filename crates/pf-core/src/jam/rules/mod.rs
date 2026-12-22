@@ -255,7 +255,7 @@ fn place_of(start: Option<&Value>, at: Option<&Value>, length: Option<&Value>) -
     ))
 }
 
-/// After an edit: a note on a region whose window shifted over its file stays where it sounds; one on a region that
+/// After an edit: a note on a region follows it to its track (a move, or its old track deleted); one on a region whose window shifted over its file stays where it sounds; one on a region that
 /// went stays where it was, on its track; one on a track that went covers the whole song.
 fn settle(old: &Value, tracks: &[Value], comments: Option<&Value>) -> Option<Value> {
     let all = comments?.as_array();
@@ -273,8 +273,21 @@ fn settle(old: &Value, tracks: &[Value], comments: Option<&Value>) -> Option<Val
     };
     Some(Value::Array(
         all.iter()
-            .map(|c| {
-                let id = get(c, "clip");
+            .map(|note| {
+                let mut c = note.clone();
+                let id = get(note, "clip");
+                let on = || {
+                    tracks
+                        .iter()
+                        .find(|t| list(t, "clips").iter().any(|x| same(get(x, "id"), id)))
+                };
+                if id.is_some()
+                    && has(note, "track")
+                    && let Some(t) = on()
+                {
+                    put(&mut c, "track", get(t, "id").cloned());
+                }
+                let c = &c;
                 let (a, b) = if id.is_some() {
                     (
                         find(&mut clips_of(old), id),
