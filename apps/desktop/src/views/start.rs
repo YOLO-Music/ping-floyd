@@ -115,12 +115,13 @@ impl Shell {
         .detach();
         cx.subscribe(&jam, |s, _, _: &jam::side::SongBell, cx| s.song_bell(cx))
             .detach();
-        cx.subscribe(&jam, |s, _, _: &jam::mix::Rescan, _| {
+        cx.subscribe(&jam, |s, _, e: &jam::mix::Rescan, _| {
             let m = s.mixer.clone();
-            if !m.mute_audio {
+            let again = e.0;
+            if m.engine.can_scan() {
                 // off the UI thread: it waits on a child process per bundle
                 std::thread::spawn(move || {
-                    let _ = m.commands.send(pf_core::MixerCommand::Plugins(m.engine.scan(true)));
+                    let _ = m.commands.send(pf_core::MixerCommand::Plugins(m.engine.scan(again)));
                 });
             }
         })

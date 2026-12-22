@@ -78,6 +78,7 @@ impl Render for Shell {
                 .rounded_full()
                 .bg(rgb(pal().accent))
                 .text_color(rgb(pal().on_accent))
+                .aria_label(format!("Connecting to {to}…"))
                 .child(format!("Connecting to {to}…"))
         });
         let before = window.focused(cx);

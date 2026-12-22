@@ -15,6 +15,10 @@ pub struct JamRack {
     pub pan: f32,
     /// Load its rack even with no saved insert (Mix shows every track; an insert being added).
     pub keep: bool,
+    /// The uid of the instrument it plays its notes with, in slot 0.
+    pub instrument: Option<String>,
+    /// The track has an instrument whose plug-in isn't known here (yet): the one saved stays.
+    pub unplaced: bool,
 }
 
 /// A strip's mix as the engine takes it.

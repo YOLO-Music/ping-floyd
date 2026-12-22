@@ -938,6 +938,11 @@ const cases = {
     c.send({ t: 'songNews', reads: {} }); // a new device: quiet
     c.send({ t: 'songNews', reads: { [chat]: said.ts }, since: 1 }); // the mark wins over since: read
     await nothing(c, 'songNews');
+    const d = connect(s); // a background room's connection asks the same, for the rail
+    await d.join('dee', 'pw', { lite: {} });
+    await d.next('welcome');
+    d.send({ t: 'songNews', reads: {}, since: said.ts - 1 });
+    assert.equal((await d.next('songNews')).history[chat].at(-1).text, '@bob listen');
   },
   "song notes (#708): a note and a reply reach everyone, each with their own mine; a stranger can't delete it (on the host everyone on loopback is an admin)": async (s, D) => {
     const a = await member(s, 'alice');

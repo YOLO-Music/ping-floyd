@@ -422,6 +422,7 @@ impl Shell {
                             .text_color(rgb(color))
                             .font_weight(gpui::FontWeight::BOLD)
                             .truncate()
+                            .aria_label(state)
                             .child(state),
                     )
                     .child(

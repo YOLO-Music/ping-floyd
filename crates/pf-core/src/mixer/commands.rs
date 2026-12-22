@@ -223,6 +223,10 @@ impl Mixer {
                 if let Some(Some(s)) = self.place_mut(strip).and_then(|s| s.slots.get_mut(slot))
                     && s.saved.uid == uid
                 {
+                    // its first is only how it loaded
+                    if s.saved.state.as_ref().is_some_and(|old| *old != state) {
+                        s.turns += 1;
+                    }
                     s.saved.state = Some(state);
                     self.save_rack(strip, st);
                 }

@@ -33,13 +33,14 @@ pub(super) const CAP_CLEAR: f32 = 6.;
 const INSPECTOR_IDS: usize = 1_000_000;
 const LOOKING: &str = "Looking for plug-ins: they show here once found.";
 
-/// "Rescan plug-ins" picked in the song: the shell runs it.
-pub struct Rescan;
+/// "Rescan plug-ins" picked in the song: the shell runs it (`false`: only if none ran yet).
+pub struct Rescan(pub bool);
 
 impl gpui::EventEmitter<Rescan> for JamView {}
 
 /// Mix mode's state in the jam view.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // separate facts
 pub(super) struct Mix {
     pub(super) on: bool,
     /// What the mixer was last told.
@@ -47,11 +48,19 @@ pub(super) struct Mix {
     /// The racks running, stem `n` the `n`th.
     pub(super) racks: Vec<JamStripVm>,
     /// Tracks whose rack is off: every strip is taken.
-    over: Vec<String>,
+    pub(super) over: Vec<String>,
     /// A header's insert waiting for its track's rack to load: (track, plug-in).
     pub(super) adding: Option<(String, String)>,
-    plugins: Vec<Plugin>,
-    /// The slot whose plug-in picker is open.
+    pub(super) plugins: Vec<Plugin>,
+    /// The first look for plug-ins is done; it was asked for from here.
+    pub(super) scanned: bool,
+    pub(super) scan_asked: bool,
+    /// The open list is + Track's.
+    pub(super) new_track: bool,
+    /// What was said of instruments that don't play here, once each.
+    pub(super) told: std::collections::HashSet<String>,
+    /// A track just added with an instrument, whose window opens: the tracks there were, and until when.
+    pub(super) window: Option<(Vec<Value>, Instant)>,
     /// The engine's place of rack 0: right after the mixer's own strips.
     pub(super) first: usize,
     /// A meter per rack, fed at 30 Hz while Mix is on.
@@ -76,7 +85,7 @@ const TAIL: u64 = 2 * 48_000;
 /// Why Rebounce is off on a Wet region.
 const NOT_DRY: &str = "Rebounce plays the dry copy: flip this region to Dry first.";
 /// How long a rebounce may take.
-const RENDER_MAX: Duration = Duration::from_secs(600);
+pub(super) const RENDER_MAX: Duration = Duration::from_secs(600);
 
 /// The Console's top: the room's volume reaches +6 dB (a gain of 2).
 const TOP_DB: f64 = 6.0;
@@ -93,16 +102,17 @@ fn db(gain: f64) -> f32 {
 /// What a full mixer means for a track's inserts.
 const FULL: &str = "Every strip is taken (the mixer runs 16 in all): this track's inserts are off";
 
-/// The racks for `tracks` (id, name, gain, pan): every track with regions, in the song's order. In Jam the mixer
+/// The racks for `tracks` (id, name, gain, pan, has regions, its instrument's uid): every track with regions or an
+/// instrument that is here, in the song's order. In Jam the mixer
 /// runs only those with inserts, and `adding`'s, which is about to get one.
 fn racks(
-    tracks: impl Iterator<Item = (Value, String, f64, f64, bool)>,
+    tracks: impl Iterator<Item = (Value, String, f64, f64, bool, Option<String>)>,
     mix: bool,
     adding: Option<&str>,
 ) -> Vec<JamRack> {
     tracks
-        .filter(|t| t.4)
-        .map(|(id, name, gain, pan, _)| {
+        .filter(|t| t.4 || t.5.is_some())
+        .map(|(id, name, gain, pan, _, instrument)| {
             let track = id.to_string();
             JamRack {
                 keep: mix || adding == Some(track.as_str()),
@@ -110,6 +120,8 @@ fn racks(
                 name,
                 gain_db: db(gain),
                 pan: pan as f32,
+                instrument,
+                unplaced: false,
             }
         })
         .collect()
@@ -165,14 +177,19 @@ impl JamView {
         .detach();
     }
 
-    fn mix_vm(&mut self, v: &MixerVm, cx: &mut Context<Self>) {
+    pub(super) fn mix_vm(&mut self, v: &MixerVm, cx: &mut Context<Self>) {
         self.mix.first = v.strips.len();
+        self.player.call_changed();
         let song = Some((v.song_db, v.song_muted, v.plays_for));
         if song != self.mix.song {
             self.mix.song = song;
             cx.notify();
         }
-        if v.jam != self.mix.racks || v.plugins != self.mix.plugins || v.jam_over != self.mix.over {
+        if v.scanned != self.mix.scanned
+            || v.jam != self.mix.racks
+            || v.plugins != self.mix.plugins
+            || v.jam_over != self.mix.over
+        {
             self.mix.over.clone_from(&v.jam_over);
             if let Some((track, uid)) = self.mix.adding.clone() {
                 let rack = v.jam.iter().find(|r| r.track == track);
@@ -191,8 +208,13 @@ impl JamView {
                 self.status = None;
             }
             self.mix.plugins.clone_from(&v.plugins);
+            self.mix.scanned = v.scanned;
             if let Some(p) = &self.plugin_pick {
-                let content = self.plugin_list();
+                let content = if self.mix.new_track {
+                    self.track_list()
+                } else {
+                    self.plugin_list()
+                };
                 p.update(cx, |p, _| p.set(content));
             }
             self.mix.meters.resize_with(v.jam.len(), Meter::default);
@@ -207,6 +229,8 @@ impl JamView {
                 .flat_map(|r| r.dry.iter().cloned())
                 .collect();
             self.dry_sync();
+            self.mix_sync(); // an instrument found just now
+            self.follow_instruments(cx);
             cx.notify();
         }
     }
@@ -244,10 +268,16 @@ impl JamView {
                         name.unwrap_or_default(),
                         t.mix.gain,
                         t.mix.pan,
-                        !t.pieces.is_empty(),
+                        self.player.sounds(t),
+                        self.instrument_uid(&t.id),
                     )
                 });
-                Some((song, racks(tracks, self.mix.on, adding)))
+                let mut racks = racks(tracks, self.mix.on, adding);
+                for r in &mut racks {
+                    let id = serde_json::from_str(&r.track).unwrap_or_default();
+                    r.unplaced = r.instrument.is_none() && self.sound(&id).is_some();
+                }
+                Some((song, racks))
             }
             _ => None,
         };
@@ -415,10 +445,10 @@ impl JamView {
 
     /// The inserts on track `t`'s head: a chip per insert (its menu opens, bypasses, replaces or removes it) and +.
     pub(super) fn head_inserts(&self, t: &super::model::Track, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        if t.clips.is_empty() {
+        let key = t.id.to_string();
+        if t.clips.is_empty() && !self.mix.racks.iter().any(|r| r.track == key && r.instrument) {
             return None; // a rack plays a track's regions: nothing to put one on yet
         }
-        let key = t.id.to_string();
         let row = div().flex().flex_1().min_w(px(0.)).overflow_hidden().gap(px(3.));
         if self.mix.over.contains(&key) {
             return Some(
@@ -482,10 +512,14 @@ impl JamView {
             me.update(cx, |s, _| s.player.mixer(cmd)).ok();
         });
         let me = cx.weak_entity();
-        crate::mixer::slot_menu(at, self.slot_bypassed(at), &send, move |w, cx| {
+        let mut items = crate::mixer::slot_menu(at, self.slot_bypassed(at), &send, move |w, cx| {
             me.update(cx, |s, cx| s.pick_plugin("", Some(at), w.mouse_position(), w, cx))
                 .ok();
-        })
+        });
+        if at.slot == 0 && self.mix.racks.iter().any(|r| r.id == at.strip && r.instrument) {
+            items.truncate(2); // the track's instrument opens and bypasses; it stays in its place
+        }
+        items
     }
 
     /// Input strip `key`'s rack as menu rows.
@@ -520,6 +554,7 @@ impl JamView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.mix.new_track = false;
         let content = self.plugin_list();
         let (me, track) = (cx.weak_entity(), track.to_owned());
         let back = w.focused(cx);
@@ -552,9 +587,9 @@ impl JamView {
     }
 
     /// The mixer's Rescan from here (the shell has the engine).
-    fn rescan(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn rescan(&mut self, cx: &mut Context<Self>) {
         self.status = Some(LOOKING.into());
-        cx.emit(Rescan);
+        cx.emit(Rescan(true));
         cx.notify();
     }
 
@@ -576,7 +611,7 @@ impl JamView {
                 "All {MAX_STRIPS} strips are taken: remove an input, or another track's inserts, first."
             ));
         } else {
-            if !(self.player.tracks().iter()).any(|t| t.id.to_string().as_str() == track && !t.pieces.is_empty()) {
+            if !(self.player.tracks().iter()).any(|t| t.id.to_string().as_str() == track && self.player.sounds(t)) {
                 self.status = Some("The insert goes on once the track's takes have loaded.".into());
             }
             self.mix.adding = Some((track.to_owned(), uid));
@@ -608,15 +643,17 @@ mod tests {
     fn every_track_with_regions_gets_a_rack_at_its_gain_and_pan() {
         let got = racks(
             [
-                (json!(1), "Bass".to_owned(), 0.5, -0.25, true),
-                (json!(2), "Empty".to_owned(), 1.0, 0.0, false),
+                (json!(1), "Bass".to_owned(), 0.5, -0.25, true, None),
+                (json!(2), "Empty".to_owned(), 1.0, 0.0, false, None),
+                (json!(3), "Glass".to_owned(), 1.0, 0.0, false, Some("VST3-a".to_owned())),
             ]
             .into_iter(),
             false,
             None,
         );
         assert!(!got[0].keep, "Jam: the mixer runs it only if it has inserts");
-        assert_eq!(got.len(), 1);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1].instrument.as_deref(), Some("VST3-a"), "before it has a region");
         assert_eq!(got[0].track, "1");
         assert!((got[0].gain_db + 6.02).abs() < 0.01);
         assert_eq!(got[0].pan, -0.25);

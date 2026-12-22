@@ -2,7 +2,7 @@
 use super::files::note_uploads;
 use super::model::{RATE, Transport};
 use super::xfer::Xfer;
-use super::{Ask, JamView, popout, rec, side};
+use super::{Ask, JamView, held, popout, rec, side};
 use gpui::Context;
 use pf_core::Command;
 use pf_core::jam::net::Progress;
@@ -58,6 +58,10 @@ impl JamView {
             self.mix.dry.clear(); // flips are per song (the core starts each song Wet)
             self.mix.dry_sent.clear();
             self.mix.adding = None;
+            self.mix.told.clear();
+            self.mix.window = None;
+            self.bounces.made.clear();
+            self.player.keys_up();
             self.reset_note_box(cx);
             self.transport = Transport::default();
             self.cycle = None;
@@ -122,9 +126,12 @@ impl JamView {
             }
             self.prune_arms();
             self.roll_follow(cx);
+            self.mix_sync(); // a track's sound may have changed
         }
         self.arm_new(&v);
         self.waits.note(&v.waiting);
+        self.player.held(held::held(&v.waiting));
+        self.mix_sync(); // a held take is something for its track's rack to play
         if let (Some(Ask::Track(op, seen)), Some(id)) = (&mut self.ask, &self.song_id) {
             note_uploads(seen, &v.transfers, id, &op["track"]);
         }
@@ -142,6 +149,7 @@ impl JamView {
             self.player.mixer(pf_core::MixerCommand::Together(joined(&v)));
         }
         self.vm = v;
+        self.follow_instruments(cx);
         cx.notify();
     }
 
@@ -180,6 +188,7 @@ impl JamView {
             JamEvent::Engine(c) => {
                 self.player.plan(c);
                 self.mix_sync();
+                self.follow_instruments(cx);
             }
             JamEvent::Together(t) => self.together(t, cx),
             JamEvent::Layout(_) | JamEvent::Opened(_) => {}

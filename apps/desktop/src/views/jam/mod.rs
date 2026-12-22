@@ -6,8 +6,13 @@
 // timeline geometry: x, y, t(rack), c(lip), k (lane) read as the maths they are; positions are whole samples, so
 // comparing them exactly is right
 #![allow(clippy::many_single_char_names, clippy::float_cmp)]
+mod add_track;
 mod bounce;
 mod inspector;
+mod instrument;
+#[cfg(test)]
+mod instrument_tests;
+mod keyboard;
 pub(crate) mod keymap;
 mod keys_board;
 mod keys_panel;
@@ -36,6 +41,7 @@ mod edit;
 mod files;
 mod groups;
 mod heads;
+mod held;
 mod labels;
 mod menus;
 mod paint;
@@ -290,6 +296,7 @@ pub struct JamView {
     player: play::Player,
     mix: mix::Mix,
     bounces: bounce::Bounces,
+    keyboard: keyboard::Keyboard,
     roll: roll::Roll,
     rec: rec::Rec,
     /// Your solo: track ids (as JSON text). Your own, never the song's.
@@ -458,6 +465,7 @@ impl JamView {
             player,
             mix: mix::Mix::default(),
             bounces: bounce::Bounces::default(),
+            keyboard: keyboard::Keyboard::new(cx),
             roll: roll::Roll::new(cx.focus_handle()),
             rec: rec::Rec::default(),
             solo: BTreeSet::new(),

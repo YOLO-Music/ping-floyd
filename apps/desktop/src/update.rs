@@ -187,6 +187,7 @@ pub fn update_box(state: &UpdateState, on_press: impl Fn(&mut Window, &mut App) 
             div()
                 .id("update-status")
                 .role(Role::Status)
+                .aria_label(b.text.clone())
                 .child(SharedString::from(b.text)),
         );
     }

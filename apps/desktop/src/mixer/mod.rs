@@ -46,7 +46,7 @@ use tokio::sync::mpsc;
 
 use self::engine::Engine;
 use self::meter::Meter;
-pub use self::saved::FileStorage;
+pub use self::saved::{FileStorage, flush_saves, save_on_quit};
 use crate::palette::{AMBER, GREEN, RED, pal};
 use crate::views::ears::Track;
 use crate::views::{
@@ -661,7 +661,7 @@ pub(crate) fn sends(
     }
 }
 
-pub(crate) use pick::{output as output_content, output_picker, plugins as plugin_content};
+pub(crate) use pick::{by_maker, output as output_content, output_picker, plugins as plugin_content};
 pub(crate) use slots::slot_menu;
 
 /// Where a picker sends its pick: the mixer's window or the shell.

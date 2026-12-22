@@ -274,6 +274,7 @@ fn main() -> anyhow::Result<()> {
             pf_desktop::mixer::open(mixer.clone(), cx).detach();
         }
         pf_desktop::views::hang_up_on_quit(core.commands.clone(), cx);
+        pf_desktop::mixer::save_on_quit(cx);
         let wiring = Wiring {
             updater,
             commands: core.commands,

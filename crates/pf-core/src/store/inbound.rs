@@ -354,6 +354,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.mine.extend(l.mine);
                 self.set_channels(&l.channels, &BTreeMap::new());
                 self.history(l.history, false);
+                self.ask_song_news(); // for the rail's count (the room's songs aren't known to a lite join)
             }
             Welcome::Full(f) => {
                 let songs = !f.jams.is_empty();

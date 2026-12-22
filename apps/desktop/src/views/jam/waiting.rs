@@ -51,7 +51,7 @@ fn clock(samples: f64) -> String {
 }
 
 /// Which take a row asks about: where it starts, how long it is, and its song unless that one is open.
-pub(super) fn words(w: &WaitingVm, name: Option<&str>, open: bool) -> String {
+pub(super) fn words(w: &WaitingVm, name: Option<&str>, open: bool, to_call: bool) -> String {
     let song = match name {
         _ if open => String::new(),
         Some(n) => format!(" in “{n}”"),
@@ -59,12 +59,19 @@ pub(super) fn words(w: &WaitingVm, name: Option<&str>, open: bool) -> String {
     };
     let from = w.takes.iter().map(|t| t.start).fold(f64::INFINITY, f64::min);
     let to = w.takes.iter().map(|t| t.start + t.length).fold(0.0, f64::max);
+    let heard = match (open, to_call) {
+        (false, _) => "It's only on this computer.",
+        (true, false) => "It plays with the song, only for you.",
+        (true, true) => {
+            "It's only on this computer: friends hear the song now, so it doesn't play. Set Plays for to Just me to hear it."
+        }
+    };
     let tracks = match w.takes.len() {
         1 => String::new(),
         n => format!(", in {n} parts"),
     };
     format!(
-        "Upload your take{song}? It starts at {} and is {} long{tracks}. It's only on this computer.",
+        "Upload your take{song}? It starts at {} and is {} long{tracks}. {heard}",
         clock(from),
         clock(to - from),
     )
@@ -143,7 +150,7 @@ impl JamView {
                     notice::notice(
                         ("jam-waiting-row", i),
                         pal().text,
-                        words(w, name, self.song_id.as_ref() == Some(&w.song)),
+                        words(w, name, self.song_id.as_ref() == Some(&w.song), self.player.to_call()),
                     )
                     .min_w_0(),
                 )
@@ -180,6 +187,9 @@ mod tests {
                 track: Some(json!(1)),
                 start: 48_000.0,
                 length: 96_000.0,
+                at: 0.0,
+                path: "takes/t.flac".into(),
+                over: false,
             }],
         }
     }
@@ -279,12 +289,12 @@ mod tests {
     #[test]
     fn a_row_says_which_take_and_that_friends_cant_hear_it() {
         assert_eq!(
-            super::words(&waiting("r1"), Some("Blue"), false),
+            super::words(&waiting("r1"), Some("Blue"), false, false),
             "Upload your take in “Blue”? It starts at 0:01 and is 0:02 long. It's only on this computer."
         );
         assert_eq!(
-            super::words(&waiting("r1"), Some("Blue"), true),
-            "Upload your take? It starts at 0:01 and is 0:02 long. It's only on this computer.",
+            super::words(&waiting("r1"), Some("Blue"), true, false),
+            "Upload your take? It starts at 0:01 and is 0:02 long. It plays with the song, only for you.",
             "in its own song"
         );
     }

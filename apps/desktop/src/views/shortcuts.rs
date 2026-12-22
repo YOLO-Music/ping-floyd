@@ -7,6 +7,7 @@ use gpui::{
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _,
     rgb,
 };
+pub(in crate::views) use midi::midi_choices;
 
 use super::jam::keymap;
 use super::{Pane, Shell, pal};
@@ -685,6 +686,7 @@ impl Shell {
                     .id("shortcuts-status")
                     .role(Role::Status)
                     .text_color(rgb(pal().error))
+                    .aria_label(status.clone())
                     .child(status),
             );
         }

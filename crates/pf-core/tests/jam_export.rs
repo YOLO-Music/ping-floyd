@@ -83,16 +83,16 @@ fn the_mixdown_matches_todays_render() {
 fn stems_solo_and_ranges() {
     let s = song();
     // a stem per track with audio in the range, the muted one too; the mixdown is one file
-    let names: Vec<_> = jobs(&s, true, 1000, 4000)
+    let names: Vec<_> = jobs(&s, true, 1000, 4000, &[])
         .unwrap()
         .into_iter()
         .map(|j| j.name)
         .collect();
     assert_eq!(names, ["Tune - Gtr", "Tune - Vox", "Tune - Keys", "Tune - Muted"]);
-    assert_eq!(jobs(&s, false, 1000, 4000).unwrap().len(), 1);
-    assert!(matches!(jobs(&s, true, 100, 400), Err(ExportError::Nothing)));
+    assert_eq!(jobs(&s, false, 1000, 4000, &[]).unwrap().len(), 1);
+    assert!(matches!(jobs(&s, true, 100, 400, &[]), Err(ExportError::Nothing)));
     assert!(matches!(
-        jobs(&s, false, 0, 30 * 60 * 48_000 + 1),
+        jobs(&s, false, 0, 30 * 60 * 48_000 + 1, &[]),
         Err(ExportError::TooLong)
     ));
 

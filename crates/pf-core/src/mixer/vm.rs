@@ -139,6 +139,10 @@ pub struct JamStripVm {
     pub key: String,
     /// The regions flipped to Dry (Wet/Dry, Re-amp), kept with the rack.
     pub dry: Vec<serde_json::Value>,
+    /// Slot 0 is the track's instrument.
+    pub instrument: bool,
+    /// How often its instrument's sound changed since it loaded.
+    pub turns: u32,
 }
 
 /// The device line on its strip, as today's Running on and red strip line.
@@ -192,6 +196,8 @@ pub struct MixerVm {
     pub master: MasterVm,
     /// The slot picker's plug-ins, by name.
     pub plugins: Vec<Plugin>,
+    /// The first look for plug-ins is done.
+    pub scanned: bool,
     /// Add input is off at the engine's strip limit.
     pub can_add: bool,
     /// Add input's likely choice, focused so Enter adds it, by the device the strips run on.
@@ -366,6 +372,8 @@ impl Mixer {
                     key: s.input.key.clone().unwrap_or_default(),
                     dry: (s.input.rest.get(super::JAM_DRY).and_then(serde_json::Value::as_array))
                         .map_or_else(Vec::new, Clone::clone),
+                    instrument: self.is_instrument(count + k, 0),
+                    turns: s.slots[0].as_ref().map_or(0, |x| x.turns),
                 })
                 .collect(),
             plugins: {
@@ -373,6 +381,7 @@ impl Mixer {
                 p.sort_by_key(|p| p.name.to_lowercase());
                 p
             },
+            scanned: self.scanned,
             can_add: count < super::MAX_STRIPS,
             add_guess: match self.current_device() {
                 Some(d) if super::device::is_cable(&d.name) => AddGuess::Daw,
