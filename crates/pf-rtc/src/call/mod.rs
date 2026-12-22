@@ -643,7 +643,10 @@ impl Task {
         match peer.take(kind, &description.sdp).await {
             Ok(Some(answer)) => self.send(&from, described("answer", answer)),
             Ok(None) => {}
-            Err(e) => tracing::warn!("signal from {}: {e}", from.0),
+            Err(e) => {
+                tracing::warn!("signal from {}: {e}", from.0);
+                let _ = self.events.send(Event::Refused(from.clone(), peer.generation));
+            }
         }
         self.ended(&from);
         if let Some(peer) = self.peers.get(&from) {
@@ -669,7 +672,10 @@ impl Task {
                 self.send(id, offer);
             }
             Ok(None) => {}
-            Err(e) => tracing::warn!("offer to {}: {e}", id.0),
+            Err(e) => {
+                tracing::warn!("offer to {}: {e}", id.0);
+                let _ = self.events.send(Event::Refused(id.clone(), peer.generation));
+            }
         }
     }
 
@@ -716,15 +722,30 @@ impl Task {
             }
             Event::Track(id, generation, track) => self.track(id, generation, track),
             Event::Watchdog(id, generation) => {
+                // restartIce can't revive an end that gathered no candidates
                 if self.current(&id, generation).is_some_and(|p| !p.connected) {
-                    // restartIce can't revive an end that gathered no candidates: both ends start over
-                    self.send(&id, Signal::Reset { reset: true });
-                    self.close(&id);
-                    self.open(&id);
-                    self.negotiate(&id, false).await;
+                    self.rebuild(&id).await;
+                }
+            }
+            Event::Refused(id, generation) => {
+                // only once it has connected, so a call refused from its start isn't rebuilt over and over
+                let Some(peer) = self.current(&id, generation).filter(|p| p.connected) else {
+                    return;
+                };
+                if peer.lost().await {
+                    tracing::warn!("the call to {} takes no more descriptions: rebuilt", id.0);
+                    self.rebuild(&id).await;
                 }
             }
         }
+    }
+
+    /// Both ends start over: the friend drops theirs and answers our new offer.
+    async fn rebuild(&mut self, id: &MemberId) {
+        self.send(id, Signal::Reset { reset: true });
+        self.close(id);
+        self.open(id);
+        self.negotiate(id, false).await;
     }
 
     /// Reads a call's stats, steps its upload back-off and sends its link. A report that doesn't come within a poll

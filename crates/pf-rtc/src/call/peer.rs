@@ -1,6 +1,7 @@
 //! One friend's `PeerConnection`: our tracks on it, its callbacks into the calls task, and the SDP steps
 //! (today's rtc.ts `createPeer`, `setLocal`, `handleSignal`).
 
+use libwebrtc::MediaType;
 use libwebrtc::media_stream_track::MediaStreamTrack;
 use libwebrtc::peer_connection::TrackEvent;
 use libwebrtc::prelude::{
@@ -8,6 +9,7 @@ use libwebrtc::prelude::{
     RtcAudioTrack, RtcConfiguration, RtpSender, RtpTransceiver, RtpTransceiverDirection, RtpTransceiverInit, SdpType,
     SessionDescription, SignalingState,
 };
+use libwebrtc::rtp_parameters::RtpCodecCapability;
 use pf_proto::{MemberId, Signal};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
@@ -26,6 +28,8 @@ pub(crate) enum Event {
     State(MemberId, u64, PeerConnectionState),
     Track(MemberId, u64, TrackEvent),
     Watchdog(MemberId, u64),
+    /// A description of ours or theirs was refused.
+    Refused(MemberId, u64),
 }
 
 /// A track we send: its libwebrtc track and the stream id friends see (and a `label` names).
@@ -64,6 +68,8 @@ pub(crate) struct Peer {
     pub(crate) window: super::stats::Window,
     /// Our video senders on it, and its video coming in.
     pub(crate) video: super::video::PeerVideo,
+    /// The video codecs we can receive, VP8 first.
+    receives: Vec<RtpCodecCapability>,
 }
 
 impl Peer {
@@ -107,6 +113,7 @@ impl Peer {
             kinds: Vec::new(),
             window: super::stats::Window::default(),
             video: super::video::PeerVideo::default(),
+            receives: super::video::vp8_first(factory.get_rtp_receiver_capabilities(MediaType::Video).codecs),
         })
     }
 
@@ -232,12 +239,34 @@ impl Peer {
         if kind != SdpType::Offer {
             return Ok(None);
         }
+        self.prefer_received();
         let answer = self
             .pc
             .create_answer(AnswerOptions::default())
             .await
             .map_err(|e| Error::WebRtc(e.to_string()))?;
         self.set_local(answer, SdpType::Answer).await.map(Some)
+    }
+
+    /// Slots we don't send in (a friend's) keep to codecs we can receive. Without preferences, the answer to a web friend
+    /// whose camera went off lists what we can send too, and our next offer repeats that list as ours to receive:
+    /// libwebrtc refuses it.
+    fn prefer_received(&self) {
+        for t in self.pc.transceivers() {
+            let video = matches!(t.receiver().track(), Some(MediaStreamTrack::Video(_)));
+            if video
+                && t.sender().track().is_none()
+                && let Err(e) = t.set_codec_preferences(self.receives.clone())
+            {
+                tracing::debug!("codec preferences: {e}");
+            }
+        }
+    }
+
+    /// libwebrtc refuses every description after one it failed to apply, a rollback too: the call can only be rebuilt.
+    /// It says so when asked for an offer (one refused for its state or its text leaves the call as it was).
+    pub(crate) async fn lost(&self) -> bool {
+        self.pc.create_offer(OfferOptions::default()).await.is_err()
     }
 
     /// Our own description goes munged too: a Chromium listener decodes stereo only when it says stereo=1.

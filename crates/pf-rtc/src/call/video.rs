@@ -16,7 +16,7 @@ use libwebrtc::prelude::{
     NV12Buffer, RtcAudioTrack, RtcVideoTrack, RtpSender, RtpTransceiverDirection, VideoBuffer, VideoFrame,
     VideoResolution, VideoRotation,
 };
-use libwebrtc::rtp_parameters::DegradationPreference;
+use libwebrtc::rtp_parameters::{DegradationPreference, RtpCodecCapability};
 use libwebrtc::video_frame::native::VideoFrameBufferExt;
 use libwebrtc::video_source::native::NativeVideoSource;
 use libwebrtc::video_stream::native::NativeVideoStream;
@@ -210,6 +210,12 @@ fn stop(peer: &Peer, sender: Option<RtpSender>) {
     }
 }
 
+/// VP8 first: what an answer lists first is what the other end sends.
+pub(super) fn vp8_first(mut codecs: Vec<RtpCodecCapability>) -> Vec<RtpCodecCapability> {
+    codecs.sort_by_key(|c| !c.mime_type.eq_ignore_ascii_case("video/VP8"));
+    codecs
+}
+
 impl Task {
     /// Starts, changes or stops sending a screen share or the camera.
     pub(super) async fn video(&mut self, kind: VideoKind, send: Option<VideoSend>) {
@@ -337,7 +343,7 @@ impl Task {
         if kind == VideoKind::Camera {
             self.label_camera(id); // before the offer that carries it, on the same socket, so it lands first
         }
-        let vp8 = self.vp8_first();
+        let vp8 = vp8_first(self.factory.get_rtp_sender_capabilities(MediaType::Video).codecs);
         let Some(peer) = self.peers.get_mut(id) else { return };
         match peer.add_own(MediaStreamTrack::Video(track), &stream) {
             Ok(slot) => {
@@ -365,13 +371,6 @@ impl Task {
             Ok(slot) => peer.video.sound = Some(slot.sender()),
             Err(e) => tracing::warn!("share sound track: {e}"),
         }
-    }
-
-    /// The video codecs we send, VP8 first.
-    fn vp8_first(&self) -> Vec<libwebrtc::rtp_parameters::RtpCodecCapability> {
-        let mut codecs = self.factory.get_rtp_sender_capabilities(MediaType::Video).codecs;
-        codecs.sort_by_key(|c| !c.mime_type.eq_ignore_ascii_case("video/VP8"));
-        codecs
     }
 
     /// A friend watches our share or stopped: their share senders follow, and the UI lists who watches.

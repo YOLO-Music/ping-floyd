@@ -7,8 +7,8 @@
 use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
 use libwebrtc::prelude::{
     AnswerOptions, I420Buffer, IceCandidate, MediaStreamTrack, OfferOptions, PeerConnection, PeerConnectionFactory,
-    RtcConfiguration, RtpTransceiverDirection, SdpType, SessionDescription as Sdp, VideoFrame, VideoResolution,
-    VideoRotation,
+    PeerConnectionState, RtcConfiguration, RtpSender, RtpTransceiverDirection, SdpType, SessionDescription as Sdp,
+    VideoFrame, VideoResolution, VideoRotation,
 };
 use libwebrtc::video_source::native::NativeVideoSource;
 use std::f32::consts::TAU;
@@ -792,6 +792,18 @@ fn the_second_instrument_and_camera_arrive_and_outlast_the_first() {
     }
 }
 
+/// A video codec Chrome lists and this libwebrtc only sends, as Chrome writes it: baseline H.264.
+fn with_baseline_h264(sdp: &str) -> String {
+    let add = |s: &str| {
+        let Some((line, rest)) = s.split_once("\r\n").filter(|(l, _)| l.starts_with("video ")) else {
+            return s.to_owned();
+        };
+        let params = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f";
+        format!("{line} 102\r\n{rest}a=rtpmap:102 H264/90000\r\na=fmtp:102 {params}\r\n")
+    };
+    sdp.split("m=").map(add).collect::<Vec<_>>().join("m=")
+}
+
 /// A friend as the web and today's app are: a plain connection whose `add_track` takes the slot our track made.
 struct WebFriend {
     pc: PeerConnection,
@@ -800,9 +812,63 @@ struct WebFriend {
     out: tokio::sync::mpsc::UnboundedReceiver<Output>,
     /// Their camera's pictures at our end, the newest.
     pictures: Option<tokio::sync::mpsc::Receiver<Picture>>,
+    /// The calls we had them start over.
+    resets: u32,
+    factory: PeerConnectionFactory,
 }
 
 impl WebFriend {
+    /// Calls of ours (member `me`) with a web friend (member 2), whom we haven't met yet.
+    fn new(me: u32, stop: &Arc<AtomicBool>) -> Self {
+        let (tracks, _) = mpsc::channel();
+        let (calls, out) = side(me, 440.0, stop, tracks);
+        let factory = PeerConnectionFactory::default();
+        let (pc, candidates) = Self::connection(&factory);
+        Self {
+            pc,
+            candidates,
+            calls,
+            out,
+            pictures: None,
+            resets: 0,
+            factory,
+        }
+    }
+
+    fn connection(
+        factory: &PeerConnectionFactory,
+    ) -> (PeerConnection, tokio::sync::mpsc::UnboundedReceiver<IceCandidate>) {
+        let pc = factory.create_peer_connection(RtcConfiguration::default()).unwrap();
+        let (tx, candidates) = tokio::sync::mpsc::unbounded_channel();
+        pc.on_ice_candidate(Some(Box::new(move |c| drop(tx.send(c)))));
+        (pc, candidates)
+    }
+
+    fn connected(&mut self) -> bool {
+        self.pc.connection_state() == PeerConnectionState::Connected
+    }
+
+    /// Their camera on: `add_track`, as the web does.
+    fn camera(&self, stop: &Arc<AtomicBool>) -> RtpSender {
+        let size = VideoResolution {
+            width: 640,
+            height: 360,
+        };
+        let source = NativeVideoSource::new(size, false);
+        let track = self.factory.create_video_track("camera", source.clone());
+        let ending = Arc::clone(stop);
+        std::thread::spawn(move || {
+            while !ending.load(Ordering::Relaxed) {
+                source.capture_frame(&VideoFrame::new(
+                    VideoRotation::VideoRotation0,
+                    I420Buffer::new(640, 360),
+                ));
+                std::thread::sleep(Duration::from_millis(33));
+            }
+        });
+        self.pc.add_track(MediaStreamTrack::Video(track), &["theirs"]).unwrap()
+    }
+
     fn tell(&self, data: Signal) {
         let from = MemberId(2);
         self.calls
@@ -813,7 +879,7 @@ impl WebFriend {
     fn describe(&self, kind: &str, sdp: &Sdp) {
         let description = SessionDescription {
             kind: kind.into(),
-            sdp: sdp.to_string(),
+            sdp: with_baseline_h264(&sdp.to_string()),
         };
         self.tell(Signal::Description { description });
     }
@@ -872,6 +938,14 @@ impl WebFriend {
                     let c = IceCandidate::parse(&mid, line, &c.candidate).unwrap();
                     self.pc.add_ice_candidate(c).await.unwrap();
                 }
+                Output::Send(ClientMsg::Signal {
+                    data: Signal::Reset { reset: true },
+                    ..
+                }) => {
+                    self.pc.close();
+                    (self.pc, self.candidates) = Self::connection(&self.factory);
+                    self.resets += 1;
+                }
                 Output::Video { frames, .. } => self.pictures = Some(frames),
                 _ => {}
             }
@@ -919,19 +993,7 @@ fn a_web_friends_camera_in_our_slot_outlasts_ours() {
     let _guard = runtime.enter();
     for kind in [VideoKind::Camera, VideoKind::Screen] {
         let stop = Arc::new(AtomicBool::new(false));
-        let (tracks, _) = mpsc::channel();
-        let (calls, out) = side(1, 440.0, &stop, tracks);
-        let factory = PeerConnectionFactory::default();
-        let pc = factory.create_peer_connection(RtcConfiguration::default()).unwrap();
-        let (tx, candidates) = tokio::sync::mpsc::unbounded_channel();
-        pc.on_ice_candidate(Some(Box::new(move |c| drop(tx.send(c)))));
-        let mut web = WebFriend {
-            pc,
-            candidates,
-            calls,
-            out,
-            pictures: None,
-        };
+        let mut web = WebFriend::new(1, &stop);
         let ours = VideoFeed::default();
         frames(ours.clone(), kind == VideoKind::Screen, Arc::clone(&stop));
         let send = |on: bool| Input::Video {
@@ -947,24 +1009,8 @@ fn a_web_friends_camera_in_our_slot_outlasts_ours() {
             web.calls.send(Input::Members(vec![MemberId(2)])).unwrap();
             web.until(20, "our video at theirs", |w| w.receives() == 1).await;
 
-            let size = VideoResolution {
-                width: 640,
-                height: 360,
-            };
-            let source = NativeVideoSource::new(size, false);
-            let track = factory.create_video_track("camera", source.clone());
-            let ending = Arc::clone(&stop);
-            std::thread::spawn(move || {
-                while !ending.load(Ordering::Relaxed) {
-                    source.capture_frame(&VideoFrame::new(
-                        VideoRotation::VideoRotation0,
-                        I420Buffer::new(640, 360),
-                    ));
-                    std::thread::sleep(Duration::from_millis(33));
-                }
-            });
             let slots = web.pc.transceivers().len();
-            let sender = web.pc.add_track(MediaStreamTrack::Video(track), &["theirs"]).unwrap();
+            let sender = web.camera(&stop);
             assert_eq!(web.pc.transceivers().len(), slots, "it takes our slot");
             web.offer().await;
             web.until(20, "their camera at ours", WebFriend::fresh).await;
@@ -988,6 +1034,101 @@ fn a_web_friends_camera_in_our_slot_outlasts_ours() {
             web.offer().await;
             web.until(10, "theirs over at ours", WebFriend::ended).await;
             assert_eq!(web.receives(), 1, "ours stays");
+            stop.store(true, Ordering::Relaxed);
+            web.pc.close();
+            web.calls.close().await;
+        });
+    }
+}
+
+/// A web friend's camera that went on and off leaves its slot behind, inactive: ours (or our share) coming on after it
+/// still arrives, and so does theirs again.
+#[test]
+fn ours_comes_on_after_a_web_friends_camera_went_off() {
+    let _one = one_at_a_time();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    for kind in [VideoKind::Camera, VideoKind::Screen] {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut web = WebFriend::new(1, &stop);
+        let ours = VideoFeed::default();
+        frames(ours.clone(), kind == VideoKind::Screen, Arc::clone(&stop));
+        runtime.block_on(async {
+            web.calls.send(Input::Members(vec![MemberId(2)])).unwrap();
+            web.until(20, "the call", WebFriend::connected).await;
+            let sender = web.camera(&stop);
+            web.offer().await;
+            web.until(20, "their camera at ours", WebFriend::fresh).await;
+            web.pc.remove_track(sender).unwrap();
+            web.offer().await;
+            web.until(10, "theirs over at ours", WebFriend::ended).await;
+
+            let feed = ours.clone();
+            let send = Some(VideoSend {
+                feed,
+                bitrate: 2_000_000,
+                fps: 30,
+            });
+            web.calls.send(Input::Video { kind, send }).unwrap();
+            web.until(10, "ours at theirs", |w| w.receives() == 1).await;
+            web.camera(&stop);
+            web.offer().await;
+            web.until(10, "theirs again at ours", WebFriend::fresh).await;
+            assert_eq!(web.resets, 0, "in the same call");
+            stop.store(true, Ordering::Relaxed);
+            web.pc.close();
+            web.calls.close().await;
+        });
+    }
+}
+
+/// libwebrtc takes no description after one it failed to apply: the call starts over, whichever end began it, and
+/// carries on.
+#[test]
+fn a_call_that_takes_no_more_descriptions_starts_over() {
+    let _one = one_at_a_time();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    for me in [1, 3] {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut web = WebFriend::new(me, &stop);
+        let feed = VideoFeed::default();
+        frames(feed.clone(), false, Arc::clone(&stop));
+        runtime.block_on(async {
+            web.calls.send(Input::Members(vec![MemberId(2)])).unwrap();
+            if me > 2 {
+                web.camera(&stop); // theirs to start, with something to offer
+                web.offer().await;
+            }
+            web.until(20, "the call", WebFriend::connected).await;
+            let settled = Instant::now() + Duration::from_millis(500);
+            web.until(5, "ours connected too", |_| Instant::now() > settled).await;
+
+            let good = web.pc.create_offer(OfferOptions::default()).await.unwrap().to_string();
+            let short = |l: &str| {
+                if l.starts_with("a=ice-ufrag:") {
+                    "a=ice-ufrag:ab"
+                } else {
+                    l
+                }
+                .to_owned()
+            };
+            let sdp = good.split("\r\n").map(short).collect::<Vec<_>>().join("\r\n");
+            let kind = "offer".into();
+            let description = SessionDescription { kind, sdp };
+            web.tell(Signal::Description { description });
+            web.until(10, "a new call", |w| w.resets == 1).await;
+            web.until(20, "it connects", WebFriend::connected).await;
+
+            let send = Some(VideoSend {
+                feed,
+                bitrate: 2_000_000,
+                fps: 30,
+            });
+            let kind = VideoKind::Camera;
+            web.calls.send(Input::Video { kind, send }).unwrap();
+            web.until(10, "our camera at theirs", |w| w.receives() == 1).await;
+            assert_eq!(web.resets, 1, "once");
             stop.store(true, Ordering::Relaxed);
             web.pc.close();
             web.calls.close().await;
