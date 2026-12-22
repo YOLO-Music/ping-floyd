@@ -21,7 +21,7 @@ Conventions:
 - The hosted room listens on port 7777 (`hostPort`; a test copy adds `PF_PORT_OFFSET`, passed to the page as `?pfPort=`). Every network the host is on, not only Tailscale.
 - The web app (https) can only reach the room server: a browser refuses `ws://` from an https page.
 - HTTP for a room (jam audio, chat files, peek) is the socket URL with `ws` changed to `http` (`httpBase` in renderer/jam.ts): `https://ping.shittydev.com/room/<name>/...` or `http://<host>:7777/...`.
-- Invite links (renderer/invite.ts): `https://ping.shittydev.com/#join=<room>&pw=<password>`; only a room server's room name, never an address; the password up to `INVITE_PW_MAX` (200) characters, in the fragment (never sent to a server).
+- Invite links (renderer/invite.ts): `https://ping.shittydev.com/#join=<room>&pw=<password>`; only a room server's room name, never an address; the password up to `INVITE_PW_MAX` (200) characters, in the fragment (never sent to a server). Next also makes and opens `#join=<room>&inv=<code>` where `welcome.links` is true (#545, pf-core `invite`): no password in it, works once, for 7 days. Today's app ignores `inv`: it fills the room with an empty password, and the link stays unused.
 
 ### Frames
 - Text frames of JSON objects, one message each, `{t: <type>, ...fields}`.
@@ -88,7 +88,7 @@ On the `*.workers.dev` host only `/busy`, `/update/*` and `/room/ci-health-*` an
 3. The join ration, `LIMITS.join` (10 a minute per address and room, in memory; never for a valid `resume`).
 4. The address's daily write budget (`ADDR_WRITES`, see section 6): "Slow down: your connection has saved a lot in this room today. ..."
 5. A room nobody made: a lite join gets "No such room."; an empty password gets "Set a room password: the first person into a new room picks it."; past `ROOMS_MADE` (5) rooms per address in a room lifetime (90 days): "Too many new rooms from your address lately. ..." (loopback never).
-6. Access (#544), in order: an admin key or an admin account (#749), a grant for `who`, the room open (#483), the password. Otherwise: no password stored means invite-only ("This room is invite-only. Ask someone in it for an invite."); a locked-out address gets "Too many wrong passwords. Wait a minute, then try again."; a wrong password gets "Wrong password" and counts toward `LOCKOUT` (5 tries, then 60 s), costing `WRONG_COST` (10) writes.
+6. Access (#544), in order: an admin key or an admin account (#749), a grant for `who`, the room open (#483), the password. Otherwise: no password stored means invite-only ("This room is invite-only. Ask someone in it for an invite."); a locked-out address gets "Too many wrong passwords. Wait a minute, then try again."; a wrong password gets "Wrong password" and counts toward `LOCKOUT` (5 tries, then 60 s), costing `WRONG_COST` (10) writes. **Invite link (#545, worker only):** a join with `inv` (22 characters) that none of those let in, or in an open room without a grant, redeems it: only its SHA-256 is compared, the link is used up and the grant written in one synchronous step. It works while its maker is still an admin, or has a grant with `invites` at `members`, and isn't banned; the redeemer needs a `who` that isn't banned. Any link that doesn't work (wrong, used, over 7 days, taken back) gets one same message and counts as a wrong password. Access already held leaves the link unused.
 7. The name (rules.ts `joinName` through the core's `clash`): someone else's gets "Someone here is already called <name>."; this install's own older socket (same `byKey` or `byKeys`, or the same address) is dropped quietly (1000 `replaced`). One account is one person (#560): its other devices may share the name. A lite join is checked only against lite members and never replaces a full one.
 8. Steps 3 and 7 run again after the waits (a resume another socket used meanwhile is a new join).
 
@@ -233,6 +233,7 @@ Every message below needs a joined socket. "Ration" names the rules.ts `LIMITS` 
 | `gifs` | `q` (plain, 50), `pos?` (plain, 200) | **worker:** `{t:'gifs', q, pos, results ...}` or `{t:'gifs', q, pos, error}` (KLIPY, server/previews.js `searchGifs`; `LIMITS.gifs` per address and `LIMITS.roomSearch`). **Host:** `{t:'gifs', q, error}` "GIF search works in rooms on the room server. ..." |
 | `preview` | `url` (at most 500) | **worker:** `{t:'preview', url, ...}` (server/previews.js `fetchPreview`; `PREVIEW_PER_MINUTE` per address, `GIF_PAGES_ROOM` per room) or `{t:'preview', url, error}`. **Host:** `{t:'preview', url, error: 'Link previews work in rooms on the room server.'}` |
 | `grant` | `who` (`a:<id>` or `g:<16 hex>`) | **worker:** an admin, or (while `invites` is `members`) a member with a grant, gives that `who` access (#544); `GRANTS` (20) a day per giver; notice. **Host:** notice "A hosted room uses its password: share it to invite someone." |
+| `link` | | **worker:** whoever may `grant` gets `{t:'link', code}`, anyone else `{t:'link', error}`; to the asker only, never to other members (#545). `GRANTS` (20) links a day per maker. **Host:** unknown message, ignored (its welcome has no `links`) |
 | `drive` | `do: 'status'` (anyone), `'link' \| 'unlink'` (admins) | **worker:** `{t:'drive', linked, email?, error?, used, max, driveUsed?, driveMax?, unset?}` (#644: bytes of the room's own storage, and of a linked Drive's budget; `unset`: no Drive can be linked. Also sent to admins when the room passes 80% or drops back), or for link `{t:'drive', url}` (Google's consent page: open it only after the user asked). **Host:** no answer |
 
 ### Admin commands: `{t:'admin', do, ...}`
@@ -259,7 +260,7 @@ Unknown `do`: notice "Unknown command." Not an admin: "Only room admins can do t
 | `access` | | **worker:** `{t:'access', grants: {who, by, at}[], invites}`. **Host:** notice |
 | `invites` | `invites: 'members' \| 'admins'` | **worker:** who may grant access |
 | `revoke` | `who` | **worker:** that grant goes; a new peek key for everyone else |
-| `revokeall` | | **worker:** every grant goes |
+| `revokeall` | | **worker:** every grant goes, and every open invite link, admins' too (#545) |
 
 ## 5. The jam room: `{t:'jam', do, ...}`
 
@@ -303,7 +304,7 @@ Caps (rules.ts `jamRoom`): `JAM.ROOM_MAX` (200 MiB a room; worker: 1 GiB while t
 | `WAITING_MAX` | 16 unjoined sockets | address | both |
 | `ADDR_WRITES` | 1000 writes a UTC day | address, per room | **worker:** each message in its `WRITES` list costs one (not `jam` open, kick or ban); a join costs one, a wrong password `WRONG_COST` (10), a chat file one per MiB, a `read` one per channel. Over it: the `WRITES_FULL` notice (a `jamTicket` error for uploads; nothing for `read`); voice still works |
 | `ROOMS_MADE` | 5 new rooms in 90 days | address | **worker** |
-| `GRANTS` | 20 grants a day | giver, per room | **worker** |
+| `GRANTS` | 20 grants a day, and 20 invite links a day (counted from `links`) | giver, per room | **worker** |
 | `LIMITS.roomSearch` | 60 an hour | room, per kind (gifs, sounds, chat) | **worker** (chat search); sounds on both |
 | idle | 75 s silent, or not joined in 10 s | socket | **host** (`IDLE_MS`, `JOIN_WAIT_MS`) |
 | accounts | see section 8 | address, account | **worker** |
@@ -364,7 +365,7 @@ Rations: 60 calls a minute per address (`discord/finish` 90, `identity` 60 of it
 `server/parity.test.js` runs every protocol case against both and lists the intended differences in its `DIFFERENT` table; any other drift fails it. `test/shared.test.js` checks both handle the same message types, but for the declared differences. The differences:
 - **Admins:** host: the host's own loopback socket is admin, and anyone it promotes while connected; no keys. Room server: admin keys per room (`key` in the welcome or `{t:'key'}`) and admin accounts (#749); `claim` for a room with no admin.
 - **Password:** host: set in the host's app only; required to host. Room server: the first join sets it; admins change or remove it (invite-only).
-- **Access by who (#544):** room server only (grants, invites, revoke). The host keeps its password, since it listens on every network.
+- **Access by who (#544):** room server only (grants, invites, revoke, and invite links #545: `welcome.links`). The host keeps its password, since it listens on every network.
 - **Identities, accounts, Offline, private server:** room server only. On a host a signed-in user is a guest (`who` is always `g:`), no `offline`, no `device`.
 - **TURN:** room server only (`iceServers`).
 - **Chat files stored in the room** (`fileMax`, `jam` do `file`, `/jam/file/`): room server only.
@@ -390,7 +391,7 @@ Rations: 60 calls a minute per address (`discord/finish` 90, `identity` 60 of it
 | Chat, nonce, message tools, search, forward, DMs, typing, read state, pins, polls | parity.test.js (chat, nonce, message tools, search, forward, DMs, typing, read state); room.test.js (rate limits, picture previews, search filters and rows read, forward and riff blobs, topics and polls, peek summary) |
 | People: rename, avatar, profile, status, mute and deafen, clip | parity.test.js (rename, avatar, profile, mute and status, statuses, clip flag); room.test.js (status and clip limits) |
 | Voice channels, ring, soundboard, emoji, events, magic, baby talk | parity.test.js (voice, ring, soundboard, room emoji, scheduled jams, babytalk); test/shared.test.js (magic words, babyTalk, statusOf, nonceOf, readsOf) |
-| Admin commands and access | parity.test.js (kick and ban, admin and unadmin, unknown command, text channels, topics, open room, delete the room, claim and password, access, grant); room.test.js (admins, claim, ban, access by who, admin by account, one account is one person) |
+| Admin commands and access | parity.test.js (kick and ban, admin and unadmin, unknown command, text channels, topics, open room, delete the room, claim and password, access, grant, invite links); room.test.js (admins, claim, ban, access by who, invite links, admin by account, one account is one person) |
 | Playing together | parity.test.js (playing together); room.test.js and host.test.js (the room clock, jam voice) |
 | Jam room, uploads, riffs, chat files, Drive | parity.test.js (jam songs, song notes, riff tickets, riff audio over HTTP); room.test.js (the timeline doc, tickets, the ledger, locks, take folders, MIDI, the attachment size); host.test.js (jam rules: every `do`, locks, markers, take folders, dry takes, MIDI; a dry take's upload is in parity.test.js too; jam room and riffs on the host); server/drive.test.js (Drive) |
 | Transport and junk | parity.test.js (junk in every field); room.test.js (oversized and junk messages, workers.dev paths, `/update`, the web app at `/`); host.test.js (oversized before login, fields that throw) |

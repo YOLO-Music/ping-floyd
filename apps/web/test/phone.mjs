@@ -243,6 +243,58 @@ const LOOPBACK = `const connect = AudioNode.prototype.connect;
   navigator.mediaDevices.getUserMedia = async (k) => { if (window.__call || k?.audio?.channelCount !== 1 || k.audio.echoCancellation !== false) return realGum(k); window.__gum = k; const c = new AudioContext(); const out = c.createMediaStreamDestination().stream; c.close(); out.__loop = true; window.__take = out; return out; };
   const realSource = AudioContext.prototype.createMediaStreamSource;
   AudioContext.prototype.createMediaStreamSource = function (stream) { if (!stream.__loop) return realSource.call(this, stream); this.__loop ??= new DelayNode(this, { delayTime: 0.08 }); const g = new GainNode(this); connect.call(this.__loop, g); return g; };`;
+// --- Invite links (#545): made, opened, pasted, refused; the code never stays in the address bar ---
+async function invites() {
+  const room = `inv${Date.now().toString(36)}`;
+  const device = async (phone) => page(phone, { ...chromes[2], ctx: (await chromes[2].browser('Target.createBrowserContext', {})).result.browserContextId });
+  const ann = await device(false);
+  await ann.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.__copied = ''; navigator.clipboard.write = async ([i]) => { __copied = await (await i.getType('text/plain')).text(); }; navigator.clipboard.writeText = async (t) => { __copied = t; };`
+  });
+  await ann.go(SITE);
+  await join(ann, room, 'ann');
+  await ann.until(`return !!$('.composer textarea')`, 15000);
+  const copy = async () => {
+    await ann.evaluate(`__copied = ''`);
+    await click(ann, '.sidebar [aria-label="Copy invite link"]');
+    return ann.until(`return __copied`);
+  };
+  const link = (await copy()) ?? '';
+  check('invites: Copy invite link gives a one-time link without the password', link.startsWith(`${SITE}/#join=${room}&inv=`) && /&inv=[\w-]{22}$/.test(link), link.replace(/(inv|pw)=.*/, '$1=…'));
+  check('invites: it says the link works once, for a week', await ann.until(`return document.body.textContent.includes('Invite link copied. It works once, for a week.')`));
+  await ann.shot('web-invite-copied');
+  // opened on a phone with no name yet: the card is filled and the link is out of the address at once
+  const bea = await device(true);
+  await bea.go(link);
+  check('invites: opened, it fills the join card and leaves the address bar', await bea.until(`return $('[placeholder="a room name"]')?.value === '${room}' && /need a password/.test($('.join-card').textContent) && location.hash === ''`, 15000));
+  await bea.shot('web-invite-join-phone');
+  await fill(bea, '[autocomplete=nickname]', 'bea');
+  await click(bea, '.join-card button.primary');
+  check('invites: Join lets them in with no password', await bea.until(`return !!$('.composer textarea') && !sessionStorage.invite`, 15000));
+  // with a name saved, a link opened joins at once
+  const opened = async (url, name) => {
+    const p = await device(false);
+    await p.go(SITE);
+    await p.evaluate(`localStorage.name = '${name}'`);
+    await p.go(`${SITE}/?away`); // so the link is a new page, not only a new hash
+    await p.go(url);
+    return p;
+  };
+  const cal = await opened(link, 'cal');
+  check('invites: a used link says so', await cal.until(`return /was used/.test($('.join-card')?.textContent ?? '') && !/Invite added/.test($('.join-card').textContent)`, 15000));
+  await cal.shot('web-invite-used');
+  await fill(cal, '[placeholder="a room name"]', `come in: ${await copy()} see you`);
+  await cal.until(`return $('[placeholder="a room name"]').value === '${room}'`);
+  await click(cal, '.join-card button.primary');
+  check('invites: a fresh one pasted into the Room box lets them in', await cal.until(`return !!$('.composer textarea')`, 15000));
+  const dee = await opened(await copy(), 'dee');
+  check('invites: with a name saved, an opened link joins at once', await dee.until(`return !!$('.composer textarea')`, 15000));
+  const eli = await opened(`${SITE}/#join=${room}&pw=pf-web-test-pw`, 'eli');
+  check('invites: an old link with the password still joins', await eli.until(`return !!$('.composer textarea') && location.hash === ''`, 15000));
+  await eli.evaluate(`location.hash = '#join=${room}b&pw=other-pw'`);
+  check('invites: opened inside a room, a link switches to its room', await eli.until(`return $('.room-title')?.textContent === '${room}b' && !!$('.composer textarea')`, 15000));
+  for (const p of [ann, bea, cal, dee, eli]) await p.close();
+}
 async function recording() {
   const room = `rec${Date.now().toString(36)}`;
   const r = await page(false, chromes[2]);
@@ -1295,7 +1347,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 
@@ -2726,7 +2778,7 @@ try {
   check('a DM to A shows unread in the drawer', await a.until(dmUnread, 10000));
   await hold('.room-icon.here');
   check('phone: every row of a long-press menu is 44 px or more', await a.until(`return !!$('.sheet .rows button') && ${rowsTall}`));
-  check('phone: a long press on a room opens its menu (Mark as read, Leave, Forget)', await a.until(`return $$('.sheet .rows button').map((b) => b.textContent).join() === 'Mark as read,Leave room,Forget room'`));
+  check('phone: a long press on a room opens its menu (Mark as read, Copy invite link, Leave, Forget)', await a.until(`return $$('.sheet .rows button').map((b) => b.textContent).join() === 'Mark as read,Copy invite link,Leave room,Forget room'`));
   await a.evaluate(`$$('.sheet .rows button').at(-1).click()`);
   check('Forget room asks first', await a.until(`return /^Forget web/.test($('.sheet .confirm')?.textContent ?? '')`));
   await a.evaluate(`$$('.sheet .rows button').at(-1).click()`); // Cancel

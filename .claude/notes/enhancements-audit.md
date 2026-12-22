@@ -48,7 +48,7 @@ Comments linking the new issues were added on #267, #630, #708, #478, #479, #514
 | #625 | One DM inbox across rooms | after-rewrite | parity.md "Parked" |
 | #623, #622, #621 | Stickers; room picture; room display name | after-rewrite | parity.md "Parked" |
 | #587 | Accessibility audit 2 | after-rewrite | parity.md "Parked" |
-| #545-#550, #495 | Network 6-11 and invites by identity (invite links, /invite, inbox, access settings, presence merge) | after-rewrite | parity.md "Parked" |
+| #546-#550, #495 | Network 6-11 and invites by identity (/invite, inbox, access settings, presence merge) | after-rewrite | parity.md "Parked" |
 | #484 | Room switching with no connect screen, stay in voice | after-rewrite | parity.md "Parked" |
 | #476 | Dry takes stay in the recorder's cache | after-rewrite | parity.md "Parked" |
 | #744, #743, #742 | Unread like Discord; statuses and custom status; Blurple scheme | in Next | parity rows ticked (chat, people); `palette.rs` has Blurple; #998 |

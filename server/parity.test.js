@@ -208,7 +208,7 @@ const cases = {
       ['alice', 'anon']
     ); // no name: anon
   },
-  "lite join (#542): no resume and no history, only the messages after since and each channel's newest ts; a resume is ignored; the roster marks it lite; it gets chat live": async (s) => {
+  "lite join (#542): no resume and no history, only the messages after since and each channel's newest ts; a resume is ignored; the roster marks it lite; it gets chat live": async (s, D) => {
     const a = await member(s, 'alice');
     const said = [];
     for (const text of ['one', 'two', 'three']) {
@@ -216,7 +216,7 @@ const cases = {
       said.push((await until(a, 'chat', (m) => m.msg.text === text)).msg);
     }
     const b = await member(s, 'bob', { lite: { since: { general: said[0].ts, random: 'junk' } }, resume: { id: a.id, secret: a.welcome.resume } });
-    assert.deepEqual(Object.keys(b.welcome).sort(), ['channels', 'history', 'id', 'latest', 'lite', 'mine', 't', 'v', 'voiceChannels']);
+    assert.deepEqual(Object.keys(b.welcome).sort(), ['channels', 'history', 'id', 'latest', ...(D.links ? ['links'] : []), 'lite', 'mine', 't', 'v', 'voiceChannels']);
     assert.deepEqual(
       b.welcome.history.general.map((m) => m.text),
       said.filter((m) => m.ts > said[0].ts).map((m) => m.text)

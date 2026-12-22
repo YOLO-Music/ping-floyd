@@ -720,6 +720,20 @@ pub fn rooms_cut(gone: Vec<String>) -> Option<String> {
     pf_core::rooms_cut(&gone)
 }
 
+/// An invite link, or text with one in it, as `{room, password, code}` (pf-core's `invite`); undefined when it isn't one.
+#[wasm_bindgen(js_name = inviteOf)]
+#[must_use]
+pub fn invite_of(text: &str) -> Option<String> {
+    serde_json::to_string(&pf_core::invite::invite_of(text)?).ok()
+}
+
+/// The invite link that carries the password, for a room that makes no one-time ones.
+#[wasm_bindgen(js_name = inviteLink)]
+#[must_use]
+pub fn invite_link(origin: &str, room: &str, password: &str) -> String {
+    pf_core::invite::invite_link(origin, room, password)
+}
+
 /// A file's 📎 line as every app writes it (`📎 name (size)`): a DM's small GIF goes with it.
 #[wasm_bindgen(js_name = fileLine)]
 #[must_use]
