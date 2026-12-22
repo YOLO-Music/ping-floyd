@@ -44,6 +44,20 @@ pub fn pick(
     } else {
         (pal().row, pal().text)
     };
+    filled(id, label, fill, ink)
+}
+
+/// The button that deletes or ends something: red, under the pointer too.
+pub fn danger(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
+    filled(id, label, pal().error, pal().bg)
+}
+
+fn filled(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    fill: u32,
+    ink: u32,
+) -> gpui::Stateful<gpui::Div> {
     let label = label.into();
     focus_ring(
         div()

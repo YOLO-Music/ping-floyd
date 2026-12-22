@@ -1311,17 +1311,17 @@ impl Shell {
                 card("Delete room")
                     .child("Deletes the room for everyone: its chat and its password.")
                     .child(
-                        quiet("delete-room", "Delete room")
-                            .bg(rgb(pal().error))
-                            .text_color(rgb(pal().bg))
-                            .on_click(click(this, move |s, cx| {
+                        crate::widgets::button::danger("delete-room", "Delete room").on_click(click(
+                            this,
+                            move |s, cx| {
                                 s.ask(
                                     format!("Delete {room} for everyone? Its chat and password are lost."),
                                     "Delete room",
                                     |s, _| s.admin(AdminReq::DeleteRoom),
                                     cx,
                                 );
-                            })),
+                            },
+                        )),
                     ),
             )
             .into_any_element()

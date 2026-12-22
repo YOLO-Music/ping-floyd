@@ -432,14 +432,11 @@ impl Shell {
             cx.notify();
             c
         };
-        let yes = quiet("confirm-yes", yes_label)
-            .bg(rgb(p.error))
-            .text_color(rgb(p.bg))
-            .on_click(cx.listener(move |s, _, w, cx| {
-                if let Some(c) = close(s, w, cx) {
-                    (c.then)(s, cx);
-                }
-            }));
+        let yes = crate::widgets::button::danger("confirm-yes", yes_label).on_click(cx.listener(move |s, _, w, cx| {
+            if let Some(c) = close(s, w, cx) {
+                (c.then)(s, cx);
+            }
+        }));
         let no = quiet("confirm-no", no_label).on_click(cx.listener(move |s, _, w, cx| {
             if let Some(d) = close(s, w, cx).and_then(|c| c.declined) {
                 d(s, cx);
@@ -469,11 +466,12 @@ impl Shell {
                 .child(
                     div()
                         .w(gpui::rems(420. / 16.))
-                        .p_4()
+                        .p(gpui::rems(24. / 16.))
                         .gap_3()
                         .flex()
                         .flex_col()
-                        .bg(rgb(p.panel))
+                        .rounded(gpui::rems(12. / 16.))
+                        .bg(rgb(p.deep))
                         // untrusted names arrive as plain text children
                         .child(text)
                         .child(div().flex().gap_2().child(no).child(yes)),

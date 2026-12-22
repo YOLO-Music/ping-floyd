@@ -20,10 +20,11 @@ use super::call_view::Extras;
 use super::{Shell, button, pal};
 use crate::capture::{Preview, Previews};
 use crate::media::{CallMedia, Remote};
+use crate::palette::RED;
 use crate::platform::Permission;
+use crate::widgets::button::{icon_btn, pick, quiet};
+use crate::widgets::switch::switch;
 use crate::widgets::{Slider, slider};
-
-const LIVE: u32 = 0x00fa_777c;
 
 /// What the shell keeps for screen share and camera.
 pub(super) struct ShareView {
@@ -99,20 +100,9 @@ fn picture(t: &Thumb) -> Option<Arc<RenderImage>> {
 
 /// A segment or chip: one of a set, its state on the surface.
 fn choice(id: impl Into<SharedString>, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
-    let label = label.into();
-    div()
-        .id(gpui::ElementId::Name(id.into()))
+    pick(gpui::ElementId::Name(id.into()), label.into(), on)
         .role(Role::RadioButton)
-        .aria_label(label.clone())
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
-        .focusable()
-        .tab_stop(true)
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .bg(rgb(if on { pal().accent } else { pal().row }))
-        .text_color(rgb(if on { 0x001e_1e2e } else { pal().text }))
-        .child(label)
 }
 
 /// A labelled row of choices.
@@ -141,12 +131,12 @@ fn dialog(label: &'static str) -> gpui::Stateful<gpui::Div> {
         .role(Role::Dialog)
         .aria_label(label)
         .w(gpui::rems(660. / 16.))
-        .p_4()
+        .p(gpui::rems(24. / 16.))
         .flex()
         .flex_col()
         .gap_3()
-        .bg(rgb(pal().panel))
-        .rounded_md()
+        .bg(rgb(pal().deep))
+        .rounded(gpui::rems(12. / 16.))
 }
 
 /// The reason, and on a Mac that refused a permission the button that opens its pane (the mic notice's wording).
@@ -487,11 +477,11 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .rounded(gpui::rems(6. / 16.))
-                .bg(rgb(if on { LIVE } else { super::pal().row }))
+                .bg(rgb(if on { RED } else { super::pal().row }))
                 .child(crate::widgets::icon(
                     glyph,
                     20.,
-                    rgb(if on { 0x001e_1f22 } else { super::pal().text }),
+                    rgb(if on { 0x00ff_ffff } else { super::pal().text }),
                 ))
         };
         let share = toggle(
@@ -586,7 +576,7 @@ impl Shell {
                             .flex_wrap()
                             .gap_2()
                             .items_center()
-                            .child(div().flex_1().text_color(rgb(LIVE)).child(caption))
+                            .child(div().flex_1().text_color(rgb(pal().error)).child(caption))
                             .child(pop)
                             .child(button("stop-sharing", "Stop sharing").on_click(sends(cx, ShareCommand::StopShare))),
                     )
@@ -651,7 +641,7 @@ impl Shell {
             .child(
                 div()
                     .flex_1()
-                    .text_color(rgb(LIVE))
+                    .text_color(rgb(pal().error))
                     .child(format!("LIVE · {name}'s screen")),
             )
             .children(self.share_sound(id, window, cx))
@@ -722,15 +712,7 @@ impl Shell {
                 .flex()
                 .gap_1()
                 .items_center()
-                .child(
-                    choice(
-                        "share-mute",
-                        if ears.share_muted { "Sound off" } else { "Sound on" },
-                        !ears.share_muted,
-                    )
-                    .role(Role::Switch)
-                    .on_click(set(mute)),
-                )
+                .child(switch("share-mute", "Sound", "", !ears.share_muted, set(mute)))
                 .child(fader),
         )
     }
@@ -751,7 +733,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(gpui::rgba(0x0000_00aa))
+                .bg(gpui::rgba(0x0000_0099))
                 .child(card),
         )
     }
@@ -785,32 +767,13 @@ impl Shell {
             choice(format!("fps-{}", f.label()), f.label(), o.fps == f)
                 .on_click(sends(cx, ShareCommand::SetShareFps(f)))
         });
-        let sound = div()
-            .id("share-sound")
-            .role(Role::Switch)
-            .aria_label("Include computer sound")
-            .aria_toggled(if o.sound { Toggled::True } else { Toggled::False })
-            .focusable()
-            .tab_stop(true)
-            .flex()
-            .gap_2()
-            .items_center()
-            .child(
-                div()
-                    .w(gpui::rems(34. / 16.))
-                    .h(gpui::rems(18. / 16.))
-                    .rounded_full()
-                    .bg(rgb(if o.sound { pal().accent } else { pal().row }))
-                    .flex()
-                    .when(o.sound, gpui::Styled::justify_end)
-                    .child(div().size(gpui::rems(18. / 16.)).rounded_full().bg(rgb(pal().text))),
-            )
-            .child(if o.sound {
-                "Include computer sound: on"
-            } else {
-                "Include computer sound: off"
-            })
-            .on_click(sends(cx, ShareCommand::SetShareSound(!o.sound)));
+        let sound = switch(
+            "share-sound",
+            "Include computer sound",
+            "",
+            o.sound,
+            sends(cx, ShareCommand::SetShareSound(!o.sound)),
+        );
         let go = if p.starting { "Starting…" } else { "Go live" };
         let mut go_live = button("go-live", go).aria_disabled(!p.can_go_live);
         if p.can_go_live {
@@ -943,14 +906,8 @@ impl Shell {
             .items_center()
             .child(div().flex_1().text_size(gpui::rems(18. / 16.)).child(title))
             .child(
-                div()
-                    .id(close_id)
-                    .role(Role::Button)
+                icon_btn(close_id, "x", "Close", None)
                     .aria_label(format!("Close {}", title.to_lowercase()))
-                    .focusable()
-                    .tab_stop(true)
-                    .px_2()
-                    .child(crate::widgets::icon("x", 14., gpui::rgb(super::pal().muted)))
                     .on_click(sends(cx, close)),
             )
     }
@@ -965,12 +922,7 @@ impl Shell {
             .flex()
             .justify_end()
             .gap_2()
-            .child(
-                button(cancel_id, "Cancel")
-                    .bg(rgb(pal().row))
-                    .text_color(rgb(pal().text))
-                    .on_click(sends(cx, cancel)),
-            )
+            .child(quiet(cancel_id, "Cancel").on_click(sends(cx, cancel)))
             .child(primary)
     }
 }

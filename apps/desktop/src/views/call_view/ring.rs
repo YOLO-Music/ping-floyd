@@ -5,7 +5,7 @@ use gpui::{
     Window, anchored, deferred, div, point, px, rgb,
 };
 
-use super::{OnAction, focus_ring};
+use super::OnAction;
 use crate::palette::pal;
 use crate::views::call_model::{CallAction, RingVm};
 use crate::widgets::a11y::FocusRule;
@@ -52,20 +52,8 @@ impl Render for RingPop {
 fn dialog(vm: &RingVm, on: &OnAction, first: &gpui::FocusHandle) -> gpui::Stateful<gpui::Div> {
     let (join, decline, esc) = (on.clone(), on.clone(), on.clone());
     let channel = vm.channel.clone();
-    let button = |id: &'static str, label: &'static str, primary: bool| {
-        focus_ring(div().id(id))
-            .role(Role::Button)
-            .aria_label(label)
-            .focusable()
-            .tab_stop(true)
-            .cursor_pointer()
-            .px_3()
-            .py_1()
-            .rounded_md()
-            .bg(rgb(if primary { pal().accent } else { pal().row }))
-            .text_color(rgb(if primary { pal().on_accent } else { pal().text }))
-            .child(label)
-    };
+    let button =
+        |id: &'static str, label: &'static str, primary: bool| crate::widgets::button::pick(id, label, primary);
     div()
         .id("ring-dialog")
         .role(Role::AlertDialog)
@@ -78,12 +66,12 @@ fn dialog(vm: &RingVm, on: &OnAction, first: &gpui::FocusHandle) -> gpui::Statef
             }
         })
         .w(px(W))
-        .p_4()
+        .p(gpui::rems(24. / 16.))
         .flex()
         .flex_col()
         .gap_3()
-        .rounded_lg()
-        .bg(rgb(pal().panel))
+        .rounded(gpui::rems(12. / 16.))
+        .bg(rgb(pal().deep))
         .text_color(rgb(pal().text))
         .child(
             div()

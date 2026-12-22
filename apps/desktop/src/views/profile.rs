@@ -19,6 +19,7 @@ use crate::me::avatar_from;
 use crate::palette::pal;
 use crate::widgets::MenuItem;
 use crate::widgets::a11y::focus_ring;
+use crate::widgets::button::pick;
 
 /// A dialog of ours that saves when it closes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,21 +41,7 @@ fn act(
 }
 
 fn btn(id: impl Into<SharedString>, label: impl Into<SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
-    let label = label.into();
-    focus_ring(
-        div()
-            .id(gpui::ElementId::Name(id.into()))
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .focusable()
-            .tab_stop(true),
-    )
-    .px_3()
-    .py_1()
-    .rounded_md()
-    .bg(rgb(if primary { pal().accent } else { pal().row }))
-    .text_color(rgb(if primary { pal().on_accent } else { pal().text }))
-    .child(label)
+    pick(gpui::ElementId::Name(id.into()), label.into(), primary)
 }
 
 /// One segment of a row of choices: lit when picked.
@@ -416,7 +403,8 @@ impl Shell {
         let chip_row = chips(&p).into_iter().map(chip);
         let line = people::shown_line(&p);
         let (id1, p2) = (p.id.clone(), p.clone());
-        let more = btn("card-more", "⋯", false)
+        let more = btn("card-more", "", false)
+            .child(crate::widgets::icon("ellipsis", 16., rgb(pal().text)))
             .aria_label(SharedString::from(format!("More for {}", p.name)))
             .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
                 let items = s.shared_items(&p2, false, cx);
