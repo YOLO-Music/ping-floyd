@@ -51,7 +51,7 @@ pub fn invite_of(link: &str) -> Option<Invite> {
     })
 }
 
-fn is_name(room: &str) -> bool {
+pub(crate) fn is_name(room: &str) -> bool {
     (1..=40).contains(&room.len()) && room.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 

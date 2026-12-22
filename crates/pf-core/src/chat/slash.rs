@@ -3,6 +3,7 @@
 use pf_proto::{AdminReq, MemberId};
 
 use crate::Command;
+use crate::inviting::{self, Near, No, Plan};
 
 /// A command: its name, its argument's kind, its help, and who sees it.
 pub struct Slash {
@@ -30,7 +31,7 @@ const fn admin(name: &'static str, arg: Option<&'static str>, help: &'static str
 }
 
 /// Today's list, in its order.
-pub const COMMANDS: [Slash; 15] = [
+pub const COMMANDS: [Slash; 16] = [
     admin("kick", Some("person"), "Remove someone (they can join again)"),
     admin(
         "ban",
@@ -69,6 +70,12 @@ pub const COMMANDS: [Slash; 15] = [
         help: "Change your name in this room",
         who: Who::Everyone,
     },
+    Slash {
+        name: "invite",
+        arg: Some("person [room]"),
+        help: "Let someone into this room, or another you're in",
+        who: Who::Everyone,
+    },
     admin("topic", Some("topic"), "Set this channel's topic (empty clears it)"),
     admin(
         "babytalk",
@@ -93,6 +100,9 @@ pub struct Here<'a> {
     pub members: &'a [(MemberId, String)],
     /// Baby talk is on now (`/babytalk` alone flips it).
     pub babytalk: bool,
+    /// Our own room server's rooms this device is in now, and the one on screen (`/invite`).
+    pub near: &'a [Near],
+    pub room: Option<&'a str>,
 }
 
 /// What typing `text` and pressing Enter does.
@@ -102,6 +112,10 @@ pub enum Outcome {
     Chat,
     /// Send these to the `Store`.
     Run(Box<Command>),
+    /// Invite them (`Inviter::start`).
+    Invite(Plan),
+    /// They're a guest: ask with `text` whether to copy an invite link to `room`.
+    InviteLink { text: String, room: String },
     /// Say this in the chat (never sent to the room).
     Say(String),
 }
@@ -118,6 +132,12 @@ fn mine(c: &Slash, here: &Here) -> bool {
         Who::Anyone => !here.room_has_admin,
         Who::Admins => here.am_admin,
     }
+}
+
+/// What a message that isn't a command sends: `//word` sends `/word`.
+#[must_use]
+pub fn literal(text: &str) -> &str {
+    if text.starts_with("//") { &text[1..] } else { text }
 }
 
 /// Runs a typed `/word arg`.
@@ -181,6 +201,11 @@ pub fn run(text: &str, here: &Here) -> Outcome {
                 _ => AdminReq::Unadmin { id },
             })
         }
+        "invite" => match inviting::parse(arg, here.near, here.room) {
+            Ok(plan) => Outcome::Invite(plan),
+            Err(No::Say(s)) => Outcome::Say(s),
+            Err(No::Link { text, room }) => Outcome::InviteLink { text, room },
+        },
         "nick" => Outcome::run(Command::Rename(arg.to_owned())),
         "password" => req(AdminReq::Password {
             password: arg.to_owned(),
@@ -254,6 +279,11 @@ pub fn suggestions(
     let Some(cmd) = COMMANDS.iter().find(|c| mine(c, here) && c.name == word.to_lowercase()) else {
         return Vec::new();
     };
+    if cmd.name == "invite" {
+        return (inviting::suggestions(rest, here.near).into_iter())
+            .map(|(text, label)| (format!("/invite {text}"), label, ""))
+            .collect();
+    }
     let pool: Vec<&str> = match cmd.arg {
         Some("person") => here.members.iter().map(|(_, n)| n.as_str()).collect(),
         Some("channel") => channels.iter().map(String::as_str).collect(),
@@ -280,12 +310,19 @@ mod tests {
             channel: Some("general"),
             members: &MEMBERS,
             babytalk: false,
+            near: &[],
+            room: None,
         }
     }
 
     #[test]
     fn commands_become_requests_or_words() {
         assert_eq!(run("/r/music", &here(true)), Outcome::Chat);
+        assert_eq!(
+            (run("//kick", &here(true)), literal("//kick")),
+            (Outcome::Chat, "/kick")
+        );
+        assert_eq!(literal("/r/music // x"), "/r/music // x");
         assert_eq!(run("hello", &here(true)), Outcome::Chat);
         assert_eq!(run("/frob", &here(true)), Outcome::Say("Unknown command: /frob".into()));
         assert_eq!(
@@ -297,6 +334,7 @@ mod tests {
             Outcome::Say("Nobody called \"zed\" is in the room.".into())
         );
         assert_eq!(run("/kick", &here(true)), Outcome::Say("Type /kick <person>".into()));
+        assert!(matches!(run("/invite bob", &here(false)), Outcome::Say(s) if s.starts_with("Nobody")));
         assert_eq!(
             run("/topic Riffs only", &here(true)),
             Outcome::run(Command::Admin(AdminReq::Topic {

@@ -36,7 +36,7 @@ const DIFFERENT = {
   // so its apps share every file peer to peer, as before
   fileMax: { host: undefined, worker: 25 * 2 ** 20 },
   // access by who (#544) is the room server's: a hosted room keeps its password (it listens on every network, #549)
-  grant: { host: 'A hosted room uses its password: share it to invite someone.', worker: 'Access given.' },
+  grant: { host: 'A hosted room uses its password: share it to invite someone.', worker: 'given' },
   access: { host: 'notice', worker: 'access' },
   // invite links (#545) give such access, so they are the room server's too: a hosted room's welcome has no links and it
   // doesn't answer {t:'link'} (its apps keep sharing its address and password); it has no use for a join's inv
@@ -186,7 +186,7 @@ const cases = {
       'emoji',
       ...(D.adminKeys ? ['key'] : []),
       ...(D.fileMax ? ['fileMax'] : []),
-      ...(D.links ? ['links'] : []),
+      ...(D.links ? ['links', 'mayInvite'] : []),
       ...(D.offline ? ['offline'] : []),
       ...(D.stickers ? ['stickers'] : [])
     ];
@@ -1606,7 +1606,8 @@ const cases = {
   'access by who: what each server says to a grant and to the access list (DIFFERENT: the room server keeps grants)': async (s, D) => {
     const a = await member(s, 'alice'); // admin on both
     a.send({ t: 'grant', who: 'g:0123456789abcdef' });
-    assert.equal((await a.next('notice')).text, D.grant);
+    const said = await Promise.race([a.next('grant'), a.next('notice')]);
+    assert.equal(said.t === 'grant' ? 'given' : said.text, D.grant);
     a.send({ t: 'admin', do: 'access' });
     assert.ok(await a.next(D.access));
   },

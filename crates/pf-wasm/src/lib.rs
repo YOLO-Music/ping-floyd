@@ -14,6 +14,8 @@ mod files;
 mod jam;
 #[cfg(target_arch = "wasm32")]
 mod notify;
+#[cfg(target_arch = "wasm32")]
+mod slash;
 
 pub use address::room_url;
 #[cfg(target_arch = "wasm32")]

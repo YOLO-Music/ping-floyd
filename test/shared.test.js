@@ -150,8 +150,8 @@ test('both room servers handle the same socket messages, but for the declared di
   assert.ok(host.size > 15 && worker.has('join'), 'the patterns still find the switches');
   // worker only: drive (a room's Google Drive: status, link, unlink), a jam take uploaded to it (do: 'uploaded'). A chat
   // file stored in the room (do: 'file', #642) is the core's upload on both, but only the room server stores one: a
-  // self-hosted room sends no welcome.fileMax, so its apps never ask (its jamChange refuses one); leave (#610: forget the account), since a host remembers no accounts (it checks no identities yet, #549); sticker (#623: Next's own host, pf-relay, has it); link (#545: invite links are access by who, which a host doesn't keep: it has its password)
-  assert.deepStrictEqual({ host: minus(host, worker), worker: minus(worker, host) }, { host: [], worker: ['drive', 'leave', 'link', 'sticker'] });
+  // self-hosted room sends no welcome.fileMax, so its apps never ask (its jamChange refuses one); leave (#610: forget the account), since a host remembers no accounts (it checks no identities yet, #549); sticker (#623: Next's own host, pf-relay, has it); link and invite (#545, #547: access by who, which a host doesn't keep: it has its password)
+  assert.deepStrictEqual({ host: minus(host, worker), worker: minus(worker, host) }, { host: [], worker: ['drive', 'invite', 'leave', 'link', 'sticker'] });
   assert.deepStrictEqual({ host: minus(dos('desktop/host.ts'), dos('server/worker.ts')), worker: minus(dos('server/worker.ts'), dos('desktop/host.ts')) }, { host: [], worker: ['uploaded'] });
 });
 

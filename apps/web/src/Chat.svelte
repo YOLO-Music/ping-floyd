@@ -1,4 +1,5 @@
 <script>
+  import { runSlash, slashList } from './inviting.svelte.js';
   import Question from './ui/Question.svelte';
   // A text channel or a DM: the messages, who's typing, and the message box. Names and text come from other people:
   // they're only ever set as text ({…} in Svelte), never as markup.
@@ -62,16 +63,21 @@
 
   let typingAt = 0;
   function oninput() {
-    if (!channel || Date.now() - typingAt < 3000) return;
+    if (!channel || box?.value.startsWith('/') || Date.now() - typingAt < 3000) return; // a command is no message
     typingAt = Date.now();
     send('typing', { channel: channel.name });
   }
 
   function submit(e) {
     e.preventDefault();
-    const t = text.trim();
+    let t = text.trim();
     if (!t) return;
     if (t.length > 4000) return notice('Messages are limited to 4000 characters.');
+    if (!editing) {
+      const typed = runSlash(t, dm ? null : channel?.name); // a / line is a command, never a message (#547)
+      if (typed.text === null) return typed.stay || (text = '');
+      t = typed.text;
+    }
     if (editing) send('edit', { channel: channel.name, id: editing.id, text: t });
     else if (dm) send('sendDm', { to: dm.with, text: t });
     else if (channel) send('sendChat', { channel: channel.name, text: t, reply });
@@ -108,7 +114,7 @@
     if (!box) return;
     const [s, e] = [box.selectionStart, box.selectionEnd];
     on = JSON.parse(composeActive(text, s, e));
-    sugg = s === e && /[@#:]\S*$/.test(text.slice(0, s)) ? JSON.parse(suggestions(text.slice(0, s), json(core.people.members.filter((p) => !p.isMe && !p.ghost).map((p) => p.name)), json(core.chat.channels.map((c) => c.name)), json(/:\w{2,}$/.test(text.slice(0, s)) ? core.chat.emoji.map((x) => [x.name, x.pic ?? '']) : []))) : [];
+    sugg = s === e && s === text.length && !editing && text.startsWith('/') ? slashList(text, dm ? null : channel?.name) : s === e && /[@#:]\S*$/.test(text.slice(0, s)) ? JSON.parse(suggestions(text.slice(0, s), json(core.people.members.filter((p) => !p.isMe && !p.ghost).map((p) => p.name)), json(core.chat.channels.map((c) => c.name)), json(/:\w{2,}$/.test(text.slice(0, s)) ? core.chat.emoji.map((x) => [x.name, x.pic ?? '']) : []))) : [];
     pickAt = 0;
   }
   async function setBox({ value, start, end }) {
