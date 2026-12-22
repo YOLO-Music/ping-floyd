@@ -1,6 +1,7 @@
 //! Channel messages: sending, retrying, showing a stored one, polls, and the typing line.
 
-use pf_proto::{Chat, ChatMessage, ClientMsg, FileRef, MemberId, Ms, PollSpec, Reply, Search, StoredMessage};
+use pf_proto::{Chat, ChatMessage, ClientMsg, FileRef, MemberId, Ms, MsgId, PollSpec, Reply, Search, StoredMessage};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::alerts::mentions;
@@ -225,6 +226,19 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             }
         }
         self.recount(&c.channel);
+    }
+
+    /// The song chats' newer messages, asked at the join: counted now, replaced by the chat itself when a song opens.
+    pub(super) fn song_news(&mut self, history: BTreeMap<String, Vec<ChatMessage>>, mine: Vec<MsgId>) {
+        self.mine.extend(mine);
+        for (channel, msgs) in history {
+            for m in &msgs {
+                if let ChatMessage::Stored(m) = m {
+                    self.put(m, None, false);
+                }
+            }
+            self.recount(&channel);
+        }
     }
 
     pub(super) fn search(&mut self, q: Search) {

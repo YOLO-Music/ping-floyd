@@ -16,6 +16,7 @@ use crate::prefs::Prefs;
 use crate::rooms::{read_fresh, read_settled, writable, write_fresh};
 
 const ADMIN: &str = "adminKey:";
+const SEEN: &str = "seen:";
 /// The synced keys the mixer keeps, so they're in its file; each with what a sync keeps beside it (`scenes:more`).
 const MIXER: [&str; 6] = [
     "racks",
@@ -68,6 +69,8 @@ pub(crate) fn is_notify(k: &str) -> bool {
 pub struct SyncStorage {
     dir: PathBuf,
     own: FileStorage,
+    /// `reads.json`: when each room's channels were last read, this device's own (never synced).
+    seen: FileStorage,
     /// `mixer.json`, shared with the mixer: its scenes and strip presets, the effect racks saved to the account, and
     /// whether they're offered.
     mixer: FileStorage,
@@ -83,6 +86,7 @@ impl SyncStorage {
     pub fn open(dir: PathBuf) -> Self {
         Self {
             own: FileStorage::open(dir.join("account.json")),
+            seen: FileStorage::open(dir.join("reads.json")),
             notify: FileStorage::open(dir.join("notify.json")),
             mixer: FileStorage::open(dir.join("mixer.json")),
             dir,
@@ -257,6 +261,7 @@ impl SyncStorage {
 impl Storage for SyncStorage {
     fn get(&self, key: &str) -> Option<String> {
         match key {
+            k if k.starts_with(SEEN) => self.seen.get(k),
             "name" => self.name(),
             "rooms" => self.text("rooms.json"),
             "saved" => self.text("saved.json"),
@@ -273,6 +278,7 @@ impl Storage for SyncStorage {
 
     fn set(&self, key: &str, value: &str) {
         match key {
+            k if k.starts_with(SEEN) => self.seen.set(k, value),
             "name" => self.write("name.txt", value.as_bytes()),
             "rooms" => self.write("rooms.json", value.as_bytes()),
             "saved" => self.write("saved.json", value.as_bytes()),
@@ -298,6 +304,7 @@ impl Storage for SyncStorage {
 
     fn remove(&self, key: &str) {
         match key {
+            k if k.starts_with(SEEN) => self.seen.remove(k),
             "name" => drop(std::fs::remove_file(self.dir.join("name.txt"))),
             "rooms" => drop(std::fs::remove_file(self.dir.join("rooms.json"))),
             "saved" => drop(std::fs::remove_file(self.dir.join("saved.json"))),
@@ -380,6 +387,27 @@ mod tests {
     use super::*;
     use crate::me::MeFile;
     use crate::prefs;
+
+    /// The next launch knows what was read, so what came since counts (#631).
+    #[test]
+    fn read_times_are_kept_between_launches_in_their_own_file() {
+        use pf_core::{KeepPeople, ReadStore as _, RoomUrl};
+        let dir = std::env::temp_dir().join(format!("pf-acct-reads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = RoomUrl("ws://x/room/a".into());
+        let reads = BTreeMap::from([("general".to_owned(), pf_proto::Ms(7))]);
+        KeepPeople(SyncStorage::open(dir.clone())).save(&url, &reads);
+        // the write is made on its own thread
+        for _ in 0..500 {
+            if dir.join("reads.json").exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(KeepPeople(SyncStorage::open(dir.clone())).load(&url), reads);
+        assert!(dir.join("reads.json").exists() && !dir.join("account.json").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn the_racks_live_with_the_mixer_and_are_offered_only_with_a_key_and_a_server_that_keeps_them() {

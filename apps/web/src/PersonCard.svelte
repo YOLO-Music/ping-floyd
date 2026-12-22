@@ -1,15 +1,19 @@
 <script>
   // A person's card: who they are, their connection, your mix of them while they're in voice, their camera (Full screen),
   // Message and Ring.
-  import { core, send, me, myVoice, notice, camera, cameraOf } from './core.svelte.js';
+  import { core, send, me, myVoice, notice, camera, cameraOf, alsoIn, titleOf } from './core.svelte.js';
   import { ui, message } from './page.svelte.js';
+  import { lite } from './lite.svelte.js';
   import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
   import Delay from './Delay.svelte';
   import DelayGraph from './DelayGraph.svelte';
   import Faders from './Faders.svelte';
 
+  let { onroom } = $props();
   const card = $derived(ui.card);
+  // asked again as either roster changes, so the line goes when they leave with the card open
+  const rooms = $derived((lite.rev, core.people, card ? alsoIn(card.id) : []));
   const live = $derived(core.people.members.find((m) => m.id === card.id) ?? card); // the roster is replaced on every update
   const inVoice = $derived(!live.isMe && !!live.voice);
   const hasCamera = $derived(!live.isMe && core.room.call.cameras.includes(live.id));
@@ -43,6 +47,14 @@
       <h3>{card.name}</h3>
       {#if card.status}<p>{card.emoji ?? ''} {card.status}</p>{/if}
       {#if card.profile?.about}<p class="about">{card.profile.about}</p>{/if}
+      {#if rooms.length}
+        <div class="chips-row also-in">
+          <span class="hint">Also in:</span>
+          {#each rooms as { room, voice } (room.address)}
+            <button onclick={() => onroom(room)}>{titleOf(room.address)}{voice ? ' (in voice)' : ''}</button>
+          {/each}
+        </div>
+      {/if}
       {#if inVoice}
         <div class="chips-row"><Delay id={card.id} /></div>
         <DelayGraph id={card.id} />
@@ -61,3 +73,7 @@
     </div>
   </Sheet>
 {/if}
+
+<style>
+  .also-in { align-items: center; justify-content: center; }
+</style>
