@@ -83,6 +83,7 @@ impl JamView {
             .w(px(WIDTH))
             .h_full()
             .overflow_y_scroll()
+            .accessibility_id(crate::widgets::SCROLLS)
             .bg(rgb(pal().panel))
             .border_r_1()
             .border_color(rgb(look::line()));

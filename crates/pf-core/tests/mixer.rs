@@ -3355,3 +3355,25 @@ fn an_output_chip_never_moves_the_output_pair_you_hear_on() {
     m.apply(C::OutputDevice(Some("other".into())), &st);
     assert_eq!(pair(&m), Some(2));
 }
+
+#[test]
+fn the_device_already_heard_keeps_its_pair_when_picked_and_its_pair_waits_for_a_take() {
+    let st = MemStorage::default();
+    st.set("inputs", &json!([{ "id": "mic" }]).to_string());
+    let mut m = Mixer::load(&st);
+    // a mic with no output of its own: friends play on the system's default
+    let big = pf_core::AudioDevice {
+        default_output: true,
+        ..device("big", 0, 8, None)
+    };
+    m.apply(C::Devices(vec![device("mic", 2, 0, None), big]), &st);
+    m.apply(C::Shown, &st);
+    let pair = |m: &Mixer| m.vm().outputs.iter().find(|o| o.picked).and_then(|o| o.channel);
+    m.apply(C::Output(2), &st);
+    assert_eq!(pair(&m), Some(2));
+    m.apply(C::OutputDevice(Some("big".into())), &st);
+    assert_eq!(pair(&m), Some(2), "the default standing in, now picked");
+    m.apply(C::Taking(true), &st);
+    m.apply(C::Output(4), &st);
+    assert_eq!(pair(&m), Some(2), "another device's stream would restart");
+}

@@ -318,13 +318,19 @@ impl MixerWindow {
         };
         let outputs = group("outputs", "Where you hear friends").children(self.vm.outputs.iter().map(|o| {
             let first = o.channel.unwrap_or(0);
-            radio(
+            let pair = radio(
                 ("output", usize::from(first)),
                 format!("Hear friends on {}", o.text),
                 o.picked,
             )
-            .child(choice_text(o.text.clone()))
-            .on_click(sends(&this, MixerCommand::Output(first)))
+            .child(choice_text(o.text.clone()));
+            // only another device's pair waits for the take (pf-core `changes_a_take`)
+            let elsewhere = self.vm.output_devices.iter().any(|d| d.picked && !d.id.is_empty());
+            take_locked(
+                pair,
+                self.vm.taking && elsewhere,
+                sends(&this, MixerCommand::Output(first)),
+            )
         }));
         // which device friends play on: the strips' own or another (an input-only device has none of its own)
         let choice = self.vm.output_devices.len() > 1 || self.vm.output_devices.iter().any(|d| !d.id.is_empty());

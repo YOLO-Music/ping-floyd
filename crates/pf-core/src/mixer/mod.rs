@@ -1616,6 +1616,8 @@ impl Mixer {
                 | C::AddDaw
                 | C::AddApp(_)
         ) || (matches!(cmd, C::Retry) && self.device.running.is_some())
+            // a pair on another device restarts that stream; on the strips' own the callback only writes elsewhere
+            || (matches!(cmd, C::Output(_)) && self.output_device().is_some())
     }
 
     /// Add input, on the device the strips run on (the engine runs one) unless one is named; false at the limit.

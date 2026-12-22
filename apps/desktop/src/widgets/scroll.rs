@@ -12,6 +12,10 @@ const STRIP: f32 = 10.;
 const THUMB: f32 = 6.;
 const MIN_THUMB: f32 = 28.;
 
+/// Marks a scrolling element that has no [`scroll`] around it, the same way for a script
+/// (`.accessibility_id(SCROLLS)`, on an element with a role).
+pub const SCROLLS: &str = "scrolls";
+
 /// `el` with scrollbars. `el` scrolls itself (`overflow_*_scroll`) and has no `track_scroll` of its own.
 pub fn scroll<E>(key: impl Into<ElementId>, el: E) -> Scrollbar
 where
@@ -164,7 +168,12 @@ impl Element for Scrollbar {
     type PrepaintState = Vec<Bar>;
 
     fn id(&self) -> Option<ElementId> {
-        None
+        Some(self.key.clone())
+    }
+
+    /// A node around what scrolls, so a screen reader (and a script, views/drive.rs) knows what is scrolled away.
+    fn a11y_role(&self) -> Option<accesskit::Role> {
+        Some(accesskit::Role::ScrollView)
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
