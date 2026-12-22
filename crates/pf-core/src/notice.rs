@@ -13,18 +13,29 @@ pub enum Tone {
 
 #[must_use]
 pub fn tone(text: &str) -> Tone {
-    // whole sentences, and the parts of the room's announcements that sit between names
-    const INFO_STARTS: [&str; 5] = [
+    const INFO_STARTS: [&str; 7] = [
         "Reminder: ",
         "Saved for later",
         "Reconnected to a new session",
         "Password changed.",
         "Everyone banned can join again",
+        "Access given.",
+        "Their access is removed.",
     ];
-    const INFO_PARTS: [&str; 14] = [
-        " starts in ", // a scheduled jam's reminder
-        " is now ",    // a rename, or an admin
-        " is no longer an admin",
+    // how the room's own announcements end
+    const INFO_ENDS: [&str; 8] = [
+        " is now an admin.",
+        " is no longer an admin.",
+        " baby talk.",
+        " let anyone join without the password.",
+        " give access to the room.",
+        " turned the room password back on: new joins need it.",
+        " removed the room password: only people with access can join now.",
+        " removed everyone's access: new joins need the password or a new invite.",
+    ];
+    // "Ada removed Bea.": told apart from a sentence about something failing, which names what you or it did not do
+    const INFO_VERBS: [&str; 9] = [
+        " is now ",
         " banned ",
         " removed ",
         " added #",
@@ -33,13 +44,19 @@ pub fn tone(text: &str) -> Tone {
         " deleted 🔊 ",
         " set the topic of #",
         " cleared the topic of #",
-        " let ",
-        " turned the room password back on",
-        " baby talk.",
     ];
+    const NOT_NEWS: [&str; 8] = ["n't", "You ", " you", " was ", " are ", " be ", "(", ":"];
+    let announced = text.ends_with('.')
+        && INFO_VERBS.iter().any(|p| text.contains(p))
+        && !NOT_NEWS.iter().any(|p| text.contains(p));
     if text.starts_with("Slow down") || text.starts_with("Reconnecting") {
         Tone::Wait
-    } else if INFO_STARTS.iter().any(|p| text.starts_with(p)) || INFO_PARTS.iter().any(|p| text.contains(p)) {
+    } else if INFO_STARTS.iter().any(|p| text.starts_with(p))
+        || INFO_ENDS.iter().any(|p| text.ends_with(p))
+        // a scheduled jam's reminder
+        || text.contains(" starts in ") && text.contains(" min")
+        || announced
+    {
         Tone::Info
     } else {
         Tone::Error
@@ -59,6 +76,9 @@ mod tests {
             "Ada is now Ada B.",
             "Bea is no longer an admin.",
             "Ada removed Bea.",
+            "Ada banned Bea.",
+            "Ada let only admins give access to the room.",
+            "Access given.",
             "Ada added #riffs.",
             "Ada deleted 🔊 lounge.",
             "Ada cleared the topic of #general.",
@@ -75,6 +95,15 @@ mod tests {
             "Not connected to the room.",
             "The song was deleted, so you left its jam voice.",
             "They aren't in the room anymore.",
+            "macOS didn't let Ping Floyd Next record your computer's sound, so your screen is shared without it. \
+             Allow it in System Settings, then share again.",
+            "macOS doesn't let Ping Floyd Next record your screen or its sound. Allow it in System Settings.",
+            "Google Drive was unlinked (its access was removed or ran out). A room admin must link it again.",
+            "Built-in names can't be removed in the app.",
+            "You are banned from this room.",
+            "Ada removed you from the room.",
+            "Only room admins can give access here.",
+            "They have no access to remove.",
         ] {
             assert_eq!(tone(error), Tone::Error, "{error}");
         }

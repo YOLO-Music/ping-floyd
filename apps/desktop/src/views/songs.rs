@@ -563,4 +563,34 @@ mod tests {
         let sent = asked(&mut h);
         assert!(sent.contains(&Command::Jam(JamCmd::Open("s2".into()))), "{sent:?}");
     }
+
+    #[gpui::test]
+    fn stop_opens_the_song_that_was_asked_for(cx: &mut TestAppContext) {
+        for own_window in [false, true] {
+            let mut h = recording(&format!("take-stop-{own_window}"), own_window, cx);
+            h.window
+                .update(cx, |s, _, _| s.pane = super::super::Pane::Chat)
+                .unwrap();
+            asked(&mut h);
+            h.window
+                .update(cx, |s, _, cx| {
+                    s.open_song("s2", cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            let yes = h
+                .window
+                .update(cx, |s, _, cx| {
+                    cx.notify();
+                    s.confirm.take().map(|c| c.then)
+                })
+                .unwrap()
+                .expect("the question");
+            h.window.update(cx, |s, _, cx| yes(s, cx)).unwrap();
+            cx.run_until_parked();
+            let sent = asked(&mut h);
+            assert!(sent.contains(&Command::Jam(JamCmd::Open("s2".into()))), "{sent:?}");
+            assert!(!sent.contains(&Command::Jam(JamCmd::Close)), "{sent:?}");
+        }
+    }
 }

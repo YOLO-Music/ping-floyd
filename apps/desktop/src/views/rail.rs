@@ -97,11 +97,14 @@ impl Shell {
     }
 
     /// Mid-take, leaving the song or the room asks first (today's); Stop ends the take (it's kept and uploads) and
-    /// closes the song, and the room stays: leaving is the next click.
-    pub(super) fn ask_stop_take(&mut self, cx: &mut Context<Self>) {
+    /// closes the song, and the room stays: leaving is the next click. Another song clicked (`then`) opens instead.
+    pub(super) fn ask_stop_take(&mut self, then: Option<String>, cx: &mut Context<Self>) {
         let stop = |s: &mut Self, cx: &mut Context<Self>| {
+            if then.is_some() && s.jam_window.is_none() {
+                s.pane = super::Pane::Jam;
+            }
             s.jam.update(cx, |j, cx| {
-                j.close_song();
+                j.stop_take(then, cx);
                 cx.notify();
             });
         };
@@ -117,7 +120,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if self.jam.read(cx).taking() {
-            return self.ask_stop_take(cx);
+            return self.ask_stop_take(None, cx);
         }
         let call = self.in_call().then_some(text);
         let uploading = self.jam.read(cx).uploading();

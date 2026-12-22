@@ -701,7 +701,11 @@ fn message_row(
     let mut row = div()
         .id(SharedString::from(format!("msg-{key}")))
         .role(Role::ListItem)
-        .aria_label(SharedString::from(format!("{}: {}", m.name, m.text)))
+        .aria_label(SharedString::from(format!(
+            "{}: {}",
+            m.name,
+            pf_core::chat::tools::untagged(&m.text)
+        )))
         .relative()
         .pl(gpui::rems(72. / 16.))
         .pr_4()
