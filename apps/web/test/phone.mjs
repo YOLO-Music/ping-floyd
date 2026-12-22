@@ -692,6 +692,12 @@ async function songsAndNotes() {
   await fill(r, '.notes form input', 'on it');
   await r.evaluate(`$('.notes form').requestSubmit()`);
   check('notes: …and the reply lands on that note', await r.until(`return $('.pin[aria-label*="late on the two"]').getAttribute('aria-label').includes('1 reply')`, 10000));
+  await r.evaluate(`$$('.note button').find((b) => b.textContent.trim() === 'Reply').click()`);
+  await r.until(`return $('.notes form input').placeholder === 'Reply to the note'`);
+  await r.evaluate(`$('.notes form input').focus()`);
+  await r.key('Escape');
+  check('notes: Escape lets go of a reply', await r.until(`return $('.notes form input').placeholder !== 'Reply to the note'`));
+  await r.evaluate(`$('.notes form input').blur()`);
   await setOpen(r, night, false);
   await setOpen(r, sunday, false);
   await sam.send({ t: 'chat', channel: `jam:${sunday}`, text: 'bring the capo @rio' });
@@ -1645,6 +1651,9 @@ try {
   check('Mixer: with Auto level on, the voice still flows to the friend', (await flow(b)).recv > 50);
   await a.evaluate(`$('.mixer .toggle').click()`);
   check('Mixer: Auto level off brings the manual Trim back (+12.0 dB)', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB' && !$('.mixer #trim').disabled && localStorage.autoLevel === 'off'`));
+  await a.evaluate(`$('.mixer #trim').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+  check('Mixer: a double-click puts Trim back to 0 dB', await a.until(`return $('.mixer #trim').value === '0' && $('.mixer .card output').textContent === '0.0 dB'`), await a.evaluate(`return $('.mixer .card output').textContent`));
+  await a.evaluate(`const r = $('.mixer #trim'); r.value = 12; r.dispatchEvent(new Event('input', { bubbles: true }))`);
   await a.shot('web-phone-mixer');
   check('Mixer: a title and a close button', await a.evaluate(`return $('.mixer .sheet-title')?.textContent === 'Mixer' && !!$('.mixer [aria-label=Close]')`));
   await mxMore('Scenes');
