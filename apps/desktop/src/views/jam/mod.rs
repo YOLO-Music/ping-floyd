@@ -2239,8 +2239,7 @@ impl JamView {
             Some(move |i: usize, _: &mut Window, cx: &mut App| {
                 t2.update(cx, |s, cx| {
                     if let Some(id) = s.vm.songs.get(i).map(|r| r.id.clone()) {
-                        s.show(Some(&id), cx);
-                        s.send(JamCmd::Open(id));
+                        s.open_asked(&id, cx);
                     }
                 })
                 .ok();
