@@ -1,5 +1,6 @@
 <script>
   import Switch from './ui/Switch.svelte';
+  import { baby } from './effects.svelte.js';
   import Segments from './ui/Segments.svelte';
   import { version } from './whats-new.js';
   // Settings, the parts that apply to a browser: profile, appearance, audio devices, notifications. Choices are chips,
@@ -94,7 +95,7 @@
 
   <h3>Profile</h3>
   <div class="pic-row">
-    <span class="avatar big">{#if pic}<img src={pic} alt="You" />{:else}{(name.trim() || '?').slice(0, 1).toUpperCase()}{/if}</span>
+    <span class="avatar big" {@attach baby(name.trim() || '?')}>{#if pic}<img src={pic} alt="You" />{:else}{(name.trim() || '?').slice(0, 1).toUpperCase()}{/if}</span>
     <button class="chip" onclick={() => picker.click()}><Icon name="image" /> {pic ? 'Change picture' : 'Choose a picture'}</button>
     {#if pic}<button class="chip" onclick={() => setAvatar((pic = null))}>Remove</button>{/if}
     <input type="file" accept="image/*" hidden bind:this={picker} onchange={pickPic} />

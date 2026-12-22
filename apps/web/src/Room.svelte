@@ -1,5 +1,6 @@
 <script>
   import Rename from './ui/Rename.svelte';
+  import { baby } from './effects.svelte.js';
   import Question from './ui/Question.svelte';
   // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
@@ -350,7 +351,7 @@
       {#if side}{@render voiceBar(true)}{/if}
       {#if !ui.phone && self}
         <div class="me-row" class:alone={!side} role="group" aria-label="You">
-          <span class="avatar" style:background={colorOf(self.name, self.profile?.color)} style:color={onColor(colorOf(self.name, self.profile?.color))}>{self.name.slice(0, 1).toUpperCase()}</span>
+          <span class="avatar" {@attach baby(self.name)} style:background={colorOf(self.name, self.profile?.color)} style:color={onColor(colorOf(self.name, self.profile?.color))}>{self.name.slice(0, 1).toUpperCase()}</span>
           <span class="me-name">{self.name}</span>
           {#if !here || side}
             <button class="icon" aria-pressed={self.muted} aria-label={self.muted ? 'Unmute' : 'Mute'} onclick={() => mic(!self.muted, self.deafened)}><Icon name={self.muted ? 'mic-off' : 'mic'} /></button>
@@ -369,6 +370,7 @@
       {/if}
       {#if ui.phone && looks[session.address]?.pic}<img class="room-pic" src={looks[session.address].pic} alt="" />{/if}
       {#if !inSong}<h1 class="title" class:muted={roomMuted && !calling}>{#if calling}<Icon name={voiceIcon(here ?? ui.preview)} /> {channelName(here ?? ui.preview)}{:else}{#if ui.phone && ui.tab === 'voice' && here?.startsWith('jam:')}<Icon name="music" /> {/if}{title}{/if}{#if ui.phone && looks[session.address]?.name}<small class="title-room">{looks[session.address].name}</small>{/if}</h1>{/if}
+      {#if core.room.babytalk && !inbox && !inSong && !calling}<span class="baby-chip" title="Baby talk is on: new messages come out as baby talk">🍼{ui.phone ? '' : ' Baby talk'}</span>{/if}
       {#if calling && here}<span class="connected">Voice connected</span>{/if}
       {#if core.room.phase.kind === 'reconnecting'}<span class="pill" role="status">Reconnecting…</span>{/if}
       {#if !inSong && !(inbox && !calling) && (!ui.phone || ui.tab === 'chat')}

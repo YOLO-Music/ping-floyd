@@ -2,6 +2,7 @@
   // A person's card: who they are, their connection, your mix of them while they're in voice, their camera (Full screen),
   // Message and Ring.
   import { core, send, me, myVoice, notice, camera, cameraOf, alsoIn, titleOf } from './core.svelte.js';
+  import { baby } from './effects.svelte.js';
   import { ui, message } from './page.svelte.js';
   import { lite } from './lite.svelte.js';
   import Sheet from './ui/Sheet.svelte';
@@ -45,7 +46,7 @@
 {#if card}
   <Sheet label={card.name} onclose={close}>
     <div class="person-card">
-      <span class="avatar big" aria-hidden="true">{#if card.pic}<img src={card.pic} alt="" />{:else}{card.name.slice(0, 1).toUpperCase()}{/if}</span>
+      <span class="avatar big" {@attach baby(card.name)} aria-hidden="true">{#if card.pic}<img src={card.pic} alt="" />{:else}{card.name.slice(0, 1).toUpperCase()}{/if}</span>
       <h3>{card.name}</h3>
       {#if card.status}<p>{card.emoji ?? ''} {card.status}</p>{/if}
       {#if card.profile?.about}<p class="about">{card.profile.about}</p>{/if}

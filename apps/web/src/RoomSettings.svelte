@@ -6,7 +6,8 @@
   // list, then one page with Back. Every change is an admin command to the room, which checks it and answers with the new
   // list; nothing here decides who may. Names come from other people: only ever shown as text.
   import { core, send, session, notice, driveSignIn } from './core.svelte.js';
-  import { STYLES, SOUNDS, BUILTIN } from './room-effects.js';
+  import { MAGIC, MAGIC_STYLES, MAGIC_SOUNDS } from '../../../renderer/magic.ts';
+  import { magicParty, magicMini } from './effects.svelte.js';
   import { emojiPic, roomPic } from './emoji-pic.js';
   import Sheet from './ui/Sheet.svelte';
   import Meter from './ui/Meter.svelte';
@@ -117,6 +118,9 @@
   let icons = $state('');
   let sound = $state('');
   const emoji = $derived([...new Intl.Segmenter().segment(icons.trim())].map((s) => s.segment).filter((s) => s.trim()).slice(0, 3));
+  // only you see it: the word's own marker, or the look as picked
+  const preview = (marker) => magicParty(marker, true);
+  const mini = (k) => (node) => (node.append(magicMini(k, emoji.length ? emoji : ['✨'])), () => node.replaceChildren());
   function addWord(e) {
     e.preventDefault();
     if (word.trim().length < 2 || !emoji.length) return;
@@ -127,6 +131,9 @@
 </script>
 
 <Sheet label="Room settings" {onclose}>
+  {#snippet tile(label, icon, marker)}
+    <button type="button" class="mw-tile" title="Preview (only you see it)" aria-label={`Preview ${label}`} onclick={() => preview(marker)}>{icon}<span class="mw-tile-play"><Icon name="play" /></span></button>
+  {/snippet}
   <header class="rs-head">
     {#if page}<button class="icon" aria-label="Back to room settings" onclick={() => (page = null)}><Icon name="chevron-left" /></button>{/if}
     <h2 class="sheet-title">{title}</h2>
@@ -249,15 +256,18 @@
     <p class="hint rs-pad">A word in chat sets off an effect for everyone looking.</p>
     <Switch on={magic.off.length === 0} onclick={() => admin({ do: 'magic', op: 'all', on: magic.off.length > 0 })}><span>All built-in room effects</span></Switch>
     <div class="chips-row" role="group" aria-label="Built-in room effects">
-      {#each BUILTIN as [id, icon] (id)}
-        <button class="chip" aria-pressed={!magic.off.includes(id)} onclick={() => admin({ do: 'magic', op: 'toggle', id, on: magic.off.includes(id) })}>{icon} {id}</button>
+      {#each MAGIC as { id, icon, says } (id)}
+        <span class="word">
+          {@render tile(id, icon, { id })}
+          <button class="chip" title={says} aria-pressed={!magic.off.includes(id)} onclick={() => admin({ do: 'magic', op: 'toggle', id, on: magic.off.includes(id) })}>{id}</button>
+        </span>
       {/each}
     </div>
     <h3>Your room's words</h3>
     <ul class="rs-list">
       {#each magic.custom as w (w.word)}
         <li>
-          <span>{w.emoji.join('')} {w.word} <small class="hint">{STYLES.find(([k]) => k === w.style)?.[1]}</small></span>
+          <span>{@render tile(w.word, w.emoji.join(''), w)} {w.word} <small class="hint">{MAGIC_STYLES.find(([k]) => k === w.style)?.[1]}</small></span>
           <span class="chips-row">
             <button class="chip" aria-pressed={w.on} aria-label={`${w.word} on`} onclick={() => admin({ do: 'magic', op: 'toggle', word: w.word, on: !w.on })}>{w.on ? 'On' : 'Off'}</button>
             <button class="icon" aria-label={`Delete ${w.word}`} onclick={() => confirm(`Delete the magic word ${w.word}?`, 'Delete', () => admin({ do: 'magic', op: 'remove', word: w.word }))}><Icon name="trash-2" /></button>
@@ -268,9 +278,16 @@
     <form class="rs-form" onsubmit={addWord}>
       <input bind:value={word} aria-label="Word" placeholder="Word" maxlength="40" autocomplete="off" />
       <input bind:value={icons} aria-label="One to three emoji" placeholder="One to three emoji" autocomplete="off" />
-      <div class="chips-row" role="group" aria-label="Look">{#each STYLES as [k, words] (k)}<button type="button" class="chip" aria-pressed={style === k} onclick={() => (style = k)}>{words}</button>{/each}</div>
-      <div class="chips-row" role="group" aria-label="Sound">{#each SOUNDS as [k, words] (k)}<button type="button" class="chip" aria-pressed={sound === k} onclick={() => (sound = k)}>{words}</button>{/each}</div>
-      <button class="primary" type="submit" disabled={word.trim().length < 2 || !emoji.length}>Add word</button>
+      <div class="mw-styles" role="group" aria-label="Look">
+        {#each MAGIC_STYLES as [k, name, desc] (k)}
+          <button type="button" class="mw-style" aria-pressed={style === k} onclick={() => (style = k)}><span aria-hidden="true" {@attach mini(k)}></span><b>{name}</b><small>{desc}</small></button>
+        {/each}
+      </div>
+      <div class="chips-row" role="group" aria-label="Sound">{#each MAGIC_SOUNDS as [k, words] (k)}<button type="button" class="chip" title={MAGIC_SOUNDS.find(([s]) => s === k)[2]} aria-pressed={sound === k} onclick={() => (sound = k)}>{words}</button>{/each}</div>
+      <div class="chips-row">
+        <button class="primary" type="submit" disabled={word.trim().length < 2 || !emoji.length}>Add word</button>
+        <button type="button" class="chip" title="Only you see it" disabled={!emoji.length} onclick={() => preview({ style, emoji, sound })}>Preview</button>
+      </div>
     </form>
   {:else if page === 'danger'}
     <p class="hint rs-pad">Deletes {session.address} for everyone: its chat and its password.</p>
@@ -301,4 +318,5 @@
   .file-chip { display: inline-flex; align-items: center; gap: 6px; min-height: var(--tap); cursor: pointer; justify-self: start; }
   .room-now { border-radius: 16px; }
   .emoji-preview { image-rendering: pixelated; }
+  .word { display: inline-flex; align-items: center; gap: 4px; }
 </style>
