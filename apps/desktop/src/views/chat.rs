@@ -442,9 +442,8 @@ impl Shell {
         );
         if !self.list.is_following_tail() && !self.rows.is_empty() {
             col = col.child(
-                super::button("jump", "") // its text says how many are new
-                    .aria_label(look::jump_text(self.below))
-                    .child(look::jump_text(self.below))
+                // its text says how many are new
+                crate::widgets::button::pick("jump", look::jump_text(self.below), true)
                     .absolute()
                     .bottom(gpui::rems(8. / 16.))
                     .right(gpui::rems(1.))

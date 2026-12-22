@@ -7,7 +7,8 @@ pub mod velopack;
 
 use crate::widgets::{a11y::focus_ring, button::quiet};
 use gpui::{
-    App, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, rgb,
+    App, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, rgb,
 };
 
 /// Where an update is.

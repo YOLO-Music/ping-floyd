@@ -362,7 +362,7 @@ impl Shell {
         let opening = cx.open_window(opts, move |window, cx| {
             let back = tx.clone();
             // its × puts the share back in the call
-            window.on_window_should_close(cx, move |_, _| {
+            crate::widgets::title_bar::on_should_close(window, cx, move |_, _| {
                 let _ = back.send(ShareCommand::PopOut(false));
                 true
             });
@@ -417,7 +417,7 @@ impl Shell {
         let opening = cx.open_window(opts, move |window, cx| {
             let gone = this.clone();
             // its × puts the share back on its card
-            window.on_window_should_close(cx, move |_, cx| {
+            crate::widgets::title_bar::on_should_close(window, cx, move |_, cx| {
                 gone.update(cx, |s, cx| {
                     s.share.friend_win = None;
                     cx.notify();
