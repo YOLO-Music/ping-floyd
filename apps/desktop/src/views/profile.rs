@@ -149,6 +149,9 @@ impl Shell {
         if !p.is_me {
             let id = p.id.clone();
             items.push(act(cx, "Message", move |s, _, cx| s.open_dm(&id, cx)));
+            let id = p.id.clone();
+            let block = if self.is_blocked(&p) { "Unblock" } else { "Block" };
+            items.push(act(cx, block, move |s, _, cx| s.toggle_block(&id, cx)));
         }
         items.extend(self.shared_items(&p, true, cx));
         self.open_menu(p.name.clone(), at, items, w, cx);
@@ -176,7 +179,7 @@ impl Shell {
                     );
                 });
                 s.close_card(cx);
-                s.people_ui.dm = None;
+                s.inbox.shown = false;
                 s.focus = Some(super::Focus::Message);
             }),
             act(cx, "Copy name", move |_, _, cx| {

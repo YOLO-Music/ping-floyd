@@ -340,6 +340,8 @@ pub struct PersonVm {
     pub ears: Ears,
     /// One account is one person: its devices' labels ("Mac app", "Windows browser"), for the hover. Empty for a guest.
     pub devices: Vec<String>,
+    /// Who they are (#551): `a:<account>` signed in, else `g:<per room>`; none from a server too old to say.
+    pub who: Option<String>,
 }
 
 /// A signed-in account that isn't here (worker only).

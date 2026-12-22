@@ -34,9 +34,7 @@ pub(crate) struct PeopleUi {
     pub card: Option<MemberId>,
     pub card_focus: FocusRule,
     /// The open conversation, shown in place of the channel; its scroll, and how many messages it had.
-    pub dm: Option<MemberId>,
     pub dm_scroll: gpui::ScrollHandle,
-    pub dm_len: usize,
     /// The rename box is open; its blur saves (dropped with it).
     renaming: Option<gpui::Subscription>,
     pub rename: Entity<TextInput>,
@@ -320,9 +318,7 @@ impl PeopleUi {
             folded: [false; 3],
             card: None,
             card_focus: FocusRule::new(cx),
-            dm: None,
             dm_scroll: gpui::ScrollHandle::new(),
-            dm_len: 0,
             renaming: None,
             rename,
             dm_box,
@@ -767,6 +763,7 @@ mod shell_tests {
                         guest: false,
                         ears: pf_core::Ears::default(),
                         devices: Vec::new(),
+                        who: None,
                     }],
                     ..PeopleVm::default()
                 });

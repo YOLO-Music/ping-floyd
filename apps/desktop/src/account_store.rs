@@ -121,6 +121,11 @@ impl SyncStorage {
         self.notify.clone()
     }
 
+    /// `dms.json`: the direct message history, this device's own (never synced).
+    pub fn dm_store(&self) -> FileStorage {
+        FileStorage::open(self.dir.join("dms.json"))
+    }
+
     /// The mixer's store: the mixer and the account share it, so what one saves the other reads.
     #[must_use]
     pub fn mixer_store(&self) -> FileStorage {

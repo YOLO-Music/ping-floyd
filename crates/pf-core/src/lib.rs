@@ -12,6 +12,7 @@ mod call;
 pub mod chat;
 mod command;
 mod error;
+pub mod inbox;
 pub mod jam;
 mod js;
 pub(crate) mod jsre;
