@@ -134,22 +134,6 @@ const LONG_FILES: &[(&str, &str)] = &[
         "crates/pf-core/src/mixer/mod.rs",
         "#1452: split once the mixer work under way has merged",
     ),
-    (
-        "crates/pf-relay/src/room.rs",
-        "#1452: split once the relay work under way has merged",
-    ),
-    (
-        "crates/pf-relay/src/rules/chat.rs",
-        "#1452: split once the relay work under way has merged",
-    ),
-    (
-        "crates/pf-relay/src/rules/jam.rs",
-        "#1452: split once the relay work under way has merged",
-    ),
-    (
-        "crates/pf-relay/src/rules/text.rs",
-        "#1452: split once the relay work under way has merged",
-    ),
     ("crates/pf-rtc/src/files.rs", "#1452: not split yet"),
     ("crates/pf-wasm/src/calls.rs", "#1452: not split yet"),
 ];
