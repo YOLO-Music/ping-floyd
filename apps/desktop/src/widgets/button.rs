@@ -34,6 +34,13 @@ pub fn quiet(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString
     pick(id, label, false)
 }
 
+/// The quietest button: no fill until the pointer is on it, for what sits under the main action.
+pub fn ghost(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
+    quiet(id, label)
+        .bg(gpui::transparent_black())
+        .text_color(rgb(pal().muted))
+}
+
 /// One of a set: the accent when picked, under the pointer too; [`quiet`] otherwise.
 pub fn pick(
     id: impl Into<gpui::ElementId>,
