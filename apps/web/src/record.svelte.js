@@ -88,13 +88,19 @@ export async function record() {
   rec.status = '';
   let input = null;
   let release = null;
+  // the mic prompt and the lock take a while: leaving the song meanwhile starts nothing
+  const stillHere = () => {
+    if (core.jam.open?.id !== song.id) throw new Error('The song was closed.');
+  };
   try {
     pause();
     const ctx = audio();
     await ctx.resume();
     input = await mic(ctx);
+    stillHere();
     send('jam', { Lock: { tracks: track ? [track.id] : [], takes: 1 } });
     if (!(await until(locked, 4000))) throw new Error(core.jam.status || "The room didn't give the record lock: someone else may be recording.");
+    stillHere();
     const bar = (((song.beats || 4) * 60) / (song.bpm || 120)) * RATE;
     const loop = player.loopOn && player.loop ? player.loop.map((s) => s * RATE) : [0, 0];
     const at = JSON.parse(takeStart(player.pos * RATE, bar, rec.countIn, ...loop));
@@ -109,6 +115,7 @@ export async function record() {
     if (myVoice() && !me()?.muted) (t.mutedHere = true), send('setMic', { muted: true, deafened: !!me()?.deafened });
     t.t0 = await playTake(at.from / RATE, at.lead / RATE, at.at / RATE - (rec.countIn * bar) / RATE, at.at / RATE);
     meta.latency = Math.round((rec.latency ?? ctx.outputLatency + ctx.baseLatency + input.latency) * RATE);
+    if (take !== t) return; // stopped while it was starting
     t.early.splice(0).forEach((c) => chunk(t, c));
     rec.state = 'recording';
   } catch (e) {

@@ -81,6 +81,7 @@ function forget() {
 /** A song to play: its plan and tracks. Loading it again for the same song (a new take, an edit) keeps what's decoded. */
 export function use(song, blobUrl) {
   if (player.song !== song.id) {
+    takeStop(); // another song opened over a take
     forget();
     player.solo = {};
     player.error = '';
@@ -153,6 +154,7 @@ function context() {
   c.onerror = () => {
     if (ctx !== c) return;
     press++; // a Play still starting is taken back
+    takeStop();
     stop(false);
     ctx = null;
     c.close().catch(() => {});
