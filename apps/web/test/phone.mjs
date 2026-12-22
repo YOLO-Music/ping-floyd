@@ -17,7 +17,7 @@ import { rules } from './rules.mjs';
 const ROOT = path.resolve(import.meta.dirname, '../../..');
 const DIST = path.join(ROOT, 'apps/web/dist');
 const OFF = Number(process.env.PF_PORT_OFFSET ?? 0);
-const [WR, INSP, CDP, KLIPY, NWR, NINSP, GOOG, CDP2, CDP3] = [8987, 8988, 9581, 8989, 8993, 8994, 8992, 9582, 9583].map((p) => p + OFF);
+const [WR, INSP, CDP, KLIPY, NWR, NINSP, GOOG, CDP2, CDP3, AWR, AINSP] = [8987, 8988, 9581, 8989, 8993, 8994, 8992, 9582, 9583, 8995, 8996].map((p) => p + OFF);
 const SITE = `http://127.0.0.1:${WR}`;
 const CHROME = process.env.CHROME ?? { darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe' }[process.platform] ?? 'google-chrome';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -74,8 +74,8 @@ const up = async (url, ms = 60000) => {
   for (const t = Date.now(); Date.now() - t < ms; await sleep(300)) if (await fetch(url).then((r) => r.ok, () => false)) return true;
   return false;
 };
-const wrangler = () =>
-  start('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', `${WR}`, '--inspector-port', `${INSP}`, '--local-upstream', `127.0.0.1:${WR}`, '--persist-to', path.join(tmp, 'state'), '--assets', DIST, '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${KLIPY}/v2`, ...Object.entries({ GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'csecret', DRIVE_KEY: 'a test key, not a real one', GOOGLE_API: `http://127.0.0.1:${GOOG}`, GOOGLE_TOKEN: `http://127.0.0.1:${GOOG}/token`, DRIVE_REDIRECT: `${SITE}/oauth/google` }).flatMap(([k, v]) => ['--var', `${k}:${v}`])], {
+const wrangler = (port = WR, insp = INSP, state = 'state', more = []) =>
+  start('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', `${port}`, '--inspector-port', `${insp}`, '--persist-to', path.join(tmp, state), ...more, '--assets', DIST, '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${KLIPY}/v2`, ...Object.entries({ GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'csecret', DRIVE_KEY: 'a test key, not a real one', GOOGLE_API: `http://127.0.0.1:${GOOG}`, GOOGLE_TOKEN: `http://127.0.0.1:${GOOG}/token`, DRIVE_REDIRECT: `${SITE}/oauth/google` }).flatMap(([k, v]) => ['--var', `${k}:${v}`])], {
     cwd: path.join(ROOT, 'server')
   });
 // a fake KLIPY (its Tenor-style v2 API) for the room server's GIF search: six GIFs per search
@@ -1277,10 +1277,15 @@ async function alsoIn() {
     await join(p, room, name);
     await inRoom(p, room);
   };
+  // A server of its own: a room believes a signed-in account only when it sees the address the app dialled, and wrangler
+  // dev hands it wrangler.toml's route unless told otherwise (the other checks here expect that, so guests)
+  const at = `http://127.0.0.1:${AWR}`;
+  wrangler(AWR, AINSP, 'accounts', ['--local-upstream', `127.0.0.1:${AWR}`]);
+  if (!(await up(at))) throw new Error('the second wrangler dev did not start');
   // juno: signed in, one tab in each of two rooms (the attic's tab also watches the garage in the background)
   const theirs = await fresh();
   const j1 = await page(false, theirs);
-  await j1.go(SITE);
+  await j1.go(at);
   await j1.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
   await click(j1, '#account-open');
   await j1.until(`return !!$('.acct-form')`);
@@ -1294,16 +1299,21 @@ async function alsoIn() {
   await j1.until(`return !$('.sheet')`);
   await enter(j1, 'garage', 'juno');
   const j2 = await page(false, theirs);
-  await j2.go(SITE);
+  await j2.go(at);
   await j2.until(`return !!$('.join-card') || !!$('.room-icon.add')`, 15000);
   if (await j2.evaluate(`return !$('.join-card')`)) await click(j2, '.room-icon.add');
   await enter(j2, 'attic', 'juno');
   // remy, a guest on a phone, saves both rooms and ends up in the attic
   const a = await page(true, await fresh());
-  await a.go(SITE);
+  await a.go(at);
   await enter(a, 'garage', 'remy');
   await click(a, '.room-icon.add');
   await enter(a, 'attic', 'remy');
+  // juno joins voice in the garage (the issue's case)
+  await j1.evaluate(`$('.sidebar .voice-chan').click()`);
+  await j1.until(`return !!$('.voice-card .join-voice')`);
+  await click(j1, '.voice-card .join-voice');
+  await j1.until(`return !!$('.voice-bar')`, 15000);
   const people = () => a.evaluate(`$('.tabs .tab:nth-child(4)').click()`);
   const openCard = async () => {
     await people();
@@ -1328,7 +1338,7 @@ async function alsoIn() {
   const line = `return $('.sheet .also-in')?.textContent.replace(/\\s+/g, ' ').trim()`;
   await openCard();
   await a.until(line, 20000);
-  check('also in (#550): the card names the other saved room where a signed-in friend is', (await a.evaluate(line)) === 'Also in: garage', `${await a.evaluate(line)}`);
+  check('also in (#550): the card names the other saved room where a signed-in friend is', (await a.evaluate(line)) === 'Also in: garage (in voice)', `${await a.evaluate(line)}`);
   await shots('also-in-card');
   await a.evaluate(`$('.sheet .also-in button')?.click()`);
   check('also in: a tap on the room goes there', await inRoom(a, 'garage'), await a.evaluate(`return $('.room-name .room-title')?.textContent`));
