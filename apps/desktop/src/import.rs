@@ -1025,26 +1025,29 @@ mod tests {
             (p.color.as_deref(), p.font, p.about.as_deref()),
             (Some("#ff0000"), None, Some("hi"))
         );
-        let s = me.status;
+        let status = me.status;
         assert_eq!(
-            (s.text.as_str(), s.emoji.as_str(), s.show_daw),
+            (status.text.as_str(), status.emoji.as_str(), status.show_daw),
             ("practising", "🎸", true)
         );
         assert_eq!(
-            (s.presence, s.presence_until),
+            (status.presence, status.presence_until),
             (Some(Presence::Idle), Some(99_999_999_999_998))
         );
-        assert_eq!(s.status_until, Some(99_999_999_999_999));
+        assert_eq!(status.status_until, Some(99_999_999_999_999));
         let p = crate::prefs::load(&to);
         assert_eq!((p.accent.as_deref(), p.zoom), (Some("#14b8a6"), 125));
         assert_eq!((p.overlay, p.overlay_corner.as_str()), (true, "bottom-left"));
         assert_eq!((p.audio_quality, p.max_all), (AudioQuality::DataSaver, true));
         assert_eq!((p.voice_buffer, p.signin_hint_off), (VoiceBuffer::Smoothest, true));
-        let k = Keys::load(&to);
-        assert_eq!((k.ptt.as_deref(), k.global["overlay"].as_str()), (Some("F13"), "Alt+O"));
-        assert_eq!(k.midi_device.as_deref(), Some("Pedal"));
+        let keys = Keys::load(&to);
         assert_eq!(
-            (k.midi.len(), k.midi["mute"].as_str(), k.midi["ptt"].as_str()),
+            (keys.ptt.as_deref(), keys.global["overlay"].as_str()),
+            (Some("F13"), "Alt+O")
+        );
+        assert_eq!(keys.midi_device.as_deref(), Some("Pedal"));
+        assert_eq!(
+            (keys.midi.len(), keys.midi["mute"].as_str(), keys.midi["ptt"].as_str()),
             (2, "n0:64", "c0:64")
         );
 
