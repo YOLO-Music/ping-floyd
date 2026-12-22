@@ -269,6 +269,9 @@ async function invites() {
   await bea.go(link);
   check('invites: opened, it fills the join card and leaves the address bar', await bea.until(`return $('[placeholder="a room name"]')?.value === '${room}' && /need a password/.test($('.join-card').textContent) && location.hash === ''`, 15000));
   await bea.shot('web-invite-join-phone');
+  await bea.evaluate(`localStorage.theme = 'light'; location.reload()`);
+  check('invites: a reload before the join keeps it', await bea.until(`return $('[placeholder="a room name"]')?.value === '${room}' && /need a password/.test($('.join-card').textContent)`, 15000));
+  await bea.shot('web-invite-join-phone-light');
   await fill(bea, '[autocomplete=nickname]', 'bea');
   await click(bea, '.join-card button.primary');
   check('invites: Join lets them in with no password', await bea.until(`return !!$('.composer textarea') && !sessionStorage.invite`, 15000));
@@ -284,6 +287,8 @@ async function invites() {
   const cal = await opened(link, 'cal');
   check('invites: a used link says so', await cal.until(`return /was used/.test($('.join-card')?.textContent ?? '') && !/Invite added/.test($('.join-card').textContent)`, 15000));
   await cal.shot('web-invite-used');
+  await cal.send('Emulation.setDeviceMetricsOverride', { width: 940, height: 600, deviceScaleFactor: 1, mobile: false });
+  await cal.shot('web-invite-used-940');
   await fill(cal, '[placeholder="a room name"]', `come in: ${await copy()} see you`);
   await cal.until(`return $('[placeholder="a room name"]').value === '${room}'`);
   await click(cal, '.join-card button.primary');

@@ -158,7 +158,6 @@
       {/if}
       <label>Room <input bind:value={address} oninput={() => address.includes('#join=') && pasteInvite(address)} autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="a room name" /></label>
       <label>Room password <input type="password" bind:value={password} autocomplete="current-password" placeholder="a new room: pick one" /></label>
-      {#if invited && !error && !signin.error}<p class="note" role="status">Invite added: you don't need a password.</p>{/if}
       {@render line()}
       <button class="primary" type="submit" disabled={!core.ready || !acct.ready || phase.kind === 'connecting' || acct.discordWaiting}>{core.ready && acct.ready ? 'Join' : 'Loading…'}</button>
     {:else}
@@ -180,7 +179,7 @@
   <Question text={`Forget ${titleOf(forgetting)}? Its saved password goes too.`} action="Forget room" onaction={() => (forgetRoom(forgetting), (forgetting = null))} oncancel={() => (forgetting = null)} />
 {/if}
 
-{#snippet line()}<FormLine class="join-status" text={status} {bad} />{/snippet}
+{#snippet line()}<FormLine class="join-status" text={status || (invited ? "Invite added: you don't need a password." : '')} {bad} />{/snippet}
 
 <style>
   /* the desktop app's join screen (#1478): a soft accent backdrop, one card, one main button, the rest quiet */
