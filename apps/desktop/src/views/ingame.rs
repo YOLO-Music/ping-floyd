@@ -187,15 +187,15 @@ impl Shell {
     /// Opens or closes the overlay's window, and gives it the call as it is now. Runs on every change of the shell, so
     /// it stays current while the app's own window is hidden.
     pub(super) fn sync_ingame(&mut self, cx: &mut Context<Self>) {
-        let want = self.prefs.overlay && in_voice(&self.people);
+        let want = self.prefs.overlay && in_voice(self.voice_people());
         if want && !self.ingame.shows() {
             self.open_ingame(cx);
         } else if !want && self.ingame.window.is_some() {
             self.close_ingame(cx);
         }
         let Some(h) = self.ingame.window else { return };
-        let me = super::call_model::my_mic(&self.people, &self.voice_ui.feed);
-        let rows = call_screen(&self.people, &self.voice_ui.feed)
+        let me = super::call_model::my_mic(self.voice_people(), &self.voice_ui.feed);
+        let rows = call_screen(self.voice_people(), &self.voice_ui.feed)
             .into_iter()
             .flat_map(|c| c.tiles)
             .map(|t| Row {
@@ -311,10 +311,10 @@ impl Shell {
     pub(super) fn toggle_mic(&mut self, deafen: bool, cx: &mut Context<Self>) {
         use super::call_model::cues::{BlipRules, dock_cue};
         use super::call_model::{CallAction, my_channel, my_mic};
-        if my_channel(&self.people).is_none() {
+        if my_channel(self.voice_people()).is_none() {
             return;
         }
-        let Some((muted, deafened)) = my_mic(&self.people, &self.voice_ui.feed) else {
+        let Some((muted, deafened)) = my_mic(self.voice_people(), &self.voice_ui.feed) else {
             return;
         };
         let a = CallAction::SetMic {

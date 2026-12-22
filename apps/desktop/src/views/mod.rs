@@ -33,6 +33,7 @@ mod space;
 mod start;
 mod toast;
 mod voice;
+mod voice_room;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod composer;
 mod effects;
@@ -105,7 +106,9 @@ pub struct Wiring {
     /// The jam room.
     pub jam: watch::Receiver<JamVm>,
     /// One-off things (toasts).
-    pub events: mpsc::UnboundedReceiver<Event>,
+    pub events: mpsc::UnboundedReceiver<(Option<pf_core::RoomUrl>, Event)>,
+    /// The call's room while another is on screen.
+    pub apart: watch::Receiver<Option<pf_core::Apart>>,
     /// The calls' own state (who is talking); `None` when the audio engine didn't start.
     pub call: Option<crate::call::CallView>,
     /// Files in chat; `None` sends and fetches nothing.
@@ -262,6 +265,8 @@ pub struct Shell {
     people: Rc<PeopleVm>,
     share: share::ShareView,
     voice_ui: call_view::VoiceUi,
+    /// The call's room while another is on screen (#484).
+    voice_room: voice_room::VoiceRoom,
     player: player::Player,
     joining: Option<Joining>,
     /// The room we're in, as the user typed it, and its URL.
@@ -392,6 +397,13 @@ pub struct Shell {
 
 impl Shell {
     fn set_room(&mut self, v: RoomVm, cx: &mut Context<Self>) {
+        if self.other_room(v.room.as_ref()) {
+            return;
+        }
+        self.apart_sync(cx);
+        if self.call_apart() && matches!(v.phase, Phase::Failed(_) | Phase::Removed(_)) {
+            return self.lost_view(&v, cx);
+        }
         self.files_room(&v);
         // what a bug report needs: each phase change and voice join or leave (#1069)
         if v.phase != self.room.phase {
@@ -462,6 +474,9 @@ impl Shell {
     }
 
     fn set_chat(&mut self, v: &ChatVm, cx: &mut Context<Self>) {
+        if self.other_room(v.room.as_ref()) {
+            return;
+        }
         // shortcut: one clone of the chat per change (O(history)); share it once the Store publishes Arcs.
         let moved = self.follow_renames(v);
         let was = self.chat.channels.get(self.channel).map(|c| {
@@ -507,8 +522,8 @@ impl Shell {
                 std::thread::sleep(std::time::Duration::from_millis(80)); // the core's thread sends it
             }
             self.updater.restart_to_update();
-            // still here, so the installer didn't start: back into the call
-            if voice.is_some() {
+            // still here, so the installer didn't start: back into the call (not from another room: its connection went)
+            if voice.is_some() && !self.call_apart() {
                 self.send_command(pf_core::Command::SetVoice(voice));
             }
         } else {
@@ -517,18 +532,14 @@ impl Shell {
     }
 
     fn set_people(&mut self, v: PeopleVm, cx: &mut Context<Self>) {
+        if self.other_room(v.room.as_ref()) {
+            return;
+        }
+        self.apart_sync(cx);
         self.keep_my_name(&v, cx);
-        self.voice_roster(&v);
-        let was = call_model::my_channel(&self.people);
-        if was.is_some() && was != call_model::my_channel(&v) {
-            let _ = self.mixer.commands.send(pf_core::MixerCommand::LeftChannel);
-        }
-        let company = call_model::my_company(&v);
-        if company != call_model::my_company(&self.people) {
-            let _ = self.mixer.commands.send(pf_core::MixerCommand::InChannel(company));
-        }
-        if in_voice(&self.people) && !in_voice(&v) {
-            self.left_voice();
+        if !self.call_apart() {
+            let was = self.people.clone();
+            self.voice_rosters(&was, &v);
         }
         self.people = Rc::new(v);
         self.inbox_flush(cx);
@@ -629,15 +640,16 @@ impl Shell {
             cx.notify();
             return;
         }
-        // a join clears Mute, so a running riff ends here whatever asked for it
+        // a riff is for the room on screen, so a running one ends here whatever asked for the join
         self.riff_stop(cx);
         self.notice = None;
         self.info = None;
+        let req = join_request(&self.server, &self.saved, name, address, password, retry);
+        let back = self.leaving_view(&req.url, cx);
         // from inside a room the app stays up with a "Connecting to …" pill (never the join card)
         let switching = self.entered;
         self.switching = switching.then(|| address.to_string());
         self.entered = switching;
-        let req = join_request(&self.server, &self.saved, name, address, password, retry);
         self.joining = Some(Joining {
             address: address.to_string(),
             password: password.to_string(),
@@ -645,6 +657,9 @@ impl Shell {
         });
         self.current_url = Some(req.url.0.clone());
         self.send_command(Command::Join(Box::new(req)));
+        if back {
+            self.show_apart(address, cx);
+        }
         cx.notify();
     }
 

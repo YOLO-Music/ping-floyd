@@ -14,7 +14,8 @@ pub(super) struct Harness {
     pub room: watch::Sender<RoomVm>,
     pub commands: mpsc::UnboundedReceiver<Command>,
     pub jam: watch::Sender<pf_core::jam::vm::JamVm>,
-    _events: mpsc::UnboundedSender<Event>,
+    pub events: mpsc::UnboundedSender<(Option<pf_core::RoomUrl>, Event)>,
+    pub apart: watch::Sender<Option<pf_core::Apart>>,
     /// The store (and with it the calls and their engine) ends when this drops.
     _store: mpsc::UnboundedSender<Command>,
     _mixer: watch::Sender<pf_core::MixerVm>,
@@ -51,6 +52,7 @@ pub(super) fn shell(name: &str, engine: bool, cx: &mut TestAppContext) -> Harnes
     let (room, room_rx) = watch::channel(RoomVm::default());
     let (jam, jam_rx) = watch::channel(pf_core::jam::vm::JamVm::default());
     let (events, event_rx) = mpsc::unbounded_channel();
+    let (apart, apart_rx) = watch::channel(None);
     let account_store = crate::account_store::SyncStorage::open(dir.clone());
     let (account, _, _) = pf_core::spawn_account(
         "ws://127.0.0.1:1",
@@ -94,6 +96,7 @@ pub(super) fn shell(name: &str, engine: bool, cx: &mut TestAppContext) -> Harnes
         people: core.people.clone(),
         jam: jam_rx,
         events: event_rx,
+        apart: apart_rx,
         call,
         files: None,
         mixer: MixerWiring {
@@ -131,7 +134,8 @@ pub(super) fn shell(name: &str, engine: bool, cx: &mut TestAppContext) -> Harnes
         room,
         commands,
         jam,
-        _events: events,
+        events,
+        apart,
         _store: core.commands,
         _mixer: mixer_tx,
         _rt: rt,

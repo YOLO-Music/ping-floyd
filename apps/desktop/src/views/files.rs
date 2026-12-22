@@ -41,6 +41,8 @@ const KEEP_MAX: u64 = 100_000_000;
 struct Upload {
     id: String,
     name: String,
+    /// The room it's for.
+    room: Option<String>,
     /// Percent sent, once the bytes are going.
     pct: Option<u8>,
     /// Kept for the case the room says no: the message goes peer to peer instead.
@@ -235,6 +237,10 @@ impl Shell {
             ));
             return cx.notify();
         }
+        if u.room != self.current_url {
+            self.notice = Some(format!("{} wasn't sent: you left its room. {why}", u.name));
+            return cx.notify();
+        }
         self.notice = Some(format!(
             "{} is shared straight from you instead, while you're in the room. {why}",
             u.name
@@ -410,6 +416,7 @@ impl Shell {
                         s.files_ui.uploads.push(Upload {
                             id: id.clone(),
                             name: name.clone(),
+                            room: s.current_url.clone(),
                             pct: None,
                             fallback: direct,
                             data,

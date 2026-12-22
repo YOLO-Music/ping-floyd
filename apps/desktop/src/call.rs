@@ -729,6 +729,9 @@ impl Bridge {
                 self.gains = gains;
                 self.apply_gains();
             }
+            CallEvent::HandOver => {
+                let _ = self.commands.send(Command::HandedOver);
+            }
             CallEvent::Quality(q) => {
                 self.quality = match q {
                     AudioQuality::Max => Quality::Max,

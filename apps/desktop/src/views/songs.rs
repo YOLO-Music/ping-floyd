@@ -59,7 +59,8 @@ impl Shell {
 
     /// What the voice panel calls where we are: a song's jam voice by its name.
     pub(super) fn voice_name(&self, channel: String) -> String {
-        let jam = self.jam_vm.borrow();
+        let songs = self.voice_songs();
+        let jam = songs.borrow();
         let song = channel.strip_prefix("jam:");
         match jam.songs.iter().find(|s| song == Some(s.id.as_str())) {
             Some(s) => format!("♫ {}", s.name),
@@ -203,7 +204,7 @@ impl Shell {
                 // the same people rows as a voice channel's
                 let channel = format!("jam:{}", song.id);
                 let on = Self::on_action(cx);
-                for c in super::call_model::voice_list(&[channel], &self.people, &self.voice_ui.feed) {
+                for c in super::call_model::voice_list(&[channel], &self.people, self.view_feed()) {
                     let people = voice_people(&c, &on).into_iter();
                     list.push(div().pl(gpui::rems(1.)).children(people).into_any_element());
                 }

@@ -601,10 +601,10 @@ impl Shell {
     /// Push-to-talk starts, held by the key or the pedal: while muted in a call, the microphone opens.
     fn talk(&mut self, by: Talker) {
         use super::call_model::{my_channel, my_mic};
-        if my_channel(&self.people).is_none() {
+        if my_channel(self.voice_people()).is_none() {
             return;
         }
-        let Some((muted, deafened)) = my_mic(&self.people, &self.voice_ui.feed) else {
+        let Some((muted, deafened)) = my_mic(self.voice_people(), &self.voice_ui.feed) else {
             return;
         };
         if self.hot.ptt.down(by, muted, deafened, self.jam_vm.borrow().rec_muted) {
@@ -634,7 +634,7 @@ impl Shell {
     /// Mutes again when whoever held the talk (the key or the pedal) lets go.
     fn let_go(&mut self, by: Talker, cx: &mut Context<Self>) {
         if self.hot.ptt.up(by) {
-            let deafened = super::call_model::my_mic(&self.people, &self.voice_ui.feed).is_some_and(|m| m.1);
+            let deafened = super::call_model::my_mic(self.voice_people(), &self.voice_ui.feed).is_some_and(|m| m.1);
             self.send_command(pf_core::Command::SetMic { muted: true, deafened });
             cx.notify();
         }

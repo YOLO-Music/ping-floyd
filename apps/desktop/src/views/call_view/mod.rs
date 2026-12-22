@@ -639,6 +639,11 @@ pub(super) struct VoiceUi {
 }
 
 impl VoiceUi {
+    /// Another room is on screen: a popover or a ring of the last one's people goes.
+    pub(super) fn forget_people(&mut self) {
+        (self.ears_open, self.ringing) = (None, None);
+    }
+
     pub(super) fn cue(&mut self, cue: Option<Cue>) {
         if let (Some(c), Some(out)) = (cue, &self.cue_out) {
             out.play(

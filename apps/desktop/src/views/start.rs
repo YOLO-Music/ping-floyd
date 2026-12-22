@@ -174,6 +174,7 @@ impl Shell {
             }
         })
         .detach();
+        Shell::start_voice_room(cx, w.apart.clone());
         let mut cue_out = None;
         if let Some(crate::call::CallView {
             mut speaking,
@@ -212,8 +213,8 @@ impl Shell {
             .detach();
         }
         cx.spawn(async move |this, cx| {
-            while let Some(e) = events.recv().await {
-                if this.update(cx, |s, cx| s.event(e, cx)).is_err() {
+            while let Some((room, e)) = events.recv().await {
+                if this.update(cx, |s, cx| s.room_event(room.as_ref(), e, cx)).is_err() {
                     break;
                 }
             }
@@ -234,6 +235,7 @@ impl Shell {
             people: Rc::default(),
             share,
             voice_ui: call_view::VoiceUi::default(),
+            voice_room: voice_room::VoiceRoom::new(w.apart),
             player: player::Player::default(),
             joining: None,
             current: None,
