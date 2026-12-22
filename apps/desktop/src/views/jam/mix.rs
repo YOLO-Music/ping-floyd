@@ -27,7 +27,7 @@ use crate::widgets::{MenuItem, icon};
 /// A rack shows one insert and the empty slot under it whole.
 const RACK_MIN: f32 = 56.;
 /// The least Console height with room for the strips' name plates.
-const PLATE_FROM: f32 = 340.;
+const PLATE_FROM: f32 = 360.;
 /// A short fader's cap stands above its row: this keeps it off the peak readout.
 pub(super) const CAP_CLEAR: f32 = 6.;
 /// Sets the inspector's strip ids apart from the Console's.
