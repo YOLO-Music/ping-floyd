@@ -54,6 +54,8 @@ impl Control {
             adjust: 0.0,
             stem_strips: [None; STEMS],
             ahead: [0; STEMS],
+            into: [None; STEMS],
+            buses: 0,
             lanes: Arc::default(),
             at: 0,
             pos: 0,
@@ -92,22 +94,38 @@ impl Control {
     /// The strips now: which reads each stem.
     pub(crate) fn stems(&mut self, inputs: impl IntoIterator<Item = crate::wire::InputSpec>) {
         self.stem_strips = [None; STEMS];
+        self.into = [None; STEMS];
+        let mut buses = 0;
         for (i, input) in inputs.into_iter().enumerate() {
-            if let crate::wire::InputSpec::Jam(k) = input
-                && let Some(s) = self.stem_strips.get_mut(k)
-            {
+            use crate::wire::InputSpec::{Bus, Jam, JamInto};
+            let (Jam(k) | JamInto(k, _) | Bus(k)) = input else {
+                continue;
+            };
+            if let Some(s) = self.stem_strips.get_mut(k) {
                 s.get_or_insert(i);
+                match input {
+                    JamInto(_, bus) => self.into[k] = Some(bus).filter(|&b| b < STEMS),
+                    Bus(_) => buses |= 1 << k,
+                    _ => {}
+                }
             }
         }
+        self.buses = buses;
         self.send_ahead(false);
     }
 
     /// Tells the player each stem's read-ahead when it changed (or `always`).
     fn send_ahead(&mut self, always: bool) {
-        let chains = &self.chains;
-        let ahead = self
-            .stem_strips
-            .map(|s| s.and_then(|s| chains.get(s)).map_or(0, |&f| (f as u64).min(MAX_AHEAD)));
+        let chain = |k: usize| {
+            self.stem_strips[k]
+                .and_then(|s| self.chains.get(s))
+                .map_or(0, |&f| (f as u64).min(MAX_AHEAD))
+        };
+        // a strip into a bus is heard after both racks
+        let ahead = std::array::from_fn(|k| {
+            let bus = self.into[k].filter(|&b| self.buses & (1 << b) != 0);
+            chain(k) + bus.map_or(0, chain)
+        });
         if always || ahead != self.ahead {
             self.ahead = ahead;
             self.send(Msg::Ahead(ahead));

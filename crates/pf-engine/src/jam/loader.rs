@@ -1,8 +1,10 @@
 //! Off the audio thread: a song's files opened into its tracks and pieces.
 
+use super::player::stem_of;
 use super::{Loader, NoteEvent, Piece, STEMS, Song, Track, WHOLE, events, sample};
 use crate::stream::{Pool, Source};
 use crate::wire::JamTrack;
+use pf_audio::Tags;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -10,8 +12,8 @@ use std::sync::atomic::Ordering::Relaxed;
 
 impl Song {
     /// What the instrument on `stem` plays, if anything.
-    pub(super) fn notes(&self, stem: usize) -> Option<&Arc<[NoteEvent]>> {
-        let track = self.tracks.iter().find(|t| t.stem == Some(stem))?;
+    pub(super) fn notes(&self, stem: usize, owners: &Tags) -> Option<&Arc<[NoteEvent]>> {
+        let track = self.tracks.iter().find(|t| stem_of(t, owners) == Some(stem))?;
         Some(&track.notes).filter(|n| !n.is_empty())
     }
 
@@ -50,12 +52,17 @@ impl Loader {
         let mut song = Song::default();
         let mut kept = HashMap::new();
         for t in tracks.iter().filter(|t| !t.mute) {
+            let stem = t.stem.filter(|&k| k < STEMS);
+            // a racked track is read its rack's latency ahead: a stream of its own, kept while it names that rack
+            // shortcut: a rack added or removed while playing reopens the track's long files, silent until they are
+            // read again; hand the old stream over if that's heard
+            let reader = stem.map(|k| if t.rack == 0 { (0, k) } else { (t.rack, 0) });
             let mut pieces = Vec::new();
             for p in &t.pieces {
                 let at = sample(p.at);
                 let offset = sample(p.start).cast_signed().wrapping_sub(at.cast_signed());
-                let kept = [WHOLE, offset].into_iter().find_map(|o| {
-                    let k = (p.path.clone(), o);
+                let kept = [(WHOLE, None), (offset, reader)].into_iter().find_map(|(o, r)| {
+                    let k = (p.path.clone(), o, r);
                     let s = files.get(&k).cloned().or_else(|| self.files.remove(&k))?;
                     Some((k, s))
                 });
@@ -63,8 +70,12 @@ impl Loader {
                     Some(x) => Some(x),
                     None if failed.contains(&p.path) => None,
                     None => self.open(&p.path, at).map(|s| {
-                        let o = if matches!(s, Source::Whole(_)) { WHOLE } else { offset };
-                        ((p.path.clone(), o), s)
+                        let (o, r) = if matches!(s, Source::Whole(_)) {
+                            (WHOLE, None)
+                        } else {
+                            (offset, reader)
+                        };
+                        ((p.path.clone(), o, r), s)
                     }),
                 };
                 let Some((key, audio)) = got else {
@@ -83,7 +94,6 @@ impl Loader {
                     audio,
                 });
             }
-            let stem = t.stem.filter(|&k| k < STEMS);
             song.stems |= stem.is_some();
             let mut notes: Arc<[NoteEvent]> = events(&t.notes).into();
             if let Some(k) = stem {
@@ -99,6 +109,7 @@ impl Loader {
                 mono: t.mono,
                 pieces,
                 stem,
+                rack: t.rack,
             });
         }
         self.files = files; // files no song plays now go

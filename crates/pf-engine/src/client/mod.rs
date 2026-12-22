@@ -583,6 +583,7 @@ mod tests {
                 mono: false,
                 mute: false,
                 stem: None,
+                rack: 0,
                 notes: Vec::new(),
                 pieces: Vec::new(),
             }],
