@@ -1157,6 +1157,7 @@ impl Render for Shell {
     #[allow(clippy::too_many_lines)] // the window's element tree
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.baby_frame();
+        self.clip_frame();
         self.riff_only_on_screen(cx);
         if let Some(said) = self.announcer.take_unsaid() {
             crate::platform::announce(window, &said);
