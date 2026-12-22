@@ -24,6 +24,7 @@ mod saved;
 mod settings;
 mod share;
 mod shortcuts;
+mod songs;
 mod voice;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod composer;
@@ -389,6 +390,8 @@ pub struct Shell {
     mixer_opening: bool,
     /// The song in its own window (⧉), while it's there.
     jam_window: Option<gpui::WindowHandle<jam::popout::JamWindow>>,
+    /// The sidebar's song tree: its keyboard, and what you folded.
+    song_ui: songs::SongUi,
     /// User settings, kept in `settings.json`.
     prefs: Prefs,
     /// The settings window, when open.
@@ -686,6 +689,7 @@ impl Shell {
             mixer_window: None,
             mixer_opening: false,
             jam_window: None,
+            song_ui: songs::SongUi::new(&w.settings, cx),
             prefs,
             settings_ui: None,
             confirm: None,

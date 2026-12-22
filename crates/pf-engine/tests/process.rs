@@ -904,6 +904,12 @@ fn until(times: u32, mut holds: impl FnMut() -> bool) -> bool {
     false
 }
 
+/// The watchdog took nothing for a hang (#1396: a long load that had just ended).
+fn never_restarted(notices: &Receiver<Notice>) {
+    let restarted = notices.try_iter().any(|n| matches!(n, Notice::Restarting));
+    assert!(!restarted, "the engine was killed and started again");
+}
+
 /// Protect: a strip trimmed 24 dB over full scale shows its gain reduction in the meters; turned off, none.
 #[test]
 fn protect_reports_its_gain_reduction_and_turns_off() {
@@ -2234,6 +2240,10 @@ fn a_send_turned_off_while_a_strip_loads_never_reaches_friends() {
         client.send(&Request::Mix { strip: 1, mix });
     }
     assert_eq!(call_peak(&mut reader, Duration::from_millis(1_200)), 0.0);
+    // on a slow machine that may all have been the load: hear the new layout too
+    let in_place = || client.strip_level(1).is_some_and(|l| l.input_peak > 0.0);
+    assert!(until(1, in_place), "the new layout runs");
+    assert_eq!(call_peak(&mut reader, Duration::from_millis(300)), 0.0);
 }
 
 /// #1375's review: a Mute pressed while another strip's plug-in loads takes the strip off the call at once, also when
@@ -2246,6 +2256,8 @@ fn a_mute_while_a_strip_loads_is_heard_at_once() {
     });
     open_null(&client);
     wait_for(&notices, Duration::from_secs(10), opened);
+    // past its start-up, as a user's engine is: the watchdog now gives 2 s, less than this load, unless told of it
+    std::thread::sleep(Duration::from_millis(100));
     let mut other = strip(vec![Some(test_plugin("slower-load", &[]))]);
     other.id = 1;
     other.input = InputSpec::Mono(1);
@@ -2271,6 +2283,7 @@ fn a_mute_while_a_strip_loads_is_heard_at_once() {
     assert!(after.is_some(), "still heard 1.5 s after Mute");
     assert!(until(1, &mut in_place), "the new layout runs");
     assert_eq!(call_peak(&mut reader, Duration::from_millis(300)), 0.0, "and after it");
+    never_restarted(&notices);
 }
 
 /// #1386's review: a strip taken out while another's plug-in loads is off the call at once, not when that has loaded.
@@ -2294,6 +2307,7 @@ fn a_strip_removed_while_another_loads_is_off_at_once() {
     assert!(!in_place(), "the load ended first: {after:?}");
     assert!(after.is_some(), "still heard 1.5 s after it was removed");
     assert!(until(1, &mut in_place), "the new layout runs");
+    never_restarted(&notices);
 }
 
 /// "In sync (+N ms)": the app hears how late the song goes into the call, on opening and again once measured.
