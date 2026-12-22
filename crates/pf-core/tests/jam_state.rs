@@ -287,6 +287,29 @@ fn a_reconnect_asks_for_our_record_lock_again() {
 }
 
 #[test]
+fn a_lock_lost_over_a_reconnect_leaves_the_take_ours_until_it_stops() {
+    let (mut r, _) = Room::new();
+    r.cmd(JamCmd::Lock {
+        tracks: vec![],
+        takes: 1,
+    });
+    let me = |rec: Value| -> pf_proto::Member {
+        serde_json::from_value(json!({ "id": ME, "name": "ann", "admin": false, "voice": false, "rec": rec })).unwrap()
+    };
+    r.jam.roster(&[me(json!("s1"))], 100);
+    r.jam.offline();
+    r.jam.welcome(MemberId(ME), "ann", "ws://room", Vec::new(), 500);
+    r.jam.roster(&[me(Value::Null)], 600); // refused: someone else has it
+    assert_eq!(
+        r.jam.my_take().as_deref(),
+        Some("s1"),
+        "still recording, so still muted"
+    );
+    r.cmd(JamCmd::Unlock);
+    assert_eq!(r.jam.my_take(), None);
+}
+
+#[test]
 fn the_rooms_rules_refuse_before_anything_is_sent() {
     let (mut r, _) = Room::new();
     let fx = r.cmd(JamCmd::Op(json!({ "do": "delclip", "track": 1, "clip": 3 })));
