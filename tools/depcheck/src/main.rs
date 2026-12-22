@@ -85,7 +85,7 @@ const CONTROL_ROLES: [&str; 7] = [
 ];
 
 /// How many each view still builds by hand: rows, tiles and lamps with a face of their own. More fails; a file with
-/// none left comes off. The jam room is exempt as a whole while its files are being split (#1452).
+/// none left comes off.
 const OWN_CONTROLS: &[(&str, usize)] = &[
     ("apps/desktop/src/mixer/friends.rs", 1),
     ("apps/desktop/src/mixer/rows.rs", 4),
@@ -101,6 +101,18 @@ const OWN_CONTROLS: &[(&str, usize)] = &[
     ("apps/desktop/src/views/frame.rs", 1),
     ("apps/desktop/src/views/inbox.rs", 2),
     ("apps/desktop/src/views/ingame.rs", 1),
+    ("apps/desktop/src/views/jam/bar.rs", 2),
+    ("apps/desktop/src/views/jam/heads.rs", 2),
+    ("apps/desktop/src/views/jam/inspector.rs", 1),
+    ("apps/desktop/src/views/jam/keys_board.rs", 1),
+    ("apps/desktop/src/views/jam/labels.rs", 3),
+    ("apps/desktop/src/views/jam/lcd.rs", 1),
+    ("apps/desktop/src/views/jam/members.rs", 1),
+    ("apps/desktop/src/views/jam/notes/pins.rs", 3),
+    ("apps/desktop/src/views/jam/render.rs", 1),
+    ("apps/desktop/src/views/jam/roll/view.rs", 1),
+    ("apps/desktop/src/views/jam/status.rs", 1),
+    ("apps/desktop/src/views/jam/track.rs", 2),
     ("apps/desktop/src/views/join.rs", 3),
     ("apps/desktop/src/views/notify/channels.rs", 1),
     ("apps/desktop/src/views/notify/mod.rs", 2),
@@ -121,7 +133,7 @@ fn bad_controls(sources: &[(String, String)], own: &[(&str, usize)]) -> Vec<Stri
     let mut found = BTreeSet::new();
     for (path, source) in sources {
         let view = path.starts_with("apps/desktop/src/views/") || path.starts_with("apps/desktop/src/mixer/");
-        if !view || path.starts_with("apps/desktop/src/views/jam/") || !limited(path, source) {
+        if !view || !limited(path, source) {
             continue;
         }
         let n: usize = beside_tests(source)

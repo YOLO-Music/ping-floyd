@@ -457,7 +457,7 @@ mod tests {
             }
             song.run_until_parked();
             jam.update(&mut song, |j, cx| {
-                j.ask(super::super::Ask::Marker(serde_json::Value::Null), cx)
+                j.ask(super::super::Ask::Marker(serde_json::Value::Null), cx);
             });
             song.run_until_parked();
             assert_eq!(h.window.read_with(&song, |s, _| s.confirm_in_song()).unwrap(), here);

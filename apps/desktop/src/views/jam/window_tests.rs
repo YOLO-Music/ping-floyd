@@ -1741,7 +1741,7 @@ fn the_shared_question_keeps_the_jams_words_up_to_date(cx: &mut TestAppContext) 
         draw(v);
     };
     jam(&h, &mut v, |j, _, cx| {
-        j.ask(Ask::Track(json!({ "track": 1 }), Default::default()), cx)
+        j.ask(Ask::Track(json!({ "track": 1 }), std::collections::BTreeSet::new()), cx);
     });
     draw(&mut v);
     assert!(v.debug_bounds("confirm-yes").is_some());
