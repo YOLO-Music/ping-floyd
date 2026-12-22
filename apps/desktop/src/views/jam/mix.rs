@@ -632,7 +632,7 @@ impl JamView {
     }
 
     /// Track `i`'s strip, made of the mixer's parts: its name, inserts, pan, peak, fader and meter, M, S and R. In the
-    /// Console and in the inspector. A track with no rack yet (no region) has no meter.
+    /// Console and in the inspector. A track with no rack (no region, or no insert outside Mix) has no meter.
     #[allow(clippy::too_many_lines)] // one strip, top to bottom
     pub(super) fn console_strip(&self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(track) = self.song.as_ref().and_then(|s| s.tracks.get(i)).cloned() else {
@@ -640,7 +640,9 @@ impl JamView {
         };
         let (key, name, color) = (track.id.to_string(), track.name.clone(), color_of(&track, i));
         let found = (self.mix.racks.iter().enumerate()).find(|(_, r)| r.track == key);
-        let n = found.map_or(1000 + i, |f| f.0);
+        // by track, not rack place: a drag stays on it when a friend deletes one above
+        #[allow(clippy::cast_possible_truncation)] // ids count from 1
+        let n = track.id.as_u64().map_or(i, |id| id as usize);
         let mut rack = look::well()
             .p(px(2.))
             .id(("jam-rack", n))
@@ -690,7 +692,7 @@ impl JamView {
         let vol = volume_db(&track).max(-60.0);
         let text = crate::views::ears::db_text(vol as f32);
         let rack_at = found.map(|f| f.0);
-        // at rest until the track has a rack to read
+        // no rack (no insert, outside Mix), nothing to read: no meter rather than a dead one
         let meter = (rack_at.and_then(|k| self.mix.meters.get(k).cloned())).unwrap_or_default();
         let arm = self.track_arm(&track, i, cx).map(|a| a.r);
         let (mute, solo) = self.track_lamps(&track, ("jam-mix-mute", "jam-mix-solo"), ("Mute", "Solo"), i, cx);
@@ -744,7 +746,8 @@ impl JamView {
             TOP_DB,
             look::METER_W,
             FADER_H,
-        );
+        )
+        .debug_selector(|| "jam-strip-meter".into());
         let peak = peak_readout(("jam-peak", n), &name, &meter).on_click(cx.listener(move |s, _, _, cx| {
             if let Some(m) = rack_at.and_then(|k| s.mix.meters.get_mut(k)) {
                 m.max_db = SILENT_DB;
@@ -761,12 +764,16 @@ impl JamView {
                         .child(pan_text(track.pan)),
                 ),
             )
-            .child(peak)
+            // its place stays, so the strips' rows line up
+            .child(match rack_at {
+                Some(_) => peak.into_any_element(),
+                None => div().h(px(look::READOUT_H)).flex_none().into_any_element(),
+            })
             .child(
                 fader_zone(look::FADER_YIELDS, FADER_H)
                     .child(level)
                     .child(scale(TOP_DB))
-                    .child(bar),
+                    .children(rack_at.map(|_| bar)),
             )
             .child(
                 foot(true)
