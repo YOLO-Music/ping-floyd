@@ -411,6 +411,11 @@ pub struct JamState {
     /// We let our lock go and no roster has shown it gone yet: an `unlock` sent offline, or into a dead socket, is
     /// sent again at the next welcome (the room carries an old lock over a quick reconnect by itself).
     unlock_owed: bool,
+    /// The record lock we asked for (song, tracks) and haven't let go: asked again after every reconnect.
+    asked: Option<(Value, Vec<Value>)>,
+    /// The song of our take, from the lock's grant until our own `Unlock`. The roster doesn't end it: a reconnect drops
+    /// the lock for a moment (or for good, when someone else took it) while the take still records.
+    take: Option<String>,
     /// The room clock, the click and the play for everyone.
     together: Together,
     /// The voice channel we're in (`jam:<id>` for a song's), and the room's names by member id.
@@ -515,8 +520,13 @@ impl JamState {
         ration.into_iter().chain(slow).chain(retry).chain(sync).min()
     }
 
-    /// The song our own record lock is on, while the room holds it: a take of ours is under way.
+    /// The song a take of ours is under way on.
     pub fn my_take(&self) -> Option<String> {
+        self.take.clone().or_else(|| self.held())
+    }
+
+    /// The song our record lock is on in the room.
+    fn held(&self) -> Option<String> {
         let me = self.me.as_ref().and_then(|m| serde_json::to_value(m).ok())?;
         let l = self.locks.iter().find(|l| l.id == me)?;
         Some(l.song.as_str().map_or_else(|| l.song.to_string(), str::to_owned))
@@ -588,9 +598,9 @@ impl JamState {
         if self.unlock_owed {
             self.locks.retain(|l| l.id != ours);
             self.direct(json!({ "t": "jam", "do": "unlock" }), now, &mut fx);
-        } else if let Some(l) = self.locks.iter().find(|l| l.id == ours).cloned() {
-            let tracks = l.tracks.unwrap_or_default();
-            let m = json!({ "t": "jam", "do": "lock", "song": l.song, "tracks": tracks, "takes": self.takes.max(1) });
+        } else if let Some((song, tracks)) = self.asked.clone() {
+            // under whatever member id we have now
+            let m = json!({ "t": "jam", "do": "lock", "song": song, "tracks": tracks, "takes": self.takes.max(1) });
             self.direct(m, now, &mut fx);
         }
         fx.send.push(self.together.start_round(now));
@@ -699,6 +709,11 @@ impl JamState {
             self.unlock_owed = false;
         }
         self.locks = locks;
+        if self.asked.is_some()
+            && let Some(song) = self.held()
+        {
+            self.take = Some(song);
+        }
         self.admin = admin;
         let mut fx = Effects::default();
         self.names = members.iter().map(|m| (u64::from(m.id.0), m.name.clone())).collect();
@@ -952,6 +967,7 @@ impl JamState {
                 // no take, no lock: the song would roll with nothing recording it
                 if let Some(o) = self.open.as_ref().filter(|_| takes > 0) {
                     self.unlock_owed = false;
+                    self.asked = Some((o.id.clone().into(), tracks.clone()));
                     let m = json!({ "t": "jam", "do": "lock", "song": o.id, "tracks": tracks, "takes": takes });
                     self.direct(m, now, &mut fx);
                 }
@@ -961,6 +977,8 @@ impl JamState {
                 let me = self.me.as_ref().and_then(|m| serde_json::to_value(m).ok());
                 self.locks.retain(|l| Some(&l.id) != me.as_ref());
                 self.unlock_owed = true;
+                self.asked = None;
+                self.take = None;
                 self.touch();
                 // offline, `welcome` sends it: nothing to say over what the take said
                 if self.online {

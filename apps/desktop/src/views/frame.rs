@@ -200,7 +200,7 @@ impl Shell {
             crate::update::UpdateState::Ready { .. } | crate::update::UpdateState::Downloading { .. }
         );
         let update = crate::update::update_box(&self.update, move |_, cx| {
-            t2.update(cx, |s, _| s.press_update()).ok();
+            t2.update(cx, Self::press_update).ok();
         });
 
         let mut me_panel = div().flex().flex_col().bg(rgb(p.deep));
