@@ -873,11 +873,7 @@ impl JamView {
                 self.join_wait = None;
                 self.join_offer = None;
                 if self.transport.playing() {
-                    let at = self.now();
-                    self.transport.stop(Instant::now(), self.loop_span());
-                    self.transport.pos = at;
-                    self.player.stop(); // and ends a take
-                    self.rec_stopped();
+                    self.halt();
                 }
             }
         }
@@ -902,6 +898,7 @@ impl JamView {
     pub(super) fn end_for_everyone(&mut self) {
         let end = self.song.as_ref().map_or(0.0, |s| s.end());
         let ended = self.transport.playing()
+            && !self.rec.busy() // a take may add a part past the last region
             && self.loop_span().is_none()
             && end > 0.0
             && self.now() >= end
@@ -928,9 +925,10 @@ impl JamView {
         let name = row.name.clone();
         let open = self.vm.open.as_ref();
         let here = open.is_some_and(|o| o.id == song);
-        let busy = open.is_some_and(|o| o.id != song && (o.can_undo || o.pending > 0 || !self.sel.is_empty()))
-            || (!here && self.rec.busy());
-        if here {
+        // a take is never joined over, whichever song plays: it would move your playhead
+        let busy = self.rec.busy()
+            || open.is_some_and(|o| o.id != song && (o.can_undo || o.pending > 0 || !self.sel.is_empty()));
+        if here && !busy {
             self.send(JamCmd::JoinPlay);
         } else if busy {
             self.join_offer = Some((
@@ -943,6 +941,21 @@ impl JamView {
         } else {
             self.join_wait = Some(song.to_owned());
             self.send(JamCmd::Open(song.to_owned()));
+        }
+    }
+
+    /// The offer's Join.
+    fn join(&mut self, song: String) {
+        if self.rec.busy() {
+            self.status = Some("Stop your take first, then Join.".into());
+            return;
+        }
+        self.join_offer = None;
+        if self.song_id.as_ref() == Some(&song) {
+            self.send(JamCmd::JoinPlay);
+        } else {
+            self.join_wait = Some(song.clone());
+            self.send(JamCmd::Open(song));
         }
     }
 
@@ -1142,14 +1155,20 @@ impl JamView {
             self.send(JamCmd::LeavePlay);
             self.player.mixer(pf_core::MixerCommand::Together(false));
             if self.transport.playing() {
-                let at = self.now();
-                self.transport.stop(Instant::now(), self.loop_span());
-                self.transport.pos = at;
-                self.player.stop();
+                self.halt();
             }
         }
         self.player.mixer(pf_core::MixerCommand::PlaysFor(p));
         cx.notify();
+    }
+
+    /// Stops the song where the engine is, and ends a take: a stop that skips the second leaves it running for ever.
+    fn halt(&mut self) {
+        let at = self.now();
+        self.transport.stop(Instant::now(), self.loop_span());
+        self.transport.pos = at;
+        self.player.stop();
+        self.rec_stopped();
     }
 
     fn play_stop(&mut self, cx: &mut Context<Self>) {
@@ -1171,11 +1190,7 @@ impl JamView {
             return;
         }
         if self.transport.playing() {
-            let at = self.now();
-            self.transport.stop(Instant::now(), self.loop_span());
-            self.transport.pos = at; // where the engine stopped
-            self.player.stop(); // and ends a take
-            self.rec_stopped();
+            self.halt();
         } else if let Some(no) = rec::cant_play(self.player.device_state()) {
             self.status = Some(no.into());
             self.player.mixer(pf_core::MixerCommand::Retry); // the next Play finds it open, or another one
@@ -2580,9 +2595,7 @@ impl JamView {
                 btn("jam-join", "Join", "Open the song and play it with everyone")
                     .flex_none()
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        s.join_offer = None;
-                        s.join_wait = Some(song.clone());
-                        s.send(JamCmd::Open(song.clone()));
+                        s.join(song.clone());
                         cx.notify();
                     }))
                     .into_any_element(),
@@ -3545,7 +3558,7 @@ impl JamView {
                     .capture_any_mouse_down({
                         let tid = tid.clone();
                         cx.listener(move |s, _, _, cx| {
-                            s.track = Some(tid.clone());
+                            s.pick_head(&tid);
                             cx.notify();
                         })
                     })
@@ -4719,6 +4732,7 @@ impl Render for JamView {
             .menu
             .as_ref()
             .map(|m| deferred(anchored().position(m.at).snap_to_window().child(m.menu.clone())).with_priority(2));
+        self.follow_selection();
         let inspector = self.inspector.then(|| self.render_inspector(&shown, window, cx));
         let region_bar = (!self.inspector).then(|| self.render_region_bar(&shown, cx)).flatten();
         let main = div()

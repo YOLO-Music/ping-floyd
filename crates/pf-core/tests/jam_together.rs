@@ -69,7 +69,7 @@ fn the_click_goes_out_400_ms_ahead_on_the_room_clock_and_plays_on_the_engines_gr
     // room time = local + 500 (the server runs 500 ahead; the quickest trip had 4 ms, so the offset reads 500)
     assert_eq!(
         fx.send,
-        vec![json!({ "t": "click", "bpm": 120.0, "beats": 4, "at": 5_900.0 })]
+        vec![json!({ "t": "click", "bpm": 120.0, "beats": 4, "at": 5_900 })]
     );
     // the room relays it to everyone, us too
     let fx = jam.frame(
@@ -193,7 +193,7 @@ fn a_play_for_everyone_asks_the_room_500_ms_ahead() {
     let play = fx.send.iter().find(|m| m["t"] == "play").expect("a play");
     assert_eq!(
         *play,
-        json!({ "t": "play", "song": "s1", "from": 48_000.0, "at": 11_000.0 })
+        json!({ "t": "play", "song": "s1", "from": 48_000, "at": 11_000 })
     );
 }
 

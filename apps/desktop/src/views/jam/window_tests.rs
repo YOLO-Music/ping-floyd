@@ -9,8 +9,9 @@ use gpui::{
 use pf_core::jam::news::Change;
 use pf_core::jam::state::JamCmd;
 use pf_core::jam::storage::Meter;
+use pf_core::jam::together::PlayVm;
 use pf_core::jam::vm::{JamVm, SongRowVm, SongVm, TransferVm};
-use pf_core::{Command, Phase};
+use pf_core::{Command, JamStripVm, Phase, StripId};
 use serde_json::{Value, json};
 
 use super::rec::ArmNext;
@@ -630,6 +631,29 @@ fn a_play_for_everyone_of_another_song_waits_while_you_record(cx: &mut TestAppCo
         assert!(!matches!(c, Command::Jam(JamCmd::Open(_))), "{c:?}");
     }
     assert!(jam(&h, &mut v, |j, _, _| j.join_offer.is_some()));
+    // the song already open, and the offer's Join pressed mid-take: neither moves your playhead
+    let mut vm = open(&json!([track(1, "")]));
+    vm.songs = vec![SongRowVm {
+        id: "s1".into(),
+        name: "Blue".into(),
+        by: "Bob".into(),
+        changed: 0.,
+        tracks: 1,
+        news: false,
+        kept: false,
+    }];
+    h.window
+        .update(&mut v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(vm, cx)))
+        .unwrap();
+    while h.commands.try_recv().is_ok() {}
+    jam(&h, &mut v, |j, _, _| {
+        j.wait_for_lock();
+        j.played("s1", "Bob", false);
+        j.join("s2".into());
+    });
+    while let Ok(c) = h.commands.try_recv() {
+        assert!(!matches!(c, Command::Jam(JamCmd::Open(_) | JamCmd::JoinPlay)), "{c:?}");
+    }
 }
 
 /// #1400: a track with no rack shows no meter rather than a dead one.
@@ -643,4 +667,147 @@ fn the_inspector_draws_no_meter_without_a_rack(cx: &mut TestAppContext) {
     });
     draw(&mut v);
     assert!(v.debug_bounds("jam-strip-meter").is_none());
+}
+
+/// Playing along in a play for everyone, `mine` or a friend's, past the last region, a take starting.
+fn taking_in_a_play(j: &mut JamView, mine: bool) {
+    j.vm.together.play = Some(PlayVm {
+        song: "s1".into(),
+        mine,
+        by: "Ada".into(),
+        joined: true,
+    });
+    j.transport.play_cycled(Instant::now(), 0., None);
+    j.transport.pos = 960_000.;
+    j.wait_for_lock();
+}
+
+fn sent(h: &mut Harness) -> Vec<Command> {
+    std::iter::from_fn(|| h.commands.try_recv().ok()).collect()
+}
+
+/// #1404's review: another Plays for during a take ends the take, as every stop does.
+#[gpui::test]
+fn picking_another_plays_for_ends_a_take(cx: &mut TestAppContext) {
+    let (mut h, mut v) = jam_window("jam-pick-plays", &json!([track(1, "")]), cx);
+    sent(&mut h);
+    jam(&h, &mut v, |j, _, cx| {
+        taking_in_a_play(j, false);
+        j.pick_plays_for(pf_core::PlaysFor::Me, cx);
+        assert!(!j.taking());
+    });
+    assert!(sent(&mut h).iter().any(|c| matches!(c, Command::Jam(JamCmd::Unlock))));
+}
+
+/// #1404's review: the starter records past the last region without the play ending under the take.
+#[gpui::test]
+fn a_take_in_your_play_runs_past_the_songs_end(cx: &mut TestAppContext) {
+    let t = json!([{ "id": 1, "name": "T", "clips": [region(1, 0)] }]);
+    let (mut h, mut v) = jam_window("jam-past-end", &t, cx);
+    sent(&mut h);
+    jam(&h, &mut v, |j, _, _| {
+        taking_in_a_play(j, true);
+        j.end_for_everyone();
+    });
+    assert!(!sent(&mut h).iter().any(|c| matches!(c, Command::Jam(JamCmd::StopPlay))));
+}
+
+fn picked(h: &Harness, v: &mut VisualTestContext) -> (Option<String>, Vec<String>) {
+    jam(h, v, |j, _, _| (j.track.clone(), j.sel.iter().cloned().collect()))
+}
+
+/// #1404's review: Region and Track never name different tracks.
+#[gpui::test]
+fn region_and_track_stay_on_one_track(cx: &mut TestAppContext) {
+    let two = json!([
+        { "id": 1, "name": "Guitar", "clips": [region(1, 0)] },
+        { "id": 2, "name": "Bass", "clips": [] },
+    ]);
+    let (h, mut v) = jam_window("jam-one-track", &two, cx);
+    let key = jam(&h, &mut v, |j, _, cx| {
+        let key = j.song.as_ref().unwrap().tracks[0].clips[0].key.clone();
+        // as its ⋯ button and the "still loading" menu do: the selection only
+        j.track = Some("2".into());
+        j.sel = [key.clone()].into();
+        cx.notify();
+        key
+    });
+    draw(&mut v);
+    assert_eq!(picked(&h, &mut v), (Some("1".into()), vec![key.clone()]));
+    // dragged to the other track (or moved there by a friend)
+    let moved = json!([
+        { "id": 1, "name": "Guitar", "clips": [] },
+        { "id": 2, "name": "Bass", "clips": [region(1, 0)] },
+    ]);
+    h.window
+        .update(&mut v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(open(&moved), cx)))
+        .unwrap();
+    draw(&mut v);
+    assert_eq!(picked(&h, &mut v), (Some("2".into()), vec![key]));
+    // a press on the other track's head
+    let at = v.debug_bounds("jam-grip-1").unwrap().center();
+    v.simulate_click(at, Modifiers::none());
+    draw(&mut v);
+    assert_eq!(picked(&h, &mut v), (Some("1".into()), Vec::new()));
+}
+
+/// #1404's review: with Mix on, the inspector's fader and pan answer to their own place, not the Console's.
+#[gpui::test]
+fn the_inspectors_fader_and_the_consoles_are_two(cx: &mut TestAppContext) {
+    let t = json!([{ "id": 1, "name": "Guitar", "clips": [region(1, 0)] }]);
+    let (mut h, mut v) = jam_window("jam-two-faders", &t, cx);
+    jam(&h, &mut v, |j, _, cx| {
+        j.inspector = true;
+        j.mix.on = true;
+        j.mix.racks = vec![JamStripVm {
+            id: StripId(1),
+            track: "1".into(),
+            name: "Guitar".into(),
+            slots: Vec::new(),
+            slots_shown: 0,
+            key: "jam-s1-1".into(),
+            dry: Vec::new(),
+        }];
+        cx.notify();
+    });
+    draw(&mut v);
+    let mine = v.debug_bounds("jam-level-insp").unwrap();
+    let console = v.debug_bounds("jam-level").unwrap();
+    assert_ne!(mine.origin.y, console.origin.y, "or a shared fader would not show");
+    let mut volume = |at| {
+        sent(&mut h);
+        v.simulate_click(at, Modifiers::none());
+        v.run_until_parked();
+        sent(&mut h)
+            .into_iter()
+            .find_map(|c| match c {
+                Command::Jam(JamCmd::Op(o)) => o["gain"].as_f64(),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (a, b) = (volume(mine.center()), volume(console.center()));
+    assert!((a - b).abs() < 1e-9, "half way down each is one value: {a} {b}");
+}
+
+/// The inspector's two faders sit level, in a short window and a tall one.
+#[gpui::test]
+fn the_inspectors_faders_line_up(cx: &mut TestAppContext) {
+    let t = json!([{ "id": 1, "name": "Guitar", "clips": [region(1, 0)] }]);
+    let (h, mut v) = jam_window("jam-level-faders", &t, cx);
+    for height in [720., 1100.] {
+        v.simulate_resize(gpui::size(px(1440.), px(height)));
+        jam(&h, &mut v, |j, _, cx| {
+            j.inspector = true;
+            cx.notify();
+        });
+        draw(&mut v);
+        let track = v.debug_bounds("jam-level-insp").unwrap();
+        let song = v.debug_bounds("jam-level-song").unwrap();
+        assert_eq!(
+            (track.top(), track.size.height),
+            (song.top(), song.size.height),
+            "{height}"
+        );
+    }
 }
