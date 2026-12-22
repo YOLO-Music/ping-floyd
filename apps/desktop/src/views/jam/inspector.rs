@@ -205,7 +205,7 @@ impl JamView {
                     .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| s.color_menu(&track, e.position(), w, cx))),
             )
         }));
-        let (r, extras, quiet) = match self.track_arm(t, i, cx) {
+        let (r, extras, quiet) = match self.track_arm(t, i, u(22.).into(), cx) {
             Some(a) => (Some(a.r), a.extras, a.quiet),
             None => (None, Vec::new(), None),
         };
@@ -337,6 +337,7 @@ impl JamView {
             .child(peak)
             .child(
                 fader_zone(look::FADER_YIELDS, FADER_H)
+                    .mt(px(super::mix::CAP_CLEAR))
                     .child(level)
                     .child(scale(f64::from(SONG_MAX_DB)))
                     .child(bar),

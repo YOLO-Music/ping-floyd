@@ -3488,7 +3488,7 @@ impl JamView {
             // one grid for every state: the name and its input; M S R, stereo and what an armed input adds; the
             // volume with its value, the inserts under it, and the pan knob beside them
             let big = r.base >= model::row_h(TrackSize::M);
-            let (r_lamp, mut extras, quiet) = match self.track_arm(t, i, cx) {
+            let (r_lamp, mut extras, quiet) = match self.track_arm(t, i, u(22.).into(), cx) {
                 Some(a) => (Some(a.r), a.extras, a.quiet),
                 None => (None, Vec::new(), None),
             };
@@ -4151,7 +4151,7 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             fades(&mut q, a, &g, c, span, body);
             if p.sel.contains(&c.key) {
                 st.set((rad, 2.));
-                q(a.r(l, top + 1., rr - l, bh), rgb(0x00ff_ffff));
+                q(a.r(l, top + 1., rr - l, bh), rgb(pal().text)); // white on dark, ink on light
                 st.set((0., 0.));
             }
             if let Some(done) = p.loading.get(&c.key) {
