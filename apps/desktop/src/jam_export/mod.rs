@@ -33,6 +33,9 @@ use run::{Ask, Dest, Note, done_text};
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
 
+/// Asks how many bytes a new track may have, or why there can't be one.
+type Room = Box<dyn Fn(&App) -> Result<f64, String>>;
+
 /// What the popover exports from.
 pub struct ExportFor {
     /// The open song (`SongVm::song`).
@@ -48,7 +51,7 @@ pub struct ExportFor {
     /// The song takes a new track (not read-only): "Bounce to a new track" shows.
     pub bounce: bool,
     /// The most bytes a new track's file may have now, or why the song takes none.
-    pub room: Box<dyn Fn(&App) -> Result<f64, String>>,
+    pub room: Room,
 }
 
 /// "Bounce to a new track" is done: the mixdown's file, to import at sample `start`.
@@ -214,21 +217,7 @@ impl ExportPopover {
                 let s = match n {
                     Note::Done { saved, clipped } if bounce => {
                         let path = saved.into_iter().next_back().unwrap_or_default();
-                        this.update(cx, |p, cx| {
-                            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
-                            if let Err(e) = (p.of.room)(cx).and_then(|most| fits(size, most)) {
-                                let _ = std::fs::remove_file(&path);
-                                return p.say(Status::Failed(e), cx);
-                            }
-                            p.status = Status::Idle;
-                            cx.emit(Bounced {
-                                path,
-                                start: from,
-                                clipped,
-                            });
-                            cx.emit(DismissEvent);
-                        })
-                        .ok();
+                        this.update(cx, |p, cx| p.bounced(path, from, clipped, cx)).ok();
                         return;
                     }
                     Note::Canceled { saved: 0 } => Status::Idle,
@@ -343,6 +332,18 @@ impl ExportPopover {
                 )
             }
         }
+    }
+
+    /// The mixdown is made: to the song, if it still takes a file of that size.
+    fn bounced(&mut self, path: PathBuf, start: u64, clipped: bool, cx: &mut Context<Self>) {
+        let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+        if let Err(e) = (self.of.room)(cx).and_then(|most| fits(size, most)) {
+            let _ = std::fs::remove_file(&path);
+            return self.say(Status::Failed(e), cx);
+        }
+        self.status = Status::Idle;
+        cx.emit(Bounced { path, start, clipped });
+        cx.emit(DismissEvent);
     }
 
     /// Escape or ×: not while exporting, whose result (where it went, whether it clipped) must be seen.

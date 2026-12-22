@@ -516,7 +516,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let sizes: Vec<_> = saved.iter().map(|f| std::fs::metadata(f).unwrap().len()).collect();
-            println!("{sizes:?}");
+            assert!(sizes.iter().all(|s| *s > 0));
         }
         drop(engine);
         let _ = std::fs::remove_dir_all(&dir);

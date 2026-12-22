@@ -193,6 +193,7 @@ impl Shell {
                         "deafen" => s.toggle_deafen(),
                         "chatpane" => s.pane = Pane::Chat,
                         "select" => s.jam.update(cx, super::jam::JamView::demo_select),
+                        x if x.starts_with("jam-") => s.jam.update(cx, |j, cx| j.smoke_step(st, cx)),
                         "probe" => s.jam.read(cx).probe(),
                         other => tracing::warn!("smoke: unknown step {other}"),
                     }

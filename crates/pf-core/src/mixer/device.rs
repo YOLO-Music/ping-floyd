@@ -47,6 +47,24 @@ pub struct InputChoiceVm {
 }
 
 impl Mixer {
+    /// The devices plugged in now: the strips find theirs in them.
+    fn devices_listed(&mut self, list: Vec<AudioDevice>, st: &impl Storage) -> Vec<EngineChange> {
+        let was: Vec<_> = self.strips.iter().map(|s| self.engine_strip(s).input).collect();
+        let inputs: Vec<_> = list.iter().filter(|d| d.inputs > 0).collect();
+        for (a, b) in inputs.iter().flat_map(|a| inputs.iter().map(move |b| (a, b))) {
+            if a.id != b.id && unnumbered(&a.name) == unnumbered(&b.name) {
+                self.twins.insert((a.name.clone(), b.id.clone()));
+            }
+        }
+        self.devices = Some(list);
+        self.aux_back(st);
+        // one unplugged, or back
+        let now = self.strips.iter().map(|s| self.engine_strip(s).input);
+        let mut out = if now.eq(was) { vec![] } else { vec![self.layout()] };
+        out.extend(self.reopen()); // and the device's channel counts are known now: open them
+        out
+    }
+
     /// The device picker's commands.
     pub(super) fn picker_command(&mut self, cmd: MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
         match cmd {
@@ -71,22 +89,7 @@ impl Mixer {
                 self.held_list = Some(list);
                 vec![]
             }
-            MixerCommand::Devices(list) => {
-                let was: Vec<_> = self.strips.iter().map(|s| self.engine_strip(s).input).collect();
-                let inputs: Vec<_> = list.iter().filter(|d| d.inputs > 0).collect();
-                for (a, b) in inputs.iter().flat_map(|a| inputs.iter().map(move |b| (a, b))) {
-                    if a.id != b.id && unnumbered(&a.name) == unnumbered(&b.name) {
-                        self.twins.insert((a.name.clone(), b.id.clone()));
-                    }
-                }
-                self.devices = Some(list);
-                self.aux_back(st);
-                // one unplugged, or back
-                let now = self.strips.iter().map(|s| self.engine_strip(s).input);
-                let mut out = if now.eq(was) { vec![] } else { vec![self.layout()] };
-                out.extend(self.reopen()); // and the device's channel counts are known now: open them
-                out
-            }
+            MixerCommand::Devices(list) => self.devices_listed(list, st),
             MixerCommand::StripDevice { strip, id } => self.pick_strip_device(strip, &id, st),
             MixerCommand::Device(id) => self.pick_device(&id, st),
             MixerCommand::AddDaw => {
@@ -582,7 +585,15 @@ pub(super) fn is_cable(name: &str) -> bool {
 pub(super) fn cable_end(name: &str) -> String {
     let n = name.to_lowercase();
     if n.contains("voicemeeter") {
-        let bus = ["aux ", "vaio3 "].iter().find(|b| n.contains(b.trim()));
+        // B2 and B3 (the newer driver's "Voicemeeter Out B2") are the AUX and VAIO3 inputs' buses
+        let bus = [
+            ("aux", "aux "),
+            ("vaio3", "vaio3 "),
+            ("out b2", "aux "),
+            ("out b3", "vaio3 "),
+        ]
+        .iter()
+        .find_map(|(key, bus)| n.contains(key).then_some(bus));
         return format!("voicemeeter {}input", bus.copied().unwrap_or_default());
     }
     let bare = n.split(" (").next().unwrap_or_default();

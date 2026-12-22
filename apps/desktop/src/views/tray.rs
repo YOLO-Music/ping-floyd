@@ -253,7 +253,7 @@ impl Shell {
         }
         let Some(tray) = &ui.tray else { return };
         let rows = menu(&Look {
-            muted: self.room.call.muted,
+            muted: self.room.call.muted || self.room.call.deafened,
             deafened: self.room.call.deafened,
             update: &self.update,
             dock_icon: self.prefs.show_dock_icon,

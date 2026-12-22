@@ -1,25 +1,27 @@
 //! A region dragged out to the desktop, a folder or a DAW (today's `dragGrip`): the grip in a region's tools. The file
 //! is made beforehand, 150 ms after the pointer rests on the grip (a rendered region up to 2 minutes; a longer one
-//! when the grip is clicked): a region that plays its whole file untouched is a copy of the cached file, in its own
+//! when the grip is clicked): a MIDI region is a .mid of the notes it plays; a region that plays its whole file untouched is a copy of the cached file, in its own
 //! format; any other is rendered alone (its window, gain, fades and comp, at unity and centre) as a WAV 24. Files wait
 //! in `<jam>/drag/<id>/` (at most 8, the oldest goes; emptied at launch) and move to `<jam>/dragged/` once dragged out
 //! (a DAW may read a dropped file in place: pruned past 30 days at launch, as is `paste/` past 7). Refused during a call with Low latency or app sound.
-// shortcut: a MIDI region drags out as a WAV of its bounce, not today's .mid; upgrade with an SMF writer (parity row
-// "Drag a MIDI region out as a .mid file").
 use std::collections::{HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, Context, Empty, Entity, EventEmitter, ExternalDragPayload, FileDragPaths, InteractiveElement,
+    App, AppContext, Context, Empty, Entity, EventEmitter, ExternalDragPayload, FileDragPaths, InteractiveElement,
     ParentElement, Role, StatefulInteractiveElement, Styled, div,
 };
-use pf_core::jam::export::{Format, encode, file_name, parts, plain_clip, region, render};
+use pf_core::jam::export::{Format, Job, encode, file_name, parts, plain_clip, region, render};
 use pf_core::jam::files::cache_file;
+use pf_core::jam::midi_file;
+use pf_core::jam::pass::notes_heard;
 use serde_json::{Value, json};
 
 use super::decode::load;
+use super::run::{self, Ask, Dest, Heard, Note};
 use crate::widgets::a11y::focus_ring;
 
 const DOWNLOADING: &str = "the take is still downloading";
@@ -59,6 +61,8 @@ pub struct Region {
     pub track: Value,
     /// The region (a clip), as the song has it; null: the whole track.
     pub clip: Value,
+    /// Your racks and Dry flips: a whole track goes through them, as its stem in an Export does.
+    pub heard: Heard,
 }
 
 impl Region {
@@ -67,7 +71,15 @@ impl Region {
         let (name, ..) = region(&self.song, &self.track, &self.clip);
         // a whole track is as new as its regions and its level
         let what = if self.clip.is_null() { &self.track } else { &self.clip };
-        json!([self.song.get("id"), name, what]).to_string()
+        let mut key = json!([self.song.get("id"), name, what]).to_string();
+        if self.clip.is_null() {
+            // and as its inserts and Dry flips (a plug-in's state is long: hashed)
+            let id = self.track["id"].to_string();
+            let mut h = DefaultHasher::new();
+            format!("{:?}{:?}", self.heard.racks.iter().find(|r| r.0 == id), self.heard.dry).hash(&mut h);
+            key += &h.finish().to_string();
+        }
+        key
     }
 
     /// Samples of audio the file holds.
@@ -182,24 +194,69 @@ pub(crate) fn make(dir: &Path, base: &Path, r: &Region) -> anyhow::Result<PathBu
     let blob = r.clip.get("blob").and_then(Value::as_str).unwrap_or("");
     let ext = r.clip.get("ext").and_then(Value::as_str).unwrap_or("flac");
     let whole = r.clip.is_null();
+    // a MIDI region: the notes it plays, as a .mid
+    if r.clip.get("notes").is_some_and(|n| !n.is_null()) {
+        let num = |k: &str| r.song.get(k).and_then(Value::as_f64);
+        let bpm = num("bpm").unwrap_or(100.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a meter
+        let beats = num("beats").map_or(4, |b| b as u32);
+        let drums = r.track.pointer("/sound/kind").and_then(Value::as_str) == Some("drums");
+        let part = r.track.get("name").and_then(Value::as_str).unwrap_or("");
+        let notes = notes_heard(&r.clip, bpm);
+        anyhow::ensure!(!notes.is_empty(), "the region has no notes");
+        let to = folder.join(format!("{}.mid", file_name(&name)));
+        std::fs::write(&to, midi_file::write(part, drums, &notes, bpm, beats))?;
+        return Ok(to);
+    }
     if !whole && plain_clip(&r.clip) {
         let from = cache_file(dir, blob, ext).ok_or_else(|| anyhow::anyhow!("the take has a bad name"))?;
         let to = folder.join(format!("{}.{ext}", file_name(&name)));
         std::fs::copy(&from, &to).map_err(|_| anyhow::anyhow!(DOWNLOADING))?; // a copy: a DAW that edits it leaves the cache alone
         return Ok(to);
     }
-    // the whole track is its stem as Export makes it (its own level and pan), from bar 1 so it lines up in a DAW
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // samples, whole and positive
-    let (name, one, from, to) = if whole {
+    // the whole track is its stem, the Export popover's own work: from bar 1 so it lines up in a DAW
+    if whole {
         let title = r.song.get("name").and_then(Value::as_str).filter(|s| !s.is_empty());
         let track = r.track.get("name").and_then(Value::as_str).unwrap_or("");
         let name = format!("{} - {track}", title.unwrap_or("Song"));
-        (name, (*r.song).clone(), 0, r.length().round() as u64)
-    } else {
-        (name, one, from, to)
-    };
-    let only = whole.then(|| r.track.get("id")).flatten();
-    let p = parts(&one, only, &[], from, to);
+        let only = r.track.get("id").cloned();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // samples, whole and positive
+        let length = r.length().round() as u64;
+        let p = parts(&r.song, only.as_ref(), &[], 0, length);
+        anyhow::ensure!(!p.is_empty(), "there is no audio on the track");
+        for piece in p.iter().flat_map(|(_, v)| v) {
+            let f = cache_file(dir, &piece.blob, piece.ext.as_deref().unwrap_or("flac"))
+                .ok_or_else(|| anyhow::anyhow!("the take has a bad name"))?;
+            anyhow::ensure!(f.is_file(), DOWNLOADING);
+        }
+        let to = folder.join(format!("{}.wav", file_name(&name)));
+        let ask = Ask {
+            song: r.song.clone(),
+            jobs: vec![Job { only, name }],
+            from: 0,
+            to: length,
+            heard: Heard {
+                solo: Vec::new(), // the track dragged, whatever is soloed
+                ..r.heard.clone()
+            },
+            tail: true,
+            format: Format::Wav24,
+            normalize: false,
+            dir: dir.to_owned(),
+            cancel: Arc::default(),
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        run::start(ask, Dest::File(to.clone()), tx);
+        while let Some(note) = rx.blocking_recv() {
+            match note {
+                Note::Done { .. } => return Ok(to),
+                Note::Failed(e) => anyhow::bail!(e),
+                Note::Doing(_) | Note::Canceled { .. } => {}
+            }
+        }
+        anyhow::bail!("it stopped unexpectedly");
+    }
+    let p = parts(&one, None, &[], from, to);
     anyhow::ensure!(!p.is_empty(), "there is no audio on the track");
     let mut audio = std::collections::HashMap::new();
     for piece in p.iter().flat_map(|(_, v)| v) {
@@ -228,7 +285,7 @@ pub fn grip(
     out: &Entity<DragOut>,
     id: impl Into<gpui::ElementId>,
     label: String,
-    of: impl Fn() -> Option<Region> + 'static,
+    of: impl Fn(&App) -> Option<Region> + 'static,
     call_sound: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let of = std::rc::Rc::new(of);
@@ -240,7 +297,7 @@ pub fn grip(
         .px_1()
         .child("⇱")
         .on_hover(move |on, _, cx| {
-            let r = if *on { r1() } else { None };
+            let r = if *on { r1(cx) } else { None };
             let key = r.as_ref().map(Region::key);
             o1.update(cx, |d, _| d.hover.clone_from(&key));
             let (Some(r), Some(key)) = (r, key) else { return };
@@ -260,7 +317,7 @@ pub fn grip(
             .detach();
         })
         .on_click(move |_, _, cx| {
-            let Some(r) = r2() else { return };
+            let Some(r) = r2(cx) else { return };
             o2.update(cx, |d, cx| {
                 if d.file(&r.key()).is_some() {
                     cx.emit(DragNote(
@@ -274,7 +331,7 @@ pub fn grip(
         })
         .on_drag(Grip, |_, _, _, cx| cx.new(|_| Empty))
         .external_drag_payload(move |_: &Grip, _, cx| {
-            let r = r3()?;
+            let r = r3(cx)?;
             o3.update(cx, |d, cx| {
                 if call_sound {
                     cx.emit(DragNote(
@@ -299,6 +356,23 @@ mod tests {
     use pf_files::{Depth, wav_bytes};
 
     #[test]
+    fn a_midi_region_is_a_mid_of_the_notes_it_plays() {
+        let dir = std::env::temp_dir().join(format!("pf-drag-mid-{}", std::process::id()));
+        let region = Region {
+            song: Arc::new(json!({ "id": "s", "name": "Tune", "bpm": 120, "beats": 4 })),
+            track: json!({ "id": 1, "name": "Keys", "sound": { "kind": "keys" } }),
+            // one beat long (24000 samples at 120 BPM): the note past its end is not played
+            clip: json!({ "id": 2, "start": 0, "length": 24_000, "notes": [0, 960, 60, 100, 960, 480, 62, 100] }),
+            heard: Heard::default(),
+        };
+        let f = make(&dir, &dir.join("drag"), &region).unwrap();
+        assert_eq!(f.file_name().unwrap(), "Tune - Keys - bar 1.mid");
+        let got = midi_file::read(&std::fs::read(f).unwrap()).unwrap();
+        assert_eq!(got.parts[0].notes, [0.0, 480.0, 60.0, 100.0]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_plain_region_is_a_copy_and_an_edited_one_a_wav_24() {
         let dir = std::env::temp_dir().join(format!("pf-drag-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("cache")).unwrap();
@@ -311,6 +385,7 @@ mod tests {
             song: song.clone(),
             track: track.clone(),
             clip: json!({ "id": 1, "blob": "b1", "ext": "wav", "start": 96_000, "length": 9600 }),
+            heard: Heard::default(),
         };
         let f = make(&dir, &dir.join("drag"), &plain).unwrap();
         assert_eq!(f.file_name().unwrap(), "Tune - Gtr_Lead - bar 2.wav");
@@ -325,7 +400,8 @@ mod tests {
             Region {
                 song,
                 track,
-                clip: json!({})
+                clip: json!({}),
+                heard: Heard::default()
             }
             .key()
         );
@@ -359,11 +435,68 @@ mod tests {
             song,
             track: track.clone(),
             clip: Value::Null,
+            heard: Heard::default(),
         };
         let f = make(&dir, &dir.join("drag"), &r).unwrap();
         assert_eq!(f.file_name().unwrap(), "Tune - Gtr.wav");
         assert_eq!(std::fs::read(&f).unwrap().len(), 44 + 14_400 * 2 * 3);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_whole_track_dragged_out_goes_through_its_inserts() {
+        use pf_engine::{Client, Config, InputSpec, InsertSpec, MixSpec, Request, SlotSpec, StripSpec};
+        let dir = std::env::temp_dir().join(format!("pf-drag-rack-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("cache")).unwrap();
+        let wav = wav_bytes(&[vec![0.5_f32; 4800]], Depth::Int24, 48_000, &mut || 0.0).unwrap();
+        std::fs::write(dir.join("cache/b1.wav"), wav).unwrap();
+        let (engine, _notices) = Client::start(Config {
+            exe: crate::views::harness::engine_exe(),
+            state_dir: dir.join("engine"),
+            args: vec!["--test-inserts".into()],
+        })
+        .unwrap();
+        engine.send(&Request::Strips {
+            strips: vec![StripSpec {
+                input: InputSpec::Mono(0),
+                mix: MixSpec::default(),
+                slots: vec![Some(SlotSpec {
+                    uid: "echo".into(),
+                    name: "echo".into(),
+                    insert: InsertSpec::Vst3 {
+                        bundle: "pf-engine:test".into(),
+                        class: "echo".into(),
+                        component: Vec::new(),
+                        controller: Vec::new(),
+                    },
+                    bypass: false,
+                })],
+                instrument: false,
+                gate: None,
+            }],
+        });
+        let track = json!({ "id": 1, "name": "Gtr", "clips": [
+            { "id": 7, "blob": "b1", "ext": "wav", "start": 0, "length": 4800 }] });
+        let mut r = Region {
+            song: Arc::new(json!({ "id": "s", "name": "Tune", "tracks": [track.clone()] })),
+            track,
+            clip: Value::Null,
+            heard: Heard::default(),
+        };
+        let dry_key = r.key();
+        r.heard.racks = vec![("1".into(), engine.jam().rack(0).unwrap())];
+        assert_ne!(
+            r.key(),
+            dry_key,
+            "a file made without the inserts is not handed out with them"
+        );
+        let f = make(&dir, &dir.join("drag"), &r).unwrap();
+        assert!(
+            std::fs::metadata(&f).unwrap().len() > 44 + 4800 * 2 * 3,
+            "the echo rings on"
+        );
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

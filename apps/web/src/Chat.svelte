@@ -4,6 +4,7 @@
   import { tick } from 'svelte';
   import { core, send, me, notice, isSaved, toggleSaved, shareFile, downloadFile, fileLine, fileKind, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, formatMessage } from './core.svelte.js';
   import { ui } from './page.svelte.js';
+  import { draftOf, keepDraft } from './drafts.svelte.js';
   import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
   import Gifs from './Gifs.svelte';
@@ -22,14 +23,19 @@
   const messages = $derived(dm?.messages ?? channel?.messages ?? []);
   const admin = $derived(!!me()?.admin);
 
-  let text = $state('');
-  let reply = $state(null); // {id, name, text}
-  let editing = $state(null); // the message being edited
+  // Room remounts this per conversation: what was half-typed here comes back (drafts.svelte.js)
+  const conv = ui.view.kind === 'dm' ? `dm:${ui.view.with}` : ui.view.name;
+  const draft = draftOf(conv);
+  let text = $state(draft?.text ?? '');
+  let reply = $state(draft?.reply ?? null); // {id, name, text}
+  let editing = $state(draft?.editing ?? null); // the message being edited
+  $effect(() => keepDraft(conv, { text, reply, editing }));
   let actions = $state(null); // the message whose action sheet is open
   let more = $state(false);
   let picking = $state(false); // the GIF picker
   let list = $state();
   let box = $state();
+  let extras = $state(false); // a narrow phone: Aa, emoji and GIF are behind one button
 
   // read while we look at it (and the tab is visible): the dot on ☰ and the Chat tab clears
   $effect(() => {
@@ -160,7 +166,7 @@
     if (!box) return;
     const atEnd = list && list.scrollHeight - list.scrollTop - list.clientHeight < 80;
     box.style.height = 'auto';
-    box.style.height = `${Math.min(box.scrollHeight, 150)}px`;
+    box.style.height = `${Math.min(box.scrollHeight + box.offsetHeight - box.clientHeight, 150)}px`;
     if (atEnd) list.scrollTop = list.scrollHeight; // the box grew: the messages above it shrank
 
   });
@@ -543,9 +549,12 @@
       <!-- after the message box: `.composer input` stays the message box -->
       <input type="file" hidden bind:this={picker} onchange={(e) => (e.target.files[0] && sendFile(e.target.files[0]), (e.target.value = ''))} />
       <!-- as today's composer: GIF is a word, Send is Lucide's send-horizontal (ISC) -->
-      <button type="button" class="clip-btn icon" title="Formatting" aria-label="Formatting" aria-pressed={aa} onclick={() => (aa = !aa)}><Icon name="a-large-small" /></button>
-      <button type="button" class="clip-btn icon" title="Emoji" aria-label="Emoji" onclick={() => (emojis = true)}><Icon name="smile" /></button>
-      <button type="button" class="gif-btn" title="Send a GIF" aria-label="Send a GIF" onclick={() => (picking = true)}>GIF</button>
+      <button type="button" class="clip-btn icon extras-btn" title="More" aria-label="Formatting, emoji and GIFs" aria-expanded={extras} onclick={() => (extras = !extras)}><Icon name={extras ? 'x' : 'plus'} /></button>
+      <div class="extras" class:open={extras}>
+        <button type="button" class="clip-btn icon" title="Formatting" aria-label="Formatting" aria-pressed={aa} onclick={() => (aa = !aa)}><Icon name="a-large-small" /></button>
+        <button type="button" class="clip-btn icon" title="Emoji" aria-label="Emoji" onclick={() => ((emojis = true), (extras = false))}><Icon name="smile" /></button>
+        <button type="button" class="gif-btn" title="Send a GIF" aria-label="Send a GIF" onclick={() => ((picking = true), (extras = false))}>GIF</button>
+      </div>
       <button class="primary send" type="submit" aria-label="Send">
         <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
           ><path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z" /><path
@@ -604,7 +613,15 @@
   .aa .chip[aria-pressed='true'] { border-color: var(--accent); background: rgba(88, 101, 242, 0.15); }
   .link-ask { width: 100%; display: flex; gap: 8px; }
   .link-ask input { flex: 1; }
-  textarea { resize: none; line-height: 1.35; }
+  textarea { resize: none; line-height: 1.35; min-width: 0; }
+  textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .extras { display: contents; }
+  .extras-btn { display: none; }
+  @media (max-width: 500px) {
+    .extras-btn { display: grid; }
+    .extras { display: none; }
+    .extras.open { display: flex; order: -1; width: 100%; gap: 8px; }
+  }
   .gif-btn { background: none; color: var(--muted); font-size: 13px; font-weight: 600; letter-spacing: 0.5px; }
   .gif-btn:hover { color: var(--fg); }
   .send { display: grid; place-items: center; }

@@ -226,7 +226,10 @@ fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
             ));
         }
         // one whose latency changed after all (a model that loaded late): the whole file came out of time
-        let asked = (instances.iter_mut()).fold(false, |asked, i| i.needs_reactivation() || asked);
+        let mut asked = false;
+        for i in &mut instances {
+            asked |= i.needs_reactivation(); // every one is asked: it clears its request
+        }
         if !asked {
             break;
         }

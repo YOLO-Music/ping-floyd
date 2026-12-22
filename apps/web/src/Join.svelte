@@ -4,6 +4,7 @@
   // #694); signed in, "Signed in as" with Sign out. Names are text, never markup.
   import { core, signin, join, saved, forgetRoom, account, discordSignIn, put } from './core.svelte.js';
   import { setTypedPassword } from './page.svelte.js';
+  import { version } from './whats-new.js';
   import { untrack } from 'svelte';
 
   let address = $state(localStorage.address ?? '');
@@ -104,8 +105,8 @@
         <button type="button" class="text-link" onclick={() => (signin.dialog = 'manage')}>Manage</button>
         <button type="button" class="text-link" disabled={acct.busy} onclick={() => account('signOut', { everywhere: false })}>Sign out</button>
       </p>
-    {:else if core.ready && !folded}
-      <button type="button" class="text-link" id="account-open" onclick={() => (signin.dialog = 'in')}>Sign in or create an account</button>
+    {:else if core.ready}
+      <button type="button" class="text-link" id="account-open" onclick={() => ((signin.card = { address, password }), (signin.dialog = 'in'))}>{folded ? 'Sign in with a username' : 'Sign in or create an account'}</button>
     {/if}
     {#if acct.discordWaiting}
       <button type="button" onclick={cancel}>Cancel</button>
@@ -129,6 +130,7 @@
         {/each}
       </ul>
     {/if}
+    {#if version()}<p class="hint">Version {version()}</p>{/if}
   </form>
 </main>
 

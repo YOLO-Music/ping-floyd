@@ -61,6 +61,7 @@ icons!(
     "pencil",
     "phone-off",
     "pin",
+    "info",
     "message-square",
     "flag",
     "play",
@@ -129,5 +130,28 @@ mod tests {
         }
         assert!(Assets.load("icons/nope.svg").ok().flatten().is_none());
         assert_eq!(Assets.list("icons/").map(|l| l.len()).ok(), Some(ICONS.len()));
+    }
+
+    /// An unlisted name is a blank icon (a panic in a debug build), and only opening that screen shows it.
+    #[test]
+    fn every_icon_named_in_the_source_is_listed() {
+        let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut seen = 0;
+        while let Some(dir) = dirs.pop() {
+            for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+                for call in code.split("icon(\"").skip(1) {
+                    let name = call.split('"').next().unwrap_or_default();
+                    seen += 1;
+                    assert!(ICONS.iter().any(|(n, _)| *n == name), "{name} in {}", path.display());
+                }
+            }
+        }
+        assert!(seen > 20, "the scan found the calls");
     }
 }
