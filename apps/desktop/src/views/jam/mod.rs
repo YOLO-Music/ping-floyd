@@ -3023,6 +3023,8 @@ impl JamView {
         let side = || div().flex().flex_1().items_center().gap(u(8.));
         let row = div()
             .id("jam-controls")
+            .role(Role::Group)
+            .accessibility_id(crate::widgets::SCROLLS)
             .flex()
             .flex_none()
             .items_center()
@@ -3065,6 +3067,8 @@ impl JamView {
         let (plays_for, together) = self.render_together(cx);
         let armed = div()
             .id("jam-arms")
+            .role(Role::Group)
+            .accessibility_id(crate::widgets::SCROLLS)
             .flex()
             .flex_1()
             .min_w(u(60.))

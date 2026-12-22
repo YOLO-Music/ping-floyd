@@ -112,6 +112,10 @@ impl Shell {
             .map_err(|e| e.to_string())
             .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
             .unwrap_or_else(|e| failed(&format!("{}: {e}", file.display())));
+        // the whole script, before any of it runs: a misspelt step must not pass as one that did nothing
+        if let Some((n, st)) = steps.iter().enumerate().find(|(_, st)| !is_input(st) && !is_room(st)) {
+            failed(&format!("step {} {st} failed: unknown step", n + 1));
+        }
         cx.spawn(async move |this, cx| {
             let mut joined_at = steps
                 .first()
@@ -269,6 +273,16 @@ fn is_input(st: &serde_json::Value) -> bool {
         st["do"].as_str(),
         Some("tap" | "drag" | "scroll" | "type" | "key" | "wait" | "shot" | "quit")
     )
+}
+
+/// The steps the loop above runs once the room is joined.
+fn is_room(st: &serde_json::Value) -> bool {
+    const STEPS: &str = "chat file react voice mixer settings join click stopclick playall stopplay deafen chatpane \
+        select probe quality max-all buffer jam-open plays-for play notes note jam-at jam-loop jam-punch jam-count \
+        jam-arm jam-rec jam-undo jam-dump";
+    st["do"]
+        .as_str()
+        .is_some_and(|d| STEPS.split_whitespace().any(|s| s == d))
 }
 
 #[cfg(feature = "smoke")]

@@ -3,8 +3,12 @@
 //! input, so it can't touch the mouse or another app, and it needs no permission.
 //!
 //! A target is named by its accessible label, read from the window's accessibility tree (element ids aren't in it).
-//! `covered` sees only elements that are in that tree: one with no role over a target goes unnoticed.
-use std::collections::HashMap;
+//! The tree's bounds aren't clipped, so what a scroll area hides is told by its node (`widgets::scroll`), and what
+//! other clips hide by the target's painted faces.
+//! shortcut: a target that paints no face, under an overlay with nothing in the tree, or cut off by a clip that isn't
+//! a scroll area, goes unnoticed.
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use accesskit::{Node, NodeId, TreeUpdate};
@@ -15,8 +19,24 @@ use gpui::{
 };
 use serde_json::Value;
 
+use gpui::{ScaledPixels, Size};
+
 use super::Shell;
 use super::jam::popout::JamWindow;
+use crate::widgets::SCROLLS;
+
+thread_local! {
+    /// Every (window, label) seen in this run, (window, "") for the window: `gone` means something was there.
+    static SEEN: RefCell<HashSet<(String, String)>> = RefCell::default();
+}
+
+fn seen(st: &Value, label: &str) -> bool {
+    SEEN.with_borrow(|s| s.contains(&(window_name(st), label.to_owned())))
+}
+
+fn window_name(st: &Value) -> String {
+    st["window"].as_str().unwrap_or("main").to_lowercase()
+}
 
 /// How long a step waits for its target, unless it says (`for`, ms).
 const PATIENCE: u64 = 3000;
@@ -26,6 +46,8 @@ const PATIENCE: u64 = 3000;
 enum Need {
     /// On screen, enabled and on top: it's about to get input.
     Input,
+    /// On screen and on top, whatever its state: where a drag ends.
+    Visible,
     /// There, whatever its state.
     There,
     Disabled,
@@ -65,15 +87,14 @@ pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
             let win = window(st, cx)?;
             for c in st["text"].as_str().ok_or("type needs `text`")?.chars() {
                 let key = if c == ' ' { "space".into() } else { c.to_string() };
-                keystroke(
-                    win,
-                    Keystroke {
-                        modifiers: Modifiers::default(),
-                        key,
-                        key_char: Some(c.to_string()),
-                    },
-                    cx,
-                )?;
+                let stroke = Keystroke {
+                    modifiers: Modifiers::default(),
+                    key,
+                    key_char: Some(c.to_string()),
+                };
+                if !keystroke(win, stroke, cx)? {
+                    return Err(format!("nothing took \"{c}\": tap a field first"));
+                }
             }
         }
         "key" => {
@@ -81,11 +102,11 @@ pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
             let key = st["key"]
                 .as_str()
                 .ok_or("key needs `key`, like \"enter\" or \"cmd-z\"")?;
-            keystroke(
-                win,
-                Keystroke::parse_with_os(key, OperatingSystem::Mac).map_err(|e| e.to_string())?,
-                cx,
-            )?;
+            let stroke = Keystroke::parse_with_os(key, OperatingSystem::Mac).map_err(|e| e.to_string())?;
+            // `ignored`: a key that is meant to do nothing (or whose listener doesn't claim it)
+            if !keystroke(win, stroke, cx)? && st["ignored"].as_bool() != Some(true) {
+                return Err(format!("nothing took {key} (`ignored: true` if that's meant)"));
+            }
         }
         "wait" => {
             let need = if st["gone"].as_bool() == Some(true) {
@@ -96,7 +117,7 @@ pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
                 Need::There
             };
             // a window that closed is gone with all it held
-            if !(need == Need::Gone && window(st, cx).is_err()) {
+            if !(need == Need::Gone && window(st, cx).is_err() && seen(st, "")) {
                 find(st, need, cx).await?;
             }
         }
@@ -113,9 +134,16 @@ async fn drag(st: &Value, mods: Modifiers, cx: &mut AsyncApp) -> Result<(), Stri
     let to = if st["to"].is_object() {
         let mut to = st["to"].clone();
         to["window"] = st["window"].clone();
-        find(&to, Need::There, cx).await?.1
+        find(&to, Need::Visible, cx).await?.1
     } else {
-        from + pair(&st["by"]).ok_or("drag needs `to` or `by`")?
+        let to = from + pair(&st["by"]).ok_or("drag needs `to` or `by`")?;
+        let view = cx
+            .update_window(win, |_, w, _| w.viewport_size())
+            .map_err(|e| e.to_string())?;
+        if outside(to, view) {
+            return Err("the drag ends outside the window".into());
+        }
+        to
     };
     send(win, mouse_move(from, None, mods), cx)?;
     send(win, mouse_down(from, MouseButton::Left, mods, 1), cx)?;
@@ -211,15 +239,19 @@ fn look(st: &Value, label: &str, need: Need, window: &mut Window, cx: &mut App) 
     if let Some(t) = &tree.tree {
         walk(t.root, &nodes, &mut order);
     }
+    SEEN.with_borrow_mut(|s| {
+        let labels = order.iter().filter_map(|id| nodes[id].label());
+        s.extend(labels.chain([""]).map(|l| (window_name(st), l.to_owned())));
+    });
     let matching: Vec<NodeId> = (order.iter().copied())
         .filter(|id| nodes[id].label() == Some(label))
         .collect();
     let nth = st["nth"].as_u64();
     if need == Need::Gone {
-        return if matching.is_empty() {
-            Ok(Point::default())
-        } else {
-            Err(format!("\"{label}\" is still there"))
+        return match (matching.is_empty(), seen(st, label)) {
+            (true, true) => Ok(Point::default()),
+            (true, false) => Err(format!("\"{label}\" was never seen in this run, so it can't have gone")),
+            (false, _) => Err(format!("\"{label}\" is still there")),
         };
     }
     let id = match (matching.as_slice(), nth) {
@@ -264,14 +296,20 @@ fn look(st: &Value, label: &str, need: Need, window: &mut Window, cx: &mut App) 
         Some(o) => origin + o,
         None => point(logical(f64::midpoint(b.x0, b.x1)), logical(f64::midpoint(b.y0, b.y1))),
     };
-    if need == Need::Input {
-        let view = window.viewport_size();
-        if at.x < px(0.) || at.y < px(0.) || at.x >= view.width || at.y >= view.height {
+    if matches!(need, Need::Input | Need::Visible) {
+        if outside(at, window.viewport_size()) {
             return Err(format!(
                 "\"{label}\" is outside the window: scroll to it, or make the window bigger"
             ));
         }
         let (x, y) = (f64::from(f32::from(at.x)) * scale, f64::from(f32::from(at.y)) * scale);
+        let hidden = std::iter::successors(parents.get(&id).copied(), |i| parents.get(i).copied())
+            .any(|i| hides(nodes[&i], x, y));
+        if hidden || clipped(window, b, x, y) {
+            return Err(format!(
+                "\"{label}\" is scrolled or clipped out of sight there: scroll to it"
+            ));
+        }
         let top = tree.tree.as_ref().and_then(|t| on_top(t.root, x, y, &nodes));
         let mine = |hit| std::iter::successors(Some(hit), |i| parents.get(i).copied()).any(|i| i == id);
         // a point beside the target (an `offset` past it) has nothing to be covered
@@ -309,6 +347,9 @@ fn walk(id: NodeId, nodes: &Nodes<'_>, out: &mut Vec<NodeId>) {
 /// The deepest node at (x, y): what's drawn later is on top.
 fn on_top(id: NodeId, x: f64, y: f64, nodes: &Nodes<'_>) -> Option<NodeId> {
     let node = nodes.get(&id)?;
+    if hides(node, x, y) {
+        return None;
+    }
     (node.children().iter().rev())
         .find_map(|c| on_top(*c, x, y, nodes))
         .or_else(|| {
@@ -318,28 +359,51 @@ fn on_top(id: NodeId, x: f64, y: f64, nodes: &Nodes<'_>) -> Option<NodeId> {
         })
 }
 
+fn outside(at: Point<Pixels>, view: Size<Pixels>) -> bool {
+    at.x < px(0.) || at.y < px(0.) || at.x >= view.width || at.y >= view.height
+}
+
+/// A scroll area that shows nothing at (x, y): what's inside it isn't there.
+fn hides(node: &Node, x: f64, y: f64) -> bool {
+    (node.role() == accesskit::Role::ScrollView || node.author_id() == Some(SCROLLS))
+        && node.bounds().is_some_and(|b| !b.contains(accesskit::Point::new(x, y)))
+}
+
+fn edges(b: gpui::Bounds<ScaledPixels>) -> accesskit::Rect {
+    let (x0, y0) = (f64::from(b.origin.x), f64::from(b.origin.y));
+    accesskit::Rect::new(x0, y0, x0 + f64::from(b.size.width), y0 + f64::from(b.size.height))
+}
+
+fn within(r: accesskit::Rect, target: accesskit::Rect) -> bool {
+    r.x0 >= target.x0 - 1. && r.y0 >= target.y0 - 1. && r.x1 <= target.x1 + 1. && r.y1 <= target.y1 + 1.
+}
+
+/// The target's faces that lie under (x, y) are all cut off before it. A face is drawn in pieces (an outline as four
+/// strips), each with its own mask, so it's the box around them all that shows where the clip ends.
+fn clipped(window: &Window, target: accesskit::Rect, x: f64, y: f64) -> bool {
+    let at = accesskit::Point::new(x, y);
+    let quads = window.painted_quads();
+    let shown = (quads.iter())
+        .filter(|q| within(edges(q.bounds), target) && edges(q.bounds).contains(at))
+        .map(|q| edges(q.content_mask.bounds))
+        .reduce(|a, b| a.union(b));
+    shown.is_some_and(|m| !m.contains(at))
+}
+
 /// A face painted over the target after its own, reaching past it: an overlay with nothing in the tree there.
 /// shortcut: a target that paints no face of its own is only checked against the tree.
 fn painted_over(window: &Window, target: accesskit::Rect, x: f64, y: f64) -> bool {
     let quads = window.painted_quads();
-    let edges = |q: &gpui::Quad| {
-        let (o, s) = (q.bounds.origin, q.bounds.size);
-        let (x0, y0) = (f64::from(o.x), f64::from(o.y));
-        accesskit::Rect::new(x0, y0, x0 + f64::from(s.width), y0 + f64::from(s.height))
-    };
-    let within = |r: accesskit::Rect| {
-        r.x0 >= target.x0 - 1. && r.y0 >= target.y0 - 1. && r.x1 <= target.x1 + 1. && r.y1 <= target.y1 + 1.
-    };
     let own = quads.iter().filter(|q| {
-        let r = edges(q);
-        within(r) && r.width() >= target.width() - 2. && r.height() >= target.height() - 2.
+        let r = edges(q.bounds);
+        within(r, target) && r.width() >= target.width() - 2. && r.height() >= target.height() - 2.
     });
     let Some(own) = own.map(|q| q.order).max() else {
         return false;
     };
     quads.iter().any(|q| {
-        let r = edges(q);
-        q.order > own && !q.background.is_transparent() && r.contains(accesskit::Point::new(x, y)) && !within(r)
+        let r = edges(q.bounds);
+        q.order > own && !q.background.is_transparent() && r.contains(accesskit::Point::new(x, y)) && !within(r, target)
     })
 }
 
@@ -400,13 +464,14 @@ fn send(win: AnyWindowHandle, event: PlatformInput, cx: &mut AsyncApp) -> Result
     .map_err(|e| e.to_string())
 }
 
-/// A key down and up, as a press: the text goes into the focused field.
-fn keystroke(win: AnyWindowHandle, keystroke: Keystroke, cx: &mut AsyncApp) -> Result<(), String> {
+/// A key down and up, as a press: the text goes into the focused field. Whether anything took it.
+fn keystroke(win: AnyWindowHandle, keystroke: Keystroke, cx: &mut AsyncApp) -> Result<bool, String> {
     cx.update_window(win, |_, window, cx| {
         window.draw(cx).clear(cx);
-        window.dispatch_keystroke(keystroke.clone(), cx);
+        let taken = window.dispatch_keystroke(keystroke.clone(), cx);
         window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
         window.draw(cx).clear(cx);
+        taken
     })
     .map_err(|e| e.to_string())
 }

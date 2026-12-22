@@ -191,6 +191,7 @@ pub fn virtual_list(
     .track_scroll(scroll)
     .h_full();
     container(id, label, count, selected, &on_select, &None, Rc::new(Vec::new()))
+        .accessibility_id(super::SCROLLS)
         .size_full()
         .child(rows)
 }
