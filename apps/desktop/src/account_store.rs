@@ -13,7 +13,7 @@ use pf_proto::Presence;
 use crate::me::Me;
 use crate::mixer::FileStorage;
 use crate::prefs::Prefs;
-use crate::rooms::{read_fresh, read_settled, writable, write_fresh};
+use crate::rooms::{exists_fresh, read_fresh, read_settled, remove_fresh, writable, write_fresh};
 
 const ADMIN: &str = "adminKey:";
 const SEEN: &str = "seen:";
@@ -305,9 +305,9 @@ impl Storage for SyncStorage {
     fn remove(&self, key: &str) {
         match key {
             k if k.starts_with(SEEN) => self.seen.remove(k),
-            "name" => drop(std::fs::remove_file(self.dir.join("name.txt"))),
-            "rooms" => drop(std::fs::remove_file(self.dir.join("rooms.json"))),
-            "saved" => drop(std::fs::remove_file(self.dir.join("saved.json"))),
+            "name" => remove_fresh(&self.dir.join("name.txt")),
+            "rooms" => remove_fresh(&self.dir.join("rooms.json")),
+            "saved" => remove_fresh(&self.dir.join("saved.json")),
             k if ME.contains(&k) => self.me_set(k, None),
             "theme" | "accent" => self.pref_set(key, None),
             k if is_notify(k) => self.notify.remove(k),
@@ -377,7 +377,7 @@ impl Storage for SyncStorage {
             k if is_notify(k) => "notify.json",
             _ => return false,
         };
-        !self.dir.join(file).exists()
+        !exists_fresh(&self.dir.join(file))
     }
 }
 

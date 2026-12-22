@@ -156,6 +156,8 @@ pub struct JamVm {
     pub revision: u64,
     /// Where a room blob downloads: `{blob}` is replaced by its id (the page plays the song from these).
     pub blob_url: String,
+    /// The room it's of (its address).
+    pub room: String,
     pub songs: Vec<SongRowVm>,
     pub open: Option<SongVm>,
     pub layout: Layout,

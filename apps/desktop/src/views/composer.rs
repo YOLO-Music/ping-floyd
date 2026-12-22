@@ -3,7 +3,7 @@
 //! `@ # : /` suggestions (pop.rs). Message bodies' shared state (rich.rs) lives here too.
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement, Pixels,
@@ -15,6 +15,7 @@ use pf_core::chat::emoji::{self, Emoji};
 use pf_core::chat::suggest;
 use pf_core::{Command, Phase};
 
+use super::people::now_ms;
 use super::rich::Rich;
 use super::{Shell, pal};
 use crate::widgets::button::face_btn;
@@ -87,12 +88,6 @@ impl Compose {
             rich,
         }
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Which of the boxes a callback is for.

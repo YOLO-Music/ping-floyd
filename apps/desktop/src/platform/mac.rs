@@ -42,7 +42,7 @@ pub fn set_app_menu(cx: &mut App) {
         cx.activate(true); // arrangeInFront alone leaves the app behind the frontmost one
         pf_mac::bring_all_to_front();
     });
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| super::quit_by_hand(cx));
     cx.on_action(|_: &Minimize, cx| in_active_window(cx, |w| w.minimize_window()));
     cx.on_action(|_: &Zoom, cx| in_active_window(cx, |w| w.zoom_window()));
     // the main window's should-close hook (views/tray.rs) hides the app instead, unless Close button quits

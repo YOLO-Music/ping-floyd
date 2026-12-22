@@ -31,6 +31,7 @@ pub fn flush_saves() {
     let (done, wait) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         stores.iter().for_each(FileStorage::write_pending);
+        crate::rooms::flush_late();
         let _ = done.send(());
     });
     if wait.recv_timeout(QUIT_WAIT).is_err() {
@@ -238,5 +239,18 @@ mod tests {
         assert_eq!(back.get("protect").as_deref(), Some("off"));
         assert_eq!(back.keys(), ["protect"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #1576's review: "Restart to update" ends the process right after `flush_saves`; a save still on its way to the
+    /// disk must be there by then.
+    #[test]
+    fn flushing_puts_the_windows_saves_on_disk() {
+        let dir = std::env::temp_dir().join(format!("pf-flush-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::rooms::mark_ui_thread(); // this test's thread only
+        crate::rooms::write_fresh(&dir.join("saved.json"), b"[1]").unwrap();
+        super::flush_saves();
+        assert_eq!(std::fs::read(dir.join("saved.json")).unwrap(), b"[1]");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

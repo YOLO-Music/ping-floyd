@@ -1,4 +1,6 @@
 <script>
+  import Switch from './ui/Switch.svelte';
+  import Segments from './ui/Segments.svelte';
   import { version } from './whats-new.js';
   // Settings, the parts that apply to a browser: profile, appearance, audio devices, notifications. Choices are chips,
   // segments and swatches (no dropdowns). Check for updates, Host and zoom are the desktop app's.
@@ -102,11 +104,7 @@
     <input bind:value={name} aria-label="Your name" maxlength="32" autocomplete="off" />
     <button class="primary" type="submit" disabled={!name.trim() || name.trim() === self?.name}>Rename</button>
   </form>
-  <div class="segment pres" role="group" aria-label="Status">
-    {#each PRESENCE as [k, words] (k)}
-      <button aria-pressed={pres === k} onclick={() => setPresence((pres = k))}>{words}</button>
-    {/each}
-  </div>
+  <Segments class="pres" label="Status" options={PRESENCE} value={pres} pick={(k) => setPresence((pres = k))} />
   <form class="search" onsubmit={(e) => (e.preventDefault(), setStatusText(status))}>
     <input bind:value={status} aria-label="What are you up to?" placeholder="What are you up to?" maxlength="60" />
     <button type="submit">Set</button>
@@ -165,7 +163,7 @@
   {#if !named}
     <div class="chips-row"><button class="chip" onclick={allowNames}><Icon name="mic" /> Allow the microphone to show device names</button></div>
   {/if}
-  <button class="switch-row" role="switch" aria-checked={maxAll.on} onclick={() => setMaxAll(!maxAll.on)}><span>Max everything<br /><small class="hint">Speech at the music rate too (510 kbps on Max). Off by default: speech already sounds like the original.</small></span><i class="knob"></i></button>
+  <Switch on={maxAll.on} onclick={() => setMaxAll(!maxAll.on)}><span>Max everything<br /><small class="hint">Speech at the music rate too (510 kbps on Max). Off by default: speech already sounds like the original.</small></span></Switch>
 
   <AudioQuality />
 

@@ -1,5 +1,5 @@
 <script>
-  import { reset } from './ui/reset.js';
+  import Slider from './ui/Slider.svelte';
   // The screen-share bar (#978), phone first. Watching: a chip per friend who shares (a tap watches that one, full screen
   // and the share sound's volume). Sharing: resolution and framerate chips, the share's sound and Stop share (the browser's
   // own picker chooses the screen; none on an iPhone). The mesh sends a share only to friends who watch it.
@@ -59,7 +59,7 @@
         <video class="share-video" autoplay muted playsinline aria-label={`${watched.name}'s screen`} bind:this={video} {@attach (v) => { v.srcObject = shareOf(watched.callId) ?? null; }}></video>
         <div class="row">
           <button class="icon" aria-label="Full screen" onclick={full}><Icon name="maximize" /></button>
-          <input type="range" {@attach reset(0)} min={FLOOR} max="0" step="1" aria-label={`${watched.name}'s share sound`} value={toDb(watched.ears.share_volume ?? 1)} oninput={(e) => ears(watched, { share_volume: toVol(+e.currentTarget.value), share_muted: false })} />
+          <Slider def={0} min={FLOOR} max="0" step="1" aria-label={`${watched.name}'s share sound`} value={toDb(watched.ears.share_volume ?? 1)} oninput={(e) => ears(watched, { share_volume: toVol(+e.currentTarget.value), share_muted: false })} />
           <output>{(watched.ears.share_volume ?? 1) <= 0 ? '-inf dB' : `${toDb(watched.ears.share_volume ?? 1).toFixed(1)} dB`}</output>
           <button class="icon" aria-pressed={watched.ears.share_muted} aria-label="Mute the share sound" onclick={() => ears(watched, { share_muted: !watched.ears.share_muted })}
             ><Icon name={watched.ears.share_muted ? 'volume-x' : 'volume-2'} /></button
