@@ -4,6 +4,7 @@
 // song's. No recording, no editing.
 import { jamPlan } from './pkg/pf_wasm.js';
 import { put } from './core.svelte.js';
+import { takeSeconds } from './take-length.js';
 
 const RATE = 48000;
 /** Decoded audio of a song's takes, summed (~0.4 MB a second): past this a phone runs out of memory (shortcut: decode on demand to lift it). */
@@ -163,18 +164,23 @@ function load() {
     const held = () => [...buffers.values()].reduce((a, b) => a + b.duration, 0);
     if (held() > MAX_SECONDS) throw new Error(TOO_BIG);
     const wanted = [...used.keys()].filter((b) => !buffers.has(b));
+    // three download at once; one decodes at a time, so a long song stops before it fills the memory
+    let turn = Promise.resolve();
     for (let i = 0; i < wanted.length && mine === gen; i += 3)
       await Promise.all(
         wanted.slice(i, i + 3).map(async (blob) => {
           const r = await fetch(urlOf.replace('{blob}', encodeURIComponent(blob)));
           if (!r.ok) throw new Error(`A take didn't download (${r.status}).`);
           const bytes = await r.arrayBuffer();
-          if (mine !== gen) return; // left: no new context for a song that is gone
-          const decoded = await context().decodeAudioData(bytes);
-          if (mine !== gen) return;
-          if (held() + decoded.duration > MAX_SECONDS) throw new Error(TOO_BIG);
-          buffers.set(blob, decoded);
-          player.decoded++;
+          await (turn = turn.then(async () => {
+            if (mine !== gen) return; // left: no new context for a song that is gone
+            if (held() + takeSeconds(bytes) > MAX_SECONDS) throw new Error(TOO_BIG);
+            const decoded = await context().decodeAudioData(bytes);
+            if (mine !== gen) return;
+            if (held() + decoded.duration > MAX_SECONDS) throw new Error(TOO_BIG);
+            buffers.set(blob, decoded);
+            player.decoded++;
+          }));
         })
       );
   };

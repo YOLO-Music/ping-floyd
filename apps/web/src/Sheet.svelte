@@ -22,6 +22,7 @@
     let popped = false;
     if (open++ === 0 && !history.state?.sheet) history.pushState({ sheet: true }, '');
     const onPop = () => {
+      if (keep) return history.pushState({ sheet: true }, ''); // Back again must not leave the page
       popped = true;
       onclose();
     };
