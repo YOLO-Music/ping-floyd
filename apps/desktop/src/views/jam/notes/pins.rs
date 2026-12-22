@@ -176,7 +176,7 @@ impl JamView {
         pin_groups(pins)
             .into_iter()
             .filter_map(|(t, x, of)| {
-                let (row, top) = (rows.get(t)?, *tops.get(t)?);
+                let (row, top) = (rows.get(t).filter(|r| r.h > 0.0)?, *tops.get(t)?);
                 let y = RULER_H + top - self.y0 + row.base - PIN - 6.;
                 // scrolled under the ruler: gone, like the lane
                 (y >= RULER_H - 2.).then(|| Self::pin(s, t, x as f32, y, &of, cx))

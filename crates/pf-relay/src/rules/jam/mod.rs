@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod duptrack;
+mod groups;
 
 mod audio;
 mod change;

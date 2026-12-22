@@ -1,4 +1,5 @@
 <script>
+  import Rename from './ui/Rename.svelte';
   import Question from './ui/Question.svelte';
   // A song's notes and markers (#1168, pf-core's `comment` and `marker` ops): the note list (Open / Resolved / Mine / @me)
   // with reply, resolve, edit, delete and Share this spot, and the markers (jump, rename, delete). Everything here is the
@@ -23,11 +24,12 @@
     ['me', '@me']
   ];
   let filter = $state('open');
+  let renaming = $state(null); // the marker being renamed
   const shown = $derived(notes.filter((n) => (filter === 'open' ? !n.done : filter === 'resolved' ? !!n.done : filter === 'mine' ? n.mine : pingsMe(n))));
 
   const readOnly = $derived(open.offline);
   const mode = $derived(noteBox.mode);
-  const label = $derived({ new: 'Add a note at the playhead', reply: 'Reply to the note', edit: 'Edit the note', rename: 'Marker name' }[mode.k]);
+  const label = $derived({ new: 'Add a note at the playhead', reply: 'Reply to the note', edit: 'Edit the note' }[mode.k]);
   const reset = () => ((noteBox.mode = { k: 'new' }), (noteBox.text = ''));
   onDestroy(() => (reset(), (noteBox.dropping = null))); // these name a note or marker of this song
   function submit(e) {
@@ -36,8 +38,7 @@
     if (!t || readOnly) return;
     if (mode.k === 'new') op({ do: 'comment', at: here(), text: t });
     else if (mode.k === 'reply') op({ do: 'comment', comment: mode.id, reply: t });
-    else if (mode.k === 'edit') op({ do: 'comment', comment: mode.id, text: t });
-    else op({ do: 'marker', marker: mode.id, name: t });
+    else op({ do: 'comment', comment: mode.id, text: t });
     reset();
   }
   // the song's lyrics / chords: plain text (rendered as text, line breaks kept), up to 4000 characters, anyone edits
@@ -86,10 +87,10 @@
   <ul class="note-list">
     {#each marks as m (m.id)}
       <li class="marker" data-marker={m.id}>
-        <button class="chip" onclick={() => seek((m.at * beat) / RATE)}>{m.name}</button>
+        {#if renaming === m.id}<Rename value={m.name} label="Marker name" max={40} done={() => (renaming = null)} save={(name) => op({ do: 'marker', marker: m.id, name })} />{:else}<button class="chip" onclick={() => seek((m.at * beat) / RATE)}>{m.name}</button>{/if}
         <span class="hint">bar {bar(m.at * beat)}</span>
         <button class="icon" aria-label={`Share ${m.name}`} onclick={() => share(song, open.id, m.name, m.at * beat)}><Icon name="map-pin" /></button>
-        <button class="icon" aria-label={`Rename ${m.name}`} disabled={readOnly} onclick={() => ((noteBox.mode = { k: 'rename', id: m.id }), (noteBox.text = m.name))}><Icon name="pencil" /></button>
+        <button class="icon" aria-label={`Rename ${m.name}`} disabled={readOnly} onclick={() => (renaming = m.id)}><Icon name="pencil" /></button>
         <button class="icon" aria-label={`Delete ${m.name}`} disabled={readOnly} onclick={() => (noteBox.dropping = { id: m.id, marker: true, what: m.name })}><Icon name="trash-2" /></button>
       </li>
     {:else}

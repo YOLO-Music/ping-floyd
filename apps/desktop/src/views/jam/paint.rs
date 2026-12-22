@@ -1,5 +1,6 @@
 //! Drawing the timeline: the ruler, lanes, regions, waveforms and notes.
 use super::dragging::ghost_row;
+use super::groups::paint_groups;
 use super::model::{CYCLE_H, Clip, Geo, LANE_H, MARK_H, NAME_H, PUNCH_H, RULER_H, Row, Song, peak_span, ticks};
 use super::xfer::Ghost;
 use super::{CYCLE, HEAD, INK, alpha, color_of, u, un};
@@ -116,6 +117,8 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             q(a.r(xa, RULER_H, xb - xa, h - RULER_H), alpha(CYCLE, 0.06));
         }
     }
+    let mut band = |(x, y, w, h): (f32, f32, f32, f32), c| q(a.r(x, y, w, h), c);
+    paint_groups(&p.song, &p.rows, &g, |y| RULER_H + y - p.y0, &mut band);
     // the lifted track is painted last, over the rows it passes
     let order = (0..p.song.tracks.len())
         .filter(|k| Some(*k) != p.lifted)
@@ -123,7 +126,7 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
     for ti in order {
         let (t, r, y) = (&p.song.tracks[ti], &p.rows[ti], &p.tops[ti]);
         let top = RULER_H + y - p.y0;
-        if top + r.h < RULER_H || top > h {
+        if r.h <= 0. || top + r.h < RULER_H || top > h {
             continue;
         }
         q(a.r(0., top + r.h - 1., w, 1.), rgb(pal().row));

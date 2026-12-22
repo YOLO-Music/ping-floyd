@@ -18,6 +18,7 @@ use crate::widgets::rename::Rename;
 pub(super) enum Naming {
     Song,
     Track(Value),
+    Group(Value),
 }
 
 /// What a typed name sends (none: it was left empty).
@@ -26,11 +27,12 @@ fn name_op(what: &Naming, text: &str) -> Option<Value> {
     (!name.is_empty()).then(|| match what {
         Naming::Song => json!({ "do": "edit", "name": name }),
         Naming::Track(id) => json!({ "do": "track", "track": id, "name": name }),
+        Naming::Group(id) => json!({ "do": "group", "group": id, "name": name }),
     })
 }
 
 /// The colours' names, in `COLORS`' order (today's `COLOR_NAMES`).
-const COLOR_NAMES: [&str; 12] = [
+pub(super) const COLOR_NAMES: [&str; 12] = [
     "Red", "Orange", "Yellow", "Lime", "Green", "Teal", "Sky", "Blue", "Violet", "Purple", "Pink", "Silver",
 ];
 
@@ -144,7 +146,7 @@ impl JamView {
     }
 
     /// The name box, where `what`'s name was.
-    fn name_box(&self, what: &Naming) -> Option<gpui::AnyElement> {
+    pub(super) fn name_box(&self, what: &Naming) -> Option<gpui::AnyElement> {
         let (_, field) = self.naming.as_ref().filter(|(n, _)| n == what)?;
         let wrap = div().flex().flex_1().min_w(u(120.));
         Some(wrap.child(field.element()).into_any_element())

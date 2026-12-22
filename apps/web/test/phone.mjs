@@ -1593,7 +1593,8 @@ try {
   await a.evaluate(`const i = $('.mixer input[aria-label="Scene name"]'); i.value = 'Loud'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.mixer form').requestSubmit()`);
   check("Mixer: a saved scene is a chip, kept in pf-core's shape (a uuid, its name, the To call input with its trim)", await a.until(`const s = JSON.parse(localStorage.scenes ?? '[]')[0]; return $$('.mixer .chip.play').some((x) => x.textContent === 'Loud') && s?.name === 'Loud' && s.inputs[0].trim === 12 && /^[0-9a-f-]{36}$/.test(s.id)`));
   await a.evaluate(`$('.mixer [aria-label="Rename Loud"]').click()`);
-  await a.evaluate(`const i = $('.mixer input[aria-label="New name for Loud"]'); i.value = 'Louder'; i.dispatchEvent(new Event('input', { bubbles: true })); i.form.requestSubmit()`);
+  await a.shot('web-rename-scene');
+  await a.evaluate(`const i = $('.mixer input[aria-label="New name for Loud"]'); i.value = 'Louder'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
   check('Mixer: a scene can be renamed (the chip and the stored scene), keeping its trim', await a.until(`const s = JSON.parse(localStorage.scenes)[0]; return $$('.mixer .chip.play').some((x) => x.textContent === 'Louder') && s.name === 'Louder' && s.inputs[0].trim === 12`));
   await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   await a.evaluate(`$('.mixer [aria-label="Reset trim"]').click()`);
@@ -2207,7 +2208,14 @@ try {
   await a.shot('web-phone-song-notes');
   await songOnTablet();
   await click(a, '[aria-label="Rename Marker 1"]');
-  await noteSend('Chorus');
+  await a.shot('web-rename-marker');
+  await a.evaluate(`$('input[aria-label="Marker name"]').value = ''`);
+  await a.key('Enter');
+  check('Markers: an empty name keeps the old one', await a.until(`return !$('input[aria-label="Marker name"]') && /Marker 1/.test($('.marker').textContent)`));
+  await click(a, '[aria-label="Rename Marker 1"]');
+  await a.shot('web-rename-marker');
+  await a.evaluate(`$('input[aria-label="Marker name"]').value = 'Chorus'`);
+  await a.key('Enter');
   check('Markers: rename', await a.until(`return /Chorus/.test($('.marker')?.textContent ?? '')`, 10000));
   await a.evaluate(`$('.playhead').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))`);
   await click(a, '.marker .chip');
