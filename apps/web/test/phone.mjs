@@ -968,7 +968,9 @@ async function pianoRoll() {
     }
     const tag = phone ? 'phone' : 'computer';
     await p.until(`return !!$('.region .midi i')`, 15000);
-    // this tap has failed on a loaded computer, cause unknown (#1589): a failure says what it hit
+    // the timeline is laid out for a guessed width until it is measured: tap once the region stays put
+    await p.until(`const at = () => { const r = $('.region[role=button]').getBoundingClientRect(); return r.x + ',' + r.width; }, was = at(); await new Promise((r) => setTimeout(r, 200)); return at() === was`);
+    // a failure says what the tap hit
     await p.evaluate(`window.__tap = []; for (const t of ['touchstart', 'touchend', 'touchcancel', 'click', 'contextmenu', 'scroll']) addEventListener(t, (e) => { const r = $('.region[role=button]')?.getBoundingClientRect(); __tap.push([Math.round(performance.now()), t, e.target.className ?? e.target.nodeName, r?.x | 0, r?.y | 0].join(' ')); }, true)`);
     await p.tap('.region[role=button]');
     const seen = `const r = $('.roll'); if (!r) return 'none'; const v = r.querySelector('.view').getBoundingClientRect(), n = [...r.querySelectorAll('.notes i')].map((i) => i.getBoundingClientRect()); return JSON.stringify([n.length, n.filter((q) => q.top >= v.top && q.bottom <= v.bottom && q.left < v.right).length, [...r.querySelectorAll('.ruler span')].map((s) => s.textContent).join(), [...r.querySelectorAll('.notes i')].map((i) => i.style.opacity.slice(0, 4)).join(), /Edit in the desktop app/.test(r.textContent), r.querySelectorAll('input, .notes button').length, document.documentElement.scrollWidth - innerWidth])`;
