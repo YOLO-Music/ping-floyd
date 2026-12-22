@@ -712,7 +712,7 @@ impl Shell {
             host_ui: host::HostUi::new(w.host, cx),
             adding: false,
             switching: None,
-            info: crate::import::summary(),
+            info: crate::rooms::cant_read(&w.settings).or_else(crate::import::summary),
             new_password: None,
             title: String::new(),
             admin_in,
@@ -1161,6 +1161,7 @@ impl Render for Shell {
     #[allow(clippy::too_many_lines)] // the window's element tree
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.baby_frame();
+        self.clip_frame();
         self.riff_only_on_screen(cx);
         if let Some(said) = self.announcer.take_unsaid() {
             crate::platform::announce(window, &said);

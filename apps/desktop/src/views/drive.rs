@@ -153,6 +153,10 @@ async fn drag(st: &Value, mods: Modifiers, cx: &mut AsyncApp) -> Result<(), Stri
         send(win, mouse_move(at, Some(MouseButton::Left), mods), cx)?;
         pause(cx, 30).await;
     }
+    // `hold`: the button stays down, for a picture of the drag
+    if st["hold"].as_bool() == Some(true) {
+        return Ok(());
+    }
     send(win, mouse_up(to, MouseButton::Left, mods, 1), cx)
 }
 

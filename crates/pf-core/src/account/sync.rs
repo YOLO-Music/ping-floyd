@@ -208,16 +208,49 @@ fn gone_from(s: Option<&str>) -> Vec<String> {
     out
 }
 
-/// Two devices' deleted ids, this device's first (`goneUnion`, then `goneFrom`), as JSON.
+/// Two devices' deleted ids, all of them: those only the account has (deleted elsewhere since) before this device's, so
+/// the cut to what's kept (`GONE_MAX`) drops the oldest. Filter with all of them.
 pub(crate) fn gone_union(remote: Option<&str>, local: Option<&str>) -> Vec<String> {
-    let mut all = gone_from(local);
-    for id in gone_from(remote) {
-        if !all.contains(&id) {
-            all.push(id);
-        }
-    }
-    all.truncate(GONE_MAX);
+    let local = gone_from(local);
+    let mut all = gone_from(remote);
+    all.retain(|id| !local.contains(id));
+    all.extend(local);
     all
+}
+
+/// A list as the server keeps it: without `arm` and `cable`, which only Next reads.
+pub(crate) fn as_kept(text: &str) -> String {
+    let items: Vec<Box<RawValue>> = (items(Some(text)).into_iter())
+        .map(|r| {
+            let mut v = value_of(&r);
+            let mut dropped = false;
+            let mut strip = |x: &mut Value| {
+                if let Some(o) = x.as_object_mut() {
+                    dropped |= o.remove("arm").is_some();
+                    dropped |= o.remove("cable").is_some();
+                }
+            };
+            if let Some(inputs) = v.get_mut("inputs").and_then(Value::as_array_mut) {
+                inputs.iter_mut().for_each(&mut strip);
+            }
+            if let Some(s) = v.get_mut("strip") {
+                strip(s);
+            }
+            match serde_json::value::to_raw_value(&v) {
+                Ok(new) if dropped => new,
+                _ => r,
+            }
+        })
+        .collect();
+    join(&items.iter().map(|r| &**r).collect::<Vec<_>>())
+}
+
+/// The same value as last sent, and the account not written since: a key it had no room for, or one it cleaned its own
+/// way. Sending it again would only use up the account's daily writes.
+fn already_sent(stamps: &Stamps, k: &str, value: &str, remote: Option<&SettingEntry>) -> bool {
+    (stamps.get(k)).is_some_and(|s| {
+        !s.up && s.hash.as_deref() == Some(sync_hash(value).as_str()) && remote.is_none_or(|e| e.t.0 <= s.t)
+    })
 }
 
 #[derive(Deserialize)]
@@ -339,7 +372,7 @@ fn list_union(
     let (mut list, mut over): (Vec<&RawValue>, Vec<&RawValue>) = (vec![], vec![]);
     for (_, r) in all.iter().filter(|(id, _)| !gone.contains(id)) {
         list.push(r);
-        if list.len() > max || js_len(&join(&list)) > chars {
+        if list.len() > max || js_len(&as_kept(&join(&list))) > chars {
             list.pop();
             over.push(r);
         }
@@ -355,50 +388,66 @@ pub(crate) fn unite(st: &impl Storage, stamps: &mut Stamps, remote: &Doc, now: u
     let gone = gone_union(v("presetsGone"), st.get("presetsGone").as_deref());
     let mut changed = false;
     for &k in LISTS {
-        let r = remote.get(k);
-        let rv = v(k).filter(|s| !s.is_empty());
-        let (more_key, base_key) = (format!("{k}:more"), format!("{k}:base"));
-        let (local, more) = (st.get(k), st.get(&more_key));
-        if !scope.synced(k) || (rv.is_none() && local.is_none() && more.is_none()) {
-            continue;
+        // again if the mixer saved between the read and the write: its save must not be written over
+        loop {
+            let r = remote.get(k);
+            let rv = v(k).filter(|s| !s.is_empty());
+            let (more_key, base_key) = (format!("{k}:more"), format!("{k}:base"));
+            let (local, more) = (st.get(k), st.get(&more_key));
+            if !scope.synced(k) || (rv.is_none() && local.is_none() && more.is_none()) {
+                break;
+            }
+            let (value, over) = if k == "presetsGone" {
+                let kept = &gone[..gone.len().min(GONE_MAX)];
+                (serde_json::to_string(kept).unwrap_or_default(), None)
+            } else {
+                let base = st.get(&base_key);
+                list_union(
+                    rv,
+                    local.as_deref(),
+                    more.as_deref(),
+                    base.as_deref(),
+                    k == "scenes",
+                    &gone,
+                )
+            };
+            if st.get(k) != local || st.get(&more_key) != more {
+                continue;
+            }
+            if local.as_deref() != Some(value.as_str()) {
+                st.set(k, &value);
+                changed = true;
+            }
+            match over {
+                Some(o) => st.set(&more_key, &o),
+                None => st.remove(&more_key),
+            }
+            if k != "presetsGone"
+                && let Some(rv) = rv
+            {
+                st.set(&base_key, rv);
+            }
+            let held = if k == "presetsGone" {
+                let sorted = |s: &str| {
+                    let mut ids = gone_from(Some(s));
+                    ids.sort();
+                    ids
+                };
+                rv.is_some_and(|rv| sorted(rv) == sorted(&value))
+            } else {
+                same_list(&value, rv)
+            };
+            // past the account's own time, so a slower clock here still counts as newer
+            if !held && already_sent(stamps, k, &value, r) {
+                break;
+            }
+            let s = match r {
+                Some(e) if held => stamp(e.t.0, Some(&value), false),
+                _ => stamp(now.max(r.map_or(0, |e| e.t.0 + 1)), Some(&value), true),
+            };
+            stamps.insert(k.to_owned(), s);
+            break;
         }
-        let (value, over) = if k == "presetsGone" {
-            (serde_json::to_string(&gone).unwrap_or_default(), None)
-        } else {
-            let base = st.get(&base_key);
-            list_union(
-                rv,
-                local.as_deref(),
-                more.as_deref(),
-                base.as_deref(),
-                k == "scenes",
-                &gone,
-            )
-        };
-        if local.as_deref() != Some(value.as_str()) {
-            st.set(k, &value);
-            changed = true;
-        }
-        match over {
-            Some(o) => st.set(&more_key, &o),
-            None => st.remove(&more_key),
-        }
-        if k != "presetsGone"
-            && let Some(rv) = rv
-        {
-            st.set(&base_key, rv);
-        }
-        let held = if k == "presetsGone" {
-            rv == Some(value.as_str())
-        } else {
-            same_list(&value, rv)
-        };
-        // past the account's own time, so a slower clock here still counts as newer
-        let s = match r {
-            Some(e) if held => stamp(e.t.0, Some(&value), false),
-            _ => stamp(now.max(r.map_or(0, |e| e.t.0 + 1)), Some(&value), true),
-        };
-        stamps.insert(k.to_owned(), s);
     }
     changed
 }
@@ -525,30 +574,7 @@ pub(crate) fn apply(st: &impl Storage, stamps: &mut Stamps, remote: &Doc, first:
         }
     }
     let lists = unite(st, stamps, remote, now);
-    let v = |k: &str| remote.get(k).and_then(|e| e.v.as_deref());
-    let rooms_gone = rooms_gone_union(v("roomsGone"), st.get("roomsGone").as_deref());
-    for &k in UNITED.iter().filter(|k| !LISTS.contains(k)) {
-        let r = remote.get(k);
-        let rv = r.and_then(|e| e.v.as_deref());
-        let local = st.get(k);
-        if !scope.synced(k) || (rv.is_none_or(str::is_empty) && local.is_none()) {
-            continue;
-        }
-        // none the account holds that this device can open: its own go up as a change (the scan)
-        if k == "rooms" && rv.is_none_or(str::is_empty) {
-            continue;
-        }
-        let value = match k {
-            "roomsGone" => rooms_gone.clone(),
-            _ => rooms_union(rv, local.as_deref(), &rooms_gone),
-        };
-        put(k, Some(&value));
-        let s = match r {
-            Some(e) if Some(value.as_str()) == rv => stamp(e.t.0, Some(&value), false),
-            _ => stamp(now, Some(&value), true),
-        };
-        stamps.insert(k.to_owned(), s);
-    }
+    let rooms = unite_rooms(st, stamps, remote, now);
     if first {
         for k in st.keys() {
             if scope.synced(&k)
@@ -559,7 +585,53 @@ pub(crate) fn apply(st: &impl Storage, stamps: &mut Stamps, remote: &Doc, first:
             }
         }
     }
-    changed || lists
+    changed || lists || rooms
+}
+
+/// The account's forgotten rooms and saved rooms (opened) united into this device's, as the lists are (`unite`). True
+/// when anything here changed.
+pub(crate) fn unite_rooms(st: &impl Storage, stamps: &mut Stamps, remote: &Doc, now: u64) -> bool {
+    let scope = Scope::of(st);
+    let v = |k: &str| remote.get(k).and_then(|e| e.v.as_deref());
+    let rooms_gone = rooms_gone_union(v("roomsGone"), st.get("roomsGone").as_deref());
+    let mut changed = false;
+    for k in ["roomsGone", "rooms"] {
+        // again if the app saved between the read and the write, as for the lists
+        loop {
+            let r = remote.get(k);
+            let rv = r.and_then(|e| e.v.as_deref());
+            let local = st.get(k);
+            if !scope.synced(k) || (rv.is_none_or(str::is_empty) && local.is_none()) {
+                break;
+            }
+            // none the account holds that this device can open: its own go up as a change (the scan)
+            if k == "rooms" && rv.is_none_or(str::is_empty) {
+                break;
+            }
+            let value = match k {
+                "roomsGone" => rooms_gone.clone(),
+                _ => rooms_union(rv, local.as_deref(), &rooms_gone),
+            };
+            if st.get(k) != local {
+                continue;
+            }
+            if local.as_deref() != Some(value.as_str()) {
+                st.set(k, &value);
+                changed = true;
+            }
+            let held = rv == Some(value.as_str());
+            if !held && already_sent(stamps, k, &value, r) {
+                break;
+            }
+            let s = match r {
+                Some(e) if held => stamp(e.t.0, Some(&value), false),
+                _ => stamp(now.max(r.map_or(0, |e| e.t.0 + 1)), Some(&value), true),
+            };
+            stamps.insert(k.to_owned(), s);
+            break;
+        }
+    }
+    changed
 }
 
 fn stamp(t: u64, v: Option<&str>, up: bool) -> Stamp {
@@ -606,6 +678,10 @@ pub(crate) fn waiting(st: &impl Storage, stamps: &Stamps) -> BTreeMap<String, Se
         if v.is_none() && never_removed(k) {
             continue;
         }
+        let v = match k.as_str() {
+            "scenes" | "stripPresets" => v.map(|v| as_kept(&v)),
+            _ => v,
+        };
         let v = match (&key, v, secret) {
             (Some(key), Some(v), true) => match seal::seal(key, k, &v) {
                 Some(sealed) => Some(sealed),
@@ -861,5 +937,45 @@ mod tests {
         assert_eq!(plain, vec!["adminKey:a".to_owned()]);
         let (keyless, plain) = open_secrets(None, &remote);
         assert!(!keyless.contains_key("rooms") && plain.is_empty());
+    }
+
+    /// The mixer saves on its own thread: one that lands while the account unites must not be written over.
+    #[test]
+    fn a_scene_saved_while_uniting_is_kept() {
+        #[derive(Clone)]
+        struct Saving(MemStorage, std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl crate::Storage for Saving {
+            fn get(&self, key: &str) -> Option<String> {
+                let was = self.0.get(key);
+                if key == "scenes" && !self.1.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let id = "22222222-2222-4222-8222-222222222222";
+                    let new = format!(r#"[{{"id":"{id}","name":"Just saved","inputs":[{{}}]}}]"#);
+                    self.0.set(key, &new);
+                }
+                was
+            }
+            fn set(&self, key: &str, value: &str) {
+                self.0.set(key, value);
+            }
+            fn remove(&self, key: &str) {
+                self.0.remove(key);
+            }
+            fn keys(&self) -> Vec<String> {
+                self.0.keys()
+            }
+        }
+        let st = Saving(MemStorage::default(), std::sync::Arc::default());
+        let id = "11111111-1111-4111-8111-111111111111";
+        let theirs = format!(r#"[{{"id":"{id}","name":"Theirs","inputs":[{{}}]}}]"#);
+        let doc = Doc::from([(
+            "scenes".to_owned(),
+            SettingEntry {
+                v: Some(theirs),
+                t: Ms(5),
+            },
+        )]);
+        unite(&st, &mut Stamps::new(), &doc, 10);
+        let now = st.0.get("scenes").unwrap();
+        assert!(now.contains("Just saved") && now.contains("Theirs"), "{now}");
     }
 }

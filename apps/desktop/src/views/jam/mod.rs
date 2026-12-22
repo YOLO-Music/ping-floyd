@@ -229,6 +229,11 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// Snap is off for this pointer: ⌘ or Ctrl, or Shift, held (Alt is a copy).
+fn free_of(m: gpui::Modifiers, cx: &App) -> bool {
+    m.secondary(cx) || m.control || m.shift
+}
+
 fn paste_item(me: &gpui::WeakEntity<JamView>) -> MenuItem {
     let me = me.clone();
     MenuItem::new("Paste", move |_, cx| {
@@ -1607,7 +1612,7 @@ impl JamView {
         let (x, y) = self.local(e.position);
         let rows = rows(&s, self.size(), self.own_heights(), &self.folders);
         let add = e.modifiers.shift || e.modifiers.secondary(cx);
-        self.free = e.modifiers.alt || e.modifiers.shift;
+        self.free = free_of(e.modifiers, cx);
         self.moved = false;
         self.status = None;
         if y >= RULER_H {
@@ -1672,13 +1677,16 @@ impl JamView {
                             .clips()
                             .filter(|(_, _, c)| self.sel.contains(&c.key))
                             .map(|(t, c, cl)| (t, c, cl.start))
-                            .collect();
+                            .collect::<Vec<_>>();
+                        let grab = picks.iter().position(|p| (p.0, p.1) == (t, c)).unwrap_or(0);
                         Some(Drag::Move {
                             picks,
                             from: self.geo.at(x),
                             by: 0.0,
                             t0: t,
                             dt: 0,
+                            grab,
+                            copy: e.modifiers.alt,
                         })
                     }
                     Part::TrimStart | Part::TrimEnd => Some(Drag::Trim {
@@ -1771,7 +1779,7 @@ impl JamView {
             if !self.sel.contains(&key) {
                 self.sel = BTreeSet::from([key]);
             }
-            Self::take_items(cx)
+            self.take_items(cx)
         } else {
             vec![paste, MenuItem::new("Import audio…", act(Self::import_picked))]
         };
@@ -1780,7 +1788,7 @@ impl JamView {
     }
 
     /// The take menu, on what is selected.
-    fn take_items(cx: &mut Context<Self>) -> Vec<MenuItem> {
+    fn take_items(&self, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let me = cx.weak_entity();
         let act = |f: fn(&mut Self, &mut Context<Self>)| {
             let me = me.clone();
@@ -1789,7 +1797,7 @@ impl JamView {
             }
         };
         let note = me.clone();
-        vec![
+        let mut items = vec![
             MenuItem::new("Split at the playhead", act(|s, cx| s.with_song(split_ops, cx))).hint("S"),
             MenuItem::new(
                 "Join with the next part",
@@ -1806,7 +1814,33 @@ impl JamView {
                 act(|s, cx| s.with_song(|s, sel, _| gain_ops(s, sel, None), cx)),
             ),
             MenuItem::new("Delete…", act(Self::delete)).hint("Delete").danger(),
-        ]
+        ];
+        let to = self.track_subs(cx);
+        items.splice(items.len() - 1..items.len() - 1, to);
+        items
+    }
+
+    /// "Move to track" and "Copy to track", with the tracks that take the selected regions.
+    fn track_subs(&self, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let me = cx.weak_entity();
+        let Some(s) = self.song.as_deref() else {
+            return Vec::new();
+        };
+        [("Move to track", false), ("Copy to track", true)]
+            .into_iter()
+            .filter_map(|(label, copy)| {
+                let subs: Vec<MenuItem> = model::onto(s, &self.sel, copy)
+                    .into_iter()
+                    .map(|(t, ops)| {
+                        let me = me.clone();
+                        MenuItem::new(t.name.clone(), move |_, cx| {
+                            me.update(cx, |s, _| s.ops(ops.clone())).ok();
+                        })
+                    })
+                    .collect();
+                (!subs.is_empty()).then(|| MenuItem::sub(label, subs))
+            })
+            .collect()
     }
 
     #[allow(clippy::too_many_lines)] // one branch per thing being dragged
@@ -1871,6 +1905,8 @@ impl JamView {
         let at = self.geo.at(x);
         let size = self.size();
         let own = self.own_heights().clone();
+        // a region's drag changes the picture only when it lands somewhere else: with Snap, a beat at a time
+        let before = (self.drag_mark(&s), self.drag_ops_now(&s), self.geo.x0, self.y0);
         let Some(d) = &mut self.drag else {
             // the pointer's shape says what a press would do there
             let rows = rows(&s, self.size(), self.own_heights(), &self.folders);
@@ -1898,12 +1934,17 @@ impl JamView {
             return;
         }
         self.moved = true;
-        self.free = e.modifiers.alt || e.modifiers.shift;
+        self.free = free_of(e.modifiers, cx);
+        let mut across = false;
         match d {
-            Drag::Move { from, by, t0, dt, .. } => {
+            Drag::Move {
+                from, by, t0, dt, copy, ..
+            } => {
+                *copy = e.modifiers.alt;
                 *by = at - *from;
                 let rows = rows(&s, size, &own, &self.folders);
                 *dt = row_at(&rows, y - RULER_H + self.y0).cast_signed() - (*t0).cast_signed();
+                across = *dt != 0;
             }
             Drag::Trim { to, .. } | Drag::Fade { to, .. } => *to = at,
             Drag::Swipe { x1, .. } => *x1 = at,
@@ -1920,7 +1961,99 @@ impl JamView {
         } else if x < 8.0 && self.geo.x0 > 0.0 {
             self.geo.scroll(-12.0);
         }
-        cx.notify();
+        // on the way to another track: the top and bottom edges scroll too
+        if across {
+            let total = rows(&s, size, &own, &self.folders).last().map_or(0.0, |r| r.y + r.h);
+            let view = un(self.bounds.get().size.height) - RULER_H;
+            self.y0 = edge_scroll(self.y0, y - RULER_H, view, total);
+        }
+        if before.0.is_none() || before != (self.drag_mark(&s), self.drag_ops_now(&s), self.geo.x0, self.y0) {
+            cx.notify();
+        }
+    }
+
+    /// What a drag would send now, or why not: the song's own refusals, and a track someone else records on.
+    fn drag_ops(&self, s: &Song, d: &Drag) -> Result<Vec<Value>, String> {
+        let ops = ops_of(s, d, self.free || !self.snap)?;
+        let locks = self.vm.open.as_ref().map_or(&[][..], |o| o.locks.as_slice());
+        for id in ops.iter().flat_map(|o| [o.get("track"), o.get("to")]).flatten() {
+            if let Some(l) = locks
+                .iter()
+                .find(|l| !l.mine && l.tracks.as_ref().is_none_or(|t| t.contains(id)))
+            {
+                let name = s.tracks.iter().find(|t| t.id == *id).map_or("", |t| t.name.as_str());
+                return Err(format!("{} is recording on “{name}”: wait for the take.", l.name));
+            }
+        }
+        Ok(ops)
+    }
+
+    fn drag_ops_now(&self, s: &Song) -> Option<Result<Vec<Value>, String>> {
+        self.drag.as_ref().map(|d| self.drag_ops(s, d))
+    }
+
+    /// The dragged region's tag (bar.beat and time, or why it can't go there), its track row, its sample, and whether
+    /// the grid line there lights up.
+    fn drag_mark(&self, s: &Song) -> Option<(String, usize, f64, bool)> {
+        let d = self.drag.as_ref().filter(|_| self.moved)?;
+        let free = self.free || !self.snap;
+        let (row, at) = model::drag_at(s, d, free)?;
+        if let Err(e) = self.drag_ops(s, d) {
+            return Some((e, row, at, false));
+        }
+        let (bar, beat, _) = s.bar_beat(at);
+        let mut text = format!("{bar}.{beat} · {}", model::clock(at));
+        if let Drag::Move { dt, copy, .. } = d {
+            if let Some(t) = s.tracks.get(row).filter(|_| *dt != 0) {
+                let _ = write!(text, " → {}", t.name);
+            }
+            if *copy {
+                text.push_str(" · copy");
+            }
+        }
+        Some((text, row, at, !free))
+    }
+
+    /// The tag over a dragged region and the grid line it snaps to. Both simply appear: nothing to reduce.
+    fn drag_overlay(&self, rows: &[Row]) -> Vec<gpui::AnyElement> {
+        let Some((text, row, at, lit)) = self.song.as_deref().and_then(|s| self.drag_mark(s)) else {
+            return Vec::new();
+        };
+        let x = self.geo.x(at);
+        let top = RULER_H + rows.get(row).map_or(0.0, |r| r.y) - self.y0;
+        // kept inside the lanes: about 6 px a letter
+        let left = x.min(self.geo.width - 6.5 * text.chars().count() as f64).max(0.0);
+        let line = (lit && (0.0..=self.geo.width).contains(&x)).then(|| {
+            div()
+                .debug_selector(|| "jam-snap-line".into())
+                .absolute()
+                .left(u(x as f32))
+                .top(u(RULER_H))
+                .bottom_0()
+                .w(u(1.))
+                .bg(rgb(pal().accent))
+                .into_any_element()
+        });
+        let tag = div()
+            .id("jam-drag-tag")
+            .debug_selector(|| "jam-drag-tag".into())
+            .role(Role::Label)
+            .aria_label(SharedString::from(text.clone()))
+            .absolute()
+            .left(u(left as f32))
+            .top(u((top - 15.).max(0.)))
+            .px(u(5.))
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(pal().accent))
+            .bg(rgb(pal().deep))
+            .font_family(MONO)
+            .text_size(u(10.))
+            .line_height(u(14.))
+            .whitespace_nowrap()
+            .child(text)
+            .into_any_element();
+        line.into_iter().chain([tag]).collect()
     }
 
     /// Lifts track `i` by its grip, `y` in the tracks and `grab` down its header.
@@ -2090,7 +2223,7 @@ impl JamView {
 
     fn finish(&mut self, d: &Drag) {
         let Some(s) = self.song.clone() else { return };
-        match ops_of(&s, d, self.free || !self.snap) {
+        match self.drag_ops(&s, d) {
             Ok(ops) => self.ops(ops),
             Err(e) => self.status = Some(e),
         }
@@ -2919,12 +3052,16 @@ impl JamView {
                 )),
             )
             .child(
-                seg("jam-snap", "magnet", "Snap to beats (Alt or Shift: free)", self.snap).on_click(cx.listener(
-                    |s, _, _, cx| {
-                        s.snap = !s.snap;
-                        cx.notify();
-                    },
-                )),
+                seg(
+                    "jam-snap",
+                    "magnet",
+                    "Snap to beats (⌘/Ctrl or Shift: free; Alt drags a copy)",
+                    self.snap,
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.snap = !s.snap;
+                    cx.notify();
+                })),
             )
             .children(punch);
         let heights = bar_well().children(
@@ -3208,6 +3345,16 @@ impl JamView {
             .children((picked.len() == 1).then(|| self.bounce_state(first, cx)).flatten())
             .children((picked.len() == 1).then(|| self.wet_dry(first, cx)).flatten())
             .child(btn("jam-copy", "Copy", "Copy (Ctrl/⌘ + C)").on_click(cx.listener(|s, _, _, cx| s.copy(cx))))
+            .child(
+                btn("jam-to-track", "To track…", "Move or copy to another track").on_click(cx.listener(
+                    |s, e: &ClickEvent, w, cx| {
+                        let items = s.track_subs(cx);
+                        if !items.is_empty() {
+                            s.open_menu("To track", e.position(), items, w, cx);
+                        }
+                    },
+                )),
+            )
             .when(!self.copied.is_empty(), |d| {
                 d.child(
                     btn("jam-paste", "Paste", "Paste at the playhead (Ctrl/⌘ + V)")
@@ -3700,7 +3847,7 @@ impl JamView {
                                 if !s.sel.contains(&key) {
                                     s.sel = BTreeSet::from([key.clone()]);
                                 }
-                                let items = Self::take_items(cx);
+                                let items = s.take_items(cx);
                                 s.open_menu("Take", e.position(), items, w, cx);
                             }))
                             .child("⋯")
@@ -4448,6 +4595,8 @@ impl JamView {
                 if s.reorder.take().is_none()
                     && s.size_drag.take().is_none()
                     && s.drag.take().is_none()
+                    && s.mark_drag.take().is_none()
+                    && s.note_drag.take().is_none()
                     && s.mark.take().is_none()
                     && s.ask.take().is_none()
                     && !s.close_export(cx)
@@ -4501,6 +4650,16 @@ impl Render for JamView {
             .bg(rgb(pal().deep))
             .text_color(rgb(pal().text))
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_modifiers_changed(cx.listener(|s, e: &gpui::ModifiersChangedEvent, _, cx| {
+                if !matches!(s.drag, Some(Drag::Move { .. } | Drag::Trim { .. })) {
+                    return;
+                }
+                s.free = free_of(e.modifiers, cx);
+                if let Some(Drag::Move { copy, .. }) = &mut s.drag {
+                    *copy = e.modifiers.alt;
+                }
+                cx.notify();
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up));
         let root = Self::keyed(root, cx);
@@ -4531,7 +4690,9 @@ impl Render for JamView {
             window.request_animation_frame();
         }
         let shown = match &self.drag {
-            Some(d) => preview(&song, d, self.free || !self.snap).map_or_else(|| song.clone(), Rc::new),
+            Some(d) => (self.drag_ops(&song, d).ok())
+                .and_then(|_| preview(&song, d, self.free || !self.snap))
+                .map_or_else(|| song.clone(), Rc::new),
             None => song,
         };
         let cycle = match &self.drag {
@@ -4628,6 +4789,7 @@ impl Render for JamView {
                     .size_full(),
             )
             .children(self.render_labels(&shown, &rows, cx))
+            .children(self.drag_overlay(&rows))
             .child({
                 let (bar, beat, _) = shown.bar_beat(pos);
                 focus_ring(div().id("jam-ruler"))

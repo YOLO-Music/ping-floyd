@@ -79,8 +79,23 @@ pub(super) struct ClipCard {
     pub(super) length_ms: u64,
     pub(super) paused: bool,
     muted: bool,
-    /// When the card was last drawn on screen ([`clock_ms`]).
+    /// When the card was last drawn on screen, and when the window was last drawn at all ([`clock_ms`]). A window
+    /// that draws nothing (covered, slow) says nothing about where the card is.
     seen: Arc<AtomicU64>,
+    drawn: Arc<AtomicU64>,
+}
+
+impl ClipCard {
+    /// The window is being drawn (before its cards are).
+    fn frame(&self) {
+        self.drawn.store(clock_ms(), Ordering::Relaxed);
+    }
+
+    /// The window has been drawing without the card for a moment.
+    fn away(&self) -> bool {
+        let drawn = self.drawn.load(Ordering::Relaxed);
+        drawn.saturating_sub(self.seen.load(Ordering::Relaxed)) > UNSEEN_MS
+    }
 }
 
 /// The playing clip: its decoding thread (it ends when `ctl` drops), its sound, the copy of a fetched file.
@@ -107,7 +122,8 @@ impl Drop for Clip {
 
 /// The decoding thread: shows each picture at its time on the wall clock (a late one is skipped for the next),
 /// paused or playing as told; a seek opens the file again there (`open(ms)`). The place it reports is the clock's, so
-/// the sound and the seek bar move on between sparse pictures.
+/// the sound and the seek bar move on between sparse pictures. It ends once the pictures and the stated length are
+/// both through: a file may hold pictures past that length (Windows' encoder), or stop short of it.
 fn run(open: impl Fn(u64) -> Result<Box<dyn ClipDecoder>, String>, ctl: &mpsc::Receiver<Ctl>, out: &Mutex<Out>) {
     let mut dec = match open(0) {
         Ok(d) => d,
@@ -119,9 +135,9 @@ fn run(open: impl Fn(u64) -> Result<Box<dyn ClipDecoder>, String>, ctl: &mpsc::R
     let mut next = dec.next_frame();
     let mut shown = Instant::now();
     loop {
-        let now = clock(base, since).min(length_ms);
+        let now = clock(base, since);
         if since.is_some() {
-            lock(out).at_ms = now;
+            lock(out).at_ms = now.min(length_ms); // only what shows is capped: a picture past the length is still due
         }
         let wait = match (&next, since) {
             (_, None) => None,
@@ -137,6 +153,8 @@ fn run(open: impl Fn(u64) -> Result<Box<dyn ClipDecoder>, String>, ctl: &mpsc::R
                 lock(out).frame = f;
                 continue;
             }
+            // the last picture holds while the length (and its sound) runs on
+            (None, Some(_)) if now < length_ms => Some(Duration::from_millis(length_ms - now).min(STEP)),
             (None, Some(_)) => {
                 // the end: held there until a seek or Play
                 (base, since) = (length_ms, None);
@@ -165,13 +183,13 @@ fn run(open: impl Fn(u64) -> Result<Box<dyn ClipDecoder>, String>, ctl: &mpsc::R
         }
         match play {
             Some(true) => since = since.or_else(|| Some(Instant::now())),
-            Some(false) => (base, since) = (clock(base, since).min(length_ms), None),
+            Some(false) => (base, since) = (clock(base, since), None),
             None => {}
         }
         match msg {
             None => return, // the card let it go
             Some(Ctl::Play(true)) => since = since.or_else(|| Some(Instant::now())),
-            Some(Ctl::Play(false)) => (base, since) = (clock(base, since).min(length_ms), None),
+            Some(Ctl::Play(false)) => (base, since) = (clock(base, since), None),
             Some(Ctl::Seek(ms)) => {
                 match open(ms) {
                     Ok(d) => dec = d,
@@ -272,6 +290,7 @@ impl Shell {
             paused: false,
             muted: false,
             seen: Arc::new(AtomicU64::new(clock_ms())),
+            drawn: Arc::default(),
         });
         cx.spawn(async move |this, cx| {
             loop {
@@ -286,6 +305,13 @@ impl Shell {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The window is being drawn: what the clip's card says it saw is measured against this.
+    pub(in crate::views) fn clip_frame(&self) {
+        if let Some(card) = &self.files_ui.cards.clip {
+            card.frame();
+        }
     }
 
     /// Stops the clip (its sound, its thread, its picture).
@@ -323,8 +349,7 @@ impl Shell {
         let Some(card) = self.files_ui.cards.clip.clone() else {
             return false;
         };
-        let away = clock_ms().saturating_sub(card.seen.load(Ordering::Relaxed)) > UNSEEN_MS;
-        if (ended || away) && !card.paused {
+        if (ended || card.away()) && !card.paused {
             self.clip_pause(true, cx); // at the end, or scrolled away
         }
         let Some(clip) = &mut self.files_ui.clip else {
@@ -493,6 +518,7 @@ pub(super) fn clip_view(
         |_, (), _, _| {},
     )
     .absolute()
+    .inset_0() // or it sits below the picture, clipped away, and the card reads as off screen
     .size_full();
     let picture = div()
         .relative()
@@ -570,17 +596,16 @@ pub(super) fn clip_view(
 mod tests {
     use super::*;
 
-    /// Pictures 30 ms apart from `from` on, 3 s in all: long enough that a slow CI machine
-    /// doesn't reach the end by itself.
-    struct Fake(u64);
+    /// Pictures 30 ms apart from the first field on, up to the second; the third is the stated length (all ms).
+    struct Fake(u64, u64, u64);
 
     impl ClipDecoder for Fake {
         fn length(&self) -> f64 {
-            3.0
+            self.2 as f64 / 1000.
         }
 
         fn next_frame(&mut self) -> Option<Frame> {
-            (self.0 < 3000).then(|| {
+            (self.0 < self.1).then(|| {
                 self.0 += 30;
                 Frame {
                     at_ms: self.0 - 30,
@@ -613,7 +638,12 @@ mod tests {
         let o = out.clone();
         let began = std::time::Instant::now();
         let t = std::thread::spawn(move || {
-            run(|ms| Ok(Box::new(Fake(ms - ms % 30)) as Box<dyn ClipDecoder>), &rx, &o);
+            // 3 s: long enough that a slow CI machine doesn't reach the end by itself
+            run(
+                |ms| Ok(Box::new(Fake(ms - ms % 30, 3000, 3000)) as Box<dyn ClipDecoder>),
+                &rx,
+                &o,
+            );
         });
         let (a, _) = until(&out, |(ms, _)| ms >= 60);
         let real = began.elapsed().as_millis() as u64;
@@ -632,5 +662,133 @@ mod tests {
         assert_eq!(end, (3000, true), "played to the end and held there");
         drop(tx);
         t.join().unwrap(); // the card let it go: the thread ends
+    }
+
+    /// Plays a clip of `length` whose last picture is before `pictures`, twice (Play after the end): each time it
+    /// ends, shows `length`, and not before both have gone by.
+    fn ends_and_starts_over(pictures: u64, length: u64) {
+        let (tx, rx) = mpsc::channel();
+        let out = Arc::new(Mutex::new(Out::default()));
+        let o = out.clone();
+        let t = std::thread::spawn(move || {
+            run(
+                |ms| Ok(Box::new(Fake(ms - ms % 30, pictures, length)) as Box<dyn ClipDecoder>),
+                &rx,
+                &o,
+            );
+        });
+        let whole = Duration::from_millis(length.max(pictures.saturating_sub(30)));
+        for round in 0..2 {
+            let began = std::time::Instant::now();
+            if round > 0 {
+                lock(&out).ended = false; // as the card's Play does
+                tx.send(Ctl::Seek(0)).unwrap();
+                tx.send(Ctl::Play(true)).unwrap();
+            }
+            let end = until(&out, |(_, ended)| ended);
+            assert_eq!(end, (length, true), "round {round}");
+            // (a little under: the thread's clock started before ours)
+            let took = began.elapsed() + Duration::from_millis(20);
+            assert!(took >= whole, "round {round} ended after {took:?}");
+        }
+        drop(tx);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn pictures_past_the_stated_length_still_end() {
+        ends_and_starts_over(600, 300);
+    }
+
+    #[test]
+    fn pictures_short_of_the_stated_length_are_held_to_it() {
+        ends_and_starts_over(150, 600);
+    }
+
+    #[test]
+    fn a_stated_length_of_nothing_still_ends() {
+        ends_and_starts_over(150, 0);
+    }
+
+    /// The card alone, in a list it can be scrolled out of.
+    struct CardView(ClipCard, WeakEntity<Shell>, gpui::ScrollHandle);
+
+    impl gpui::Render for CardView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.frame(); // as the shell does
+            div()
+                .id("list")
+                .size(px(500.))
+                .overflow_y_scroll()
+                .track_scroll(&self.2)
+                .child(clip_view(&self.0, "a.mp4", &self.1, window, cx))
+                .child(div().h(px(2000.)))
+        }
+    }
+
+    /// Plays a card for longer than [`UNSEEN_MS`], scrolled down by `scrolled`, the window drawing or not (`draws`):
+    /// whether it paused itself.
+    fn paused_after_a_while(scrolled: f32, draws: bool, cx: &mut gpui::TestAppContext) -> bool {
+        let h = crate::views::harness::shell(&format!("clip{scrolled}{draws}"), false, cx);
+        let image = ImageFrame::from_bgra(640, 360, vec![0; 640 * 360 * 4], Duration::ZERO).unwrap();
+        let card = ClipCard {
+            id: "a".into(),
+            image: Some(Arc::new(RenderImage::from_frames([image]))),
+            at_ms: 0,
+            length_ms: 0,
+            paused: false,
+            muted: false,
+            seen: Arc::new(AtomicU64::new(clock_ms())),
+            drawn: Arc::default(),
+        };
+        let (ctl, _ctl) = mpsc::channel();
+        h.window
+            .update(cx, |s, _, _| {
+                s.files_ui.clip = Some(Clip {
+                    start: 1,
+                    id: "a".into(),
+                    ctl,
+                    out: Arc::default(),
+                    sound: None,
+                    samples: None,
+                    temp: None,
+                });
+                std::rc::Rc::make_mut(&mut s.files_ui.cards).clip = Some(card.clone());
+            })
+            .unwrap();
+        let shell = h.window.entity(cx).unwrap().downgrade();
+        let scroll = gpui::ScrollHandle::new();
+        let list = scroll.clone();
+        let view = cx.add_window(move |_, _| CardView(card, shell, list));
+        cx.run_until_parked();
+        scroll.set_offset(gpui::point(px(0.), px(-scrolled)));
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(UNSEEN_MS / 2));
+            if draws {
+                view.update(cx, |_, _, cx| cx.notify()).unwrap(); // as each new picture does
+            }
+            cx.run_until_parked();
+        }
+        h.window
+            .update(cx, |s, _, cx| {
+                assert!(s.clip_tick(cx));
+                s.files_ui.cards.clip.as_ref().unwrap().paused
+            })
+            .unwrap()
+    }
+
+    #[gpui::test]
+    fn a_card_on_screen_plays_on(cx: &mut gpui::TestAppContext) {
+        assert!(!paused_after_a_while(0., true, cx));
+    }
+
+    #[gpui::test]
+    fn a_card_scrolled_out_of_view_pauses(cx: &mut gpui::TestAppContext) {
+        assert!(paused_after_a_while(1000., true, cx));
+    }
+
+    #[gpui::test]
+    fn a_window_that_stops_drawing_does_not_pause_it(cx: &mut gpui::TestAppContext) {
+        assert!(!paused_after_a_while(0., false, cx));
     }
 }
