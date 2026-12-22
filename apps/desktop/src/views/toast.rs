@@ -1,0 +1,122 @@
+//! The one notice (#1452): over every view and dialog of the main window. News and waits fade after 5 s; an error stays
+//! until it's closed.
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Task, div, rgb,
+};
+use pf_core::notice::{Tone, tone};
+
+use super::{Shell, pal};
+
+const FADE: Duration = Duration::from_secs(5);
+
+impl Shell {
+    /// Changing page drops news; an error stays until it's closed.
+    pub(super) fn drop_news(&mut self) {
+        self.notice.take_if(|n| tone(n) != Tone::Error);
+    }
+
+    pub(super) fn render_notice(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some(text) = self.notice.clone() else {
+            self.fading = None;
+            return None;
+        };
+        if self.fading.as_ref().is_none_or(|(t, _)| *t != text) {
+            let gone = text.clone();
+            let task = if tone(&text) == Tone::Error {
+                Task::ready(())
+            } else {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(FADE).await;
+                    this.update(cx, |s, cx| {
+                        if s.notice.as_ref() == Some(&gone) {
+                            s.notice = None;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+            };
+            self.fading = Some((text.clone(), task));
+        }
+        let p = pal();
+        let close = crate::widgets::button::icon_btn("notice-close", "x", "Dismiss", None).on_click(cx.listener(
+            |s, _, _, cx| {
+                s.notice = None;
+                cx.notify();
+            },
+        ));
+        let card = div()
+            .id("toast")
+            .occlude()
+            .max_w(gpui::rems(560. / 16.))
+            .mx_4()
+            .pl_3()
+            .pr_1()
+            .py_1()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(crate::mixer::look::line()))
+            .shadow_lg()
+            .bg(rgb(p.panel))
+            .child(crate::widgets::notice::line("notice", text).min_w_0()) // a long one wraps
+            .child(close);
+        Some(
+            gpui::deferred(
+                div()
+                    .absolute()
+                    .top(gpui::rems(40. / 16.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(card),
+            )
+            // over a menu too
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui::TestAppContext;
+
+    use super::super::harness::shell;
+
+    #[gpui::test]
+    fn news_fades_and_an_error_stays(cx: &mut TestAppContext) {
+        let h = shell("toast", false, cx);
+        for (text, stays) in [("Saved for later.", false), ("That channel is gone.", true)] {
+            h.window
+                .update(cx, |s, _, cx| {
+                    s.notice = Some(text.into());
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_secs(6));
+            cx.run_until_parked();
+            h.window
+                .update(cx, |s, _, _| assert_eq!(s.notice.is_some(), stays, "{text}"))
+                .unwrap();
+        }
+        // the error left standing outlives a change of page
+        h.window
+            .update(cx, |s, _, cx| {
+                s.open_settings(crate::settings_nav::Section::Appearance, cx);
+                s.close_settings(cx);
+                assert!(s.notice.is_some());
+            })
+            .unwrap();
+    }
+}

@@ -326,7 +326,11 @@ impl Shell {
     #[allow(clippy::too_many_lines)] // one story: preview, then stored or direct
     fn share(&mut self, name: &str, size: u64, data: Data, cx: &mut Context<Self>) {
         let name = pf_proto::un_bidi(name);
-        let dm = self.people_ui.dm.clone();
+        let dm = self.dm_here();
+        if dm.is_none() && self.dm_open().is_some() {
+            self.notice = Some("A file in a direct message goes only while you're both in this room.".into());
+            return cx.notify();
+        }
         if dm.is_none() && size > FILE_MAX {
             self.notice = Some(format!("{name} is over 1 GB, too big to send here."));
             return cx.notify();

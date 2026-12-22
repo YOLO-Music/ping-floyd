@@ -320,7 +320,11 @@ pub fn card_voice(
     if let Some(f) = &vm.volume {
         row = row.child(fader_row("card", f, name, vm.ears, None, on, window, cx));
     }
-    if vm.ring {
+    if vm.ring && vm.ringing {
+        // not pressed again while it rings
+        let ringing = quiet("card-ring", "Ringing…").aria_label(format!("Ringing {name}"));
+        row = row.child(ringing.aria_disabled(true).opacity(0.5));
+    } else if vm.ring {
         let (id, r) = (id.clone(), on.clone());
         row = row.child(pressed(
             quiet("card-ring", "Ring into voice").aria_label(format!("Ring {name} into voice")),

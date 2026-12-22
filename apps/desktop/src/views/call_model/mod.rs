@@ -618,6 +618,7 @@ pub(super) mod tests {
             profile: None,
             guest: false,
             devices: Vec::new(),
+            who: None,
             ears: pf_core::Ears::default(),
         }
     }

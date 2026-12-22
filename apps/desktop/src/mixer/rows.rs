@@ -148,13 +148,20 @@ pub(super) fn asks_remove(
     id: pf_core::StripId,
 ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static {
     let this = this.clone();
-    move |_, _, cx| {
+    move |_, w, cx| {
         this.update(cx, |m, cx| {
-            if m.plug_ins(id) == 0 {
+            let count = m.plug_ins(id);
+            let number = m.vm.strips.iter().find(|s| s.id == id).map_or(0, |s| s.number);
+            if count == 0 {
                 m.send(C::Remove(id));
             } else {
-                m.removing = Some(id);
-                cx.notify();
+                let them = if count == 1 {
+                    "its plug-in and its settings".to_owned()
+                } else {
+                    format!("its {count} plug-ins and their settings")
+                };
+                let text = format!("Remove input {number}? It goes with {them}.");
+                m.ask(text, "Remove input", move |m, _| m.send(C::Remove(id)), w, cx);
             }
         })
         .ok();

@@ -12,6 +12,8 @@ pub(crate) mod seal;
 mod sync;
 
 pub use kept::{ROOMS_MAX, rooms_cut, rooms_kept};
+pub use owner::is_ours;
+
 pub(crate) use sync::as_kept;
 
 use std::collections::VecDeque;

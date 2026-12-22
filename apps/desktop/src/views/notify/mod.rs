@@ -149,12 +149,12 @@ impl Shell {
 
     /// The open channel is what's on screen (no conversation over it).
     pub(super) fn channel_shown(&self) -> bool {
-        self.chat_shown() && self.people_ui.dm.is_none()
+        self.chat_shown() && !self.inbox.shown
     }
 
     /// Shows channel `i`: out of a conversation, the jam room or the call.
     pub(super) fn show_channel(&mut self, i: usize, cx: &mut Context<Self>) {
-        self.people_ui.dm = None;
+        self.inbox.shown = false;
         self.voice_ui.show_chat = true;
         self.pane = super::Pane::Chat;
         self.open_channel(i, cx);
@@ -172,7 +172,7 @@ impl Shell {
         let view = View {
             away: self.notify_ui.main_away && !in_song,
             channel: song.or_else(|| channel.filter(|_| !in_song && self.channel_shown())),
-            dm: self.people_ui.dm.clone().filter(|_| !in_song && self.chat_shown()),
+            dm: self.dm_here().filter(|_| !in_song && self.chat_shown()),
         };
         let n = &mut self.notify_ui.core;
         n.view = view;
@@ -870,6 +870,13 @@ impl Shell {
                 cx.notify();
             })),
         ));
+        col = col.child(switch(
+            "dms-on",
+            "Direct messages",
+            "Off: nothing anyone sends you is shown or kept, in any room, and nothing of yours is sent.",
+            !self.inbox.core.off(),
+            cx.listener(|s, _, _, cx| s.set_dms_off(!s.inbox.core.off(), cx)),
+        ));
         // the OS has notifications off for the app: a quiet line saying how to allow them (read only, never asked)
         if n.switch(Switch::Toast) && self.notifications_blocked(cx) {
             col = col.child(
@@ -1122,6 +1129,7 @@ mod shown_tests {
                     guest: false,
                     ears: pf_core::Ears::default(),
                     devices: Vec::new(),
+                    who: None,
                 };
                 s.people = Rc::new(PeopleVm {
                     members: vec![me],
@@ -1151,7 +1159,7 @@ mod shown_tests {
                     ..pf_core::ChatVm::default()
                 });
                 for name in ["random", "random"] {
-                    s.people_ui.dm = Some(MemberId(2));
+                    s.inbox.shown = true;
                     s.pane = Pane::Jam;
                     assert!(s.open_channel_link(name, cx));
                     assert!(s.channel_shown() && s.channel == 1, "the link shows its channel");

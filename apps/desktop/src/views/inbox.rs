@@ -1,0 +1,711 @@
+//! One inbox for direct messages (#625): the button atop the room rail, the conversations across rooms beside the open
+//! one, and what feeds `pf_core::inbox` from every connected room and sends what was waiting.
+use std::collections::BTreeMap;
+
+use gpui::{
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    StatefulInteractiveElement, Styled, div, img, prelude::*, px, rgb,
+};
+use pf_core::chat::look::GROUP_MS;
+use pf_core::inbox::{Inbox, Line, Target, key_of};
+use pf_core::people::presence_of;
+use pf_core::{Command, DmVm, PeopleVm, PersonVm, Phase};
+use pf_proto::{MemberId, Ms};
+
+use super::Shell;
+use super::people::{avatar, now_ms, pic_image, styled_name};
+use super::time;
+use crate::mixer::FileStorage;
+use crate::palette::pal;
+use crate::rooms::{room_id, room_url};
+use crate::widgets::a11y::focus_ring;
+use crate::widgets::button::{icon_btn, quiet};
+
+/// How long a refused message waits: past the room's own ration.
+const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+pub(super) struct InboxUi {
+    pub core: Inbox<FileStorage>,
+    /// The inbox is in the main column, in place of the channel.
+    pub shown: bool,
+    /// The open conversation's key.
+    pub open: Option<String>,
+    /// (session, member) -> (key, name), from each roster seen: a room's DMs name members by id.
+    seen: BTreeMap<(String, MemberId), (String, String)>,
+    len: usize,
+}
+
+impl InboxUi {
+    pub fn new(st: FileStorage) -> Self {
+        Self {
+            core: Inbox::new(st),
+            shown: false,
+            open: None,
+            seen: BTreeMap::new(),
+            len: 0,
+        }
+    }
+}
+
+impl Shell {
+    /// The name of the room we're in, as a session.
+    fn session_here(&self) -> String {
+        self.current.as_deref().map_or_default(room_id)
+    }
+
+    fn inbox_key(&self, session: &str, p: &PersonVm) -> String {
+        let ours = pf_core::is_ours(&room_url(&self.server, session).0, &self.server);
+        key_of(session, ours, p.who.as_deref(), &p.name)
+    }
+
+    /// The inbox is the signed-in user's. Someone else's now: what was on screen goes, and the background rooms join
+    /// again as whoever it is.
+    pub(super) fn inbox_owner(&mut self, cx: &mut Context<Self>) {
+        let owner = self.acct.vm.signed_in.as_ref().map_or("", |a| a.user.as_str());
+        if !self.inbox.core.set_owner(owner) {
+            return;
+        }
+        self.inbox.open = None;
+        self.inbox.seen.clear();
+        self.inbox.len = 0;
+        self.people_ui.dm_box.update(cx, |t, cx| t.set_text("", cx));
+        self.lite_restart(cx);
+        cx.notify();
+    }
+
+    /// Notes who is in `session`. False when its DMs aren't this inbox's: the roster is still the last room's, or we
+    /// signed out and the room still has us as the account.
+    fn inbox_roster(&mut self, session: &str, people: &PeopleVm) -> bool {
+        let signed_out = self.acct.vm.signed_in.is_none();
+        let mut me = people.members.iter().filter(|p| p.is_me);
+        if people.room.as_ref() != Some(&room_url(&self.server, session))
+            || signed_out && me.any(|p| p.who.as_deref().is_some_and(|w| w.starts_with("a:")))
+        {
+            return false;
+        }
+        for p in people.members.iter().filter(|p| !p.is_me) {
+            let at = (session.to_owned(), p.id.clone());
+            let who = (self.inbox_key(session, p), p.name.clone());
+            self.inbox.seen.insert(at, who);
+        }
+        true
+    }
+
+    /// A room's live DMs go into the inbox; the blocked ones (all, with DMs off) are dropped from `dms`, so nothing
+    /// else in the app sees them either.
+    pub(super) fn inbox_take(&mut self, session: &str, people: &PeopleVm, dms: &mut Vec<DmVm>, cx: &mut Context<Self>) {
+        self.inbox_owner(cx);
+        if !self.inbox_roster(session, people) {
+            return dms.clear();
+        }
+        dms.retain(|d| {
+            let Some((key, name)) = self.inbox.seen.get(&(session.to_owned(), d.with.clone())) else {
+                // nobody we've seen: with DMs off, nothing of theirs shows
+                return !self.inbox.core.off();
+            };
+            if self.inbox.core.take(key, name, &d.messages) {
+                let key = key.clone();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(RETRY).await;
+                    this.update(cx, |s, cx| {
+                        s.inbox.core.retry(&key);
+                        s.inbox_flush(cx);
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            !self.inbox.core.hidden(key)
+        });
+    }
+
+    /// Sends what was waiting for whoever is here now, through this room or a background one.
+    pub(super) fn inbox_flush(&mut self, cx: &mut Context<Self>) {
+        self.inbox_owner(cx);
+        let mut here: BTreeMap<String, Target> = BTreeMap::new();
+        let mine = self.me_person().and_then(|p| p.who.clone());
+        let session = self.session_here();
+        let joined = self.room.phase == Phase::Joined;
+        let current = joined.then(|| (session.clone(), self.people.clone()));
+        let others = (self.lite_people().into_iter()).map(|(s, p)| (s, std::rc::Rc::new(p)));
+        for (s, people) in current.into_iter().chain(others) {
+            if !self.inbox_roster(&s, &people) {
+                continue;
+            }
+            for p in people.members.iter().filter(|p| !p.is_me && !p.ghost) {
+                if mine.is_none() || p.who != mine {
+                    here.entry(self.inbox_key(&s, p))
+                        .or_insert_with(|| (s.clone(), p.id.clone()));
+                }
+            }
+        }
+        for send in self.inbox.core.due(&here) {
+            let c = Command::SendDm {
+                to: send.to,
+                text: send.text,
+                image: None,
+                w: None,
+                h: None,
+            };
+            if send.session == session {
+                self.send_command(c);
+            } else {
+                self.lite_send(&send.session, c);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The conversation on screen.
+    pub(super) fn dm_open(&self) -> Option<&str> {
+        (self.inbox.open.as_deref()).filter(|k| self.inbox.shown && !self.inbox.core.hidden(k))
+    }
+
+    /// Its member id, if they're in this room.
+    pub(super) fn dm_here(&self) -> Option<MemberId> {
+        self.inbox_person(self.dm_open()?).map(|p| p.id.clone())
+    }
+
+    /// Opens (or starts) the conversation with someone in this room.
+    pub(super) fn open_dm(&mut self, with: &MemberId, cx: &mut Context<Self>) {
+        let session = self.session_here();
+        let found = (self.person(with)).map(|p| (self.inbox_key(&session, p), p.name.clone()));
+        let Some((key, name)) = found.or_else(|| self.inbox.seen.get(&(session, with.clone())).cloned()) else {
+            return;
+        };
+        self.inbox.core.open(&key, &name);
+        self.open_conversation(Some(key), cx);
+    }
+
+    /// Shows the inbox, over the call too.
+    pub(super) fn open_conversation(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        self.close_card(cx);
+        self.inbox.shown = true;
+        self.inbox.open = key.or_else(|| self.inbox.open.take());
+        self.voice_ui.show_chat = true;
+        self.pane = super::Pane::Chat;
+        self.people_ui.dm_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// A new message in the open conversation scrolls it to the bottom.
+    pub(super) fn dms_changed(&mut self) {
+        let len = (self.inbox.open.as_ref())
+            .and_then(|k| self.inbox.core.conv(k))
+            .map_or(0, |c| c.lines.len());
+        if len != self.inbox.len {
+            self.inbox.len = len;
+            self.people_ui.dm_scroll.scroll_to_bottom();
+        }
+    }
+
+    /// The open conversation is read only while you can see it, in the active window.
+    pub(super) fn read_dm_if_seen(&mut self, window: &gpui::Window) {
+        let Some(open) = self.inbox.open.clone() else { return };
+        let seen = self.inbox.shown
+            && self.pane == super::Pane::Chat
+            && (self.voice_ui.show_chat || !super::in_voice(&self.people))
+            && window.is_window_active();
+        if !seen {
+            return;
+        }
+        self.inbox.core.read(&open);
+        if let Some(with) = self.dm_here()
+            && self.chat.dms.iter().any(|d| d.with == with && d.unread > 0)
+        {
+            self.send_command(Command::ReadDm { with });
+        }
+    }
+
+    pub(super) fn submit_dm(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.inbox.open.clone() else { return };
+        let text = self.people_ui.dm_box.read(cx).text().to_string();
+        if self.inbox.core.queue(&open, &text, now_ms()) {
+            self.people_ui.dm_box.update(cx, |t, cx| t.set_text("", cx));
+            self.dms_changed();
+            self.inbox_flush(cx);
+        }
+    }
+
+    pub(super) fn set_dms_off(&mut self, off: bool, cx: &mut Context<Self>) {
+        self.inbox.core.set_off(off);
+        self.inbox_flush(cx);
+    }
+
+    /// Blocks them or lets them back, everywhere.
+    pub(super) fn toggle_block(&mut self, with: &MemberId, cx: &mut Context<Self>) {
+        let session = self.session_here();
+        let Some((key, name)) = (self.person(with)).map(|p| (self.inbox_key(&session, p), p.name.clone())) else {
+            return;
+        };
+        if self.inbox.core.blocked().contains_key(&key) {
+            self.inbox.core.unblock(&key);
+        } else {
+            self.inbox.core.block(&key, &name);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn is_blocked(&self, p: &PersonVm) -> bool {
+        self.inbox
+            .core
+            .blocked()
+            .contains_key(&self.inbox_key(&self.session_here(), p))
+    }
+
+    /// Atop the room rail: the inbox, with what's unread in it.
+    pub(super) fn render_inbox_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let unread = self.inbox.core.unread();
+        let label = if unread > 0 {
+            format!("Direct messages, {unread} unread")
+        } else {
+            "Direct messages".into()
+        };
+        let p = pal();
+        focus_ring(div().id("rail-dms"))
+            .relative()
+            .role(Role::Button)
+            .aria_label(label)
+            .tooltip(crate::widgets::tooltip::tip("Direct messages".to_string()))
+            .focusable()
+            .tab_stop(true)
+            .size(gpui::rems(48. / 16.))
+            .flex_none()
+            .flex()
+            .justify_center()
+            .items_center()
+            .rounded(gpui::rems(1.))
+            .bg(rgb(if self.inbox.shown { p.accent } else { p.row }))
+            .child(crate::widgets::icon(
+                "message-square",
+                22.,
+                rgb(if self.inbox.shown { p.on_accent } else { p.text }),
+            ))
+            .when(unread > 0, |d| d.child(super::rail::mention_badge(unread)))
+            .on_click(cx.listener(|s, _, _, cx| s.open_conversation(None, cx)))
+            .into_any_element()
+    }
+
+    /// The conversations beside the open one.
+    pub(super) fn render_inbox(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let p = pal();
+        let mut list = div()
+            .id("inbox-list")
+            .role(Role::List)
+            .aria_label("Conversations")
+            .w(gpui::rems(14.))
+            .flex_none()
+            .h_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .px_2()
+            .border_r_1()
+            .border_color(rgb(p.deep))
+            .child(super::frame::heading("Direct messages"));
+        let convs = self.inbox.core.list();
+        if convs.is_empty() {
+            let none = if self.inbox.core.off() {
+                "Direct messages are off (Settings, Notifications)."
+            } else {
+                "No conversations yet. Right-click someone and choose Message."
+            };
+            list = list.child(div().px_2().text_color(rgb(p.muted)).child(none));
+        }
+        for (i, (k, c)) in convs.into_iter().enumerate() {
+            list = list.child(self.inbox_row(i, k, &c.name, c.unread, cx));
+        }
+        if !self.inbox.core.blocked().is_empty() {
+            list = list.child(super::frame::heading("Blocked"));
+        }
+        for (i, (k, name)) in self.inbox.core.blocked().iter().enumerate() {
+            let k = k.clone();
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .child(div().flex_1().truncate().child(name.clone()))
+                    .child(
+                        quiet(("unblock", i), "Unblock")
+                            .aria_label(format!("Unblock {name}"))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.inbox.core.unblock(&k);
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        let main = match self.inbox.open.as_ref().filter(|k| !self.inbox.core.hidden(k)) {
+            Some(k) => self.conversation(k),
+            None => div().flex_1(),
+        };
+        div().id("dm").size_full().min_w(px(0.)).flex().child(list).child(main)
+    }
+
+    /// Who has this conversation's key and is in this room.
+    fn inbox_person(&self, k: &str) -> Option<&PersonVm> {
+        let session = self.session_here();
+        (self.people.members.iter()).find(|p| !p.is_me && self.inbox_key(&session, p) == k)
+    }
+
+    fn inbox_row(&self, i: usize, k: &str, name: &str, unread: u32, cx: &mut Context<Self>) -> AnyElement {
+        let person = self.inbox_person(k);
+        let shown = person.map(|p| presence_of(p.presence.as_ref()));
+        let member = person.map(|p| p.id.clone());
+        let open = self.inbox.open.as_deref() == Some(k);
+        let label = if unread > 0 {
+            format!("{name}, {unread} unread")
+        } else {
+            name.to_owned()
+        };
+        let (k1, k2, who) = (k.to_owned(), k.to_owned(), name.to_owned());
+        div()
+            .id(("inbox-row", i))
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .hover(|s| s.bg(rgb(pal().row)))
+            .when(open, |r| r.bg(rgb(pal().row)))
+            .when(unread > 0, |r| r.font_weight(gpui::FontWeight::BOLD))
+            .when_some(member, |r, id| {
+                r.on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |s, e: &gpui::MouseDownEvent, w, cx| s.dm_menu(&id, e.position, w, cx)),
+                )
+            })
+            .child(
+                focus_ring(div().id(("inbox-open", i)))
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .focusable()
+                    .tab_stop(true)
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .gap_2()
+                    .min_w(px(0.))
+                    .on_click(cx.listener(move |s, _, _, cx| s.open_conversation(Some(k1.clone()), cx)))
+                    .child(avatar(name, person.and_then(|p| p.pic.as_deref()), shown, 24.))
+                    .child(div().flex_1().truncate().child(name.to_owned()))
+                    .when(unread > 0, |r| r.child(div().child(unread.to_string()))),
+            )
+            .child(
+                icon_btn(
+                    ("inbox-close", i),
+                    "x",
+                    format!("Delete the conversation with {name}"),
+                    None,
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    let k = k2.clone();
+                    let text = format!("Delete the conversation with {who}? Its history on this device goes.");
+                    s.ask(
+                        text,
+                        "Delete",
+                        move |s, cx| {
+                            s.inbox.core.close(&k);
+                            if s.inbox.open.as_deref() == Some(k.as_str()) {
+                                s.inbox.open = None;
+                            }
+                            cx.notify();
+                        },
+                        cx,
+                    );
+                })),
+            )
+            .into_any_element()
+    }
+
+    fn conversation(&self, k: &str) -> gpui::Div {
+        let p = pal();
+        let Some(c) = self.inbox.core.conv(k) else {
+            return div().flex_1();
+        };
+        let here = self.inbox_person(k);
+        let last = c.lines.last().map(|l| l.id);
+        let rows = c.lines.iter().enumerate().map(|(i, l)| {
+            let above = i.checked_sub(1).map(|i| &c.lines[i]);
+            let cont = above.is_some_and(|a| a.mine == l.mine && l.ts.saturating_sub(a.ts) < GROUP_MS);
+            self.inbox_line(&c.name, here, l, cont)
+                // what waits is always the end: said once, under it
+                .when(l.waiting && last == Some(l.id), |d| d.child(waiting_note(l.id)))
+        });
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .min_h(gpui::rems(48. / 16.))
+                    .border_b_1()
+                    .border_color(rgb(p.deep))
+                    .child(avatar(&c.name, here.and_then(|h| h.pic.as_deref()), None, 24.))
+                    .child(div().font_weight(gpui::FontWeight::BOLD).child(format!("@{}", c.name))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    .child(crate::widgets::scroll_tracked(
+                        "dm-bar",
+                        &self.people_ui.dm_scroll,
+                        div()
+                            .id("dm-messages")
+                            .track_scroll(&self.people_ui.dm_scroll)
+                            .role(Role::List)
+                            .aria_label(format!("Conversation with {}", c.name))
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .px_4()
+                            .py_4()
+                            // a short conversation sits on the message box, as a channel's does
+                            .child(div().flex_1())
+                            .child(
+                                div().text_color(rgb(p.muted)).child(
+                                    "Kept on this device only. Rooms pass direct messages on and never store them.",
+                                ),
+                            )
+                            .children(rows),
+                    )),
+            )
+            .child(div().px_4().pb_4().child(self.people_ui.dm_box.clone()))
+    }
+
+    fn inbox_line(&self, name: &str, here: Option<&PersonVm>, l: &Line, cont: bool) -> gpui::Div {
+        let who = if l.mine { self.me_person() } else { here };
+        let name = who.map_or(if l.mine { "You" } else { name }, |p| p.name.as_str());
+        let pic = who.and_then(|p| p.pic.as_deref());
+        let (ts, now) = (Ms(l.ts), Ms(now_ms()));
+        let when = if time::long_date(&ts) == time::long_date(&now) {
+            time::clock(&ts)
+        } else {
+            time::full(&ts)
+        };
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .min_w(px(0.))
+            .when(l.waiting, |b| b.opacity(0.6));
+        if !cont {
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(styled_name(name, who.and_then(|p| p.profile.as_ref())).font_weight(gpui::FontWeight::BOLD))
+                    .child(
+                        div()
+                            .text_size(gpui::rems(12. / 16.))
+                            .text_color(rgb(pal().muted))
+                            .child(when),
+                    ),
+            );
+        }
+        if !l.text.is_empty() {
+            body = body.child(l.text.clone());
+        }
+        match l.image.as_ref().and_then(|i| pic_image(&i.src)) {
+            Some(i) => body = body.child(img(i).max_w(gpui::rems(240. / 16.)).max_h(gpui::rems(240. / 16.))),
+            None if l.pictured => {
+                body = body.child(div().text_color(rgb(pal().muted)).child("Picture (not kept)"));
+            }
+            None => {}
+        }
+        let pic = if cont {
+            div().w(gpui::rems(40. / 16.)).flex_none().into_any_element()
+        } else {
+            avatar(name, pic, None, 40.).into_any_element()
+        };
+        (div().when(!cont, Styled::mt_4)).child(div().flex().gap_4().child(pic).child(body))
+    }
+}
+
+fn waiting_note(id: u64) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(format!("dm-waiting-{id}")))
+        .role(Role::Status)
+        .pl(gpui::rems(56. / 16.))
+        .text_size(gpui::rems(12. / 16.))
+        .text_color(rgb(pal().muted))
+        .child("Waiting to send")
+}
+
+#[cfg(test)]
+mod window_tests {
+    #![allow(clippy::unwrap_used)]
+    use std::rc::Rc;
+
+    use gpui::TestAppContext;
+    use pf_core::{AccountVm, ChatVm, Command, DmVm, PeopleVm, PersonVm, Phase, SignedInVm};
+    use pf_proto::{MemberId, Voice};
+
+    use super::super::harness::shell;
+
+    fn bob_in(room: &str) -> PeopleVm {
+        let bob = PersonVm {
+            id: MemberId(2),
+            name: "bob".into(),
+            is_me: false,
+            admin: false,
+            voice: Voice::Out,
+            muted: false,
+            deafened: false,
+            status: None,
+            emoji: None,
+            presence: None,
+            activity: None,
+            ghost: false,
+            pic: None,
+            profile: None,
+            guest: false,
+            ears: pf_core::Ears::default(),
+            devices: Vec::new(),
+            who: Some("a:bob".into()),
+        };
+        PeopleVm {
+            members: vec![bob],
+            room: Some(crate::rooms::room_url("ws://127.0.0.1:1", room)),
+            ..PeopleVm::default()
+        }
+    }
+
+    #[gpui::test]
+    fn a_message_waits_for_them_and_block_drops_theirs(cx: &mut TestAppContext) {
+        let mut h = shell("inbox", false, cx);
+        cx.run_until_parked(); // the first (empty) room view applies before ours
+        let here = bob_in("a");
+        h.room.send_modify(|r| r.phase = Phase::Joined);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.current = Some("a".into());
+                s.people = Rc::new(here.clone());
+                s.open_dm(&MemberId(2), cx);
+                s.people = Rc::default(); // bob goes
+                s.people_ui.dm_box.update(cx, |t, cx| t.set_text("hi bob", cx));
+                s.submit_dm(cx);
+                assert!(s.inbox.core.conv("a:bob").unwrap().lines[0].waiting);
+            })
+            .unwrap();
+        let mut sent = || {
+            std::iter::from_fn(|| h.commands.try_recv().ok())
+                .filter(|c| matches!(c, Command::SendDm { to, text, .. } if *to == MemberId(2) && text == "hi bob"))
+                .count()
+        };
+        assert_eq!(sent(), 0, "nobody to send it to");
+        h.window
+            .update(cx, |s, _, cx| {
+                s.people = Rc::new(here.clone());
+                s.inbox_flush(cx);
+                s.inbox_flush(cx);
+            })
+            .unwrap();
+        assert_eq!(sent(), 1, "sent once when they're back");
+        h.window
+            .update(cx, |s, _, cx| {
+                s.toggle_block(&MemberId(2), cx);
+                let chat = ChatVm {
+                    dms: vec![DmVm {
+                        with: MemberId(2),
+                        name: "bob".into(),
+                        messages: Vec::new(),
+                        unread: 3,
+                        gone: false,
+                    }],
+                    ..ChatVm::default()
+                };
+                let mut dms = chat.dms;
+                s.inbox_take("a", &here, &mut dms, cx);
+                assert!(dms.is_empty(), "nothing else in the app sees a blocked person's DMs");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_host_cant_pass_someone_off_as_a_friend(cx: &mut TestAppContext) {
+        let mut h = shell("inbox-host", false, cx);
+        cx.run_until_parked();
+        h.room.send_modify(|r| r.phase = Phase::Joined);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.current = Some("a".into());
+                s.people = Rc::new(bob_in("a"));
+                s.open_dm(&MemberId(2), cx);
+                s.people = Rc::default();
+                s.inbox.core.queue("a:bob", "for bob", 1);
+                // a room someone hosts says its member is bob
+                s.current = Some("203.0.113.5".into());
+                s.people = Rc::new(bob_in("203.0.113.5"));
+                s.inbox_flush(cx);
+                let row = pf_core::testing::message("x", "from the liar", 9);
+                let mut dms = vec![DmVm {
+                    with: MemberId(2),
+                    name: "bob".into(),
+                    messages: vec![row],
+                    unread: 1,
+                    gone: false,
+                }];
+                s.inbox_take("203.0.113.5", &bob_in("203.0.113.5"), &mut dms, cx);
+                assert_eq!(s.inbox.core.conv("a:bob").unwrap().lines.len(), 1, "only ours");
+                s.toggle_block(&MemberId(2), cx);
+                assert!(!s.inbox.core.blocked().contains_key("a:bob"));
+                // the next room's chat came before its roster: the last room's ids mean nothing there
+                s.current = Some("b".into());
+                s.people = Rc::new(bob_in("a"));
+                s.inbox_flush(cx);
+            })
+            .unwrap();
+        let sent = std::iter::from_fn(|| h.commands.try_recv().ok()).any(|c| matches!(c, Command::SendDm { .. }));
+        assert!(!sent);
+    }
+
+    #[gpui::test]
+    fn signing_out_takes_the_inbox_off_the_screen_and_sends_nothing(cx: &mut TestAppContext) {
+        let mut h = shell("inbox-out", false, cx);
+        cx.run_until_parked();
+        h.room.send_modify(|r| r.phase = Phase::Joined);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                let signed_in = AccountVm {
+                    signed_in: Some(SignedInVm {
+                        user: "ann".into(),
+                        ..SignedInVm::default()
+                    }),
+                    ..AccountVm::default()
+                };
+                s.set_account(signed_in, cx);
+                s.current = Some("a".into());
+                s.people = Rc::new(bob_in("a"));
+                s.open_dm(&MemberId(2), cx);
+                s.people = Rc::default(); // bob goes
+                s.inbox.core.queue("a:bob", "for bob", 1);
+                s.people_ui.dm_box.update(cx, |t, cx| t.set_text("half", cx));
+                s.set_account(AccountVm::default(), cx);
+                assert!(s.inbox.core.list().is_empty() && s.inbox.open.is_none());
+                assert_eq!(s.people_ui.dm_box.read(cx).text().to_string(), "");
+                s.people = Rc::new(bob_in("a"));
+                s.inbox_flush(cx);
+            })
+            .unwrap();
+        let sent = std::iter::from_fn(|| h.commands.try_recv().ok()).any(|c| matches!(c, Command::SendDm { .. }));
+        assert!(!sent);
+    }
+}
