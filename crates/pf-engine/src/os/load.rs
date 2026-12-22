@@ -60,12 +60,28 @@ pub(crate) fn load() -> Option<Load> {
     })
 }
 
+/// Linux, which only our tests run on: `/proc`. `None`: the OS wouldn't say.
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn load() -> Option<Load> {
-    None
+    let file = |name: &str| std::fs::read_to_string(format!("/proc/self/{name}")).ok();
+    let (stat, statm, io) = (file("stat")?, file("statm")?, file("io")?);
+    // counted from after the program's name, which may hold spaces: the 12th and 13th, in hundredths of a second
+    let mut times = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
+    let mut time = || times.next()?.parse::<u64>().ok();
+    let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+    Some(Load {
+        cpu: Duration::from_millis((time()? + time()?) * 10),
+        memory: pages * 4096,
+        read: io
+            .lines()
+            .find_map(|l| l.strip_prefix("rchar: "))?
+            .trim()
+            .parse()
+            .ok()?,
+    })
 }
 
-#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -79,7 +95,8 @@ mod tests {
         }
         let now = load().unwrap();
         assert!(now.cpu >= was.cpu + Duration::from_millis(50), "{was:?} {now:?}");
-        assert!(now.memory >= was.memory + (16 << 20), "{was:?} {now:?}");
+        // not that it grew: the allocator may hand out pages that were in RAM already
+        assert!(now.memory >= held.len() as u64, "{was:?} {now:?}");
         assert!(now.read >= was.read);
     }
 }
