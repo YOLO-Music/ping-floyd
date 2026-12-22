@@ -197,6 +197,8 @@ pub struct App {
     jam: watch::Receiver<JamVm>,
     chat: watch::Receiver<ChatVm>,
     people: watch::Receiver<PeopleVm>,
+    /// The background rooms' rosters by URL, for "Also in" (#550).
+    lites: Lites,
     /// Who we are to a room, for the saved rooms kept live in the background.
     identity: pf_core::AccountIdentity<WebHttp, LocalStore, WebClock>,
 }
@@ -270,8 +272,24 @@ impl App {
             jam,
             chat,
             people,
+            lites: Lites::default(),
             identity,
         }
+    }
+
+    /// "Also in" for the member `id` (JSON) of the open room (#550): `[[url, inVoice], …]` of the background rooms where
+    /// their account is now. `server`: the page's origin.
+    #[wasm_bindgen(js_name = alsoIn)]
+    pub fn also_in(&self, id: &str, server: &str) -> String {
+        let here = self.people.borrow();
+        let id = serde_json::from_str::<pf_proto::MemberId>(id).ok();
+        let Some(person) = here.members.iter().find(|p| Some(&p.id) == id.as_ref()) else {
+            return "[]".into();
+        };
+        let lites = self.lites.borrow();
+        let others: Vec<_> = lites.iter().map(|(url, v)| (url, v.borrow())).collect();
+        let rooms = pf_core::people::also_in(person, &here, others.iter().map(|(url, v)| (*url, &**v)), server);
+        serde_json::json!(rooms).to_string()
     }
 
     /// The sidebar's songs (#631, pf-core's `jam::tree`) as JSON. `fold`: the ones opened or closed by hand,
@@ -320,9 +338,18 @@ impl App {
             calls,
             files,
             jam,
+            mut people,
             ..
         } = core;
         let _ = commands.send(c);
+        self.lites.borrow_mut().insert(req_url.clone(), people.clone());
+        let listed = Listed(self.lites.clone(), req_url.clone());
+        let rosters = on_update.clone();
+        spawn_local(async move {
+            while people.changed().await.is_ok() {
+                tell(&rosters, "lite", &serde_json::json!({ "people": true }));
+            }
+        });
         let mut notify = self.notify.lite(req_url);
         let cb = on_update.clone();
         let reads = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -358,7 +385,7 @@ impl App {
         Ok(Lite {
             commands,
             reads,
-            _hold: Box::new((calls, files, jam)),
+            _hold: Box::new((calls, files, jam, listed)),
         })
     }
 
@@ -634,6 +661,17 @@ impl App {
     pub fn account(&self, json: &str) -> Result<(), JsError> {
         let c: AccountCommand = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
         self.account.send(c).map_err(|_| JsError::new("the account stopped"))
+    }
+}
+
+type Lites = Rc<RefCell<BTreeMap<String, watch::Receiver<PeopleVm>>>>;
+
+/// Takes a background room's roster off the list when its session is dropped.
+struct Listed(Lites, String);
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        self.0.borrow_mut().remove(&self.1);
     }
 }
 
