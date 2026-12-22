@@ -31,6 +31,8 @@
   import Ring from './Ring.svelte';
   import Delay from './Delay.svelte';
   import LiveTag from './LiveTag.svelte';
+  import SongTree from './SongTree.svelte';
+  import VoiceList from './VoiceList.svelte';
   import ShareStage from './ShareStage.svelte';
   import Icon from './Icon.svelte';
   import { longpress } from './longpress.js';
@@ -311,19 +313,15 @@
         {#each core.room.voiceChannels as c (c)}
           <li>
             <button class="chan voice-chan" class:here={onCall && here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}><Icon name="volume-2" /> {c}</button>
-            <ul class="in-voice-list">
-              {#each core.people.members.filter((m) => m.voice === c) as m (m.id)}
-                <li>
-                  {#if m.isMe}{m.name}{:else}<button class="voice-row" aria-haspopup="dialog" onclick={(e) => openEars(m, e.currentTarget)}>{m.name}</button><Delay id={m.id} />{/if}
-                  {#if !m.isMe && m.ears.muted}<span class="ears-muted" role="img" aria-label="Muted for you" title="Muted for you"><Icon name="volume-x" /></span>{/if}
-                  <LiveTag member={m} />
-                </li>
-              {/each}
-            </ul>
+            <VoiceList channel={c} />
           </li>
         {/each}
       </ul>
-      {#if !ui.phone}<h3>Jams</h3><button class="chan" class:here={inSong} onclick={jamRoom}><Icon name={inSong ? 'chevron-left' : 'guitar'} /> {inSong ? 'Back to chat' : 'Jam room'}</button>{/if}
+      {#if !ui.phone || core.jam.songs.length}
+        <h3>Jams</h3>
+        {#if !ui.phone}<button class="chan" class:here={inSong} onclick={jamRoom}><Icon name={inSong ? 'chevron-left' : 'guitar'} /> {inSong ? 'Back to chat' : 'Jam room'}</button>{/if}
+        <SongTree {inSong} onpick={closeDrawer} />
+      {/if}
       {#if side}{@render voiceBar(true)}{/if}
       {#if !ui.phone && self}
         <div class="me-row" class:alone={!side} role="group" aria-label="You">

@@ -196,6 +196,9 @@ export async function start() {
 
 /** One command in pf-core's serde form: send('sendChat', {channel, text}). */
 export const send = (t, c = null) => app.send(JSON.stringify({ t, c }));
+/** The sidebar's songs and what an arrow key does there (#631, pf-core's `jam::tree`, from the view models). */
+export const songTree = (fold, muted) => JSON.parse(app.songTree(JSON.stringify(fold), JSON.stringify(muted)));
+export const songKey = (fold, muted, at, key) => JSON.parse(app.songKey(JSON.stringify(fold), JSON.stringify(muted), at, key));
 /** Shares a file in chat (pf-wasm's files): gives back its chat message; throws over 1 GB, saying so. */
 export const shareFile = (file) => app.shareFile(file);
 /** A friend's file straight from them, checked against the card's name: a Blob, or a rejection with the status words. */
