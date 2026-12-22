@@ -738,7 +738,7 @@ impl Shell {
                     m.menu.update(cx, |m, _| m.chips(chips, info, t));
                 }
             }
-            CallAction::DeleteVoice(name) => self.ask_delete_voice(name.clone(), window, cx),
+            CallAction::DeleteVoice(name) => self.ask_delete_voice(name.clone(), cx),
             CallAction::RenameVoice(name) => self.start_channel_rename(true, name.clone(), window, cx),
             CallAction::CopyLink(name) => cx.write_to_clipboard(ClipboardItem::new_string(voice_link(name))),
             CallAction::AskVoiceName => self.ask_voice_name(window, cx),
@@ -881,32 +881,14 @@ impl Shell {
     }
 
     /// Admins: Delete asks first (as today), since it takes everyone in it out of voice.
-    fn ask_delete_voice(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_modal(
-            format!("Delete the voice channel {name}?"),
-            move |_, _, cx| {
-                let name = name.clone();
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        crate::widgets::button::quiet("cancel", "Cancel")
-                            .on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))),
-                    )
-                    .child(crate::widgets::button::danger("delete", "Delete").on_click(cx.listener(
-                        move |s, _, w, cx| {
-                            if let Some(c) = CallAction::DeleteVoice(name.clone()).command() {
-                                s.send_command(c);
-                            }
-                            s.close_modal(w, cx);
-                        },
-                    )))
-                    .into_any_element()
-            },
-            window,
-            cx,
-        );
+    fn ask_delete_voice(&mut self, name: String, cx: &mut Context<Self>) {
+        let text = format!("Delete {name}? Its people leave voice.");
+        let then = move |s: &mut Self, _: &mut Context<Self>| {
+            if let Some(c) = CallAction::DeleteVoice(name).command() {
+                s.send_command(c);
+            }
+        };
+        self.ask(text, "Delete", then, cx);
     }
 
     /// The Click button's prompt: tempo (20-300) and beats a bar (1-12), then everyone hears the click.

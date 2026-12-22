@@ -273,9 +273,18 @@ impl Shell {
                 }))
             };
             let delete = {
-                let id = id.clone();
-                button("event-delete", "Delete").on_click(cx.listener(move |s, _, _, _| {
-                    s.send_command(Command::Schedule(ScheduleCmd::Delete { id: id.clone() }));
+                let (id, title) = (id.clone(), e.title.clone());
+                button("event-delete", "Delete").on_click(cx.listener(move |s, _, _, cx| {
+                    let id = id.clone();
+                    let then = move |s: &mut Shell, _: &mut Context<Shell>| {
+                        s.send_command(Command::Schedule(ScheduleCmd::Delete { id }));
+                    };
+                    s.ask(
+                        format!("Delete the scheduled jam \"{title}\" for everyone?"),
+                        "Delete",
+                        then,
+                        cx,
+                    );
                 }))
             };
             tools = tools.child(edit).child(delete);

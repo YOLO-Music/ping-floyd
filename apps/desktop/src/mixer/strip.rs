@@ -18,15 +18,16 @@ use super::{
 };
 use crate::palette::pal;
 use crate::views::{FocusNext, FocusPrev};
+use crate::widgets::Slider;
 use crate::widgets::a11y::{disclosure, focus_ring};
 use crate::widgets::fader::{fader, scale};
 use crate::widgets::icon;
 use crate::widgets::notice::notice;
+use crate::widgets::rename::Rename;
 use crate::widgets::slider_capped;
 use crate::widgets::strip::WIDTH;
 pub(super) use crate::widgets::strip::{fader_value, fader_zone, foot, frame, head_name, pan_row, peak_readout, plate};
 use crate::widgets::switch::switch;
-use crate::widgets::{Slider, TextInput};
 
 /// Below this window height strips' feet go short: the fader, meter, name, Mute and Hear, with
 /// small lamps for Send and Solo.
@@ -926,23 +927,32 @@ impl MixerWindow {
 
     fn open_settings(&mut self, id: pf_core::StripId, cx: &mut Context<Self>) {
         self.toggle(Open::Settings(id), cx);
-        if self.open != Some(Open::Settings(id)) {
-            return;
-        }
+    }
+
+    /// The name field in the strip's settings ([`Rename`]).
+    pub(super) fn rename_strip(&mut self, id: pf_core::StripId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.vm.strips.iter().find(|s| s.id == id) else {
             return;
         };
-        let this = cx.weak_entity();
-        let field = cx.new(|cx| {
-            // as typed, so closing the settings by a click elsewhere loses nothing
-            TextInput::new("Strip name", "Voice, Instrument…", cx).on_change(move |text: &str, _, cx| {
-                let name = text.to_owned();
-                this.update(cx, |m, _| m.send(C::Name { strip: id, name })).ok();
-            })
+        let field = Rename::new("Strip name", &s.name, window, cx, |m, keep, _, cx| {
+            if keep {
+                m.keep_name(cx);
+            }
+            m.name = None;
+            cx.notify();
         });
-        let name = s.name.clone();
-        field.update(cx, |f, cx| f.set_text(&name, cx));
         self.name = Some((id, field));
+        self.new_field = true;
+        cx.notify();
+    }
+
+    /// Sends what's typed in the name field, and puts the field away.
+    pub(super) fn keep_name(&mut self, cx: &gpui::App) {
+        if let Some((strip, field)) = self.name.take()
+            && let Some(name) = field.value(cx)
+        {
+            self.send(C::Name { strip, name });
+        }
     }
 
     /// The strip's settings, like a popover under its well: name, colour chips, trim, and a mic's gate over its
@@ -970,9 +980,12 @@ impl MixerWindow {
             .flex()
             .flex_col()
             .gap_1();
-        if let Some((_, field)) = self.name.as_ref().filter(|(s, _)| *s == id) {
-            p = p.child(field.clone());
-        }
+        p = p.child(match self.name.as_ref().filter(|(s, _)| *s == id) {
+            Some((_, field)) => field.element(),
+            None => chip(("rename-strip", id.0), format!("Rename input {n}"), s.name.clone())
+                .on_click(cx.listener(move |m, _, w, cx| m.rename_strip(id, w, cx)))
+                .into_any_element(),
+        });
         let t = this.clone();
         let count = self.vm.strips.len();
         p = p.child(
@@ -1824,13 +1837,20 @@ fn asks_remove(
     id: pf_core::StripId,
 ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static {
     let this = this.clone();
-    move |_, _, cx| {
+    move |_, w, cx| {
         this.update(cx, |m, cx| {
-            if m.plug_ins(id) == 0 {
+            let count = m.plug_ins(id);
+            let number = m.vm.strips.iter().find(|s| s.id == id).map_or(0, |s| s.number);
+            if count == 0 {
                 m.send(C::Remove(id));
             } else {
-                m.removing = Some(id);
-                cx.notify();
+                let them = if count == 1 {
+                    "its plug-in and its settings".to_owned()
+                } else {
+                    format!("its {count} plug-ins and their settings")
+                };
+                let text = format!("Remove input {number}? It goes with {them}.");
+                m.ask(text, "Remove input", move |m, _| m.send(C::Remove(id)), w, cx);
             }
         })
         .ok();
