@@ -167,9 +167,12 @@ impl Shell {
             .when(mode == Mode::Reset, |d| d.child(field("Recovery code", &u.code)))
             .child(field(if mode == Mode::SignIn { "Password" } else { "New password" }, &u.pass))
             .child(
-                button("account-go", mode.go()).on_click(move |_, _, cx| {
-                    t1.update(cx, Shell::account_go).ok();
-                }),
+                button("account-go", mode.go())
+                    .flex()
+                    .justify_center()
+                    .on_click(move |_, _, cx| {
+                        t1.update(cx, Shell::account_go).ok();
+                    }),
             )
             .child(
                 div()

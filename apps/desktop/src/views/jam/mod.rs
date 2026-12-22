@@ -9,6 +9,7 @@
 mod bounce;
 mod inspector;
 pub(crate) mod keymap;
+mod keys_board;
 mod keys_panel;
 mod lcd;
 mod members;

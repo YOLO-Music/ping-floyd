@@ -272,7 +272,10 @@ impl Shell {
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(super::button("cancel", "Cancel").on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))))
+                    .child(
+                        crate::widgets::button::quiet("cancel", "Cancel")
+                            .on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))),
+                    )
                     .child(crate::widgets::button::danger("delete", "Delete").on_click(cx.listener(
                         move |s, _, w, cx| {
                             s.send_command(Command::Delete {
@@ -442,9 +445,8 @@ impl Shell {
         );
         if !self.list.is_following_tail() && !self.rows.is_empty() {
             col = col.child(
-                super::button("jump", "") // its text says how many are new
-                    .aria_label(look::jump_text(self.below))
-                    .child(look::jump_text(self.below))
+                // its text says how many are new
+                crate::widgets::button::pick("jump", look::jump_text(self.below), true)
                     .absolute()
                     .bottom(gpui::rems(8. / 16.))
                     .right(gpui::rems(1.))
@@ -488,8 +490,11 @@ impl Shell {
             col = col.child(
                 div()
                     .flex()
+                    .items_center()
                     .gap_2()
-                    .px_2()
+                    .mx_4()
+                    .px_4()
+                    .rounded_t_lg()
                     .bg(rgb(pal().panel))
                     .child(div().flex_1().child(format!("Replying to {}", r.name)))
                     .child(
@@ -707,6 +712,8 @@ fn message_row(
             pf_core::chat::tools::untagged(&m.text)
         )))
         .relative()
+        // the whole width: the hover band and its toolbar don't depend on how long the text is
+        .w_full()
         .pl(gpui::rems(72. / 16.))
         .pr_4()
         .pt(px(if cont { 1. } else { 16. }))

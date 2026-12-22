@@ -13,7 +13,7 @@ pub(super) use crate::widgets::button::icon_btn;
 use crate::widgets::icon;
 
 /// A sidebar section's caps heading (today's `h2`: 12 px, bold, muted).
-fn heading(text: &'static str) -> gpui::Div {
+pub(super) fn heading(text: &'static str) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -194,7 +194,7 @@ impl Shell {
                 }
                 cx.notify();
             }));
-        let mut scroll = div()
+        let scroll = div()
             .id("sidebar-scroll")
             .flex_1()
             .min_h(px(0.))
@@ -207,9 +207,6 @@ impl Shell {
             .child(heading("Jams").child(icon("flask-conical", 14., rgb(AMBER))))
             .child(jam_row)
             .children(songs);
-        if self.room.phase != pf_core::Phase::Joined {
-            scroll = scroll.child(crate::widgets::notice::line("reconnecting", "Reconnecting…".into()).p_2());
-        }
         let t2 = this.clone();
         let update_wanted = matches!(
             self.update,
@@ -223,6 +220,10 @@ impl Shell {
         let mut me_panel = div().flex().flex_col().bg(rgb(p.deep));
         // the dock has every call control: while it shows, this keeps the status only
         let dock = self.call_shown();
+        // the connection's state stays put above your row, never scrolled away under the channel list
+        if self.room.phase != pf_core::Phase::Joined {
+            me_panel = me_panel.child(crate::widgets::notice::line("reconnecting", "Reconnecting…".into()).p_2());
+        }
         if let Some(channel) = self.me_in_voice() {
             let channel = self.voice_name(channel);
             let mixer_btn = icon_btn("mixer", "sliders-vertical", "Mixer", None)

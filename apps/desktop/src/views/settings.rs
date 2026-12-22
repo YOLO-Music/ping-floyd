@@ -56,11 +56,22 @@ pub struct SettingsUi {
     search: Entity<TextInput>,
     hit: Option<usize>,
     hex: Entity<TextInput>,
+    focused: bool,
     /// The Output setting's button and list, the mixer's own.
     output: Entity<Picker>,
 }
 
 impl SettingsUi {
+    /// Focus goes to the search field when the page opens, so Tab and Escape start inside it.
+    pub(super) fn take_focus(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        let first = !self.focused;
+        if first {
+            self.focused = true;
+            window.focus(&gpui::Focusable::focus_handle(&self.search, cx), cx);
+        }
+        first
+    }
+
     pub fn new(section: Section, cx: &mut Context<Shell>) -> Self {
         Self {
             section,
@@ -75,6 +86,7 @@ impl SettingsUi {
             search: cx.new(|cx| TextInput::new("Search settings", "Search settings", cx)),
             hit: None,
             hex: cx.new(|cx| TextInput::new("Custom accent colour", "#rrggbb", cx)),
+            focused: false,
             output: {
                 let (to, from) = (cx.weak_entity(), cx.weak_entity());
                 crate::mixer::output_picker(
@@ -231,6 +243,7 @@ impl Shell {
                 let on = s == section;
                 nav = nav.child(
                     pick(("section", s as usize), s.label(), on)
+                        .text_left()
                         .when(!on, |d| d.bg(rgb(p.panel)))
                         .aria_selected(on)
                         .on_click(click(&this, move |sh, cx| {
@@ -242,13 +255,17 @@ impl Shell {
         }
         nav = nav
             .child(div().flex_1())
-            .child(quiet("whats-new-open", "What's new").on_click(click(&this, |s, cx| {
-                crate::platform::open_url("https://github.com/YOLO-Music/ping-floyd/releases/latest", cx);
-                if s.whats_new.take().is_some() {
-                    s.updater.mark_seen(&s.settings);
-                }
-                cx.notify();
-            })))
+            .child(
+                quiet("whats-new-open", "What's new")
+                    .text_left()
+                    .on_click(click(&this, |s, cx| {
+                        crate::platform::open_url("https://github.com/YOLO-Music/ping-floyd/releases/latest", cx);
+                        if s.whats_new.take().is_some() {
+                            s.updater.mark_seen(&s.settings);
+                        }
+                        cx.notify();
+                    })),
+            )
             .child(div().id("version").child(self.version_text()));
 
         let body = match section {
@@ -658,19 +675,25 @@ impl Shell {
         for (i, ch) in self.chat.channels.iter().enumerate() {
             let name = ch.name.clone();
             text = text.child(
-                div().flex().gap_2().items_center().child(format!("# {name}")).child(
-                    quiet(("del-text", i), "Delete")
-                        .aria_label(format!("Delete {name}"))
-                        .on_click(click(this, move |s, cx| {
-                            let n = name.clone();
-                            s.ask(
-                                format!("Delete # {n}? Its messages go too."),
-                                "Delete",
-                                move |s, _| s.admin(AdminReq::DeleteChannel { name: n }),
-                                cx,
-                            );
-                        })),
-                ),
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap_2()
+                    .items_center()
+                    .child(format!("# {name}"))
+                    .child(
+                        quiet(("del-text", i), "Delete")
+                            .aria_label(format!("Delete {name}"))
+                            .on_click(click(this, move |s, cx| {
+                                let n = name.clone();
+                                s.ask(
+                                    format!("Delete # {n}? Its messages go too."),
+                                    "Delete",
+                                    move |s, _| s.admin(AdminReq::DeleteChannel { name: n }),
+                                    cx,
+                                );
+                            })),
+                    ),
             );
         }
         text = text
@@ -686,19 +709,25 @@ impl Shell {
         for (i, name) in self.room.voice_channels.iter().enumerate() {
             let name = name.clone();
             voice = voice.child(
-                div().flex().gap_2().items_center().child(name.clone()).child(
-                    quiet(("del-voice", i), "Delete")
-                        .aria_label(format!("Delete {name}"))
-                        .on_click(click(this, move |s, cx| {
-                            let n = name.clone();
-                            s.ask(
-                                format!("Delete {n}? Its people leave voice."),
-                                "Delete",
-                                move |s, _| s.admin(AdminReq::DeleteVoice { name: n }),
-                                cx,
-                            );
-                        })),
-                ),
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap_2()
+                    .items_center()
+                    .child(name.clone())
+                    .child(
+                        quiet(("del-voice", i), "Delete")
+                            .aria_label(format!("Delete {name}"))
+                            .on_click(click(this, move |s, cx| {
+                                let n = name.clone();
+                                s.ask(
+                                    format!("Delete {n}? Its people leave voice."),
+                                    "Delete",
+                                    move |s, _| s.admin(AdminReq::DeleteVoice { name: n }),
+                                    cx,
+                                );
+                            })),
+                    ),
             );
         }
         voice = voice
@@ -1467,5 +1496,23 @@ mod scroll_tests {
         window.run_until_parked();
         let after = window.debug_bounds("settings-title").unwrap();
         assert!(after.origin.y < before.origin.y, "{before:?} {after:?}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod escape_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn escape_closes_the_settings_page(cx: &mut gpui::TestAppContext) {
+        let h = crate::views::harness::shell("settings-escape", false, cx);
+        h.window
+            .update(cx, |s, _, cx| s.open_settings(Section::Appearance, cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.dispatch_keystroke(h.window.into(), gpui::Keystroke::parse("escape").unwrap());
+        cx.run_until_parked();
+        assert!(h.window.update(cx, |s, _, _| s.settings_ui.is_none()).unwrap());
     }
 }

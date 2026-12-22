@@ -91,7 +91,10 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap_2()
-                .px_1()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .hover(|s| s.bg(rgb(pal().row)))
                 .when(open, |r| r.bg(rgb(pal().row)))
                 .when(d.unread > 0, |r| r.font_weight(gpui::FontWeight::BOLD))
                 .on_mouse_down(
@@ -168,7 +171,7 @@ impl Shell {
             div()
                 .flex()
                 .flex_col()
-                .child("Direct messages")
+                .child(super::frame::heading("Direct messages"))
                 .children(rows)
                 .into_any_element(),
         )
@@ -199,36 +202,51 @@ impl Shell {
         let rows = d.messages.iter().map(|m| self.dm_row(d, m, cx));
         let main = div()
             .id("dm")
-            .flex_1()
+            .size_full()
             .min_w(px(0.))
             .flex()
             .flex_col()
-            .gap_1()
-            .p_2()
+            // the same bar as a channel's (`room.rs`)
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .gap_2()
-                    .child(styled_name(&format!("@{}", d.name), profile))
-                    .child(div().text_color(rgb(pal().muted)).child(line)),
+                    .px_4()
+                    .min_h(gpui::rems(48. / 16.))
+                    .border_b_1()
+                    .border_color(rgb(pal().deep))
+                    .child(styled_name(&format!("@{}", d.name), profile).font_weight(gpui::FontWeight::BOLD))
+                    .child(div().min_w(px(0.)).truncate().text_color(rgb(pal().muted)).child(line)),
             )
-            .child(crate::widgets::scroll_tracked(
-                "dm-bar",
-                &self.people_ui.dm_scroll,
+            .child(
                 div()
-                    .id("dm-messages")
-                    .track_scroll(&self.people_ui.dm_scroll)
-                    .role(Role::List)
-                    .aria_label(format!("Conversation with {}", d.name))
                     .flex_1()
                     .min_h(px(0.))
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .child(top)
-                    .children(rows),
-            ));
+                    .child(crate::widgets::scroll_tracked(
+                        "dm-bar",
+                        &self.people_ui.dm_scroll,
+                        div()
+                            .id("dm-messages")
+                            .track_scroll(&self.people_ui.dm_scroll)
+                            .role(Role::List)
+                            .aria_label(format!("Conversation with {}", d.name))
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .px_4()
+                            .pb_2()
+                            // a short conversation sits on the message box, as a channel's does
+                            .child(div().flex_1())
+                            .child(top)
+                            .children(rows),
+                    )),
+            );
         let foot = if d.gone {
             div()
                 .id("dm-gone")
@@ -239,7 +257,7 @@ impl Shell {
         } else {
             self.people_ui.dm_box.clone().into_any_element()
         };
-        main.child(foot)
+        main.child(div().px_4().pb_4().child(foot))
     }
 
     fn dm_row(&self, d: &DmVm, m: &MessageVm, cx: &mut Context<Self>) -> gpui::Div {
