@@ -131,10 +131,6 @@ const LONG_FILES: &[(&str, &str)] = &[
         "#1452: `jam_change` is one function, read side by side with rules.ts",
     ),
     (
-        "crates/pf-core/src/mixer/mod.rs",
-        "#1452: split once the mixer work under way has merged",
-    ),
-    (
         "crates/pf-relay/src/room.rs",
         "#1452: split once the relay work under way has merged",
     ),

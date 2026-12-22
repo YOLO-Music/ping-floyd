@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 
 pub mod velopack;
 
-use crate::widgets::{a11y::focus_ring, button::quiet};
+use crate::widgets::a11y::focus_ring;
+use crate::widgets::button::{button, ghost};
 use gpui::{
     App, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, rgb,
@@ -191,10 +192,14 @@ pub fn update_box(state: &UpdateState, on_press: impl Fn(&mut Window, &mut App) 
     }
     if let Some(label) = b.button {
         col = col.child(
-            quiet("update-button", label)
-                .flex()
-                .justify_center()
-                .on_click(move |_, w, cx| on_press(w, cx)),
+            // the main action only once there is one to install
+            if matches!(state, UpdateState::Ready { .. }) {
+                button("update-button", label)
+            } else {
+                ghost("update-button", label)
+            }
+            .text_center()
+            .on_click(move |_, w, cx| on_press(w, cx)),
         );
     }
     if let Some(url) = b.link {
