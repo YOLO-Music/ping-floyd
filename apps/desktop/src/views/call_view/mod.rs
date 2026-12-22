@@ -511,6 +511,12 @@ pub(super) fn voice_people(c: &VoiceChannelVm, on: &OnAction) -> Vec<gpui::State
         .collect()
 }
 
+/// What the row of a channel another device of ours is in offers.
+fn join_here() -> gpui::Div {
+    let words = div().ml_auto().whitespace_nowrap().text_sm();
+    words.text_color(rgb(pal().text)).child("Join here")
+}
+
 /// The sidebar's voice channels: each joins on click, ours highlighted, with who is in each under it. Right-click or
 /// Shift+F10 opens a channel's menu; `can_add` shows the admins' "+"; `renaming` is a channel's name and the field in
 /// its place.
@@ -611,14 +617,7 @@ pub fn voice_list(
                     rgb(if c.here { pal().positive } else { pal().muted }),
                 ))
                 .child(c.name.clone())
-                .children(c.elsewhere.then(|| {
-                    div()
-                        .ml_auto()
-                        .whitespace_nowrap()
-                        .text_sm()
-                        .text_color(rgb(pal().text))
-                        .child("Join here")
-                })),
+                .children(c.elsewhere.then(join_here)),
         );
         out = out.children(voice_people(c, on));
     }
