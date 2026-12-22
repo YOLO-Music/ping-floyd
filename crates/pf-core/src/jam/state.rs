@@ -936,8 +936,9 @@ impl JamState {
             JamCmd::Redo => self.step(Dir::Redo, now),
             JamCmd::Lock { tracks, takes } => {
                 self.takes = takes;
-                if let Some(o) = &self.open {
-                    let m = json!({ "t": "jam", "do": "lock", "song": o.id, "tracks": tracks, "takes": takes.max(1) });
+                // no take, no lock: the song would roll with nothing recording it
+                if let Some(o) = self.open.as_ref().filter(|_| takes > 0) {
+                    let m = json!({ "t": "jam", "do": "lock", "song": o.id, "tracks": tracks, "takes": takes });
                     self.direct(m, now, &mut fx);
                 }
             }

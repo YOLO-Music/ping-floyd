@@ -355,11 +355,37 @@ impl JamView {
     }
 
     /// An arm choice by hand: arms on strips that are gone go with it (until then Record refuses, and says so).
-    pub(super) fn drop_dead_arms(&mut self) {
+    pub(super) fn drop_dead_arms(&mut self) -> bool {
         let strips = self.player.strips();
-        if !strips.is_empty() {
-            drop_gone(&mut self.rec.arms, &strips);
+        !strips.is_empty() && drop_gone(&mut self.rec.arms, &strips)
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait_for_lock(&mut self) {
+        self.rec.phase = Phase::Locking(Instant::now());
+    }
+
+    /// A strip's R in the bar: arm it onto a new track, or disarm it.
+    pub(super) fn press_arm(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.rec.busy() {
+            // Record asked for this press after a lost input: it must not turn this one off
+            let lost = self.drop_dead_arms();
+            if !self.rec.arms.iter().any(|a| a.0 == key) {
+                self.rec.arms.push((key.to_owned(), None));
+            } else if !lost {
+                self.rec.arms.retain(|a| a.0 != key);
+            }
+            self.rec_save();
         }
+        cx.notify();
+    }
+
+    /// The strip armed onto track `id`, while the mixer still has it (else its R is not lit).
+    pub(super) fn armed_here(&self, id: &Value) -> Option<String> {
+        let strips = self.player.strips();
+        (self.rec.arms.iter())
+            .find(|a| a.1.as_ref() == Some(id) && strips.iter().any(|s| s.0 == a.0))
+            .map(|a| a.0.clone())
     }
 
     /// An arm on a track the song no longer has moves to a new track: its strip stays the one that records.
@@ -425,6 +451,13 @@ impl JamView {
             self.rec.arms = vec![(key, None)];
         }
         let routes: Vec<Option<Value>> = self.armed().into_iter().map(|a| a.2).collect();
+        if routes.is_empty() {
+            // whatever the cause: a take with no file must never roll
+            return say(
+                self,
+                "No input could be armed: nothing was recorded. Press R on an input.",
+            );
+        }
         let locks = self.vm.open.as_ref().map_or_else(Vec::new, |o| o.locks.clone());
         if let Some(no) = record::refusal(&src, &routes, &locks) {
             return say(self, &no);
@@ -846,18 +879,7 @@ impl JamView {
                 btn(("jam-arm", i), text, &format!("Arm {name} to record onto a new track"))
                     .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
                     .when(on, |d| d.bg(rgb(REC)).text_color(rgb(BG)))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if !s.rec.busy() {
-                            s.drop_dead_arms();
-                            if s.rec.arms.iter().any(|a| a.0 == k) {
-                                s.rec.arms.retain(|a| a.0 != k);
-                            } else {
-                                s.rec.arms.push((k.clone(), None));
-                            }
-                            s.rec_save();
-                        }
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(move |s, _, _, cx| s.press_arm(&k, cx)))
                     .into_any_element(),
             );
         }
@@ -992,12 +1014,7 @@ impl JamView {
             return None;
         }
         let strips = self.player.strips();
-        let here = self
-            .rec
-            .arms
-            .iter()
-            .find(|a| a.1.as_ref() == Some(&t.id) && strips.iter().any(|s| s.0 == a.0))
-            .map(|a| a.0.clone());
+        let here = self.armed_here(&t.id);
         let (id, track) = (t.id.clone(), t.name.clone());
         // armed: a strip that isn't Low latency gets the amber ! (not mid-take: its fix waits for it), a silent one
         // says No signal
