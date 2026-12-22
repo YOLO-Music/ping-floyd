@@ -30,8 +30,11 @@ pub struct Player {
     looped: Option<(f64, f64)>,
     /// Your solo (track ids): only these play while any is soloed.
     solo: Vec<serde_json::Value>,
-    /// Mix mode: each track (its id as JSON text) with a rack plays into this stem.
-    stems: Vec<(String, usize)>,
+    /// Mix mode: each track or group (its id as JSON text) with a rack plays into this stem, read by the strip with this
+    /// id.
+    stems: Vec<(String, usize, u32)>,
+    /// Track groups (#672): each grouped track (its id as JSON text) and its group's rack.
+    grouped: Vec<(String, String)>,
     /// The tracks whose instrument plays here (id as JSON text), and their notes: instead of their bounces.
     notes: Vec<(String, Vec<JamNote>)>,
     /// Mix mode: the song never goes to friends.
@@ -123,7 +126,12 @@ impl Player {
                 let mut j = track(t);
                 j.mute |= !self.solo.is_empty() && !self.solo.contains(&t.id);
                 let id = t.id.to_string();
-                j.stem = self.stems.iter().find(|(k, _)| *k == id).map(|&(_, n)| n);
+                let stem = |key: &str| self.stems.iter().find(|s| s.0 == key).map(|s| (s.1, s.2));
+                // without a rack of its own, into its group's
+                let group = || self.grouped.iter().find(|(t, _)| *t == id).and_then(|(_, g)| stem(g));
+                if let Some((n, rack)) = stem(&id).or_else(group) {
+                    (j.stem, j.rack) = (Some(n), rack);
+                }
                 if let Some((_, n)) = self.notes.iter().find(|(k, _)| *k == id && j.stem.is_some()) {
                     j.notes.clone_from(n);
                     j.pieces.clear();
@@ -146,10 +154,18 @@ impl Player {
         }
     }
 
-    /// The racks' stems (track id as JSON text, stem): the song goes again when they changed.
-    pub fn stems(&mut self, stems: Vec<(String, usize)>) {
+    /// The racks' stems (track id as JSON text, stem, strip id): the song goes again when they changed.
+    pub fn stems(&mut self, stems: Vec<(String, usize, u32)>) {
         if stems != self.stems {
             self.stems = stems;
+            self.send_song();
+        }
+    }
+
+    /// The groups' tracks: the song goes again when they changed.
+    pub fn grouped(&mut self, grouped: Vec<(String, String)>) {
+        if grouped != self.grouped {
+            self.grouped = grouped;
             self.send_song();
         }
     }
@@ -172,11 +188,11 @@ impl Player {
         self.send(&Request::JamKeysUp);
     }
 
-    /// The inserts on for each track with a rack (its id as JSON text); stem 0's strip is the engine's `first`.
+    /// The inserts on for each track or group with a rack (its id as JSON text); stem 0's strip is the engine's `first`.
     pub fn racks(&self, first: usize) -> Vec<(String, pf_engine::Rack)> {
         let Some(engine) = &self.engine else { return Vec::new() };
         (self.stems.iter())
-            .filter_map(|(track, stem)| Some((track.clone(), engine.rack(first + stem)?)))
+            .filter_map(|(track, stem, _)| Some((track.clone(), engine.rack(first + stem)?)))
             .collect()
     }
 
@@ -395,6 +411,7 @@ fn track(t: &TrackPlan) -> JamTrack {
         mono: t.mix.mono,
         mute: t.mix.mute,
         stem: None,
+        rack: 0,
         notes: Vec::new(),
         pieces: t
             .pieces
@@ -563,5 +580,21 @@ mod tests {
                 eq: None
             }
         );
+    }
+
+    /// A group changes what's sent only once its rack runs: then a track without one plays into it.
+    #[test]
+    fn a_track_without_a_rack_plays_into_its_groups_once_that_runs() {
+        let mut p = Player::default();
+        p.plan(EngineCmd::SongLoad {
+            key: "s".into(),
+            tracks: plan(&song(0, 1.0, false), &[], |_| Some("a.wav".into())),
+        });
+        let last = |p: &Player| p.log.borrow().last().cloned().unwrap();
+        let plain = last(&p);
+        p.grouped(vec![("1".into(), "group9".into())]);
+        assert_eq!(last(&p), plain, "no rack on the group: the same song");
+        p.stems(vec![("group9".into(), 2, 7)]);
+        assert_eq!(last(&p).matches("stem: Some(2)").count(), 1, "{}", last(&p));
     }
 }

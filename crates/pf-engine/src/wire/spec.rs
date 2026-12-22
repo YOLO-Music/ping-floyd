@@ -1,7 +1,7 @@
 //! Devices, strips, slots and mixes as they cross the pipe.
 
 use super::base64_bytes;
-use pf_audio::{Db, InputRoute, Mix};
+use pf_audio::{Db, InputRoute, Mix, Strip};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -203,6 +203,12 @@ pub enum InputSpec {
     /// Jam stem `n`'s pair: the song's track with `JamTrack::stem` `n`, read ahead by this strip's latency (Mix
     /// mode). Such a strip is a jam track's rack: never sent to friends, heard with the monitor off.
     Jam(usize),
+    /// [`InputSpec::Jam`] whose strip goes into the bus of the second stem (a track group's rack) instead of being
+    /// heard itself, read ahead by both racks' latency. With no [`InputSpec::Bus`] on that stem, as [`InputSpec::Jam`].
+    JamInto(usize, usize),
+    /// A track group's rack: sums stem `n` (the song's tracks in it, each at its own gain and pan) and the strips
+    /// sent into it, then its slots. A jam track's rack in every other way.
+    Bus(usize),
 }
 
 /// A strip's mix (pf-audio's [`Mix`], in dB).
@@ -289,6 +295,24 @@ impl InsertSpec {
 }
 
 impl InputSpec {
+    /// The jam stem a jam track's strip reads (a bus strip has no track of its own).
+    pub(crate) fn jam_stem(self) -> Option<usize> {
+        match self {
+            Self::Jam(k) | Self::JamInto(k, _) => Some(k),
+            _ => None,
+        }
+    }
+
+    /// `strip`, reading this input, made a jam track's rack when it is one.
+    pub(crate) fn shape(self, strip: Strip) -> Strip {
+        match self {
+            Self::Jam(_) => strip.on_jam_track(),
+            Self::JamInto(_, bus) => strip.into_bus(bus),
+            Self::Bus(bus) => strip.summing(bus),
+            _ => strip,
+        }
+    }
+
     pub(crate) fn to_route(self) -> InputRoute {
         match self {
             // No interface has 65,536 channels: an absurd one saturates to a channel the device lacks (silence).
@@ -296,8 +320,10 @@ impl InputSpec {
             Self::Stereo(c) => InputRoute::Stereo(u16::try_from(c).unwrap_or(u16::MAX - 1)),
             // a slot or stem past the last reads a channel nothing writes: silence
             Self::Aux(k) if k < crate::edge::AUX => InputRoute::Stereo((crate::edge::AUX_BASE + 2 * k) as u16),
-            Self::Jam(k) if k < crate::jam::STEMS => InputRoute::Stereo((crate::jam::STEM_BASE + 2 * k) as u16),
-            Self::Aux(_) | Self::Jam(_) => InputRoute::Stereo(u16::MAX - 1),
+            Self::Jam(k) | Self::JamInto(k, _) | Self::Bus(k) if k < crate::jam::STEMS => {
+                InputRoute::Stereo((crate::jam::STEM_BASE + 2 * k) as u16)
+            }
+            Self::Aux(_) | Self::Jam(_) | Self::JamInto(..) | Self::Bus(_) => InputRoute::Stereo(u16::MAX - 1),
         }
     }
 }

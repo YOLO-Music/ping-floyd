@@ -353,6 +353,87 @@ async function accessPage() {
   check('Access: …and stay out', await bea.until(`return $('.join-card')?.textContent.includes('invite-only')`, 15000));
   for (const p of [ann, bea, cal]) await p.close();
 }
+async function inviteByWho() {
+  const at = await accountsSite();
+  const id = Date.now().toString(36);
+  const [shared, den, attic] = [`shr${id}`, `den${id}`, `att${id}`];
+  const device = async (phone) => page(phone, { ...chromes[2], ctx: (await chromes[2].browser('Target.createBrowserContext', {})).result.browserContextId });
+  const [ann, bea] = [await device(false), await device(true)];
+  const inRoom = (p, room) => p.until(`return !!$('.composer textarea') && localStorage.address === '${room}'`, 20000);
+  for (const room of [den, attic, shared]) {
+    await ann.go(`${at}/?${room}`);
+    await ann.until(`return !!$('.join-card')`, 15000);
+    await join(ann, room, 'ann');
+    await inRoom(ann, room);
+  }
+  await bea.go(at);
+  await bea.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
+  await click(bea, '#account-open');
+  await bea.until(`return $$('.acct-form').length === 1`);
+  await clickText(bea, '.sheet .segment button', 'Create account');
+  await fill(bea, '[aria-label=Username]', `bea${id}`);
+  await fill(bea, '[aria-label=Password]', 'a long enough pw 1');
+  await bea.evaluate(`$('.acct-form').requestSubmit()`);
+  await bea.until(`return !!$('[data-recovery]')`, 20000);
+  await clickText(bea, '.sheet button', 'I saved it');
+  await bea.until(`return /this one/.test($('.sheet')?.textContent ?? '')`, 10000);
+  await bea.key('Escape');
+  await bea.until(`return !$('.sheet')`);
+  await join(bea, shared, 'bea');
+  await inRoom(bea, shared);
+  const gus = client(shared, { port: AWR });
+  await gus.join('gus', 'pf-web-test-pw');
+  await gus.next('welcome');
+
+  const type = (t) =>
+    ann.evaluate(`const b = $('.composer textarea'); b.focus(); b.value = ${JSON.stringify(t)}; b.setSelectionRange(b.value.length, b.value.length); b.dispatchEvent(new Event('input', { bubbles: true })); b.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }))`);
+  const go = () => ann.evaluate(`$('.composer textarea').closest('form').requestSubmit()`);
+  const says = (t) => ann.until(`return ($('.toast')?.textContent ?? '').includes(${JSON.stringify(t)})`, 10000);
+  const list = `($('#suggest')?.textContent ?? '')`;
+  await type('/nope');
+  await go();
+  check('commands: an unknown one says so and stays in the box, never sent', (await says('Unknown command: /nope')) && (await ann.evaluate(`return $('.composer textarea').value === '/nope' && !$('.messages').textContent.includes('/nope')`)));
+  await type('/invite b');
+  check('commands: /invite suggests who is signed in', await ann.until(`return ${list}.trim() === 'bea'`, 10000), await ann.evaluate(`return ${list}`));
+  await type('/invite bea ');
+  check('commands: …then the rooms you may invite to', await ann.until(`return ${list}.includes('${den}') && ${list}.includes('${attic}')`, 10000), await ann.evaluate(`return ${list}`));
+  await ann.shot('web-invite-command');
+  await type('/invite zed');
+  await go();
+  check('invite: a name nobody here has says nothing about it', await says('Nobody by that name is online in a room with you.'));
+  await type(`/invite gus ${den}`);
+  await go();
+  check('invite: a guest gets a link instead, asked first', await ann.until(`return ($('.question')?.textContent ?? '').includes('gus is a guest')`));
+  await clickText(ann, '.question button', 'Cancel');
+  await type(`/invite bea ${den}`);
+  await go();
+  check('invite: it says they are invited', await says(`bea is invited to ${den}.`), await ann.evaluate(`return $('.toast')?.textContent`));
+  check('invite: the invited person sees who and where, and nothing takes the focus', await bea.until(`const c = $('.invited'); return c?.textContent.includes('ann invites you to ${den}') && !c.contains(document.activeElement)`, 10000), await bea.evaluate(`return $('.invited')?.textContent`));
+  check("invite: the command is in nobody's chat", await bea.evaluate(`return !$('.messages').textContent.includes('/invite')`));
+  await bea.shot('web-invited-phone');
+  const size = (w, h, mobile) => bea.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: mobile ? 2 : 1, mobile });
+  await size(940, 600, false);
+  await bea.shot('web-invited-dark-940');
+  const covers = `const c = $('.invited').getBoundingClientRect(), b = $('.composer').getBoundingClientRect(); return c.bottom <= b.top || c.top >= b.bottom`;
+  check('invite: the card leaves the message box clear, wide and on a phone', (await bea.evaluate(covers)) && (await size(390, 844, true), await sleep(300), await bea.evaluate(covers)));
+  await clickText(bea, '.invited button', 'Accept');
+  check('invite: Accept joins with no password, on this same server', (await inRoom(bea, den)) && (await bea.evaluate(`return location.origin === '${at}' && !$('.invited') && !JSON.parse(localStorage.rooms).find((r) => r.address === '${den}').password`)));
+  // the person card; bea's app only watches the shared room now
+  await ann.evaluate(`$$('.people .person').find((x) => x.textContent.includes('bea')).click()`);
+  const offered = `$$('[aria-label="Invite to"] button').map((b) => b.textContent.trim()).join()`;
+  check('invite: their card offers the rooms they are not in', await ann.until(`return ${offered} === '${attic}'`, 10000), await ann.evaluate(`return ${offered}`));
+  await ann.shot('web-invite-card');
+  await clickText(ann, '[aria-label="Invite to"] button', attic);
+  check('invite: it reaches them in a room their app is only watching', await bea.until(`return $('.invited')?.textContent.includes('ann invites you to ${attic}')`, 15000));
+  await clickText(bea, '.invited button', 'Block invites from ann');
+  await bea.until(`return !$('.invited')`);
+  await type(`/invite bea ${attic}`);
+  await go();
+  await sleep(2500);
+  check('invite: blocked, their invites show nothing', await bea.evaluate(`return !$('.invited')`));
+  gus.ws.close();
+  for (const p of [ann, bea]) await p.close();
+}
 async function recording() {
   const room = `rec${Date.now().toString(36)}`;
   const r = await page(false, chromes[2]);
@@ -737,6 +818,11 @@ async function songsAndNotes() {
   check('notes: a region’s note follows the region', moved, JSON.stringify(await marks()));
   await click(r, '.pin[aria-label*="late on the two"]');
   check('notes: a tap on a pin opens its note with its actions', await r.until(`const d = $('dialog'); return !!d && /late on the two/.test(d.textContent) && ['Jump', 'Reply', 'Resolve', 'Share', 'Edit', 'Delete'].every((w) => [...d.querySelectorAll('.chip')].some((b) => b.textContent.trim() === w))`), await r.evaluate(`return $('dialog')?.textContent ?? 'no sheet'`));
+  check('with a mouse a note card\'s actions fit one row, its targets 32 px', await r.evaluate(`const b = [...$('dialog .chips-row').children].map((x) => x.getBoundingClientRect()); return new Set(b.map((q) => Math.round(q.top))).size === 1 && b.every((q) => q.height >= 31.5 && q.height < 44)`), await r.evaluate(`return [...$('dialog .chips-row').children].map((x) => Math.round(x.getBoundingClientRect().width) + 'x' + Math.round(x.getBoundingClientRect().height) + '@' + Math.round(x.getBoundingClientRect().top)).join()`));
+  await r.shot('web-mouse-note');
+  await r.send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 800, deviceScaleFactor: 1, mobile: false });
+  check('...and in a narrower window\'s side panel, all inside it', await r.until(`const d = $('dialog .chips-row'); const b = [...d.children].map((x) => x.getBoundingClientRect()); return new Set(b.map((q) => Math.round(q.top))).size === 1 && b.at(-1).right <= d.getBoundingClientRect().right + 0.5`));
+  await r.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await clickText(r, 'dialog .chip', 'Reply');
   check('notes: Reply from a pin goes to the note box', await r.until(`return !$('dialog') && document.activeElement === $('.notes form input') && $('.notes form input').placeholder === 'Reply to the note'`), await r.evaluate(`return document.activeElement.outerHTML.slice(0, 120)`));
   await fill(r, '.notes form input', 'on it');
@@ -1382,6 +1468,17 @@ async function accountAndDiscord(room) {
   );
 }
 
+// A server of its own: a room believes a signed-in account only when it sees the address the app dialled, and wrangler dev
+// hands it wrangler.toml's route unless told otherwise (the other checks here expect that, so guests)
+let accountsUp;
+const accountsSite = () =>
+  (accountsUp ??= (async () => {
+    const at = `http://127.0.0.1:${AWR}`;
+    wrangler(AWR, AINSP, 'accounts', ['--local-upstream', `127.0.0.1:${AWR}`]);
+    if (!(await up(at))) throw new Error('the second wrangler dev did not start');
+    return at;
+  })());
+
 // --- "Also in" on the person card, and someone only there in the background listed as Offline (#550) ---
 async function alsoIn() {
   const { browser } = chromes[2];
@@ -1392,11 +1489,7 @@ async function alsoIn() {
     await join(p, room, name);
     await inRoom(p, room);
   };
-  // A server of its own: a room believes a signed-in account only when it sees the address the app dialled, and wrangler
-  // dev hands it wrangler.toml's route unless told otherwise (the other checks here expect that, so guests)
-  const at = `http://127.0.0.1:${AWR}`;
-  wrangler(AWR, AINSP, 'accounts', ['--local-upstream', `127.0.0.1:${AWR}`]);
-  if (!(await up(at))) throw new Error('the second wrangler dev did not start');
+  const at = await accountsSite();
   // juno: signed in, one tab in each of two rooms (the attic's tab also watches the garage in the background)
   const theirs = await fresh();
   const j1 = await page(false, theirs);
@@ -1504,7 +1597,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(alsoIn).then(inviteByWho); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 

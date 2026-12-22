@@ -165,4 +165,23 @@ mod jobs {
             "Bounce now: bob's too"
         );
     }
+
+    /// #1387: a region just made, and one whose notes were all deleted.
+    #[test]
+    fn an_empty_region_is_bounced_only_over_an_old_bounce_and_by_no_plug_in() {
+        for kind in ["keys", "plugin"] {
+            let song = |notes: serde_json::Value, blob: serde_json::Value| {
+                json!({ "id": "s", "bpm": 120, "tracks": [{ "id": 1, "name": "T", "sound": {"kind": kind}, "clips": [
+                    { "id": 10, "by": "me", "start": 0, "length": 96000, "v": 1, "stale": true, "blob": blob, "notes": notes },
+                ]}]})
+            };
+            let made = song(json!([]), json!(null));
+            assert_eq!(bounce_jobs(None, &made, "me"), []);
+            assert_eq!(bounce_job(&made, &json!(10)), None, "no Bounce now either");
+            let drawn = song(json!([0, 480, 60, 100]), json!(null));
+            assert_eq!(bounce_jobs(None, &drawn, "me")[0].kind, kind);
+            let cleared = &bounce_jobs(None, &song(json!([]), json!("old")), "me")[0];
+            assert_eq!((cleared.kind.as_str(), cleared.notes.len()), ("keys", 0));
+        }
+    }
 }

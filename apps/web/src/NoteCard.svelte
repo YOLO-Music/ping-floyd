@@ -18,17 +18,24 @@
 <p class="note-text">{n.text}</p>
 {#each n.replies ?? [] as r, i (i)}<p class="reply"><b>{r.by}</b> {r.text}</p>{/each}
 <div class="chips-row">
-  <button class="chip" onclick={() => (jump(n), onact())}><Icon name="play" /> Jump</button>
+  <button class="chip small" title="Jump" onclick={() => (jump(n), onact())}><Icon name="play" /> <span class="word">Jump</span></button>
   <button class="chip" disabled={readOnly} onclick={() => ask('reply', '')}>Reply</button>
-  <button class="chip" disabled={readOnly} onclick={() => (op({ do: 'comment', comment: n.id, done: !n.done }), onact())}><Icon name="circle-check" /> {n.done ? 'Reopen' : 'Resolve'}</button>
-  <button class="chip" aria-label="Share this spot in the song's chat" onclick={() => (share(song, open.id, `${n.text.slice(0, 24)}${n.text.length > 24 ? '…' : ''}`, n.from), onact())}><Icon name="map-pin" /> Share</button>
+  <button class="chip small" title={n.done ? 'Reopen' : 'Resolve'} disabled={readOnly} onclick={() => (op({ do: 'comment', comment: n.id, done: !n.done }), onact())}><Icon name="circle-check" /> <span class="word">{n.done ? 'Reopen' : 'Resolve'}</span></button>
+  <button class="chip small" aria-label="Share this spot in the song's chat" title="Share this spot in the song's chat" onclick={() => (share(song, open.id, `${n.text.slice(0, 24)}${n.text.length > 24 ? '…' : ''}`, n.from), onact())}><Icon name="map-pin" /> <span class="word">Share</span></button>
   {#if n.mine || core.jam.admin}
-    <button class="chip" disabled={readOnly} onclick={() => ask('edit', n.text)}><Icon name="pencil" /> Edit</button>
-    <button class="chip" disabled={readOnly} onclick={() => ((noteBox.dropping = { id: n.id, what: 'this note' }), onact('confirm'))}><Icon name="trash-2" /> Delete</button>
+    <button class="chip small" title="Edit" disabled={readOnly} onclick={() => ask('edit', n.text)}><Icon name="pencil" /> <span class="word">Edit</span></button>
+    <button class="chip small" title="Delete" disabled={readOnly} onclick={() => ((noteBox.dropping = { id: n.id, what: 'this note' }), onact('confirm'))}><Icon name="trash-2" /> <span class="word">Delete</span></button>
   {/if}
 </div>
 
 <style>
   p { margin: 0 0 4px; overflow-wrap: anywhere; }
   .reply { padding-left: 12px; border-left: 2px solid var(--bg-3); }
+  /* with a mouse the card's actions fit one row, in the 280 px side panel too: all but Reply are their icons, the names in tooltips */
+  @media (pointer: fine) and (not (any-pointer: coarse)) {
+    .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .small { min-width: var(--tap); }
+    .chips-row { gap: 2px; flex-wrap: nowrap; }
+    .chip { padding: 0 6px; }
+  }
 </style>

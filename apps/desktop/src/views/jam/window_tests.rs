@@ -383,6 +383,7 @@ fn a_bounce_is_imported_into_its_own_song_or_says_it_wasnt(cx: &mut TestAppConte
                     j.export = None;
                     j.toggle_export(cx);
                     let b = crate::jam_export::Bounced {
+                        late: String::new(),
                         path: path.clone(),
                         start: 9_600,
                         clipped: false,
@@ -1120,7 +1121,7 @@ fn a_drag_within_a_beat_rebuilds_nothing(cx: &mut TestAppContext) {
 }
 
 /// Draws, then clicks what has this debug selector.
-fn press(v: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn press(v: &mut VisualTestContext, selector: &'static str) {
     draw(v);
     let at = v
         .debug_bounds(selector)

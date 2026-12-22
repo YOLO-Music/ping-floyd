@@ -2,7 +2,7 @@
 
 use super::{Host, Rack, Slot, state_of};
 use crate::insert::Marked;
-use crate::wire::{GateSpec, InputSpec, InsertSpec, LivePlugin, Request, SlotSpec, StripSpec};
+use crate::wire::{GateSpec, InsertSpec, LivePlugin, Request, SlotSpec, StripSpec};
 use pf_audio::{Command, Edit, Graph, InputRoute, Insert, MAX_STRIPS, SLOTS, SlotOrder, SlotRef, Strip, StripIndex};
 
 use std::sync::Arc;
@@ -64,6 +64,32 @@ fn same_plugin(a: &InsertSpec, b: &InsertSpec) -> bool {
     }
 }
 
+/// Which running strip each new one takes its plug-ins from: itself (by id) if its rack is unchanged, else one with
+/// the same rack in the same place, else anywhere (a strip added above the others still keeps theirs).
+fn carried_from(old: &[StripSpec], new: &[StripSpec]) -> Vec<Option<usize>> {
+    let mut from = vec![None; new.len()];
+    let mut taken = vec![false; old.len()];
+    for pass in 0..3 {
+        for (i, spec) in new.iter().enumerate() {
+            if from[i].is_some() {
+                continue;
+            }
+            let found = (0..old.len()).find(|&j| {
+                let near = match pass {
+                    0 => spec.id != 0 && old[j].id == spec.id,
+                    1 => j == i,
+                    _ => true,
+                };
+                near && !taken[j] && same_rack(&old[j], spec)
+            });
+            if let Some(j) = found {
+                (from[i], taken[j]) = (Some(j), true);
+            }
+        }
+    }
+    from
+}
+
 impl Host {
     /// Builds every strip from its spec (a new device: nothing to carry).
     pub(super) fn build_all(&mut self) {
@@ -78,28 +104,17 @@ impl Host {
         if new.len() > MAX_STRIPS {
             return self.fail("strips", None, format!("more than {MAX_STRIPS} strips"));
         }
-        self.jam.stems(new.iter().map(|s| s.input));
         if self.run.is_none() {
+            self.jam.stems(new.iter().map(|s| s.input));
             self.strips = new;
             return;
         }
         let old_specs = std::mem::take(&mut self.strips);
         let mut old: Vec<Option<Rack>> = std::mem::take(&mut self.live).into_iter().map(Some).collect();
-        let mut carry: Vec<Option<(usize, Rack)>> = new.iter().map(|_| None).collect();
-        // the same place first, then anywhere: a strip added above the others still keeps theirs
-        for anywhere in [false, true] {
-            for (i, spec) in new.iter().enumerate() {
-                if carry[i].is_some() {
-                    continue;
-                }
-                let found = (0..old.len()).find(|&j| {
-                    (anywhere || j == i) && old[j].is_some() && old_specs.get(j).is_some_and(|o| same_rack(o, spec))
-                });
-                if let Some(j) = found {
-                    carry[i] = old[j].take().map(|rack| (j, rack));
-                }
-            }
-        }
+        let carry: Vec<Option<(usize, Rack)>> = carried_from(&old_specs, &new)
+            .into_iter()
+            .map(|j| j.and_then(|j| Some((j, old.get_mut(j)?.take()?))))
+            .collect();
         // What isn't carried leaves the layout now (it runs until the swap, listed as on its way out).
         self.retired.extend(old.into_iter().flatten().flatten().flatten());
         let carried_specs: Vec<_> = carry
@@ -141,7 +156,7 @@ impl Host {
             self.strips.push(spec);
         }
         self.write_live(None);
-        self.jam.remap(&from);
+        let carried_from = from.clone();
         let inputs = self.run.as_ref().map_or(0, |r| r.inputs);
         let mut strips = Vec::with_capacity(from.len());
         for (i, from) in from.into_iter().enumerate() {
@@ -158,9 +173,7 @@ impl Host {
             if spec.instrument {
                 strip = strip.on_instrument_track();
             }
-            if matches!(spec.input, InputSpec::Jam(_)) {
-                strip = strip.on_jam_track();
-            }
+            strip = spec.input.shape(strip);
             let mut kept = None;
             if let Some(gate) = spec.gate {
                 // a carried strip keeps its gate's settings handle: the threshold stays live
@@ -194,10 +207,15 @@ impl Host {
         let strips = (strips.into_iter().zip(&self.strips))
             .map(|(strip, spec)| strip.with_mix(spec.mix.to_mix()))
             .collect();
-        self.seat();
         if let Some(graph) = Graph::try_new(strips) {
-            self.send(Command::Graph(Box::new(graph))); // never past MAX_STRIPS: checked before anything loads
+            let owners = crate::jam::owners(self.strips.iter().map(|s| (s.id, s.input)));
+            self.send(Command::Graph(Box::new(graph.tagged(owners)))); // never past MAX_STRIPS: checked before anything loads
         }
+        // the read-ahead follows the graph: the running layout keeps its own while this one loads
+        self.jam.stems(self.strips.iter().map(|s| s.input));
+        self.jam.remap(&carried_from);
+        // after it: an instrument moved to another stem reads it once the song is mixed that way
+        self.seat();
         self.write_live(None);
         for (strip, slot, uid, state) in tell {
             self.emit_state(strip, slot, uid, state);
@@ -382,10 +400,7 @@ impl Host {
 
     /// The jam stem strip `i` reads.
     fn stem(&self, i: usize) -> Option<usize> {
-        match self.strips.get(i)?.input {
-            InputSpec::Jam(k) => Some(k),
-            _ => None,
-        }
+        self.strips.get(i)?.input.jam_stem()
     }
 
     /// Every instrument reads the notes of its strip's stem.
@@ -466,5 +481,32 @@ impl Host {
         {
             self.retired.push(built);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{InputSpec, MixSpec};
+
+    /// A strip that moved keeps its own plug-ins, not those of one with the same rack now where it was: their
+    /// states differ (a group's rack goes before the tracks').
+    #[test]
+    fn a_strip_that_moved_takes_its_own_rack() {
+        let strip = |id| StripSpec {
+            id,
+            input: InputSpec::Jam(0),
+            mix: MixSpec::default(),
+            slots: Vec::new(),
+            instrument: false,
+            gate: None,
+        };
+        let old = [strip(1), strip(2)];
+        assert_eq!(
+            carried_from(&old, &[strip(3), strip(1), strip(2)]),
+            [None, Some(0), Some(1)]
+        );
+        // no ids (or new ones): by place, then anywhere
+        assert_eq!(carried_from(&old, &[strip(7), strip(8)]), [Some(0), Some(1)]);
     }
 }

@@ -74,6 +74,11 @@ pub struct JamTrack {
     /// A track with a rack: played into stem `n` (an `InputSpec::Jam` strip's input, its rack) instead of the monitor pair.
     #[serde(default)]
     pub stem: Option<usize>,
+    /// The `StripSpec::id` of the rack it plays into: it follows that strip to whichever stem the running layout has
+    /// it read, and is silent while none does, so a layout still loading never gets it through another strip's
+    /// volume. 0: `stem`, whoever reads it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rack: u32,
     /// What its instrument plays: the `InsertSpec::Vst3` with `instrument` in that stem's strip. Without a stem, nothing.
     #[serde(default)]
     pub notes: Vec<JamNote>,
@@ -109,4 +114,9 @@ pub struct JamPiece {
     pub fade_in: f64,
     /// Linear fade-out to its end, in samples.
     pub fade_out: f64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's shape
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
