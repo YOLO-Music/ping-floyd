@@ -90,6 +90,8 @@ pub enum Notice {
 /// What the engine has been told, sent again in full after a restart.
 #[derive(Clone, Debug, Default)]
 struct State {
+    /// The last `Devices`: the app asks at launch, before the first engine's pipe is there.
+    list: Option<Request>,
     /// The open asked last (`Open` or `OpenInput`); `None` once closed or gone.
     device: Option<Request>,
     strips: Vec<StripSpec>,
@@ -634,6 +636,7 @@ impl State {
         match request {
             Request::Open { .. } | Request::OpenInput { .. } => self.device = Some(request.clone()),
             Request::Close => self.device = None,
+            Request::Devices { .. } => self.list = Some(request.clone()),
             Request::Strips { strips } => self.strips.clone_from(strips),
             Request::Mix { strip, mix } => {
                 if let Some(s) = self.strips.get_mut(*strip) {
@@ -714,7 +717,6 @@ impl State {
             }
             Request::JamRender(_)
             | Request::JamRecord { .. }
-            | Request::Devices { .. }
             | Request::OpenEditor { .. }
             | Request::Measure { .. }
             | Request::JamPlay { .. }
@@ -731,9 +733,10 @@ impl State {
 
     /// Everything, in the order the engine builds it once: the strips, the monitor, the sides, then the device.
     fn requests(&self) -> Vec<Request> {
-        let mut all = vec![Request::Strips {
+        let mut all: Vec<Request> = self.list.iter().cloned().collect();
+        all.push(Request::Strips {
             strips: self.strips.clone(),
-        }];
+        });
         if let Some((on, first_output)) = self.monitor {
             all.push(Request::Monitor { on, first_output });
         }
@@ -1458,6 +1461,16 @@ mod tests {
         assert!(done.frames == 0 && done.error.is_some(), "{done:?}");
         assert!(!dir.join("t.flac.rec").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_device_list_asked_of_no_engine_is_asked_of_the_next() {
+        let mut state = State::default();
+        let ask = Request::Devices {
+            backend: crate::wire::BackendKind::Null,
+        };
+        state.apply(&ask);
+        assert_eq!(state.requests()[0], ask);
     }
 
     #[test]
