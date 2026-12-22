@@ -17,7 +17,7 @@ import { rules } from './rules.mjs';
 const ROOT = path.resolve(import.meta.dirname, '../../..');
 const DIST = path.join(ROOT, 'apps/web/dist');
 const OFF = Number(process.env.PF_PORT_OFFSET ?? 0);
-const [WR, INSP, CDP, KLIPY, NWR, NINSP, GOOG, CDP2] = [8987, 8988, 9581, 8989, 8993, 8994, 8992, 9582].map((p) => p + OFF);
+const [WR, INSP, CDP, KLIPY, NWR, NINSP, GOOG, CDP2, CDP3] = [8987, 8988, 9581, 8989, 8993, 8994, 8992, 9582, 9583].map((p) => p + OFF);
 const SITE = `http://127.0.0.1:${WR}`;
 const CHROME = process.env.CHROME ?? { darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe' }[process.platform] ?? 'google-chrome';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -132,7 +132,7 @@ async function chrome(port) {
     });
   return { port, browser };
 }
-const chromes = [await chrome(CDP), await chrome(CDP2)];
+const chromes = [await chrome(CDP), await chrome(CDP2), await chrome(CDP3)]; // each its own profile: the account's stored settings stay the account's
 
 // A page over the DevTools protocol: evaluate(expr) runs an async body in it and returns its value.
 // phone: true (390 px touch), 'tablet' (834 px touch), false (a computer)
@@ -239,7 +239,7 @@ const LOOPBACK = `const connect = AudioNode.prototype.connect;
   AudioContext.prototype.createMediaStreamSource = function (stream) { if (!stream.__loop) return realSource.call(this, stream); this.__loop ??= new DelayNode(this, { delayTime: 0.08 }); const g = new GainNode(this); connect.call(this.__loop, g); return g; };`;
 async function recording() {
   const room = `rec${Date.now().toString(36)}`;
-  const r = await page(false, chromes[1]);
+  const r = await page(false, chromes[2]);
   await r.send('Page.addScriptToEvaluateOnNewDocument', { source: LOOPBACK });
   await r.go(SITE);
   await join(r, room, 'rio');
@@ -356,7 +356,7 @@ async function recording() {
   await r.until(`return /Stop/.test($('.rec-button')?.textContent)`, 10000);
   await sleep(4000);
   await r.close();
-  const back = await page(false, chromes[1]);
+  const back = await page(false, chromes[2]);
   await back.go(SITE);
   await join(back, room, 'rio');
   await intoSong(back);
@@ -374,7 +374,7 @@ async function recording() {
   await clipsNow((c) => c.some((x) => x.lanes?.length === 4));
   check('record: leaving the song mid-take stops it and sends it', true);
   // starting and failing: in a call, with takes that can be made slow or not come at all
-  const q = await page(false, chromes[1]);
+  const q = await page(false, chromes[2]);
   await q.send('Page.addScriptToEvaluateOnNewDocument', { source: LOOPBACK });
   const fresh = async (blobs) => {
     await q.go(SITE);
@@ -465,7 +465,7 @@ async function recording() {
   await clickText(q, '.pending .chip', 'Discard for good?');
   await q.close();
   // a phone: the same R and Record, finger-sized
-  const ph = await page(true, chromes[1]);
+  const ph = await page(true, chromes[2]);
   await ph.go(SITE);
   await join(ph, room, 'pip');
   await ph.until(`return !!$('.tabs')`, 15000);
@@ -709,7 +709,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording(); // its own room, in the second Chrome
+  const takesDone = recording(); // its own room, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 
