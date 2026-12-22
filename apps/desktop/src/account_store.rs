@@ -11,7 +11,7 @@ use pf_proto::Presence;
 use crate::me::MeFile;
 use crate::mixer::FileStorage;
 use crate::prefs;
-use crate::rooms::write_atomic;
+use crate::rooms::{read_json, write_atomic};
 
 /// How many forgotten rooms are kept (today's `ROOMS_GONE_MAX`).
 const GONE_MAX: usize = 30;
@@ -194,9 +194,7 @@ impl SyncStorage {
     }
 
     fn admin_keys(&self) -> BTreeMap<String, String> {
-        self.file("admin-keys.json")
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+        read_json(&self.dir.join("admin-keys.json"))
     }
 
     fn save_admin_keys(&self, keys: &BTreeMap<String, String>) {
@@ -225,7 +223,11 @@ impl Storage for SyncStorage {
     fn get(&self, key: &str) -> Option<String> {
         match key {
             "name" => self.file("name.txt"),
-            "rooms" => self.file("rooms.json"),
+            "rooms" => {
+                // a damaged one is set aside first, never sent up as it is
+                let _: serde_json::Value = read_json(&self.dir.join("rooms.json"));
+                self.file("rooms.json")
+            }
             "saved" => self.file("saved.json"),
             k if is_mixer(k) => self.mixer.get(k),
             k if ME.contains(&k) => self.me_get(k),
@@ -361,6 +363,23 @@ mod tests {
                 .unwrap()
                 .contains("old")
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn damaged_keys_and_rooms_are_set_aside_not_saved_over_or_sent() {
+        let dir = std::env::temp_dir().join(format!("pf-acct-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("admin-keys.json"), "{half").unwrap();
+        std::fs::write(dir.join("rooms.json"), "[half").unwrap();
+        let s = SyncStorage::open(dir.clone());
+        assert_eq!(s.get("rooms"), None);
+        s.set("adminKey:x", "k");
+        let kept: Vec<String> = (std::fs::read_dir(&dir).unwrap())
+            .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".json.bad-"))
+            .collect();
+        assert_eq!(kept.len(), 2, "{kept:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
