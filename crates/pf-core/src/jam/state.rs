@@ -1757,8 +1757,43 @@ fn forget(o: &mut Open, req: u32) {
     o.undo.extend(back);
 }
 
+/// One track moved to another place: which, from where, to where.
+fn order_edit(shown: &Value, msg: &Value) -> Option<Edit> {
+    let old: Vec<&Value> = list(shown, "tracks").iter().filter_map(|t| get(t, "id")).collect();
+    let new: Vec<&Value> = list(msg, "tracks").iter().collect();
+    let i = old.iter().zip(&new).position(|(a, b)| !same(Some(a), Some(b)))?;
+    let without = |v: &[&Value], id: &Value| -> Vec<Value> {
+        v.iter()
+            .filter(|x| !same(Some(x), Some(id)))
+            .map(|x| (*x).clone())
+            .collect()
+    };
+    let id = if without(&old, old[i]) == without(&new, old[i]) {
+        old[i]
+    } else {
+        new[i]
+    };
+    let at = |v: &[&Value]| {
+        let i = v.iter().position(|x| same(Some(x), Some(id)))?;
+        Some(Map::from_iter([("at".to_owned(), json!(i))]))
+    };
+    Some(Edit {
+        kind: EditKind::Order,
+        track: id.clone(),
+        clip: Value::Null,
+        before: Some(at(&old)?),
+        after: Some(at(&new)?),
+        at: None,
+        whole: None,
+        part: None,
+    })
+}
+
 /// The undo entry for an op the user made, from the song as shown (clip edits, splits and joins: today's undo).
 fn edit_of(shown: &Value, msg: &Value, copies: f64) -> Option<Edit> {
+    if op_of(msg) == "order" {
+        return order_edit(shown, msg);
+    }
     let track = get(msg, "track")?;
     let clips = list(shown, "tracks")
         .iter()

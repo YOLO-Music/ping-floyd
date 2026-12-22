@@ -189,8 +189,8 @@ fn a_strip_moves_by_its_grip_and_escape_puts_a_dragged_one_back(cx: &mut TestApp
     let mut v = VisualTestContext::from_window(mixer.into(), cx);
     let moves = |o: &mut Open| -> Vec<C> { o.sent().into_iter().filter(|c| matches!(c, C::Move { .. })).collect() };
     let first = StripId(0);
-    let drag = |v: &mut VisualTestContext, escape: bool| {
-        let from = v.debug_bounds("grip-0").unwrap().center();
+    let drag = |v: &mut VisualTestContext, by: &'static str, escape: bool| {
+        let from = v.debug_bounds(by).unwrap().center();
         let to = v.debug_bounds("name-1").unwrap().center();
         v.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
         v.simulate_mouse_move(
@@ -205,10 +205,16 @@ fn a_strip_moves_by_its_grip_and_escape_puts_a_dragged_one_back(cx: &mut TestApp
         v.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
         v.run_until_parked();
     };
-    drag(&mut v, true);
+    drag(&mut v, "grip-0", true);
     assert_eq!(moves(&mut o), [], "Escape put it back");
-    drag(&mut v, false);
+    drag(&mut v, "grip-0", false);
     assert_eq!(moves(&mut o), [C::Move { strip: first, to: 1 }]);
+    drag(&mut v, "name-0", false);
+    assert_eq!(
+        moves(&mut o),
+        [C::Move { strip: first, to: 1 }],
+        "the name drags it too"
+    );
 
     // left and right on the grip, which keeps the focus
     click(&mut v, "grip-0");

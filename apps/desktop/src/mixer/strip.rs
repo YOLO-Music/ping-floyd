@@ -217,7 +217,13 @@ impl MixerWindow {
             .map(focus_ring)
             .map(head_name)
             .child(s.name.clone())
-            .when(open, |d| d.relative().child(mark(self.opener_at.clone(), false)));
+            .when(open, |d| d.relative().child(mark(self.opener_at.clone(), false)))
+            // the name drags the strip too (#697); a click still opens its settings
+            .when(s.removable && !self.vm.taking, |d| {
+                d.on_drag(DragStrip(id, s.name.clone().into(), i, hex(&s.color)), |d, _, _, cx| {
+                    cx.new(|_| Ghost(d.1.clone(), d.3))
+                })
+            });
         head = head.child(disclosure(name, open, move |_, cx| {
             t.update(cx, |m, cx| m.open_settings(id, cx)).ok();
         }));
