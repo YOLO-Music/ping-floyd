@@ -1,4 +1,5 @@
 // The page's end of pf-core (ADR-026): the latest view models, commands out. Nothing here decides what the room is.
+import { joined } from './room-rules.js';
 import init, { App, roomUrl, fileLine, fileKind, scenesFrom, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind } from './pkg/pf_wasm.js';
 import { showAlerts, applyVm } from './notify.svelte.js';
 import { onFileEvent } from './upload.svelte.js';
@@ -522,7 +523,7 @@ const keep = (rooms) => {
   saved.rooms = rooms;
   put('rooms', JSON.stringify(rooms));
 };
-export const saveRoom = (address, password) => keep([{ address, password, t: Date.now() }, ...saved.rooms.filter((r) => r.address !== address)].slice(0, 10));
+export const saveRoom = (address, password) => keep(joined(saved.rooms, address, password, Date.now()));
 export const forgetRoom = (address) => keep(saved.rooms.filter((r) => r.address !== address));
 
 export const me = () => core.people.members.find((m) => m.isMe);
