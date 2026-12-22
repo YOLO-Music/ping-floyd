@@ -41,6 +41,8 @@ struct RowCtx {
     riff: super::player::RiffNow,
     /// Files' cards: their downloads and ours.
     files: Rc<super::files::Cards>,
+    /// The messages that set off the party: a rainbow behind each.
+    rainbows: Vec<pf_proto::MsgId>,
 }
 
 /// The list state for a channel's rows: bottom-aligned, following new messages while at the bottom.
@@ -424,6 +426,7 @@ impl Shell {
             people: self.people.clone(),
             riff: self.riff_now(),
             files: self.files_ui.cards.clone(),
+            rainbows: self.notify_ui.fx.rainbows(self.current.as_deref()),
         });
         let messages = list(self.list.clone(), move |i, w, cx| render_row(&ctx, i, w, cx))
             .size_full()

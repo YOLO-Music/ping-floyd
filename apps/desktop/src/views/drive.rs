@@ -122,6 +122,7 @@ pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
             }
         }
         "shot" => shot(st, cx).await?,
+        "fx" => fx(st, cx)?,
         other => return Err(format!("unknown step {other}")),
     }
     pause(cx, 100).await; // let what it set off land before the next step
@@ -164,6 +165,10 @@ async fn shot(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
     let path = st["path"].as_str().ok_or("shot needs `path`")?;
     let win = window(st, cx)?;
     pause(cx, 100).await;
+    save(win, path, cx)
+}
+
+fn save(win: AnyWindowHandle, path: &str, cx: &mut AsyncApp) -> Result<(), String> {
     let image = cx
         .update_window(win, |_, window, cx| {
             window.draw(cx).clear(cx);
@@ -177,6 +182,66 @@ async fn shot(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
     let mut rgba = image::RgbaImage::from_raw(w, h, image.into_bytes()).ok_or("an odd picture")?;
     rgba.pixels_mut().for_each(|p| p.0.swap(0, 2));
     rgba.save(path).map_err(|e| format!("{path}: {e}"))
+}
+
+/// The chat effects held at a moment (`effects/stage.rs`); `each` is a list of them, each saved to its `path` at once
+/// (no waits between: macOS slows a hidden app's timers).
+fn fx(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
+    let win = window(st, cx)?
+        .downcast::<Shell>()
+        .ok_or("effects play in the main window")?;
+    for one in st["each"].as_array().map_or_else(|| vec![st], |a| a.iter().collect()) {
+        win.update(cx, |shell, _, cx| {
+            shell.notify_ui.fx.stage(one);
+            cx.notify();
+        })
+        .map_err(|e| e.to_string())?;
+        if let Some(path) = one["path"].as_str() {
+            save(win.into(), path, cx)?;
+        }
+        if let Some(secs) = one["bench"].as_f64() {
+            bench(win, secs, cx)?;
+        }
+    }
+    Ok(())
+}
+
+/// `bench` seconds of the staged effects at 60 a second, each frame drawn whole (the app's render, layout and paint),
+/// then ten read back from the GPU: what they cost, printed. A hidden window shows no frames of its own.
+fn bench(win: gpui::WindowHandle<Shell>, secs: f64, cx: &mut AsyncApp) -> Result<(), String> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a few hundred frames
+    let frames = (secs * 60.0) as u16;
+    let (mut drawn, mut read) = (Vec::new(), Vec::new());
+    for i in 0..frames {
+        cx.update_window(win.into(), |root, window, cx| {
+            if let Ok(shell) = root.downcast::<Shell>() {
+                shell.update(cx, |s, _| s.notify_ui.fx.seek(f32::from(i) / 60.0));
+            }
+            window.refresh();
+            let t = Instant::now();
+            window.draw(cx).clear(cx);
+            drawn.push(t.elapsed().as_secs_f32() * 1000.0);
+            if i % (frames / 10).max(1) == 0 {
+                let t = Instant::now();
+                if window.render_to_image().is_ok() {
+                    read.push(t.elapsed().as_secs_f32() * 1000.0);
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    }
+    for (name, v) in [("frame", &mut drawn), ("gpu and read back", &mut read)] {
+        v.sort_by(f32::total_cmp);
+        let at = |q: usize| v.get(v.len().saturating_sub(1) * q / 100).copied().unwrap_or_default();
+        eprintln!(
+            "fx bench: {name} median {:.2} p95 {:.2} max {:.2} ms ({})",
+            at(50),
+            at(95),
+            at(100),
+            v.len()
+        );
+    }
+    Ok(())
 }
 
 async fn pause(cx: &AsyncApp, ms: u64) {

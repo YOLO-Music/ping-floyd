@@ -83,7 +83,8 @@ async fn live_messages_set_off_room_effects_and_baby_talk_its_fanfare() {
         e,
         [
             Effect::Beth {
-                text: Some("pizza time".into())
+                text: Some("pizza time".into()),
+                msg: Some(pf_proto::MsgId(2)),
             },
             Effect::Magic {
                 fx: r#"{"id":"rain"}"#.into()

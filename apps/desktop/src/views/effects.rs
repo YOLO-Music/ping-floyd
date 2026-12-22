@@ -1,105 +1,102 @@
 //! Room effects over the whole window (today's effects.ts and magic.ts): what a live message sets off (the rainbow
-//! party, chocolate milk, magic words) and baby talk's fanfare, each a click-through layer of moving bits gone after a
-//! few seconds, at most one of a kind every 10 s. Reduced motion: still bits, fewer, for 2 to 2.6 s, and nothing that
-//! shakes or flashes. Also baby talk's pictures, which every avatar draws while it's on.
-//! Each returns the sounds of what played (`views::sounds` makes and plays them). shortcut: the screen shake and the
-//! party's colouring of the message itself are left out.
-use std::cell::{Cell, RefCell};
+//! party, chocolate milk, magic words) and baby talk's fanfare, each a click-through layer gone after a few seconds, at
+//! most one of a kind every 10 s. Reduced motion: still bits, fewer, for 2 to 2.6 s, and nothing that shakes, flashes
+//! or sweeps light. Also baby talk's pictures (`effects/baby.rs`).
+//! What a layer looks like at a time is `effects/scene.rs` (style.css's rules and keyframes), its pictures
+//! `effects/art.rs`, and `effects/paint.rs` puts them on the window. One frame is asked for at a time while something
+//! plays; with nothing playing there is no work and nothing is kept.
+//! Each returns the sounds of what played (`views::sounds` makes and plays them).
+mod art;
+mod baby;
+mod paint;
+mod scene;
+#[cfg(feature = "smoke")]
+mod stage;
+
+use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{
-    AnyElement, Image, ImageFormat, IntoElement, ParentElement, SharedString, Styled, Window, div, px, rgb, rgba,
-};
-use pf_core::chat::beth::{Effect, baby_face};
-use pf_proto::Fx;
+use gpui::{AnyElement, App, Window};
+use pf_core::chat::beth::Effect;
+use pf_proto::{Fx, MsgId};
 
+pub(crate) use self::baby::avatar_pic;
+use self::scene::{Bit, Draw, Kind, Layer, Tone, View};
 use super::Shell;
 use super::sounds::{FxSound, magic_sound};
 use crate::widgets::a11y::reduced_motion;
 
 /// One of a kind at most this often (each effect's own clock, as today).
 const GAP: Duration = Duration::from_secs(10);
+/// The party messages still wearing their rainbow, at most.
+const RAINBOWS: usize = 32;
 
-/// How a layer's bits move.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Motion {
-    Fall,
-    Rise,
-    Burst,
-    Sweep,
-    Walk,
-    Settle,
-    Twinkle,
-    Zig,
-    /// One big bit in the middle that pops in and fades.
-    Pop,
-    /// A tint over everything; `Flash` a quick white one.
-    Wash,
-    Flash,
-    /// Where it was put, the whole time (reduced motion).
-    Still,
-}
-
-/// What a bit looks like: a glyph (emoji or text) or a coloured blob.
-#[derive(Debug, Clone, PartialEq)]
-enum Look {
-    Text(SharedString, f32),
-    Blob(u32, f32, f32),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct Bit {
-    look: Look,
-    /// Where it starts, as fractions of the window.
-    x: f32,
-    y: f32,
-    /// Seconds before it moves, and how long its trip takes.
-    delay: f32,
-    dur: f32,
-    /// Its sideways drift (fraction of the width) and its direction out of a burst.
-    dx: f32,
-    bx: f32,
-    by: f32,
-}
-
-struct Layer {
+/// A layer on the window: from `start` to `start + life` seconds after `born`, over those with a lower `z`.
+struct Playing {
     born: Instant,
-    life: Duration,
-    motion: Motion,
-    bits: Vec<Bit>,
-    /// A banner across the middle (plain text), or a wash's colour.
-    banner: Option<SharedString>,
-    tint: u32,
-    /// Which effect it is, so a newer baby fanfare replaces the older one.
-    key: &'static str,
+    start: f32,
+    life: f32,
+    z: u8,
+    layer: Layer,
+}
+
+/// The screen shaking: a random place at each fourteenth of `dur`, ending where it was.
+struct Shake {
+    born: Instant,
+    dur: f32,
+    at: [(f32, f32); 15],
+}
+
+impl Shake {
+    #[allow(clippy::many_single_char_names)] // t, k, i, f, a, b: one interpolation
+    fn offset(&self, t: f32) -> (f32, f32) {
+        let k = (t / self.dur).clamp(0.0, 1.0) * 14.0;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0..=14
+        let i = (k as usize).min(13);
+        #[allow(clippy::cast_precision_loss)] // 0..14
+        let f = k - i as f32;
+        let (a, b) = (self.at[i], self.at[i + 1]);
+        (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f)
+    }
 }
 
 /// The effects playing now, and when each kind last started.
 #[derive(Default)]
 pub(crate) struct RoomFx {
-    layers: Vec<Layer>,
+    playing: Vec<Playing>,
+    shakes: Vec<Shake>,
     last: BTreeMap<String, Instant>,
-    seed: Cell<u64>,
+    seed: Cell<u32>,
+    gallery: art::Gallery,
+    /// The messages that set off the party, by room: their rows carry a rainbow.
+    rainbows: Vec<(Option<String>, MsgId)>,
+    /// Baby talk turned on or off just now, with its pictures rippling.
+    ripple: Option<(Instant, bool)>,
+    /// When the last chat effect's fanfare ends (two at once play one after the other).
+    pub(super) fanfare_until: Option<Instant>,
+    /// A test copy's still picture (`effects/stage.rs`).
+    #[cfg(feature = "smoke")]
+    stage: Option<stage::Stage>,
 }
 
 impl RoomFx {
-    /// A pseudo-random fraction (looks only: an xorshift seeded by the clock).
+    /// A pseudo-random fraction (looks only: mulberry32, seeded by the clock).
     fn r(&self) -> f32 {
-        let mut x = self.seed.get();
-        if x == 0 {
+        let mut a = self.seed.get();
+        if a == 0 {
             let t = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default();
-            x = u64::from(t.subsec_nanos()) | 0x9e37_79b9;
+            a = t.subsec_nanos() | 1;
         }
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.seed.set(x);
+        a = a.wrapping_add(0x6d2b_79f5);
+        self.seed.set(a);
+        let mut t = (a ^ (a >> 15)).wrapping_mul(a | 1);
+        t ^= t.wrapping_add((t ^ (t >> 7)).wrapping_mul(t | 0x3d));
         #[allow(clippy::cast_precision_loss)] // 24 bits fit an f32
-        let f = (x >> 40) as f32 / (1u64 << 24) as f32;
+        let f = ((t ^ (t >> 14)) >> 8) as f32 / (1u32 << 24) as f32;
         f
     }
 
@@ -112,91 +109,115 @@ impl RoomFx {
         true
     }
 
-    /// `n` bits of `looks` (one each in turn) scattered for `motion`, each with its own start, length and drift.
-    fn bits(&self, motion: Motion, looks: &[Look], n: usize, t0: f32, spread: f32) -> Vec<Bit> {
+    #[cfg_attr(not(feature = "smoke"), allow(clippy::unused_self))] // a test copy's still picture
+    fn still(&self) -> bool {
+        #[cfg(feature = "smoke")]
+        if let Some(s) = self.stage {
+            return s.still;
+        }
+        reduced_motion()
+    }
+
+    /// Adds a layer above those with its `z` or a lower one, as the page stacks them.
+    #[allow(clippy::too_many_arguments)] // one layer's parts
+    fn push(&mut self, z: u8, start: f32, life: f32, kind: Kind, bits: Vec<Bit>, text: &str, still: bool) {
+        let layer = Layer {
+            kind,
+            bits,
+            text: text.into(),
+            still,
+        };
+        let at = self.playing.iter().position(|p| p.z > z).unwrap_or(self.playing.len());
+        let playing = Playing {
+            born: Instant::now(),
+            start,
+            life,
+            z,
+            layer,
+        };
+        self.playing.insert(at, playing);
+    }
+
+    /// `burst`'s bits: each from a random place across, after a delay, with a drift and a spin, then its `paint`.
+    fn burst(&self, n: usize, paint: impl Fn(&Self, usize, &mut Bit)) -> Vec<Bit> {
+        (0..n)
+            .map(|i| {
+                let mut b = Bit {
+                    x: self.r(),
+                    d: self.r() * 0.4,
+                    dx: (self.r() - 0.5) * 200.0,
+                    r: (self.r() - 0.5) * 1440.0,
+                    ..Bit::default()
+                };
+                paint(self, i, &mut b);
+                b
+            })
+            .collect()
+    }
+
+    /// `magicLayer`'s bits: `looks` one each in turn, each with its own place, start, length, size and drift.
+    fn bits(&self, kind: Kind, looks: &[Rc<str>], n: usize, t0: f32, spread: f32) -> Vec<Bit> {
+        let two = |v: f32| (v * 100.0).round() / 100.0;
         (0..n)
             .map(|i| {
                 let a = self.r() * std::f32::consts::TAU;
                 let far = 0.5 + self.r() * 0.6;
                 Bit {
-                    look: looks[i % looks.len().max(1)].clone(),
+                    p: looks.get(i % looks.len().max(1)).cloned().unwrap_or_default(),
                     x: self.r(),
-                    y: if motion == Motion::Still {
-                        self.r() * 0.9
-                    } else {
-                        0.05 + self.r() * 0.85
-                    },
-                    delay: self.r() * if motion == Motion::Walk { 2.0 } else { 1.2 },
-                    dur: t0 + self.r() * spread,
-                    dx: (self.r() - 0.5) * 0.2,
-                    bx: a.cos() * far * 0.5,
-                    by: a.sin() * far * 0.5,
+                    y: 0.05 + self.r() * 0.85,
+                    f: two(self.r()),
+                    d: two(self.r() * if kind == Kind::Walk { 2.0 } else { 1.2 }),
+                    t: two(t0 + self.r() * spread),
+                    s: two(0.6 + self.r() * 0.9),
+                    dx: ((self.r() - 0.5) * 180.0).trunc(),
+                    r: ((self.r() - 0.5) * 900.0).trunc(),
+                    bx: two(a.cos() * far),
+                    by: two(a.sin() * far),
+                    h: (self.r() * 360.0).trunc(),
+                    ..Bit::default()
                 }
             })
             .collect()
     }
 
-    fn push(&mut self, key: &'static str, motion: Motion, bits: Vec<Bit>, banner: Option<String>, life_ms: u64) {
-        self.layers.push(Layer {
-            born: Instant::now(),
-            life: Duration::from_millis(life_ms),
-            motion,
-            bits,
-            banner: banner.map(Into::into),
-            tint: 0,
-            key,
-        });
-    }
-
     /// Plays what a live message set off; the sounds of those that played (each kind at most every 10 s).
     pub(crate) fn play(&mut self, effects: &[Effect]) -> Vec<FxSound> {
-        let still = reduced_motion();
+        let still = self.still();
         let now = Instant::now();
         let mut sounds = Vec::new();
         for e in effects {
             match e {
-                Effect::Beth { text } if self.gate("party", now) => {
+                Effect::Beth { text, .. } if self.gate("party", now) => {
                     sounds.push(FxSound::Party);
                     let banner = format!(
                         "🏳️‍🌈 {} 🏳️‍🌈",
                         text.as_deref()
                             .map_or_else(|| "BETH IS GAY".to_owned(), str::to_uppercase)
                     );
-                    let colors = [0xe4_0303, 0xff_8c00, 0xff_ed00, 0x00_8026, 0x00_4dff, 0x75_0787];
-                    let looks: Vec<Look> = colors.iter().map(|c| Look::Blob(*c, 8., 14.)).collect();
                     let bits = if still {
                         Vec::new()
                     } else {
-                        self.bits(Motion::Fall, &looks, 90, 2.2, 0.8)
+                        self.burst(90, |_, _, _| {})
                     };
-                    self.push("party", Motion::Fall, bits, Some(banner), 3000);
+                    self.push(0, 0.0, 3.0, Kind::Party, bits, &banner, still);
                 }
                 Effect::Choco if self.gate("choco", now) => {
                     sounds.push(FxSound::Choco);
-                    let glass = vec![Look::Text("🥛".into(), 160.)];
-                    let mut g = self.bits(Motion::Pop, &glass, 1, 3.0, 0.0);
-                    if let Some(b) = g.first_mut() {
-                        b.delay = 0.;
-                    }
-                    self.push(
-                        "choco",
-                        if still { Motion::Still } else { Motion::Pop },
-                        g,
-                        None,
-                        if still { 2000 } else { 3000 },
-                    );
-                    // then it splatters: brown blobs, a quarter dripping
-                    let splat: Vec<Look> = [0x7b_4a2d, 0x5a_3320, 0xa8_714f]
-                        .iter()
-                        .map(|c| Look::Blob(*c, 14. + self.r() * 50., 14. + self.r() * 40.))
-                        .collect();
-                    let mut s = self.bits(Motion::Still, &splat, if still { 6 } else { 28 }, 3.0, 0.0);
-                    if !still {
-                        for b in &mut s {
-                            b.delay += 2.4;
+                    let life = if still { 2.0 } else { 3.0 };
+                    self.push(1, 0.0, life, Kind::Glass, Vec::new(), "", still);
+                    // then it splatters: brown blobs, a quarter running down
+                    let bits = self.burst(if still { 6 } else { 28 }, |fx, i, b| {
+                        b.size = 14.0 + fx.r() * 50.0;
+                        b.y = 0.05 + fx.r() * 0.8;
+                        b.tall = 0.7 + fx.r() * 0.5;
+                        b.radii = std::array::from_fn(|_| 35.0 + fx.r() * 30.0);
+                        if i % 4 == 0 {
+                            b.r = (fx.r() - 0.5) * 30.0;
                         }
-                    }
-                    self.push("choco", Motion::Still, s, None, if still { 2000 } else { 5400 });
+                    });
+                    let after = if still { 0.0 } else { 2.4 };
+                    self.push(2, after, life, Kind::Splats, bits, "", still);
                 }
                 Effect::Magic { fx } => sounds.extend(self.magic(fx, still, now)),
                 _ => {}
@@ -205,31 +226,21 @@ impl RoomFx {
         sounds
     }
 
-    /// Baby talk turned on or off just now: a banner (and on, a rain of 🍼👶🧸) over the chat for 3 s; the newest only.
+    /// Baby talk turned on or off just now: a banner over the chat for 3 s (on, rattles shaking and 🍼👶🧸 raining; off,
+    /// a pacifier popping off) and the pictures rippling; the newest only.
     pub(crate) fn baby(&mut self, on: bool) -> FxSound {
-        let still = reduced_motion();
-        self.layers.retain(|l| l.key != "baby");
+        let still = self.still();
+        self.playing.retain(|p| !matches!(p.layer.kind, Kind::Baby(_)));
         let banner = if on {
-            "🪇 🍼 BABY TAWK ACTIVATED 🍼 🪇"
+            "🍼 BABY TAWK ACTIVATED 🍼"
         } else {
             "🎓 Baby talk is over. Everyone has grown up."
         };
-        let looks: Vec<Look> = ["🍼", "👶", "🧸"]
-            .iter()
-            .map(|e| Look::Text((*e).into(), 28.))
-            .collect();
-        let bits = if on && !still {
-            self.bits(Motion::Fall, &looks, 45, 2.0, 0.8)
-        } else {
-            Vec::new()
-        };
-        self.push(
-            "baby",
-            Motion::Fall,
-            bits,
-            Some(banner.into()),
-            if still { 2000 } else { 3000 },
-        );
+        let rain = |_: &Self, i: usize, b: &mut Bit| b.p = ["🍼", "👶", "🧸"][i % 3].into();
+        let bits = if on && !still { self.burst(45, rain) } else { Vec::new() };
+        let life = if still { 2.0 } else { 3.0 };
+        self.push(0, 0.0, life, Kind::Baby(on), bits, banner, still);
+        self.ripple = (!still).then(|| (Instant::now(), on));
         if on { FxSound::BabyOn } else { FxSound::BabyOff }
     }
 
@@ -242,192 +253,210 @@ impl RoomFx {
         }
         let sound = match &m.id {
             Some(id) => magic_sound(id).map(str::to_owned),
-            None => m.sound.clone().filter(|s| !s.is_empty()), // "None" in Room settings
+            // a custom word's: one of the four Room settings offers, or none
+            None => m
+                .sound
+                .clone()
+                .filter(|s| ["whoosh", "pop", "chime", "drumroll"].contains(&s.as_str())),
         };
-        for (kind, bits, n) in layers {
-            let Some((motion, t0, spread)) = motion_of(&kind) else {
-                continue;
-            };
-            if still && (motion == Motion::Flash || kind == "confetti" || kind == "lights") {
-                continue;
-            }
-            let life = if still {
-                2600
-            } else if kind == "settle" {
-                7600
-            } else {
-                5000
-            };
-            if motion == Motion::Wash || motion == Motion::Flash {
-                let tint = if motion == Motion::Flash {
-                    0xffff_ff99
-                } else {
-                    wash_of(bits.first().map_or("", String::as_str))
-                };
-                self.layers.push(Layer {
-                    born: Instant::now(),
-                    life: Duration::from_millis(if motion == Motion::Flash { 600 } else { life }),
-                    motion,
-                    bits: Vec::new(),
-                    banner: None,
-                    tint,
-                    key: "magic",
-                });
+        for (kind, looks, n) in layers {
+            let tone = looks.first().map(|s| &**s);
+            if kind == "shake" {
+                if !still {
+                    self.shake(tone == Some("big"));
+                }
                 continue;
             }
-            let size = if matches!(motion, Motion::Pop) { 140. } else { 30. };
-            let looks: Vec<Look> = if bits.is_empty() {
-                // confetti in every colour
-                (0..12).map(|i| Look::Blob(hue(i * 30), 8., 14.)).collect()
-            } else {
-                bits.iter().map(|b| bit_look(b, size)).collect()
+            let Some((kind, t0, spread)) = kind_of(&kind, tone) else {
+                continue;
             };
-            let n = if still { n.min(12) } else { n };
-            let m = if still { Motion::Still } else { motion };
-            let bits = self.bits(m, &looks, n, t0, spread);
-            self.push("magic", m, bits, None, life);
+            if still && matches!(kind, Kind::Flash | Kind::Confetti | Kind::Lights) {
+                continue;
+            }
+            let life = match kind {
+                _ if still => 2.6,
+                Kind::Settle => 7.6,
+                _ => 5.0,
+            };
+            let bits = match kind {
+                Kind::Confetti => self.burst(n, |fx, _, b| b.h = (fx.r() * 360.0).trunc()),
+                Kind::Wash(_) | Kind::Flash => Vec::new(),
+                _ => self.bits(kind, &looks, if still { n.min(12) } else { n }, t0, spread),
+            };
+            self.push(0, 0.0, life, kind, bits, "", still);
         }
         sound.map(FxSound::Magic)
     }
 
-    /// Draws the layers still playing (and drops the ended ones); asks for the next frame while any plays.
-    #[allow(clippy::many_single_char_names)] // x, y, t, w, h as in the TS
-    pub(crate) fn render(&mut self, window: &mut Window) -> Option<AnyElement> {
+    /// The window shakes (a short one, or a big one).
+    fn shake(&mut self, big: bool) {
+        let k = if big { 14.0 } else { 7.0 };
+        let mut at = [(0.0, 0.0); 15];
+        for p in at.iter_mut().take(14) {
+            *p = (
+                ((self.r() - 0.5) * 2.0 * k).trunc(),
+                ((self.r() - 0.5) * 2.0 * k).trunc(),
+            );
+        }
+        self.shakes.push(Shake {
+            born: Instant::now(),
+            dur: if big { 1.6 } else { 0.8 },
+            at,
+        });
+    }
+
+    #[cfg_attr(not(feature = "smoke"), allow(clippy::unused_self))] // a test copy's still picture
+    fn age(&self, born: Instant, now: Instant) -> f32 {
+        #[cfg(feature = "smoke")]
+        if let Some(s) = self.stage {
+            return s.at;
+        }
+        now.duration_since(born).as_secs_f32()
+    }
+
+    /// How far the window's content sits from its place just now (the newest shake still going).
+    pub(crate) fn shaken(&self) -> (f32, f32) {
         let now = Instant::now();
-        self.layers.retain(|l| now.duration_since(l.born) < l.life);
-        if self.layers.is_empty() {
+        self.shakes
+            .iter()
+            .rev()
+            .map(|s| (s, self.age(s.born, now)))
+            .find(|(s, t)| *t < s.dur)
+            .map_or((0.0, 0.0), |(s, t)| s.offset(t))
+    }
+
+    /// The frame's drawing list; drops what has ended. `None` when nothing is left.
+    fn frame(&mut self, view: &View, now: Instant) -> Option<Vec<Draw>> {
+        let mut playing = std::mem::take(&mut self.playing);
+        playing.retain(|p| self.age(p.born, now) < p.start + p.life);
+        let mut shakes = std::mem::take(&mut self.shakes);
+        shakes.retain(|s| self.age(s.born, now) < s.dur);
+        (self.playing, self.shakes) = (playing, shakes);
+        if self.playing.is_empty() && self.shakes.is_empty() {
             return None;
         }
-        window.request_animation_frame();
-        let size = window.viewport_size();
-        let (w, h) = (f32::from(size.width), f32::from(size.height));
-        let mut root = div().absolute().inset_0().overflow_hidden();
-        for l in &self.layers {
-            let t = now.duration_since(l.born).as_secs_f32();
-            let life = l.life.as_secs_f32();
-            if l.tint != 0 {
-                let fade = (1.0 - t / life).clamp(0.0, 1.0);
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // an alpha byte
-                let a = ((l.tint & 0xff) as f32 * fade) as u32;
-                root = root.child(div().absolute().inset_0().bg(rgba((l.tint & 0xffff_ff00) | a)));
-            }
-            for b in &l.bits {
-                let Some((x, y, o)) = place(l.motion, b, t) else {
-                    continue;
-                };
-                let bit = match &b.look {
-                    Look::Text(s, sz) => div().text_size(px(*sz)).child(s.clone()),
-                    Look::Blob(c, bw, bh) => div().w(px(*bw)).h(px(*bh)).rounded(px(bw.min(*bh) / 2.)).bg(rgb(*c)),
-                };
-                root = root.child(bit.absolute().left(px(x * w)).top(px(y * h)).opacity(o));
-            }
-            if let Some(text) = &l.banner {
-                root = root.child(
-                    div().absolute().inset_0().flex().items_center().justify_center().child(
-                        div()
-                            .px_4()
-                            .py_2()
-                            .rounded(gpui::rems(12. / 16.))
-                            .bg(rgba(0xffff_ffe6))
-                            .text_color(rgb(0x002a_1a3a))
-                            .text_size(gpui::rems(28. / 16.))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child(text.clone()),
-                    ),
-                );
+        let mut out = Vec::new();
+        for p in &self.playing {
+            let t = self.age(p.born, now) - p.start;
+            if t >= 0.0 {
+                scene::draw(&p.layer, t, view, &mut out);
             }
         }
+        Some(out)
+    }
+
+    /// Draws the layers still playing; asks for the next frame while any plays, and lets the pictures go after.
+    pub(crate) fn render(&mut self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let size = window.viewport_size();
+        let p = crate::views::pal();
+        let light = scene::hsl(0.0, 0.0, 0.5) < p.bg;
+        #[allow(unused_mut)] // a test copy's still picture takes its own
+        let mut view = View {
+            w: f32::from(size.width),
+            h: f32::from(size.height),
+            accent: p.accent,
+            muted: p.muted,
+            // today's --wash-2
+            wash: if light { 0x0000_000f } else { 0xffff_ff17 },
+        };
+        #[cfg(feature = "smoke")]
+        if self.stage.is_some() {
+            stage::dark(&mut view);
+        }
+        #[allow(unused_mut)] // a test copy's still picture goes over a plain ground
+        let Some(mut draws) = self.frame(&view, Instant::now()) else {
+            self.gallery.clear(window);
+            return None;
+        };
+        #[cfg(feature = "smoke")]
+        match self.stage {
+            Some(s) => s.ground(&view, &mut draws),
+            None => window.request_animation_frame(),
+        }
+        #[cfg(not(feature = "smoke"))]
+        window.request_animation_frame();
+        let cmds: Vec<paint::Cmd> = draws
+            .into_iter()
+            .map(|draw| {
+                let picture = match &draw {
+                    Draw::Art {
+                        art, w, rot, mirror, ..
+                    } => self.gallery.picture(art, *w, *rot, *mirror, window, cx),
+                    Draw::Banner { rattle: Some(rot), .. } => {
+                        self.gallery
+                            .picture(&scene::Art::Emoji("🪇".into()), 40.0, *rot, false, window, cx)
+                    }
+                    _ => None,
+                };
+                paint::Cmd { draw, picture }
+            })
+            .collect();
         // the message itself is already in the chat: nothing here for a screen reader, and no mouse handlers
-        Some(root.into_any_element())
+        Some(paint::element(cmds))
+    }
+
+    /// The party set off by message `id` in `room`: its row carries a rainbow.
+    pub(crate) fn rainbow(&mut self, room: Option<&str>, id: MsgId) {
+        if self.rainbows.len() >= RAINBOWS {
+            self.rainbows.remove(0);
+        }
+        self.rainbows.push((room.map(str::to_owned), id));
+    }
+
+    pub(crate) fn rainbows(&self, room: Option<&str>) -> Vec<MsgId> {
+        self.rainbows
+            .iter()
+            .filter(|(r, _)| r.as_deref() == room)
+            .map(|(_, id)| id.clone())
+            .collect()
     }
 }
 
-/// Where a bit is `t` seconds into its layer: fractions of the window and its opacity; `None` before it starts or
-/// once its trip is over.
-fn place(motion: Motion, b: &Bit, t: f32) -> Option<(f32, f32, f32)> {
-    let p = (t - b.delay) / b.dur.max(0.1);
-    if motion == Motion::Still {
-        return (t >= b.delay).then_some((b.x, b.y, 1.0));
-    }
-    if !((0.0..=1.0).contains(&p) || motion == Motion::Settle && p > 1.0) {
-        return None;
-    }
-    let fade = if p > 0.8 { (1.0 - p) * 5.0 } else { 1.0 };
-    Some(match motion {
-        Motion::Fall => (b.x + b.dx * p, -0.1 + 1.2 * p, 1.0),
-        Motion::Rise => (b.x + b.dx * p, 1.05 - 1.2 * p, fade),
-        Motion::Burst => (0.5 + b.bx * p, 0.5 + b.by * p, fade),
-        Motion::Sweep => (-0.1 + 1.2 * p, b.y + b.dx * p, 1.0),
-        Motion::Walk => (-0.1 + 1.2 * p, 0.85, 1.0),
-        Motion::Settle => (b.x + b.dx * p.min(1.0), -0.1 + p.min(1.0) * (b.y + 0.1).max(0.75), 1.0),
-        Motion::Twinkle => (b.x, b.y, (p * std::f32::consts::PI).sin()),
-        Motion::Zig => (-0.1 + 1.2 * p, b.y + 0.05 * (p * 18.0).sin(), 1.0),
-        Motion::Pop => (0.42, 0.3, (p * 4.0).min(1.0) * fade),
-        Motion::Wash | Motion::Flash | Motion::Still => (b.x, b.y, 1.0),
-    })
-}
-
-/// A layer kind's motion, trip length and its spread (effects.ts `MW_TIME`); `None` for those not drawn here.
-fn motion_of(kind: &str) -> Option<(Motion, f32, f32)> {
+/// A layer kind's rule, trip length and spread (effects.ts `MW_TIME`); a wash's colour is its tone.
+fn kind_of(kind: &str, tone: Option<&str>) -> Option<(Kind, f32, f32)> {
     Some(match kind {
-        "rain" | "confetti" => (Motion::Fall, 1.6, 1.0),
-        "float" | "steam" | "flames" | "rocket" => (Motion::Rise, 2.6, 1.2),
-        "burst" => (Motion::Burst, 1.5, 0.7),
-        "sweep" => (Motion::Sweep, 3.0, 1.0),
-        "walk" => (Motion::Walk, 3.6, 0.4),
-        "settle" => (Motion::Settle, 5.0, 1.4),
-        "twinkle" | "lights" | "arc" => (Motion::Twinkle, 1.6, 1.2),
-        "zig" => (Motion::Zig, 2.6, 0.9),
-        "pop" | "stamp" | "rays" | "ball" | "clink" => (Motion::Pop, 3.0, 0.0),
-        "wash" => (Motion::Wash, 0.0, 0.0),
-        "flash" => (Motion::Flash, 0.0, 0.0),
-        _ => return None, // shake
+        "rain" => (Kind::Rain, 1.6, 1.0),
+        "float" => (Kind::Float, 2.6, 1.2),
+        "burst" => (Kind::Burst, 1.5, 0.7),
+        "sweep" => (Kind::Sweep, 3.0, 1.0),
+        "walk" => (Kind::Walk, 3.6, 0.4),
+        "settle" => (Kind::Settle, 5.0, 1.4),
+        "twinkle" => (Kind::Twinkle, 1.6, 1.2),
+        "flames" => (Kind::Flames, 2.4, 1.0),
+        "zig" => (Kind::Zig, 2.6, 0.9),
+        "steam" => (Kind::Steam, 2.4, 0.8),
+        "pop" => (Kind::Pop, 2.0, 0.0),
+        "stamp" => (Kind::Stamp, 2.0, 0.0),
+        "rays" => (Kind::Rays, 2.0, 0.0),
+        "arc" => (Kind::Arc, 2.0, 0.0),
+        "lights" => (Kind::Lights, 2.0, 0.0),
+        "ball" => (Kind::Ball, 2.0, 0.0),
+        "rocket" => (Kind::Rocket, 2.0, 0.0),
+        "clink" => (Kind::Clink, 2.0, 0.0),
+        "confetti" => (Kind::Confetti, 2.0, 0.0),
+        "flash" => (Kind::Flash, 0.0, 0.0),
+        "wash" => (
+            Kind::Wash(match tone? {
+                "grey" => Tone::Grey,
+                "dark" => Tone::Dark,
+                "warm" => Tone::Warm,
+                "fire" => Tone::Fire,
+                "space" => Tone::Space,
+                _ => return None,
+            }),
+            0.0,
+            0.0,
+        ),
+        _ => return None,
     })
 }
 
-/// A wash's colour by its tone (style.css `.mw-wash[data-tone]`), with its alpha.
-fn wash_of(tone: &str) -> u32 {
-    match tone {
-        "grey" => 0x5a60_6a55,
-        "dark" => 0x1018_2a88,
-        "warm" => 0xffb3_4740,
-        "fire" => 0xff57_2240,
-        "space" => 0x0a0a_2aaa,
-        _ => 0x0000_0040,
-    }
-}
-
-/// A drawn bit (`.drop`, `.flake` …) as a blob; anything else is a glyph of `size`.
-fn bit_look(b: &str, size: f32) -> Look {
-    match b {
-        ".drop" => Look::Blob(0x009f_c4e7, 3., 16.),
-        ".flake" | ".star" => Look::Blob(0x00ff_ffff, 6., 6.),
-        ".bubble" => Look::Blob(0x00bf_e6ff, 22., 22.),
-        ".steam" => Look::Blob(0x00dd_dddd, 10., 18.),
-        s => Look::Text(SharedString::from(s.to_owned()), size),
-    }
-}
-
-fn hue(deg: u32) -> u32 {
-    let gpui::Rgba { r, g, b, .. } = gpui::Hsla {
-        #[allow(clippy::cast_precision_loss)] // a degree
-        h: deg as f32 / 360.,
-        s: 0.85,
-        l: 0.6,
-        a: 1.,
-    }
-    .to_rgb();
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0..=1 to a byte
-    let byte = |v: f32| (v * 255.) as u32;
-    (byte(r) << 16) | (byte(g) << 8) | byte(b)
-}
-
-type Layers = Vec<(String, Vec<String>, usize)>;
+type Layers = Vec<(String, Vec<Rc<str>>, usize)>;
 
 /// A marker's look (magic.ts `magicLook`): its key (one gate each) and its layers `(kind, bits, count)`; a custom word
 /// is its style with up to 3 of its emoji. `None` when it isn't one.
 fn look_of(m: &Fx) -> Option<(String, Layers)> {
-    let l = |k: &str, b: &[&str], n: usize| (k.to_owned(), b.iter().map(|s| (*s).to_owned()).collect(), n);
+    let l = |k: &str, b: &[&str], n: usize| (k.to_owned(), b.iter().map(|s| Rc::from(*s)).collect(), n);
     if let Some(id) = &m.id {
         let layers = match id.as_str() {
             "rain" => vec![l("wash", &["grey"], 0), l("rain", &[".drop"], 90)],
@@ -440,7 +469,7 @@ fn look_of(m: &Fx) -> Option<(String, Layers)> {
             "snow" => vec![l("settle", &["❄️", ".flake", ".flake"], 70)],
             "pizza" => vec![l("rain", &["🍕"], 40)],
             "sun" => vec![l("wash", &["warm"], 0), l("rays", &["☀️"], 1)],
-            "rainbow" => vec![l("arc", &["🌈"], 1), l("twinkle", &["✨"], 14)],
+            "rainbow" => vec![l("arc", &[""], 1), l("twinkle", &["✨"], 14)],
             "fire" => vec![
                 l("wash", &["fire"], 0),
                 l("flames", &["🔥"], 26),
@@ -457,7 +486,7 @@ fn look_of(m: &Fx) -> Option<(String, Layers)> {
             ],
             "bubbles" => vec![l("float", &[".bubble"], 34)],
             "earthquake" => vec![l("shake", &["big"], 0)],
-            "disco" => vec![l("wash", &["space"], 0), l("lights", &["✨"], 7), l("ball", &["🪩"], 1)],
+            "disco" => vec![l("wash", &["space"], 0), l("lights", &[""], 7), l("ball", &["🪩"], 1)],
             "rocket" => vec![l("rocket", &["🚀"], 1), l("float", &["💨"], 10)],
             "boom" => vec![
                 l("flash", &[], 0),
@@ -504,79 +533,149 @@ fn look_of(m: &Fx) -> Option<(String, Layers)> {
     Some((format!("{style}:{}", emoji.concat()), layers))
 }
 
-thread_local! {
-    /// Baby talk's seed while it's on (set each frame by the shell; every avatar reads it), and the pictures made.
-    static BABY: Cell<Option<u32>> = const { Cell::new(None) };
-    static BABIES: RefCell<BTreeMap<(u32, String), Arc<Image>>> = const { RefCell::new(BTreeMap::new()) };
-}
-
-/// The picture `name` has while baby talk is on, the same for everyone in the room; `None` when it's off.
-pub(crate) fn baby_pic(name: &str) -> Option<Arc<Image>> {
-    let seed = BABY.with(Cell::get)?;
-    BABIES.with(|b| {
-        let mut b = b.borrow_mut();
-        if b.len() > 256 {
-            b.clear(); // a new seed each time it's turned on: the old ones are never drawn again
-        }
-        let svg = || {
-            Arc::new(Image::from_bytes(
-                ImageFormat::SVG,
-                baby_face(f64::from(seed), name).into_bytes(),
-            ))
-        };
-        Some(b.entry((seed, name.to_owned())).or_insert_with(svg).clone())
-    })
-}
-
 impl Shell {
-    /// Tells this frame's avatars whether baby talk is on: before anything draws one.
+    /// Tells this frame's avatars whether baby talk is on, and how far its ripple is: before anything draws one.
     pub(super) fn baby_frame(&self) {
+        let fx = &self.notify_ui.fx;
+        let ripple = fx.ripple.and_then(|(born, on)| {
+            let age = fx.age(born, Instant::now());
+            (age < 3.0).then_some(baby::Ripple { age, on })
+        });
         // an older server says only `true`: its seed is 1 (`babySeedOf`)
-        BABY.with(|b| b.set(self.room.babytalk.then(|| self.room.baby_seed.unwrap_or(1))));
+        baby::frame(self.room.babytalk.then(|| self.room.baby_seed.unwrap_or(1)), ripple);
     }
 
     /// The overlay, drawn over everything.
-    pub(super) fn render_effects(&mut self, window: &mut Window) -> Option<AnyElement> {
-        self.notify_ui.fx.render(window)
+    pub(super) fn render_effects(&mut self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        self.notify_ui.fx.render(window, cx)
     }
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    use super::scene::Art;
     use super::*;
 
-    fn bit() -> Bit {
-        Bit {
-            look: Look::Blob(0, 1., 1.),
+    const VIEW: View = View {
+        w: 1000.0,
+        h: 600.0,
+        accent: 0x58_65f2,
+        muted: 0x94_9ba4,
+        wash: 0xffff_ff17,
+    };
+
+    fn word(fx: &mut RoomFx, marker: &str) -> Option<FxSound> {
+        fx.magic(marker, false, Instant::now())
+    }
+
+    /// One emoji bit of `kind`, drawn `t` seconds in: its centre and turn.
+    fn at(kind: Kind, t: f32) -> (f32, f32, f32, bool) {
+        let bit = Bit {
+            p: "🐈".into(),
             x: 0.5,
             y: 0.4,
-            delay: 0.5,
-            dur: 2.0,
-            dx: 0.0,
-            bx: 0.2,
-            by: -0.2,
+            f: 0.5,
+            d: 0.0,
+            t: 4.0,
+            s: 1.0,
+            ..Bit::default()
+        };
+        let layer = Layer {
+            kind,
+            bits: vec![bit],
+            text: "".into(),
+            still: false,
+        };
+        let mut out = Vec::new();
+        scene::draw(&layer, t, &VIEW, &mut out);
+        match out.first() {
+            Some(Draw::Art { x, y, rot, mirror, .. }) => (*x, *y, *rot, *mirror),
+            other => panic!("{kind:?} at {t}: {other:?}"),
         }
     }
 
     #[test]
-    fn bits_wait_their_turn_move_and_go() {
-        let b = bit();
-        assert_eq!(place(Motion::Fall, &b, 0.2), None, "before its delay");
-        let (_, y0, _) = place(Motion::Fall, &b, 0.6).unwrap();
-        let (_, y1, _) = place(Motion::Fall, &b, 2.0).unwrap();
-        assert!(y1 > y0, "rain falls");
-        let (_, r0, _) = place(Motion::Rise, &b, 0.6).unwrap();
-        assert!(place(Motion::Rise, &b, 2.0).unwrap().1 < r0, "floats rise");
-        assert_eq!(place(Motion::Fall, &b, 3.0), None, "its trip is over");
-        assert!(place(Motion::Settle, &b, 9.0).is_some(), "snow stays where it settled");
-        assert_eq!(
-            place(Motion::Still, &b, 1.0),
-            Some((0.5, 0.4, 1.0)),
-            "reduced motion: where it was put"
+    fn each_kind_moves_as_its_css_does() {
+        // walk: in from the right, out past the left, bobbing
+        let (early, late) = (at(Kind::Walk, 0.5), at(Kind::Walk, 3.5));
+        assert!(early.0 > late.0 + 500.0, "right to left: {} then {}", early.0, late.0);
+        assert!((at(Kind::Walk, 0.0).2 + 6.0).abs() < 0.1 && (at(Kind::Walk, 0.3).2 - 6.0).abs() < 0.1);
+        // rain falls, floats rise, a sweep crosses, a burst leaves the middle
+        assert!(at(Kind::Rain, 3.0).1 > at(Kind::Rain, 1.0).1 + 100.0);
+        assert!(at(Kind::Float, 3.0).1 < at(Kind::Float, 1.0).1 - 100.0);
+        assert!(at(Kind::Sweep, 3.0).0 > at(Kind::Sweep, 1.0).0 + 300.0);
+        // the rocket holds still shaking, then flies up and across
+        let (pad, gone) = (at(Kind::Rocket, 0.3), at(Kind::Rocket, 2.6));
+        assert!(gone.0 > pad.0 + 300.0 && gone.1 < pad.1 - 300.0, "{pad:?} {gone:?}");
+        // the ball swings both ways
+        assert!(at(Kind::Ball, 1.0).2 > 5.0 && at(Kind::Ball, 2.0).2 < -5.0);
+    }
+
+    #[test]
+    fn washes_hold_and_reduced_motion_keeps_bits_where_they_are() {
+        let layer = |still| Layer {
+            kind: Kind::Wash(Tone::Grey),
+            bits: Vec::new(),
+            text: "".into(),
+            still,
+        };
+        let o = |still, t| {
+            let mut out = Vec::new();
+            scene::draw(&layer(still), t, &VIEW, &mut out);
+            match out.first() {
+                Some(Draw::Rect { o, to: Some(_), .. }) => *o,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(o(false, 1.0) > 0.99 && o(false, 3.0) > 0.99, "it holds before fading");
+        assert!(o(false, 3.9) < 0.6 && o(true, 3.9) > 0.99);
+
+        let mut f = RoomFx::default();
+        f.magic(r#"{"id":"pizza"}"#, true, Instant::now());
+        assert_eq!(f.playing[0].layer.bits.len(), 12, "fewer, still");
+        let b = &f.playing[0].layer;
+        let draws = |t| {
+            let mut out = Vec::new();
+            scene::draw(b, t, &VIEW, &mut out);
+            out.iter()
+                .map(|d| match d {
+                    Draw::Art { x, y, rot, .. } => (*x, *y, *rot),
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(draws(0.5), draws(1.5), "nothing moves");
+        // no shake, flash, confetti or lights
+        f.magic(r#"{"id":"storm"}"#, true, Instant::now());
+        f.magic(r#"{"id":"party"}"#, true, Instant::now());
+        assert!(f.shakes.is_empty());
+        assert!(
+            f.playing
+                .iter()
+                .all(|p| !matches!(p.layer.kind, Kind::Flash | Kind::Confetti))
         );
-        let (x, y, _) = place(Motion::Burst, &b, 2.5).unwrap();
-        assert!(x > 0.5 && y < 0.5, "a burst flies out its way");
+    }
+
+    #[test]
+    fn a_shake_moves_the_window_and_brings_it_back() {
+        let mut f = RoomFx::default();
+        assert_eq!(f.shaken(), (0.0, 0.0));
+        word(&mut f, r#"{"id":"earthquake"}"#);
+        let s = &f.shakes[0];
+        assert!((s.dur - 1.6).abs() < 1e-6, "big");
+        for k in 0..=20_u8 {
+            let (x, y) = s.offset(f32::from(k) * 0.08);
+            assert!(x.abs() <= 14.0 && y.abs() <= 14.0, "{x} {y}");
+        }
+        assert!(s.at.iter().any(|p| p.0.abs() > 7.0 || p.1.abs() > 7.0), "a big one");
+        assert_eq!(s.offset(1.6), (0.0, 0.0), "back in place");
+        // the custom Shake is the small one, with its burst
+        let mut f = RoomFx::default();
+        word(&mut f, r#"{"style":"shake","emoji":["🎸"]}"#);
+        assert!((f.shakes[0].dur - 0.8).abs() < 1e-6);
+        assert!(f.shakes[0].at.iter().all(|p| p.0.abs() <= 7.0 && p.1.abs() <= 7.0));
+        assert_eq!(f.playing[0].layer.bits.len(), 14);
     }
 
     #[test]
@@ -586,10 +685,47 @@ mod tests {
         assert_eq!((key.as_str(), layers[1].0.as_str(), layers[1].2), ("rain", "rain", 90));
         let (key, layers) = fx(r#"{"style":"stamp","emoji":["🎸","🔥","✨","💯"],"sound":"pop"}"#).unwrap();
         assert_eq!(key, "stamp:🎸🔥✨", "at most 3 emoji");
-        assert_eq!(layers[0].1, ["🎸🔥✨"]);
+        assert_eq!(&*layers[0].1[0], "🎸🔥✨");
         assert!(fx(r#"{"id":"nope"}"#).is_none() && fx(r#"{"style":"rain","emoji":[]}"#).is_none());
         assert!(fx(r#"{"style":"bogus","emoji":["🎸"]}"#).is_none());
-        assert_eq!(motion_of("shake"), None, "the shake isn't drawn");
+        // every built-in's every layer is one the scene draws
+        for id in [
+            "rain",
+            "storm",
+            "snow",
+            "pizza",
+            "sun",
+            "rainbow",
+            "fire",
+            "love",
+            "party",
+            "birthday",
+            "money",
+            "ghost",
+            "space",
+            "bubbles",
+            "earthquake",
+            "disco",
+            "rocket",
+            "boom",
+            "taco",
+            "donut",
+            "cookie",
+            "icecream",
+            "coffee",
+            "cheers",
+            "cat",
+            "dog",
+            "bees",
+            "gg",
+        ] {
+            for (kind, looks, _) in fx(&format!(r#"{{"id":"{id}"}}"#)).unwrap().1 {
+                assert!(
+                    kind == "shake" || kind_of(&kind, looks.first().map(|s| &**s)).is_some(),
+                    "{id} {kind}"
+                );
+            }
+        }
 
         let mut f = RoomFx::default();
         let t = Instant::now();
@@ -599,44 +735,99 @@ mod tests {
     }
 
     #[test]
-    fn a_fanfare_replaces_the_last_and_the_party_banner_is_the_phrase() {
+    fn baby_talk_replaces_its_last_and_the_party_banner_is_the_phrase() {
         let mut f = RoomFx::default();
         assert_eq!(f.baby(true), FxSound::BabyOn);
         assert_eq!(f.baby(false), FxSound::BabyOff);
-        let banners: Vec<_> = f.layers.iter().filter_map(|l| l.banner.clone()).collect();
+        let banners: Vec<_> = f.playing.iter().map(|p| p.layer.text.to_string()).collect();
         assert_eq!(banners, ["🎓 Baby talk is over. Everyone has grown up."]);
+        let beth = |t: Option<&str>| Effect::Beth {
+            text: t.map(str::to_owned),
+            msg: None,
+        };
+        let cat = || Effect::Magic {
+            fx: r#"{"id":"cat"}"#.into(),
+        };
+        let custom = |sound: &str| Effect::Magic {
+            fx: format!(r#"{{"style":"rain","emoji":["{sound}"],"sound":"{sound}"}}"#),
+        };
+        // a custom word has one of the four sounds Room settings offers, or none
         let sounds = f.play(&[
-            Effect::Beth {
-                text: Some("pizza time".into()),
-            },
-            Effect::Magic {
-                fx: r#"{"id":"cat"}"#.into(),
-            },
-            Effect::Magic {
-                fx: r#"{"style":"rain","emoji":["🎸"],"sound":"boom"}"#.into(),
-            },
+            beth(Some("pizza time")),
+            cat(),
+            custom("boom"),
+            custom("chime"),
+            custom(""),
         ]);
         assert_eq!(
             sounds,
             [
                 FxSound::Party,
                 FxSound::Magic("meow".into()),
-                FxSound::Magic("boom".into())
+                FxSound::Magic("chime".into())
             ]
         );
-        assert!(f.layers.iter().any(|l| l.banner.as_deref() == Some("🏳️‍🌈 PIZZA TIME 🏳️‍🌈")));
-        let n = f.layers.len();
-        let again = f.play(&[
-            Effect::Beth { text: None },
-            Effect::Magic {
-                fx: r#"{"id":"cat"}"#.into(),
-            },
-        ]);
-        assert_eq!(f.layers.len(), n, "within 10 s: not again");
-        assert!(again.is_empty(), "nor its sound");
-        let none = f.play(&[Effect::Magic {
-            fx: r#"{"style":"float","emoji":["🎸"],"sound":""}"#.into(),
-        }]);
-        assert!(none.is_empty(), "a word set to no sound makes none");
+        assert!(f.playing.iter().any(|p| &*p.layer.text == "🏳️‍🌈 PIZZA TIME 🏳️‍🌈"));
+        let n = f.playing.len();
+        assert!(f.play(&[beth(None), cat()]).is_empty(), "within 10 s: not again");
+        assert_eq!(f.playing.len(), n);
+    }
+
+    #[test]
+    fn layers_stack_as_the_page_does_and_end() {
+        let mut f = RoomFx::default();
+        f.play(&[Effect::Choco]);
+        word(&mut f, r#"{"id":"sun"}"#);
+        let order: Vec<_> = f.playing.iter().map(|p| p.layer.kind).collect();
+        assert_eq!(
+            order,
+            [Kind::Wash(Tone::Warm), Kind::Rays, Kind::Glass, Kind::Splats],
+            "the glass and its splats over the words"
+        );
+        let born = f.playing[0].born;
+        let later = |s| born + Duration::from_secs_f32(s);
+        let out = f.frame(&VIEW, later(3.5)).unwrap();
+        assert!(!out.is_empty(), "the splats and the words outlast the glass");
+        assert!(f.playing.iter().all(|p| p.layer.kind != Kind::Glass));
+        assert!(
+            f.frame(&VIEW, later(6.0)).is_none() && f.playing.is_empty(),
+            "nothing kept"
+        );
+    }
+
+    #[test]
+    fn the_partys_message_keeps_its_rainbow_in_its_room() {
+        let mut f = RoomFx::default();
+        f.rainbow(Some("lair"), MsgId(3));
+        assert_eq!(f.rainbows(Some("lair")), [MsgId(3)]);
+        assert!(f.rainbows(Some("other")).is_empty() && f.rainbows(None).is_empty());
+        for n in 0..100 {
+            f.rainbow(Some("lair"), MsgId(n));
+        }
+        assert_eq!(f.rainbows(Some("lair")).len(), RAINBOWS, "bounded");
+    }
+
+    #[test]
+    fn the_heaviest_lists_are_the_size_of_todays() {
+        let mut f = RoomFx::default();
+        for m in [r#"{"id":"storm"}"#, r#"{"id":"space"}"#, r#"{"id":"snow"}"#] {
+            word(&mut f, m);
+        }
+        let born = f.playing[0].born;
+        let out = f.frame(&VIEW, born + Duration::from_secs(2)).unwrap();
+        assert!(out.len() <= 3 + 110 + 70 + 70, "{}", out.len());
+        assert!(out.iter().any(|d| matches!(d, Draw::Art { art: Art::Drop(_), .. })));
+    }
+
+    #[test]
+    fn pictures_ripple_one_after_the_other() {
+        // 0.3 s, then 80 ms apart, popping from 0.4; many are quicker, all within 1.5 s
+        assert_eq!(baby::pop(0, 4, 0.29), (false, 1.0));
+        let (changed, size) = baby::pop(0, 4, 0.301);
+        assert!(changed && size < 0.45, "{size}");
+        assert_eq!(baby::pop(3, 4, 0.5), (false, 1.0), "its turn is at 0.54 s");
+        assert!(baby::pop(3, 4, 0.55).0);
+        assert!(baby::pop(99, 100, 0.3 + 1.5).0, "the last of a hundred");
+        assert_eq!(baby::pop(0, 4, 2.0), (true, 1.0));
     }
 }

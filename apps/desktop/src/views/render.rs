@@ -126,7 +126,10 @@ impl Render for Shell {
         let share = (in_room && !self.adding)
             .then(|| self.render_share_dialogs(window, cx))
             .flatten();
-        Self::on_shortcut_actions(root, cx)
+        // over the dialogs, under a question and a notice
+        let effects = self.render_effects(window, cx);
+        let (dx, dy) = self.notify_ui.fx.shaken();
+        let root = Self::on_shortcut_actions(root, cx)
             .children(share)
             .children(pill)
             .children(settings)
@@ -136,9 +139,14 @@ impl Render for Shell {
             .child(self.announcer.element())
             .children(dialog)
             .children(overlays)
-            .children(self.render_effects(window))
+            .children(effects)
             .children(confirm)
             .children(viewer)
             .children(self.render_notice(cx))
+            // the screen shake: everything moves together, on the window's own colour
+            .relative()
+            .left(px(dx))
+            .top(px(dy));
+        div().size_full().overflow_hidden().bg(rgb(pal().bg)).child(root)
     }
 }

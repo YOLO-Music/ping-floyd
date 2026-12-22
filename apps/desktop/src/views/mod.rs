@@ -660,16 +660,21 @@ impl Shell {
             }
             // an invite: `room_event` has it, with its room
             Event::InviteLink(_) | Event::InviteRefused(_) | Event::InviteAnswer { .. } | Event::Invited { .. } => {}
-            Event::Effects(_) if self.notify_ui.hidden => {}
             Event::Effects(e) => {
-                let sounds = self.notify_ui.fx.play(&e);
-                self.fx_sounds(&sounds);
+                // the message keeps its rainbow, window hidden or not
+                for msg in e.iter().filter_map(pf_core::chat::beth::Effect::party_message) {
+                    self.notify_ui.fx.rainbow(self.current.as_deref(), msg.clone());
+                }
+                if !self.notify_ui.hidden {
+                    let sounds = self.notify_ui.fx.play(&e);
+                    self.fx_sounds(&sounds, cx);
+                }
             }
             Event::Babytalk(on) => {
                 // hidden: no fanfare, but a screen reader still hears it
                 if !self.notify_ui.hidden {
                     let sound = self.notify_ui.fx.baby(on);
-                    self.fx_sounds(&[sound]);
+                    self.fx_sounds(&[sound], cx);
                 }
                 self.announcer
                     .say(if on { "Baby talk is on." } else { "Baby talk is over." });
