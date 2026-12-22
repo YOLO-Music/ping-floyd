@@ -147,7 +147,7 @@ impl Shell {
             ),
             Mode::Reset => (
                 "Reset your password",
-                "Use the recovery code you saved when you made your account.",
+                "Use the recovery code you saved when you made your account. A reset deletes the direct messages kept on your account: only the ones on your devices stay.",
             ),
         };
         let (t1, t2, t3, t4) = (this.clone(), this.clone(), this.clone(), this.clone());

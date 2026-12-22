@@ -1136,6 +1136,71 @@ fn a_take_stopped_as_its_device_goes_closes_with_its_own_numbers() {
     assert_eq!((last.at, last.dropped), (96_000, 64), "{last:?}");
 }
 
+/// #1448: the app arms the next take right after a punch-out ended the last, and the main thread looks before its
+/// Record: it isn't closed for the last one's end, nor started by a device opening in between.
+#[test]
+fn a_take_armed_after_a_punch_out_waits_for_its_own_record() {
+    let dir = std::env::temp_dir().join(format!("pf-jam-after-punch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let arm = |c: &mut Control, name: &str| {
+        let take = JamArmTake {
+            strip: 0,
+            path: dir.join(name),
+            dry: false,
+        };
+        c.arm(vec![take], 0.0, |_| true, |_| None);
+    };
+    let record = |until| Request::JamRecord {
+        on: true,
+        until,
+        from: None,
+    };
+    let mut c = Control::start().unwrap();
+    let (e, mut p) = c.player();
+    c.opened(e, super::Latency::default());
+    arm(&mut c, "a.flac");
+    c.request(record(Some(256.0)));
+    c.request(Request::JamPlay { from: 0.0, lead: 0.0 });
+    while p.begin().1 {
+        p.render(None, None, None, 128);
+    }
+    c.tick();
+    arm(&mut c, "b.flac");
+    c.tick();
+    assert!(c.writer.is_some(), "closed before it recorded");
+    c.request(record(None));
+    p.begin();
+    p.render(None, None, None, 128);
+    c.tick();
+    c.request(Request::JamStop);
+    p.begin();
+    let second = done_of(&dir.join("b.flac"));
+    assert_eq!(second.dropped, 128, "{second:?}");
+
+    arm(&mut c, "c.flac");
+    c.request(record(Some(256.0)));
+    c.request(Request::JamPlay { from: 0.0, lead: 0.0 });
+    while p.begin().1 {
+        p.render(None, None, None, 128);
+    }
+    c.tick();
+    c.closed(None);
+    arm(&mut c, "d.flac");
+    let (e, mut p) = c.player();
+    c.opened(e, super::Latency::default());
+    assert!(!p.begin().1, "no Record yet");
+    c.tick();
+    c.request(record(None));
+    p.begin();
+    p.render(None, None, None, 64);
+    c.request(Request::JamStop);
+    p.begin();
+    let last = done_of(&dir.join("d.flac"));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(last.dropped, 64, "{last:?}");
+}
+
 /// #1448: a decoder's panic on one file costs that file, which is told once, and never the songs after it.
 #[test]
 fn a_file_that_panics_the_decoder_is_told_and_the_next_song_loads() {

@@ -254,7 +254,7 @@ impl Shell {
 
     fn block_inviter(&mut self, key: &str, name: &str) {
         // as Block in direct messages, which lists them to unblock
-        self.inbox.core.block(key, name);
+        self.inbox.core.block(key, name, super::people::now_ms());
         let theirs = self.inviting.cards.iter().filter(|c| c.key == key);
         for room in theirs.map(|c| c.room.clone()).collect::<Vec<_>>() {
             self.invite_done(&room, Some(key));

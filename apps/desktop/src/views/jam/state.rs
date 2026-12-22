@@ -90,6 +90,10 @@ impl JamView {
             self.rec.arm_next = None;
             self.export = None;
             self.menu = None;
+            if let (Some(d), Some(id)) = (&self.dir, &self.song_id) {
+                let folder = pf_core::jam::files::bounce_dir(d, &v.room, id);
+                std::thread::spawn(move || super::bounce::sweep(&folder, std::time::SystemTime::now()));
+            }
             let id = self.song_id.clone();
             self.rec_load(id.as_deref());
             if std::mem::take(&mut self.asked) && id.is_some() {
