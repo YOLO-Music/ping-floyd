@@ -1508,7 +1508,7 @@ impl MixerWindow {
                     .debug_selector(|| "fader-master".into())
                     .gap(px(look::FADER_GAP))
                     .h(px(height))
-                    .child(fader::scale_at(6.0, height))
+                    .child(fader::scale(6.0))
                     .child(look::meter(
                         "master-meter",
                         "To call level".into(),

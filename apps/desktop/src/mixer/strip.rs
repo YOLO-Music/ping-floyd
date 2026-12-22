@@ -19,7 +19,7 @@ use super::{
 use crate::palette::pal;
 use crate::views::{FocusNext, FocusPrev};
 use crate::widgets::a11y::{disclosure, focus_ring};
-use crate::widgets::fader::{fader, scale_at};
+use crate::widgets::fader::{fader, scale};
 use crate::widgets::icon;
 use crate::widgets::notice::notice;
 use crate::widgets::slider_capped;
@@ -345,7 +345,7 @@ impl MixerWindow {
                         }),
                     )
                     // the scale sits between them, so it reads for both
-                    .child(scale_at(f64::from(s.fader_max_db), height))
+                    .child(scale(f64::from(s.fader_max_db)))
                     .child(bar),
             );
         let c = hex(&s.color);
