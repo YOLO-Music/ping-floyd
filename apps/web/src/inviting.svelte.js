@@ -2,6 +2,7 @@
 // a room you share tells them. An invite names a room, always one on this page's own server.
 import { core, session, send, me, notice, titleOf, account } from './core.svelte.js';
 import { lite, liteSend } from './lite.svelte.js';
+import { away, permission, show } from './notify.svelte.js';
 import { Slash, slashSuggestions, inviteRooms } from './pkg/pf_wasm.js';
 
 export const inviting = $state({
@@ -70,6 +71,9 @@ export function invited({ who, name, room }) {
   if (!who || inviting.blocked[who] || inviting.cards.length >= WAITING_MAX) return;
   if (isIn(room) || inviting.cards.some((c) => c.room === room)) return;
   inviting.cards.push({ who, name, room });
+  // as a message: with the switch on and the browser's permission (without, the card is enough), never in Do Not Disturb
+  const on = core.notifyVm.switches.find((s) => s.key === 'notifyToast')?.on !== false;
+  if (on && away() && permission.v === 'granted' && me()?.presence !== 'dnd') show({ title: `${name} invites you to ${room}`, body: 'Open Ping Floyd to answer', target: null });
 }
 /** The ones that waited on the account server (#548): [{ room, by, name }]. They come again at each look until answered. */
 export const waited = (list) => list.forEach(({ room, by, name }) => invited({ who: by, name, room }));
