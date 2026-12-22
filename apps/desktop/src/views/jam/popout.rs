@@ -82,7 +82,7 @@ pub fn open(
         window.on_window_should_close(cx, move |window, cx| {
             // a take is asked about first, as the song's ← does; Stop closes the song, and the window goes with it
             if back.read(cx).taking() {
-                back.update(cx, |j, cx| j.close_asked(cx));
+                back.update(cx, JamView::close_asked);
                 window.refresh();
                 return false;
             }
@@ -173,7 +173,7 @@ mod tests {
         let windows = |cx: &mut TestAppContext| cx.update(|cx| cx.windows().len());
         open(cx, "s1");
         assert_eq!(windows(cx), 1, "switched off: inside the main window");
-        jam.update(cx, |j, cx| j.set_vm(Default::default(), cx));
+        jam.update(cx, |j, cx| j.set_vm(pf_core::jam::vm::JamVm::default(), cx));
         h.window.update(cx, |s, _, _| s.prefs.jam_own_window = true).unwrap();
         open(cx, "s1");
         assert_eq!(windows(cx), 2);
