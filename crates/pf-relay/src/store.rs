@@ -237,12 +237,15 @@ fn write_diff(c: &mut rusqlite::Connection, disk: &mut Disk, state: &Value) -> r
     Ok(())
 }
 
-/// A file that doesn't start as an SQLite database does.
+/// A file that doesn't start as an SQLite database does, or one cut short (or gone) with its log still there.
 fn other_file(db: &Path) -> bool {
     let mut head = [0; 16];
-    std::fs::File::open(db)
-        .and_then(|mut f| io::Read::read_exact(&mut f, &mut head))
-        .is_ok_and(|()| head != *b"SQLite format 3\0")
+    match std::fs::File::open(db).and_then(|mut f| io::Read::read_exact(&mut f, &mut head)) {
+        Ok(()) => head != *b"SQLite format 3\0",
+        Err(e) => {
+            matches!(e.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::NotFound) && sibling(db, "-wal").exists()
+        }
+    }
 }
 
 /// Reads the saved state, or `None` when there is none. A first start imports chat.json.
@@ -259,7 +262,10 @@ pub fn load(data_file: &Path) -> Result<Option<Value>, Busy> {
             // corrupt (a disk that lost a write): kept aside under its own name, so an older .bad is never replaced
             let bad = sibling(&db, &format!(".bad-{}", now_ms()));
             tracing::error!("chat history unreadable, kept as {}", bad.display());
-            std::fs::rename(&db, &bad).map_err(|e| Busy(e.to_string()))?;
+            match std::fs::rename(&db, &bad) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(Busy(e.to_string())),
+                _ => {}
+            }
             // the newest messages may still be in its log: kept with it, under the names SQLite looks for
             for x in ["-wal", "-shm"] {
                 let _ = std::fs::rename(sibling(&db, x), sibling(&bad, x));
@@ -278,38 +284,14 @@ pub fn load(data_file: &Path) -> Result<Option<Value>, Busy> {
     Ok(legacy)
 }
 
-/// Audio in `jam_dir` that nothing in the room names (the app ended in the middle of an upload or a delete) goes, once a
-/// day old. Kept when in doubt: only files named as ours are, none if a history was ever put aside here (it may name them).
-pub fn sweep_audio(jam_dir: &Path, state: &str) {
-    const DAY: std::time::Duration = std::time::Duration::from_hours(24);
-    let aside = |d: &Path| {
-        std::fs::read_dir(d).map_or(true, |l| {
-            l.flatten().any(|e| e.file_name().to_string_lossy().contains(".bad-"))
-        })
-    };
-    if jam_dir.parent().is_none_or(aside) {
-        return;
-    }
-    let is_id = |b: &[u8]| {
-        b.iter().enumerate().all(|(i, c)| {
-            if [8, 13, 18, 23].contains(&i) {
-                *c == b'-'
-            } else {
-                c.is_ascii_hexdigit()
-            }
-        })
-    };
-    // every id anywhere in it, whatever it is for
-    let named: HashSet<&[u8]> = state.as_bytes().windows(36).filter(|w| is_id(w)).collect();
+/// What an upload under way is called: its bytes get their own name once they are all here, before any song can name them.
+pub const PART: &str = ".part";
+
+/// Uploads the last run never finished go. Only files called [`PART`], so no recording can, whatever became of chat.db.
+pub fn drop_parts(jam_dir: &Path) {
     let Ok(files) = std::fs::read_dir(jam_dir) else { return };
     for f in files.flatten() {
-        let name = f.file_name();
-        let id = name.as_encoded_bytes();
-        let old = f
-            .metadata()
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| t.elapsed().is_ok_and(|a| a > DAY));
-        if old && id.len() == 36 && is_id(id) && !named.contains(id) {
+        if f.file_name().as_encoded_bytes().ends_with(PART.as_bytes()) {
             let _ = std::fs::remove_file(f.path());
         }
     }
@@ -409,46 +391,6 @@ mod tests {
             r.get(0)
         })
         .unwrap()
-    }
-
-    #[test]
-    fn only_old_audio_that_nothing_names_goes() {
-        let dir = std::env::temp_dir().join(format!("pf-relay-sweep-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let jam = dir.join("jam");
-        std::fs::create_dir_all(&jam).unwrap();
-        let id = || uuid::Uuid::new_v4().to_string();
-        let (orphan, fresh, song, riff) = (id(), id(), id(), id());
-        let old = std::time::SystemTime::now() - std::time::Duration::from_hours(25);
-        for f in [&orphan, &fresh, &song, &riff, "notes.txt"] {
-            let file = std::fs::File::create(jam.join(f)).unwrap();
-            if *f != *fresh {
-                file.set_modified(old).unwrap();
-            }
-        }
-        let state =
-            json!({ "!jam": [{ "takes": [{ "blob": song }] }], "general": [{ "riff": { "blob": riff } }] }).to_string();
-        let left = || {
-            let mut v: Vec<String> = std::fs::read_dir(&jam)
-                .unwrap()
-                .map(|f| f.unwrap().file_name().into_string().unwrap())
-                .collect();
-            v.sort();
-            v
-        };
-        let sorted = |v: &[&str]| {
-            let mut v: Vec<String> = v.iter().map(|s| (*s).to_string()).collect();
-            v.sort();
-            v
-        };
-        // a history put aside may name it: nothing goes
-        std::fs::write(dir.join("chat.db.bad-1"), "").unwrap();
-        sweep_audio(&jam, &state);
-        assert_eq!(left().len(), 5);
-        std::fs::remove_file(dir.join("chat.db.bad-1")).unwrap();
-        sweep_audio(&jam, &state);
-        assert_eq!(left(), sorted(&[&fresh, &song, &riff, "notes.txt"]));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A damaged chat.db keeps its log beside it: the newest messages may be in it alone.

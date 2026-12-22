@@ -896,6 +896,23 @@ const cases = {
     if (D.resumeName) assert.match(got.msg, /already called Alice/);
     else assert.equal(got.t, 'welcome');
   },
+  "a seamless reconnect passes by the same person's other computer: its lite socket has the name too": async (s) => {
+    for (const stillHere of [true, false]) {
+      const name = stillHere ? 'alice' : 'carol';
+      const a = await member(s, name, undefined, '10.0.0.1');
+      // false: every socket went (a deploy), and the laptop is back first
+      if (!stillHere) (a.close(), await a.closed);
+      const laptop = connect(s, '10.0.0.2');
+      await laptop.join(name, 'pw', { ownerKey: 'the-laptops-owner-key-0123456789abc', lite: { since: {} } });
+      assert.equal((await laptop.next('welcome')).lite, true);
+      const back = connect(s, '10.0.0.3');
+      await back.join(name, 'pw', { resume: { id: a.id, secret: a.welcome.resume } });
+      const got = await Promise.race([back.next('welcome'), back.next('error')]);
+      assert.deepEqual([got.t, got.id, got.resumed], ['welcome', a.id, true]);
+      const both = await roster(back, (m) => m.filter((x) => x.name === name).length === 2);
+      assert.equal(both.filter((x) => x.lite).length, 1, 'the laptop stays');
+    }
+  },
   'two reconnects with one secret at once: one gets the id back, the other is a new join that still needs a free name': async (s) => {
     const a = await member(s, 'alice');
     const b = await member(s, 'bob');

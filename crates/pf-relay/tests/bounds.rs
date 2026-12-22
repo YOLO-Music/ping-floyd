@@ -141,6 +141,31 @@ fn a_reconnect_takes_nobodys_name() {
     assert_eq!((&back["id"], &back["resumed"]), (&bob["id"], &json!(true)));
 }
 
+/// Ann's laptop shows another room and keeps a lite socket here under her name; her desktop's connection blips.
+#[test]
+fn a_reconnect_passes_by_the_same_persons_other_computer() {
+    for still_here in [true, false] {
+        let mut r = room(None);
+        let mut a = conn(&mut r, 1, "10.0.0.1");
+        let ann = join(&mut r, 1, &mut a, "ann", None).unwrap();
+        if !still_here {
+            r.close_conn(1); // everyone's sockets went; the laptop is back first
+        }
+        let mut l = conn(&mut r, 2, "10.0.0.2");
+        say(
+            &mut r,
+            2,
+            &json!({"t": "join", "name": "ann", "password": "pw", "lite": {"since": {}}}),
+        );
+        assert!(drain(&mut l).iter().any(|m| m["lite"] == true));
+        let mut d = conn(&mut r, 3, "10.0.0.3");
+        let back = join(&mut r, 3, &mut d, "ann", Some(&ann)).expect("not refused");
+        assert_eq!((&back["id"], &back["resumed"]), (&ann["id"], &json!(true)));
+        let left = std::iter::from_fn(|| l.try_recv()).any(|o| matches!(o, Out::Close | Out::Kill));
+        assert!(!left, "the laptop stays");
+    }
+}
+
 #[test]
 fn a_member_who_reads_nothing_is_let_go() {
     let mut r = room(None);
@@ -240,10 +265,7 @@ fn uploads_announced_together_never_pass_the_rooms_size() {
     join(&mut r, 2, &mut b, "bob", None).unwrap();
     say(&mut r, 2, &up);
     let no = drain(&mut b).into_iter().find(|m| m["t"] == "jamTicket").unwrap();
-    assert!(
-        no["error"].as_str().unwrap().contains("under way fill the room"),
-        "{no}"
-    );
+    assert!(no["error"].as_str().unwrap().contains("uploads going"), "{no}");
 }
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -311,6 +333,41 @@ async fn a_stranger_gets_one_small_message_to_get_in_with() {
     let (got, closed) = heard(&mut c).await;
     assert!(closed && got[0].contains("Wrong password"), "why, then closed: {got:?}");
     r.close().await;
+}
+
+/// A chat.db that is gone, emptied or cut short must never cost the recordings, whatever the room then remembers.
+#[tokio::test]
+async fn a_lost_history_never_costs_the_audio() {
+    for lost in ["gone", "gone, log left", "emptied", "emptied, log left"] {
+        let d = dir("lost");
+        let jam = d.join("jam");
+        std::fs::create_dir_all(&jam).unwrap();
+        let old = |name: &str| {
+            let f = std::fs::File::create(jam.join(name)).unwrap();
+            f.set_modified(std::time::SystemTime::now() - Duration::from_hours(24 * 30))
+                .unwrap();
+        };
+        old("0f8fad5b-d9cb-469f-a165-70867728950e");
+        old("7c9e6679-7425-40de-944b-e07fc1f90ae7.part"); // an upload the last run never finished
+        if lost.starts_with("emptied") {
+            std::fs::write(d.join("chat.db"), "").unwrap();
+        }
+        if lost.ends_with("log left") {
+            std::fs::write(d.join("chat.db-wal"), "the log").unwrap();
+        }
+        for _ in 0..2 {
+            start(d.join("chat.json")).await.close().await;
+            let left: Vec<_> = std::fs::read_dir(&jam)
+                .unwrap()
+                .map(|f| f.unwrap().file_name())
+                .collect();
+            assert_eq!(left, ["0f8fad5b-d9cb-469f-a165-70867728950e"], "{lost}");
+        }
+        let logs = std::fs::read_dir(&d).unwrap().flatten().filter(|f| {
+            std::fs::read(f.path()).is_ok_and(|b| b == b"the log") && f.file_name().to_string_lossy().contains(".bad-")
+        });
+        assert_eq!(logs.count(), usize::from(lost.ends_with("log left")), "{lost}");
+    }
 }
 
 #[tokio::test]

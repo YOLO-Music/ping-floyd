@@ -43,7 +43,7 @@ const MAX_PER_ADDRESS: usize = 128;
 /// A peer that takes nothing for this long ends; a big message gets the time a slow phone needs on top.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The slowest peer waited for, bytes a second (a bad mobile connection).
-pub(crate) const SLOWEST: u64 = 32 * 1024;
+const SLOWEST: u64 = 32 * 1024;
 /// The most a socket may send before it is let in: a join is well under 4 KB.
 const JOIN_MAX: usize = 16 * 1024;
 
@@ -155,10 +155,7 @@ impl Relay {
             .data_file
             .parent()
             .map_or_else(|| PathBuf::from("jam"), |p| p.join("jam"));
-        if let Some(state) = &loaded {
-            let (dir, state) = (jam_dir.clone(), state.to_string());
-            tokio::task::spawn_blocking(move || store::sweep_audio(&dir, &state));
-        }
+        store::drop_parts(&jam_dir);
         let room = Room::new(
             &Config {
                 password: opts.password,

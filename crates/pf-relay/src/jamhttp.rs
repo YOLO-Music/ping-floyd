@@ -13,7 +13,8 @@ use tokio::{io::AsyncWriteExt, sync::oneshot};
 use crate::{
     room::Room,
     rules::jam::{JAM_CHUNK, audio_ok},
-    server::{Event, SLOWEST, Shared},
+    server::{Event, Shared},
+    store::PART,
 };
 
 pub use crate::room::{HttpEvent, TicketAnswer};
@@ -24,6 +25,13 @@ pub fn on_event(room: &mut Room, e: HttpEvent) {
 
 /// The longest an upload may go without a byte.
 const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
+/// The slowest upload waited for, bytes a second: 50 MB in under two hours.
+const SLOWEST: u64 = 8 * 1024;
+
+/// The longest an upload of `size` bytes may take: a trickle must not hold its place in the room for ever.
+pub(crate) fn upload_time(size: f64) -> std::time::Duration {
+    IDLE + std::time::Duration::from_secs(size as u64 / SLOWEST)
+}
 
 fn id_at_end(path: &str, prefix: &str) -> Option<String> {
     let tail = path.rsplit_once(prefix)?.1;
@@ -163,14 +171,16 @@ pub async fn handle(req: Request, shared: Shared) -> Response {
         .to_string();
     let blob = uuid::Uuid::new_v4().to_string(); // never reused
     let file = shared.jam_dir.join(&blob);
-    pending.file = Some(file.clone());
-    // a trickle must not hold its place in the room for ever: the time a slow connection needs, and no more
-    let limit = IDLE + std::time::Duration::from_secs(size as u64 / SLOWEST);
-    let outcome = tokio::time::timeout(limit, receive(req, &file, size, &ext))
+    let part = shared.jam_dir.join(format!("{blob}{PART}"));
+    pending.file = Some(part.clone());
+    let mut outcome = tokio::time::timeout(upload_time(size), receive(req, &part, size, &ext))
         .await
         .unwrap_or_else(|_| Err((408, "The upload took too long.".into())));
+    if outcome.is_ok() && tokio::fs::rename(&part, &file).await.is_err() {
+        outcome = Err((500, "Couldn't save the recording on the host.".into()));
+    }
     if let Err((s, e)) = outcome {
-        let _ = tokio::fs::remove_file(&file).await;
+        let _ = tokio::fs::remove_file(&part).await;
         return no(s, &e);
     }
     pending.armed = false; // the room settles the ticket from here

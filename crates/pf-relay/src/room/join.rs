@@ -97,7 +97,8 @@ impl Room {
             let seats: Vec<Seat<'_>> = self
                 .members
                 .values()
-                .filter(|m| (lite.is_none() || m.lite) && Some(m.id) != again)
+                // a reconnect passes by lite ones: the same person's other computer, showing another room
+                .filter(|m| (lite.is_none() || m.lite) && Some(m.id) != again && (again.is_none() || !m.lite))
                 .map(|m| Seat {
                     id: m.id,
                     name: &m.name,
