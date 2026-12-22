@@ -50,9 +50,13 @@ fn clock(samples: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// Which take a row asks about: its song, how long it is and from where.
-pub(super) fn words(w: &WaitingVm, name: Option<&str>) -> String {
-    let song = name.map_or_else(|| "a song that isn't listed".to_owned(), |n| format!("“{n}”"));
+/// Which take a row asks about: where it starts, how long it is, and its song unless that one is open.
+pub(super) fn words(w: &WaitingVm, name: Option<&str>, open: bool) -> String {
+    let song = match name {
+        _ if open => String::new(),
+        Some(n) => format!(" in “{n}”"),
+        None => " in a song that isn't listed".to_owned(),
+    };
     let from = w.takes.iter().map(|t| t.start).fold(f64::INFINITY, f64::min);
     let to = w.takes.iter().map(|t| t.start + t.length).fold(0.0, f64::max);
     let tracks = match w.takes.len() {
@@ -60,9 +64,9 @@ pub(super) fn words(w: &WaitingVm, name: Option<&str>) -> String {
         n => format!(", in {n} parts"),
     };
     format!(
-        "Upload your take in {song} ({} from {}{tracks})? It's only on this computer: friends can't hear it yet.",
-        clock(to - from),
+        "Upload your take{song}? It starts at {} and is {} long{tracks}. It's only on this computer.",
         clock(from),
+        clock(to - from),
     )
 }
 
@@ -109,7 +113,7 @@ impl JamView {
             return Some(
                 panel.child(
                     line("jam-waiting-fold")
-                        .child(notice::line("jam-waiting-line", text))
+                        .child(notice::notice("jam-waiting-line", pal().text, text))
                         .child(review),
                 ),
             );
@@ -135,7 +139,14 @@ impl JamView {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(notice::line(("jam-waiting-row", i), words(w, name)))
+                .child(
+                    notice::notice(
+                        ("jam-waiting-row", i),
+                        pal().text,
+                        words(w, name, self.song_id.as_ref() == Some(&w.song)),
+                    )
+                    .min_w_0(),
+                )
                 .child(upload)
                 .child(discard)
         });
@@ -268,8 +279,13 @@ mod tests {
     #[test]
     fn a_row_says_which_take_and_that_friends_cant_hear_it() {
         assert_eq!(
-            super::words(&waiting("r1"), Some("Blue")),
-            "Upload your take in “Blue” (0:02 from 0:01)? It's only on this computer: friends can't hear it yet."
+            super::words(&waiting("r1"), Some("Blue"), false),
+            "Upload your take in “Blue”? It starts at 0:01 and is 0:02 long. It's only on this computer."
+        );
+        assert_eq!(
+            super::words(&waiting("r1"), Some("Blue"), true),
+            "Upload your take? It starts at 0:01 and is 0:02 long. It's only on this computer.",
+            "in its own song"
         );
     }
 }
