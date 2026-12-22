@@ -65,9 +65,10 @@ h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); padding: 1
 .title svg { width: 18px; height: 18px; vertical-align: -3px; }
 .title { font-size: 16px; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pill { background: #f0b232; color: #000; border-radius: 10px; padding: 2px 8px; font-size: 12px; }
-.main { background: var(--bg); min-height: 0; display: flex; flex-direction: column; }
+.main { background: var(--bg); min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 .members { background: var(--bg-2); overflow-y: auto; }
 .behind.calling { grid-template-columns: 1fr; }
+.main > .jams { flex: 1; min-height: 0; overflow-y: auto; } /* a computer's open song */
 .voice-bar { grid-column: 1 / -1; display: flex; justify-content: center; align-items: center; gap: 12px; padding: 6px; background: var(--bg-3); }
 .voice-bar button { aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; }
 .voice-bar:not(.side) { flex-wrap: wrap; }
@@ -253,9 +254,6 @@ input[type='range'] { accent-color: var(--accent); }
   /* on its side, the top bar and what is under it clear the notch */
   .top { padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
   .main { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
-  .tools-toggle, .msg:hover .tools-toggle { display: none; } /* no column of ⋯: a long press opens the sheet */
-  .tools-toggle:focus-visible { display: block; }
-  .msg { user-select: none; -webkit-user-select: none; }
   /* menus are bottom sheets */
   .sheet { margin: auto 0 0; width: 100%; max-width: 100%; max-height: 85dvh; border-radius: 14px 14px 0 0; }
   .sheet-body { padding: 4px 8px calc(8px + env(safe-area-inset-bottom)); padding-left: max(8px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
@@ -285,10 +283,12 @@ input[type='range'] { accent-color: var(--accent); }
 @media (pointer: coarse) {
   input, textarea, select { font-size: 16px; }
   button, button.icon { min-height: var(--tap); min-width: var(--tap); }
-  .tools-toggle { display: block; position: static; opacity: 1; }
 }
-@media (pointer: coarse) and (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
-  .tools-toggle { display: none; }
+/* a finger opens a message's actions by a long press, so no column of ⋯. The button stays for a keyboard (it shows
+   when focused) and a screen reader: clipped, not removed. */
+@media (pointer: coarse), (max-width: 700px) {
+  .msg { user-select: none; -webkit-user-select: none; }
+  .msg .tools-toggle:not(:focus-visible) { width: 1px; height: 1px; min-width: 0; min-height: 0; padding: 0; overflow: hidden; clip-path: inset(50%); }
 }
 /* screen share (#978) */
 .voice-bar .share-btn { position: relative; }

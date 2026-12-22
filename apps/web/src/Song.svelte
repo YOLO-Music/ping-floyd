@@ -43,7 +43,6 @@
   async function talk() {
     if (inVoice) return send('leaveJamVoice');
     await joinVoice(`jam:${open.id}`);
-    ui.call = false; // stay on the song, not the call view
   }
 
   onDestroy(release); // leaving the tab or the song stops the mix (it would play over the call) and frees its takes
