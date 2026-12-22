@@ -1711,6 +1711,11 @@ try {
   await e.evaluate(`window.__mark = 1; window.__f = window.fetch; window.fetch = (u, ...x) => (u === '/' ? Promise.resolve(new Response('<meta name="build" content="newer">')) : __f.call(window, u, ...x)); document.dispatchEvent(new Event('visibilitychange'))`);
   check('a new deploy while the recovery code shows offers the button, not a reload', await e.until(`return !!$('.web-update') && window.__mark === 1 && !!$('[data-recovery]')`, 10000));
   await e.evaluate(`window.fetch = __f`);
+  await e.evaluate(`window.__mark = 2; history.back()`);
+  await sleep(500);
+  await e.evaluate(`history.back()`);
+  await sleep(800);
+  check('Back twice on the recovery code stays on it, and a pull down does not reload', await e.evaluate(`return window.__mark === 2 && !!$('dialog[open] [data-recovery]') && getComputedStyle(document.documentElement).overscrollBehaviorY === 'none'`));
   await clickText(e, '.sheet .chip', 'Copy');
   check('Copy puts the code on the clipboard', await e.until(`return __clip === ${JSON.stringify(code)} && $('.toast')?.textContent === 'Recovery code copied.'`));
   await clickText(e, '.sheet button', 'I saved it');

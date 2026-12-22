@@ -16,7 +16,7 @@
   --radius-card: 10px;
   -webkit-tap-highlight-color: transparent; /* a square flash behind a round button */
   color-scheme: dark;
-  overscroll-behavior-x: none; /* Chrome took the drawer's edge swipe as Back */
+  overscroll-behavior: none; /* Chrome took the drawer's edge swipe as Back; a pull down reloads */
   font: 15px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
   background: var(--bg-3);
   color: var(--fg);
