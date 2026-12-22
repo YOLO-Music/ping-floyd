@@ -1,6 +1,7 @@
 //! pf-core's `Capture` on pf-capture (#985), and a fake (`--fake-capture`) that draws test pictures, for tests and
 //! for the UI where pf-capture has no backend yet. Each running capture feeds a small preview the views draw, and the
 //! calls (`CallMedia`, #1002).
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -13,7 +14,7 @@ use pf_core::{
     SourceVm, Started, Thumb,
 };
 use pf_rtc::{Frame, Pixels, VideoFeed};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{Mutex, OwnedMutexGuard, oneshot, watch};
 
 use crate::media::{CallMedia, camera_caps, share_caps};
 
@@ -38,6 +39,8 @@ pub struct DesktopCapture {
     screen: watch::Sender<Preview>,
     camera: watch::Sender<Preview>,
     media: CallMedia,
+    /// Held while a camera is open, opening or closing, by its id.
+    cameras: HashMap<CameraId, Arc<Mutex<()>>>,
 }
 
 /// The capture and the previews its captures feed; `media` takes them into the calls.
@@ -50,6 +53,7 @@ pub fn desktop_capture(fake: bool, media: CallMedia) -> (DesktopCapture, Preview
         screen,
         camera,
         media: media.clone(),
+        cameras: HashMap::new(),
     };
     (
         capture,
@@ -65,6 +69,7 @@ pub fn desktop_capture(fake: bool, media: CallMedia) -> (DesktopCapture, Preview
 pub struct Live {
     stop: Arc<AtomicBool>,
     running: Option<pf_capture::Running>,
+    _camera: Option<OpenCamera>,
     /// The share's sound (its samples go to the calls).
     sound: Option<pf_capture::Running>,
     /// Takes it out of the calls.
@@ -81,14 +86,61 @@ impl Drop for Live {
         if running.is_none() && sound.is_none() {
             return; // the fake: nothing to stop
         }
-        // the OS stop blocks (up to seconds): tell the core's 2 workers so the room keeps going. Not spawn_blocking:
-        // the camera must be closed before the next one opens.
+        // the OS stop blocks (up to seconds): tell the core's 2 workers so the room keeps going
         let multi = tokio::runtime::Handle::try_current()
             .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
         if multi {
             tokio::task::block_in_place(|| drop((running, sound)));
         }
     }
+}
+
+/// How long a new camera waits for another to close: phones and some webcams can't have two open, but one that's stuck
+/// never closes (#1595).
+const CLOSING: Duration = Duration::from_secs(2);
+
+/// A camera open in the OS. Dropping it closes it on a thread of its own, which a stuck one may keep for good.
+struct OpenCamera(Option<(Box<dyn Send>, OwnedMutexGuard<()>)>);
+
+impl Drop for OpenCamera {
+    fn drop(&mut self) {
+        let Some((running, held)) = self.0.take() else { return };
+        let close = move || {
+            drop(running);
+            drop(held);
+        };
+        if let Err(e) = std::thread::Builder::new().name("pf-camera-close".into()).spawn(close) {
+            tracing::warn!("closing the camera: {e}");
+        }
+    }
+}
+
+/// Opens a camera with `start` on a thread of its own, once `mine` (its earlier opening) and, for up to `CLOSING`,
+/// `others` are free. Dropped before it's done, the camera closes as soon as it has opened.
+async fn open_camera(
+    mine: Arc<Mutex<()>>,
+    others: Vec<Arc<Mutex<()>>>,
+    start: impl FnOnce() -> Result<(Receiver<VideoFrame>, Box<dyn Send>), pf_capture::CaptureError> + Send + 'static,
+) -> Result<(Receiver<VideoFrame>, OpenCamera), CaptureError> {
+    let closed = async {
+        for o in &others {
+            drop(o.lock().await);
+        }
+    };
+    let _ = tokio::time::timeout(CLOSING, closed).await;
+    let held = mine.lock_owned().await;
+    let (tx, rx) = oneshot::channel();
+    // not spawn_blocking: quitting waits for those, and this may hang
+    std::thread::Builder::new()
+        .name("pf-camera-open".into())
+        .spawn(move || {
+            let opened = start().map(|(frames, running)| (frames, OpenCamera(Some((running, held)))));
+            let _ = tx.send(opened);
+        })
+        .map_err(|e| CaptureError::Failed(e.to_string()))?;
+    rx.await
+        .map_err(|_| CaptureError::Failed("its thread died".into()))?
+        .map_err(error_of)
 }
 
 fn error_of(e: pf_capture::CaptureError) -> CaptureError {
@@ -149,7 +201,13 @@ impl Capture for DesktopCapture {
         self.screen.send_replace(None);
         let caps = share_caps(opts.res, opts.fps);
         if self.fake {
-            let mut started = fake::start(self.screen.clone(), self.media.screen.clone(), fake::seed(&id.0), false)?;
+            let mut started = fake::start(
+                self.screen.clone(),
+                self.media.screen.clone(),
+                fake::seed(&id.0),
+                false,
+                false,
+            )?;
             self.media.share_started(caps, None);
             let media = self.media.clone();
             started.live.gone = Some(Box::new(move || media.share_stopped()));
@@ -195,6 +253,7 @@ impl Capture for DesktopCapture {
                 Box::new(move |w, h| media.share_resized(pf_rtc::share_bitrate(w, h, fps)))
                     as Box<dyn FnOnce(u32, u32) + Send>
             }),
+            None,
         )?;
         let (sound, ring) = sound.map(|a| (a.running, a.ring)).unzip();
         self.media
@@ -203,10 +262,12 @@ impl Capture for DesktopCapture {
         let live = Live {
             stop,
             running: Some(video.running),
+            _camera: None,
             sound,
             gone: Some(Box::new(move || media.share_stopped())),
         };
-        Ok((Started { live, ended }, sound_error))
+        let pictures = watch::channel(()).1;
+        Ok((Started { live, ended, pictures }, sound_error))
     }
 
     async fn cameras(&mut self) -> Result<Vec<CameraDevice>, CaptureError> {
@@ -223,47 +284,67 @@ impl Capture for DesktopCapture {
             .collect())
     }
 
-    async fn start_camera(&mut self, id: &CameraId, res: CameraRes) -> Result<Started<Live>, CaptureError> {
+    fn start_camera(
+        &mut self,
+        id: &CameraId,
+        res: CameraRes,
+    ) -> impl Future<Output = Result<Started<Live>, CaptureError>> + Send + use<> {
         self.camera.send_replace(None);
         let caps = camera_caps(res);
-        // your own camera is mirrored for you only, never for friends
-        if self.fake {
-            let mut started = fake::start(
-                self.camera.clone(),
-                self.media.camera.clone(),
-                fake::seed(&id.0) + 3,
+        let (id, fake, preview, media) = (id.clone(), self.fake, self.camera.clone(), self.media.clone());
+        let mine = self.cameras.entry(id.clone()).or_default().clone();
+        let others = (self.cameras.iter().filter(|(o, _)| **o != id))
+            .map(|(_, o)| o.clone())
+            .collect();
+        async move {
+            // your own camera is mirrored for you only, never for friends
+            if fake {
+                let mut started = fake::start(
+                    preview,
+                    media.camera.clone(),
+                    fake::seed(&id.0) + 3,
+                    true,
+                    id.0 == fake::STUCK,
+                )?;
+                let n = media.camera_started(caps);
+                started.live.gone = Some(Box::new(move || media.camera_stopped(n)));
+                return Ok(started);
+            }
+            let res = match res {
+                CameraRes::P480 => Res::P480,
+                CameraRes::P720 => Res::P720,
+                CameraRes::P1080 => Res::P1080,
+            };
+            let id = pf_capture::CameraId::from_saved(id.0);
+            let start = move || {
+                let v = pf_capture::start_camera(&id, res, Fps::F30)?;
+                Ok((v.frames, Box::new(v.running) as Box<dyn Send>))
+            };
+            let (frames, camera) = open_camera(mine, others, start).await?;
+            let stop = Arc::new(AtomicBool::new(false));
+            let (each, pictures) = watch::channel(());
+            let ended = pump(
+                frames,
+                preview,
+                media.camera.clone(),
+                stop.clone(),
                 true,
+                None,
+                Some(each),
             )?;
-            let (media, n) = (self.media.clone(), self.media.camera_started(caps));
-            started.live.gone = Some(Box::new(move || media.camera_stopped(n)));
-            return Ok(started);
+            let n = media.camera_started(caps);
+            Ok(Started {
+                live: Live {
+                    stop,
+                    running: None,
+                    _camera: Some(camera),
+                    sound: None,
+                    gone: Some(Box::new(move || media.camera_stopped(n))),
+                },
+                ended,
+                pictures,
+            })
         }
-        let res = match res {
-            CameraRes::P480 => Res::P480,
-            CameraRes::P720 => Res::P720,
-            CameraRes::P1080 => Res::P1080,
-        };
-        let id = pf_capture::CameraId::from_saved(id.0.clone());
-        let video = blocking(move || pf_capture::start_camera(&id, res, Fps::F30)).await?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let ended = pump(
-            video.frames,
-            self.camera.clone(),
-            self.media.camera.clone(),
-            stop.clone(),
-            true,
-            None,
-        )?;
-        let (media, n) = (self.media.clone(), self.media.camera_started(caps));
-        Ok(Started {
-            live: Live {
-                stop,
-                running: Some(video.running),
-                sound: None,
-                gone: Some(Box::new(move || media.camera_stopped(n))),
-            },
-            ended,
-        })
     }
 }
 
@@ -271,7 +352,7 @@ impl Capture for DesktopCapture {
 const PREVIEW_GAP: Duration = Duration::from_millis(33);
 
 /// Sends a capture's every frame to the calls and turns some into previews, on a thread of its own, until stopped or
-/// the capture ends (`ended`).
+/// the capture ends (`ended`). `seen` hears of each frame.
 fn pump(
     frames: Receiver<VideoFrame>,
     out: watch::Sender<Preview>,
@@ -279,6 +360,7 @@ fn pump(
     stop: Arc<AtomicBool>,
     mirror: bool,
     first: Option<Box<dyn FnOnce(u32, u32) + Send>>,
+    seen: Option<watch::Sender<()>>,
 ) -> Result<oneshot::Receiver<()>, CaptureError> {
     let (ended_tx, ended) = oneshot::channel::<()>();
     std::thread::Builder::new()
@@ -295,6 +377,9 @@ fn pump(
                 };
                 if let Some(first) = first.take() {
                     first(f.width, f.height);
+                }
+                if let Some(seen) = &seen {
+                    seen.send_replace(());
                 }
                 let nv12 = f.format == PixelFormat::Nv12;
                 let (stride, data) = (f.stride, &f.pixels[..]);
@@ -385,6 +470,9 @@ mod fake {
         SourceId, SourceKind, SourceVm, Started, Thumb, VideoFeed, oneshot, preview_of, watch,
     };
 
+    /// The camera that opens and sends nothing (#1595).
+    pub(super) const STUCK: &str = "fake-cam-2";
+
     /// A colour per id.
     pub(super) fn seed(id: &str) -> usize {
         id.bytes().map(usize::from).sum()
@@ -432,7 +520,7 @@ mod fake {
     }
 
     pub(super) fn cameras() -> Vec<CameraDevice> {
-        ["FaceTime HD Camera (fake)", "USB Camera (fake)"]
+        ["FaceTime HD Camera (fake)", "USB Camera (fake)", "Stuck Camera (fake)"]
             .into_iter()
             .enumerate()
             .map(|(i, name)| CameraDevice {
@@ -448,9 +536,11 @@ mod fake {
         feed: VideoFeed,
         seed: usize,
         mirror: bool,
+        stuck: bool,
     ) -> Result<Started<Live>, CaptureError> {
         let stop = Arc::new(AtomicBool::new(false));
         let (ended_tx, ended) = oneshot::channel::<()>();
+        let (each, pictures) = watch::channel(());
         let s = stop.clone();
         std::thread::Builder::new()
             .name("pf-fake-capture".into())
@@ -459,6 +549,11 @@ mod fake {
                 let (w, h) = (640, 360);
                 let mut t = 0;
                 while !s.load(Ordering::Acquire) {
+                    if stuck {
+                        std::thread::sleep(Duration::from_millis(66));
+                        continue;
+                    }
+                    each.send_replace(());
                     let px = picture(w, h, seed, t);
                     feed.push(&Frame {
                         width: w,
@@ -481,10 +576,12 @@ mod fake {
             live: Live {
                 stop,
                 running: None,
+                _camera: None,
                 sound: None,
                 gone: None,
             },
             ended,
+            pictures,
         })
     }
 }
@@ -542,6 +639,7 @@ mod tests {
             Arc::default(),
             false,
             None,
+            None,
         )
         .unwrap();
         drop(tx); // the window closed: the capture ends by itself
@@ -556,6 +654,7 @@ mod tests {
             stop.clone(),
             false,
             None,
+            None,
         )
         .unwrap();
         stop.store(true, Ordering::Release);
@@ -563,6 +662,70 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(2), ended).await.is_ok(),
             "stopped within its 200 ms poll"
         );
+    }
+
+    /// Says when it closes; one that's stuck then waits for `unstick`.
+    struct Cam(
+        std::sync::mpsc::Sender<&'static str>,
+        Option<std::sync::mpsc::Receiver<()>>,
+    );
+
+    impl Drop for Cam {
+        fn drop(&mut self) {
+            if let Some(unstick) = &self.1 {
+                let _ = unstick.recv();
+            }
+            let _ = self.0.send("closed");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_camera_that_wont_close_holds_up_only_itself() {
+        let (said, says) = std::sync::mpsc::channel();
+        let (unstick, stuck) = std::sync::mpsc::channel();
+        let (a, b) = (Arc::new(Mutex::new(())), Arc::new(Mutex::new(())));
+        let open = |cam: Cam, mine: &Arc<Mutex<()>>, other: &Arc<Mutex<()>>| {
+            open_camera(mine.clone(), vec![other.clone()], move || {
+                let _ = cam.0.send("opened");
+                Ok((std::sync::mpsc::sync_channel(1).1, Box::new(cam) as Box<dyn Send>))
+            })
+        };
+        let first = open(Cam(said.clone(), Some(stuck)), &a, &b).await.unwrap();
+        assert_eq!(says.try_recv(), Ok("opened"));
+        let t = Instant::now();
+        drop(first);
+        assert!(t.elapsed() < Duration::from_secs(1), "letting it go doesn't wait");
+        // another opens all the same; the stuck one itself waits until it has closed
+        let second = open(Cam(said.clone(), None), &b, &a).await.unwrap();
+        assert_eq!(says.try_recv(), Ok("opened"));
+        drop(second);
+        assert_eq!(says.recv_timeout(Duration::from_secs(5)), Ok("closed"));
+        let again = open(Cam(said.clone(), None), &a, &b);
+        tokio::pin!(again);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut again)
+                .await
+                .is_err()
+        );
+        unstick.send(()).unwrap();
+        assert!(again.await.is_ok());
+        assert_eq!(says.try_iter().collect::<Vec<_>>()[..2], ["closed", "opened"]);
+    }
+
+    #[tokio::test]
+    async fn a_camera_given_up_while_it_opens_closes_once_it_has_opened() {
+        let (said, says) = std::sync::mpsc::channel();
+        let (go, hang) = std::sync::mpsc::channel::<()>();
+        let opening = open_camera(Arc::default(), Vec::new(), move || {
+            let _ = hang.recv();
+            Ok((
+                std::sync::mpsc::sync_channel(1).1,
+                Box::new(Cam(said, None)) as Box<dyn Send>,
+            ))
+        });
+        assert!(tokio::time::timeout(Duration::from_millis(200), opening).await.is_err());
+        go.send(()).unwrap();
+        assert_eq!(says.recv_timeout(Duration::from_secs(5)), Ok("closed"));
     }
 
     #[tokio::test]
