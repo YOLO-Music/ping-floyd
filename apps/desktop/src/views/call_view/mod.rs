@@ -514,7 +514,7 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
                 .child(crate::widgets::icon(
                     "volume-2",
                     18.,
-                    rgb(if c.here { GREEN } else { pal().muted }),
+                    rgb(if c.here { pal().positive } else { pal().muted }),
                 ))
                 .child(c.name.clone()),
         );
@@ -530,7 +530,7 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
                 .text_sm()
                 .text_color(rgb(if p.speaking { pal().text } else { pal().muted }))
                 .child(avatar(p, 24.0).border_2().border_color(if p.speaking {
-                    rgb(GREEN).into()
+                    rgb(pal().positive).into()
                 } else {
                     transparent_black()
                 }))

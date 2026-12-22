@@ -291,8 +291,8 @@ impl Shell {
                     )
                     .on_click(cx.listener(|s, _, _, _| s.toggle_deafen())),
                 );
-        } else {
-            // out of voice the mixer is opened from here (in voice, from the voice panel above)
+        } else if self.room.call.voice.is_none() {
+            // out of voice the mixer is opened from here (in voice, from the voice panel above or the dock)
             row = row.child(
                 icon_btn("mixer", "sliders-vertical", "Mixer", None)
                     .debug_selector(|| "mixer-button".into())
