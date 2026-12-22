@@ -16,6 +16,12 @@ use crate::rooms::write_atomic;
 /// How many forgotten rooms are kept (today's `ROOMS_GONE_MAX`).
 const GONE_MAX: usize = 30;
 const ADMIN: &str = "adminKey:";
+/// The synced keys the mixer keeps, so they're in its file; each with what a sync keeps beside it (`scenes:more`).
+const MIXER: [&str; 4] = ["racks", "scenes", "stripPresets", "presetsGone"];
+
+fn is_mixer(k: &str) -> bool {
+    MIXER.contains(&k.split(':').next().unwrap_or_default())
+}
 /// The synced keys `me.json` holds (today's `localStorage` names).
 const ME: [&str; 9] = [
     "dnd",
@@ -55,7 +61,8 @@ fn is_notify(k: &str) -> bool {
 pub struct SyncStorage {
     dir: PathBuf,
     own: FileStorage,
-    /// `mixer.json`, shared with the mixer: the effect racks saved to the account, and whether they're offered.
+    /// `mixer.json`, shared with the mixer: its scenes and strip presets, the effect racks saved to the account, and
+    /// whether they're offered.
     mixer: FileStorage,
     /// `notify.json`: the notification settings by today's keys, shared with the `Notifier`.
     notify: FileStorage,
@@ -213,7 +220,7 @@ impl Storage for SyncStorage {
             "name" => self.file("name.txt"),
             "rooms" => self.file("rooms.json"),
             "saved" => self.file("saved.json"),
-            "racks" => self.mixer.get(key),
+            k if is_mixer(k) => self.mixer.get(k),
             k if ME.contains(&k) => self.me_get(k),
             "theme" | "accent" => self.pref_get(key),
             k if is_notify(k) => self.notify.get(k),
@@ -232,7 +239,7 @@ impl Storage for SyncStorage {
             k if ME.contains(&k) => return self.me_set(k, Some(value)),
             "theme" | "accent" => return self.pref_set(key, Some(value)),
             k if is_notify(k) => return self.notify.set(k, value),
-            "racks" => return self.mixer.set(key, value),
+            k if is_mixer(k) => return self.mixer.set(k, value),
             _ => {
                 if let Some(url) = key.strip_prefix(ADMIN) {
                     let mut keys = self.admin_keys();
@@ -260,7 +267,7 @@ impl Storage for SyncStorage {
             k if ME.contains(&k) => self.me_set(k, None),
             "theme" | "accent" => self.pref_set(key, None),
             k if is_notify(k) => self.notify.remove(k),
-            "racks" => self.mixer.remove(key),
+            k if is_mixer(k) => self.mixer.remove(k),
             _ => {
                 if let Some(url) = key.strip_prefix(ADMIN) {
                     let mut keys = self.admin_keys();
@@ -282,7 +289,7 @@ impl Storage for SyncStorage {
         keys.extend(self.notify.keys());
         keys.extend(ME.into_iter().filter(|k| self.me_get(k).is_some()).map(String::from));
         keys.extend(
-            ["theme", "accent", "saved", "racks"]
+            ["theme", "accent", "saved"]
                 .into_iter()
                 .filter(|k| self.get(k).is_some())
                 .map(String::from),
@@ -293,6 +300,7 @@ impl Storage for SyncStorage {
                 .filter(|k| self.get(k).is_some())
                 .map(String::from),
         );
+        keys.extend(MIXER.into_iter().filter(|k| self.get(k).is_some()).map(String::from));
         keys.extend(self.admin_keys().into_keys().map(|u| format!("{ADMIN}{u}")));
         keys
     }
@@ -320,6 +328,32 @@ mod tests {
         assert_eq!(mixer.get("racksOffered"), None);
         s.remove("racks");
         assert_eq!(mixer.get("racks"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scenes_and_presets_are_the_mixers_own_and_an_older_copy_in_account_json_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("pf-acct-scenes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // a Next before this kept the account's copy here; the mixer never read it
+        std::fs::write(dir.join("account.json"), r#"{"scenes":"[\"old\"]","account":"t"}"#).unwrap();
+        let s = SyncStorage::open(dir.clone());
+        let mixer = s.mixer_store();
+        assert_eq!(s.get("scenes"), None);
+        for k in ["scenes", "stripPresets", "presetsGone"] {
+            mixer.set(k, "[1]");
+            assert_eq!(s.get(k).as_deref(), Some("[1]"));
+            assert!(s.keys().iter().any(|x| x == k), "{k}");
+        }
+        s.set("scenes", "[2]");
+        s.set("scenes:base", "[3]");
+        assert_eq!(mixer.get("scenes").as_deref(), Some("[2]"));
+        assert_eq!(mixer.get("scenes:base").as_deref(), Some("[3]"));
+        assert!(
+            std::fs::read_to_string(dir.join("account.json"))
+                .unwrap()
+                .contains("old")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

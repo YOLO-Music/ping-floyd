@@ -231,7 +231,16 @@ impl Mixer {
                 self.reread(st);
                 return out;
             }
-            S::Look => {}
+            S::Look => {
+                // past what an account holds, a sync keeps the rest aside: say so, or they'd seem gone
+                let more = scenes_from(st.get("scenes:more").as_deref()).len()
+                    + presets_from(st.get("stripPresets:more").as_deref()).len();
+                if more > 0 {
+                    self.scene_status = Some(format!(
+                        "{more} more saved scenes or presets are kept on this computer: delete some to bring them back"
+                    ));
+                }
+            }
         }
         self.reread(st);
         vec![]
