@@ -297,7 +297,7 @@
   .rs-list li > span:first-child { display: inline-flex; flex: 1; min-width: 8em; flex-wrap: wrap; align-items: center; gap: 6px; }
   .rs-list li > :last-child:not(:first-child) { flex: none; margin-left: auto; }
   .rs-list .chips-row { padding: 0; }
-  .rs-list .grant > span { flex-direction: column; align-items: flex-start; gap: 0; }
+  .rs-list li.grant > span:first-child { flex-direction: column; align-items: flex-start; gap: 0; }
   .grant small { padding: 0; }
   .rs-form { display: grid; gap: 8px; padding: 8px; }
   .rs-pad { padding: 0 8px; }
