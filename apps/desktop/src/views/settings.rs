@@ -261,13 +261,7 @@ impl Shell {
             col = col.child(div().id("settings-info").role(Role::Status).child(n.clone()));
         }
         if let Some(n) = &self.notice {
-            col = col.child(
-                div()
-                    .id("settings-status")
-                    .role(Role::Status)
-                    .text_color(rgb(p.error))
-                    .child(n.clone()),
-            );
+            col = col.child(crate::widgets::notice::line("settings-status", n.clone()));
         }
         let main = div()
             .id("settings-main")
@@ -286,6 +280,9 @@ impl Shell {
             .on_click(click(&this, Self::close_settings));
         div()
             .id("settings")
+            // a dialog to assistive tools: what is under it takes no input (#1374)
+            .role(Role::Dialog)
+            .aria_label("Settings")
             .absolute()
             .occlude()
             // under the title bar: the Mac's traffic lights sit on it, not on the search field

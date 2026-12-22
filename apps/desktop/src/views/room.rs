@@ -1,8 +1,8 @@
 //! The room view, as today's app lays it out: the rooms rail, the sidebar, the main column (the open channel, or the call
 //! while we're in voice and haven't picked a text channel), and the member list.
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px, rgb,
+    Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, rgb,
 };
 
 use super::{Shell, pal};
@@ -60,14 +60,7 @@ impl Shell {
             .children(self.render_stage(window, cx))
             .child(div().flex_1().min_h(px(0.)).flex().flex_col().child(messages));
         if let Some(n) = &self.notice {
-            chat = chat.child(
-                div()
-                    .id("notice")
-                    .role(Role::Status)
-                    .px_4()
-                    .text_color(rgb(p.error))
-                    .child(n.clone()),
-            );
+            chat = chat.child(crate::widgets::notice::line("notice", n.clone()).px_4());
         }
         chat = chat.child(
             div()
