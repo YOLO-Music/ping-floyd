@@ -52,6 +52,7 @@ declare namespace Cloudflare {
     SWEEP_ODDS?: string;
     SYNC_WRITES_ACCOUNT?: string;
     SYNC_WRITES_ALL?: string;
+    DM_READS?: string;
     TURN_API?: string;
     WRITES_DAY_MS?: string;
   }

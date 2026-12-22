@@ -1,13 +1,12 @@
 //! Each request from the app, handled.
 
-use super::{Host, set_state};
+use super::Host;
 use crate::edge::AUX;
 
 use crate::shm::{DEVICE_CLOSED, DEVICE_OPENING, DEVICE_RUNNING};
-use crate::wire::{self, InputSpec, Request};
+use crate::wire::{InputSpec, Request};
 use pf_audio::{Command, StripIndex};
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering::{Relaxed, Release};
 
 impl Host {
@@ -98,8 +97,6 @@ impl Host {
             Request::Backing { path } => self.backing.load(path, &self.shared),
             Request::BackingSet { playing, looped, gain } => self.backing.set(playing, looped, gain),
             Request::BackingSeek { to } => self.backing.seek(to, &self.shared),
-            // its plug-ins load here: marked slow, so the watchdog gives a heavy one its time
-            Request::JamRender(r) => self.slow(|h| h.render(r)),
             Request::JamArm { mut takes, adjust } => {
                 // a group's rack has no input of its own: its dry copy would be the device's first one
                 let groups = |i: usize| self.strips.get(i).is_some_and(|s| matches!(s.input, InputSpec::Bus(_)));
@@ -119,45 +116,6 @@ impl Host {
                 self.jam.arm(takes, adjust, mono, aux);
             }
         }
-    }
-
-    /// A rebounce: a second instance of each plug-in on the strip, with the live one's state now, run apart.
-    pub(super) fn render(&mut self, r: wire::JamRender) {
-        crate::render::mark_started(&r.out); // before any plug-in loads: one that crashes the engine ends this one
-        let Some(strip) = self.strips.get(r.strip) else {
-            return crate::render::refuse(&r.out, "That track has no rack.");
-        };
-        let token = Arc::new(());
-        let (mut instances, mut chain) = (Vec::new(), Vec::new());
-        for (k, spec) in strip.slots.iter().enumerate() {
-            let Some(spec) = spec.as_ref().filter(|s| !s.bypass) else {
-                continue;
-            };
-            if spec.insert.is_instrument() {
-                drop(chain); // as below
-                return crate::render::refuse(&r.out, "An instrument plays notes: there's no take to rebounce.");
-            }
-            let mut insert = spec.insert.clone();
-            let live = self.live.get(r.strip).and_then(|l| l.get(k)?.as_ref());
-            if let Some(state) = live.filter(|s| s.uid == spec.uid).and_then(|s| s.instance.state()) {
-                set_state(&mut insert, &state);
-            }
-            let made = self.load(&insert).and_then(|mut i| {
-                let p = i.activate(token.clone())?;
-                Ok((i, p))
-            });
-            match made {
-                Ok((i, p)) => {
-                    instances.push(i);
-                    chain.push(p);
-                }
-                Err(e) => {
-                    drop(chain); // the processors before their instances
-                    return crate::render::refuse(&r.out, &format!("{} won't load for a rebounce: {e}", spec.name));
-                }
-            }
-        }
-        self.renders.push(crate::render::start(r, instances, token, chain));
     }
 
     /// Runs `f` marked slow, so the watchdog gives a driver's open or close its time.

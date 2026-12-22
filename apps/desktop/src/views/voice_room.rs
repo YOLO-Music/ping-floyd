@@ -102,6 +102,14 @@ impl Shell {
         self.voice_room.held.as_ref().map(|h| room_id(&h.address))
     }
 
+    /// The call's room is joined again as whoever is signed in now.
+    pub(super) fn apart_reidentify(&self) {
+        if let Some(h) = &self.voice_room.held {
+            let key = self.saved.key_for(&h.apart.url.0);
+            let _ = h.apart.commands.send(pf_core::Command::Reidentify { key }); // gone with the call
+        }
+    }
+
     /// The roster of the room our call is in.
     pub(super) fn voice_people(&self) -> &Rc<PeopleVm> {
         self.voice_room.held.as_ref().map_or(&self.people, |h| &h.people)

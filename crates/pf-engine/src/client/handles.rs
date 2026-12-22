@@ -41,6 +41,11 @@ impl JamHandle {
         lock(&self.inner).ended
     }
 
+    /// The song's files the engine couldn't read since the last ask: it plays silence for them.
+    pub fn unread(&self) -> Vec<std::path::PathBuf> {
+        std::mem::take(&mut lock(&self.inner).unread)
+    }
+
     /// Strip `strip`'s inserts as they are now, to run a file through ([`crate::Rack::render`]); `None` with none on.
     /// shortcut: a knob turned in a plug-in's own window counts from the engine's next look, up to 2 s later.
     pub fn rack(&self, strip: usize) -> Option<crate::Rack> {

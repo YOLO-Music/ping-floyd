@@ -31,6 +31,8 @@ button:focus-visible, input:focus-visible, li:focus-visible { outline: 2px solid
 button:active:not(:disabled) { filter: brightness(1.15); }
 button svg { vertical-align: middle; }
 button.primary { background: var(--accent); color: var(--on-accent, #fff); }
+dialog.crashed { background: var(--bg); color: inherit; border: 1px solid #4e5058; border-radius: 10px; padding: 24px; text-align: center; }
+dialog.crashed button { min-height: var(--tap); padding-inline: 24px; }
 button.danger { color: var(--red); }
 button.icon { background: none; min-width: 36px; padding: 6px; }
 button.link { background: none; color: #00a8fc; padding: 0 4px; text-decoration: underline; }

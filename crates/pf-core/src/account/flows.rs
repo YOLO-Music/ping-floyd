@@ -10,6 +10,7 @@ use super::api::{self, Fail};
 use super::kept::rooms_unsent;
 use super::sync::{self, Doc};
 use super::{AccessVm, Account, AccountCommand, AccountEvent, DeviceVm, RETRY_TICKS, SignedInVm, seal};
+use crate::inbox::shared;
 use crate::{Clock, Http, Storage};
 
 /// The web polls a Discord sign-in this often, for 10 minutes at most.
@@ -63,6 +64,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             AccountCommand::AddRooms(_)
             | AccountCommand::RemoveSecrets(_)
             | AccountCommand::SignOutUnsaved(_)
+            | AccountCommand::PasswordAnyway(_)
             | AccountCommand::LookForInvites
             | AccountCommand::AnswerInvite { .. } => {}
             AccountCommand::SignOut { everywhere } => self.sign_out(everywhere).await,
@@ -74,10 +76,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                     .call::<api::Recovery>("recovery", json!({ "password": password }))
                     .await
                 {
-                    Ok(r) => self.event(AccountEvent::Recovery {
-                        code: r.recovery,
-                        reload: false,
-                    }),
+                    Ok(r) => self.event(AccountEvent::Recovery { code: r.recovery }),
                     Err(e) => self.error(&e),
                 }
             }
@@ -129,11 +128,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         let Ok(me) = self.call::<api::Refresh>("refresh", json!({})).await else {
             return;
         };
-        self.paint();
-        if let Some(s) = &mut self.vm.signed_in {
-            s.user = me.user;
-            s.discord = me.discord;
-        }
+        self.this_is(me);
         if self.api.st.unsure() {
             return; // the ticks go on once everything can be read; what's newer waits for the next launch
         }
@@ -149,6 +144,15 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             && self.apply_remote(&remote, false, false).await == Some(true)
         {
             self.event(AccountEvent::SettingsChanged);
+        }
+    }
+
+    pub(super) fn this_is(&mut self, me: api::Refresh) {
+        self.paint();
+        self.api.st.set("accountUser", &me.user);
+        if let Some(s) = &mut self.vm.signed_in {
+            s.user = me.user;
+            s.discord = me.discord;
         }
     }
 
@@ -474,6 +478,8 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         // until the merge is done: cut off before, the next launch signs out (`launch`)
         st.set("accountChanging", "1");
         st.set("account", &out.token);
+        st.set("accountUser", &out.user);
+        self.dms_forget(); // another sign-in's book
         st.remove("accountSync");
         self.stamps.clear();
         self.vm.signed_in = Some(SignedInVm {
@@ -482,13 +488,12 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             ..SignedInVm::default()
         });
         self.paint();
-        let reload = if mode == Mode::New {
+        if mode == Mode::New {
             // this device's settings become the account's
             sync::scan(&st, &mut self.stamps, self.clock.now_ms());
             self.save_stamps();
             st.remove("accountChanging");
             self.push().await;
-            false
         } else {
             let remote = self.settings(json!({})).await?.settings;
             let changed = self.apply_remote(&remote, true, true).await;
@@ -500,13 +505,14 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                 return Ok(());
             };
             st.remove("accountChanging");
+            // at once: an app that still has the old lists would save them over these
+            if changed {
+                self.event(AccountEvent::SettingsChanged);
+            }
             self.push().await;
-            changed
-        };
-        match out.recovery {
-            Some(code) => self.event(AccountEvent::Recovery { code, reload }),
-            None if reload => self.event(AccountEvent::SettingsChanged),
-            None => {}
+        }
+        if let Some(code) = out.recovery {
+            self.event(AccountEvent::Recovery { code });
         }
         self.devices().await;
         Ok(())
@@ -551,6 +557,8 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
     /// next sign-in brings it back); what only this device has stays, so admin is never lost.
     async fn sign_out(&mut self, everywhere: bool) {
         let st = self.api.st.clone();
+        // first: any call may find the session ended elsewhere and forget it
+        let user = st.get("accountUser").unwrap_or_default();
         self.send_waiting().await;
         // never blocked for good: asked, and a yes goes through
         if self.racks_unsaved() && !self.ask(AccountEvent::AskSignOutUnsaved).await {
@@ -587,19 +595,26 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                 st.remove(k);
             }
         }
+        let on_account = self.dms_held(&user).await;
         let body = if everywhere { json!({ "all": true }) } else { json!({}) };
         // signed out here either way
         let _ = self.api.call::<Value>("logout", body).await;
         self.forget();
-        if !held.is_empty()
+        let lost = self.dms_only_here(&user, &on_account); // now: some may have come during the request
+        if (!held.is_empty() || lost.is_some())
             && self
                 .ask(AccountEvent::AskRemoveSecrets {
                     some_stay: held.len() < mine.len(),
+                    dms: lost.is_some(),
+                    dms_lost: lost.unwrap_or(0),
                 })
                 .await
         {
             for k in held {
                 st.remove(&k);
+            }
+            if lost.is_some() {
+                shared::wipe(&st, &user);
             }
         }
         self.event(AccountEvent::SignedOut);
@@ -693,12 +708,31 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                 .filter(|_| !current.is_empty())
                 .map(|s| seal::sync_key(current, s))
         });
+        // a wrong password is said first: with no key here it's also what would open the messages
+        if !first
+            && self.dms_here()
+            && let Err(e) = self.call::<Value>("unlock", json!({ "password": current })).await
+        {
+            return self.error(&e);
+        }
+        // the server drops its messages with the old key: what's only there comes here first
+        if self.dms_here() && !self.dms_fetch_all(old.as_deref()).await && !self.ask(AccountEvent::AskPasswordDms).await
+        {
+            return;
+        }
         self.unite_rooms(&a.settings, self.clock.now_ms());
         let (set, mine) = self.resealed(&a.settings, old.as_deref(), key.as_deref());
         let body = json!({ "password": current, "next": next, "set": set });
         st.set("accountChanging", "1");
         // on the disk before the change can go through (the desktop writes a moment later)
         self.clock.sleep(MARKED).await;
+        if st.unsure() {
+            st.remove("accountChanging");
+            return self.event(AccountEvent::Error(
+                "Couldn't save your settings files, so your password wasn't changed. Try again, or restart the app."
+                    .into(),
+            ));
+        }
         let answer = self.call::<api::Password>("password", body).await;
         let out = match answer {
             Ok(o) => o,
@@ -716,6 +750,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         };
         st.set("accountKey", &key.unwrap_or_else(|| seal::sync_key(next, &out.ksalt)));
         st.set("accountKsalt", &out.ksalt);
+        self.dms_forget(); // the account has none now: all of them go up again under the new key
         st.remove("accountChanging");
         for (k, v) in mine {
             let stamp = sync::Stamp {
@@ -734,17 +769,15 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             }
             .into(),
         ));
-        let mut reload = false;
         if was_keyless && let Ok(a) = self.settings(json!({})).await {
             match self.apply_remote(&a.settings, true, false).await {
-                Some(changed) => reload = changed,
+                Some(true) => self.event(AccountEvent::SettingsChanged),
+                Some(false) => {}
                 None => return self.not_merged(),
             }
         }
-        match out.recovery {
-            Some(code) => self.event(AccountEvent::Recovery { code, reload }),
-            None if reload => self.event(AccountEvent::SettingsChanged),
-            None => {}
+        if let Some(code) = out.recovery {
+            self.event(AccountEvent::Recovery { code });
         }
         self.devices().await;
     }
@@ -790,6 +823,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             }));
         }
         self.api.st.set("accountKey", &key);
+        self.dms_forget(); // what couldn't be read without it is read again
         self.paint();
         match self.apply_remote(&a.settings, true, false).await {
             Some(true) => self.event(AccountEvent::SettingsChanged),

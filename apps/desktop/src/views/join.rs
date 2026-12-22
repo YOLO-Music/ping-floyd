@@ -48,7 +48,7 @@ pub(super) struct JoinAccount {
     /// Launch's room, joined once the account's launch sync is done (it may bring a new identity).
     launch: Option<SavedRoom>,
     /// Where the account keeps what it syncs (rooms, name): a forgotten room is noted there.
-    store: SyncStorage,
+    pub(super) store: SyncStorage,
 }
 
 impl JoinAccount {
@@ -125,6 +125,11 @@ impl JoinAccount {
         }
     }
 
+    /// `user`'s id in rooms, while they are who is signed in here.
+    pub(super) fn who(&self, user: &str) -> Option<String> {
+        pf_core::account_who(&self.store, user)
+    }
+
     pub(super) fn send(&self, c: AccountCommand) {
         // the account task ends only with the app
         let _ = self.tx.send(c);
@@ -138,6 +143,17 @@ fn open_discord(url: &str, cx: &mut gpui::App) {
     } else {
         tracing::warn!("refused to open a sign-in page that isn't Discord's");
     }
+}
+
+/// What "Remove them" loses of the direct messages: the ones the account isn't known to hold, and what may happen to
+/// the rest later.
+fn dms_gone(lost: usize) -> String {
+    let lost = match lost {
+        0 => String::new(),
+        1 => " 1 direct message isn't known to be on your account and will be gone for good.".into(),
+        n => format!(" {n} direct messages aren't known to be on your account and will be gone for good."),
+    };
+    format!("{lost} Changing or resetting your password on another device can delete your account's copy too.")
 }
 
 impl Shell {
@@ -195,7 +211,11 @@ impl Shell {
                     c.calm = true;
                 }
             }
-            AccountEvent::AskRemoveSecrets { some_stay } => {
+            AccountEvent::AskRemoveSecrets {
+                some_stay,
+                dms,
+                dms_lost,
+            } => {
                 let (yes, no) = (self.acct.tx.clone(), self.acct.tx.clone());
                 let stay = if some_stay {
                     " Rooms and admin keys only on this device stay, so you don't lose admin."
@@ -203,7 +223,11 @@ impl Shell {
                     ""
                 };
                 self.ask_or(
-                    format!("Also remove your rooms, admin keys and jam key from this device?{stay}"),
+                    format!(
+                        "Also remove your rooms, admin keys{} jam key from this device?{stay}{}",
+                        if dms { ", direct messages and" } else { " and" },
+                        if dms { dms_gone(dms_lost) } else { String::new() }
+                    ),
                     "Remove them",
                     move |_, _| drop(yes.send(AccountCommand::RemoveSecrets(true))),
                     Some(Box::new(move |_, _| {
@@ -232,24 +256,26 @@ impl Shell {
                     c.no = "Stay signed in";
                 }
             }
-            // a recovery code is shown once: copied for you, since text here can't be selected
-            AccountEvent::Recovery { code, reload } => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
-                let again = Box::new(move |s: &mut Shell, cx: &mut Context<Shell>| {
-                    if reload {
-                        s.reload_synced(cx);
-                    }
-                });
+            AccountEvent::AskPasswordDms => {
+                let (yes, no) = (self.acct.tx.clone(), self.acct.tx.clone());
                 self.ask_or(
-                    format!(
-                        "Your recovery code: {code}. It's copied to your clipboard. Save it somewhere safe: it is the only way back if you forget your password, and it isn't shown again."
-                    ),
-                    "I saved it",
-                    move |s, cx| again(s, cx),
-                    None,
+                    "Not all direct messages on your account could be copied to this device. Changing the password deletes them from your account, so any that aren't on one of your devices are gone for good. Change it anyway?",
+                    "Change it anyway",
+                    move |_, _| drop(yes.send(AccountCommand::PasswordAnyway(true))),
+                    Some(Box::new(move |_, _| drop(no.send(AccountCommand::PasswordAnyway(false))))),
                     cx,
                 );
             }
+            AccountEvent::DmsArrived => {
+                self.inbox.core.take_in();
+                self.dms_changed();
+            }
+            AccountEvent::DmsUnreadable => {
+                let said = "Some direct messages on your account can't be read by this app. They were left as they are. Updating the app may help.";
+                self.announcer.say(said);
+                self.notice = Some(said.into());
+            }
+            AccountEvent::Recovery { code } => self.show_recovery(code, cx),
             AccountEvent::SettingsChanged => self.reload_synced(cx),
             AccountEvent::ListsChanged => self.lists_changed(cx),
             AccountEvent::RoomsCut(said) => self.rooms_cut(Some(said)),
@@ -277,6 +303,31 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// The recovery code is shown once: copied for you, since text here can't be selected. Escape asks before it goes.
+    fn show_recovery(&mut self, code: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+        let text = format!(
+            "Your recovery code: {code}. It's copied to your clipboard. Save it somewhere safe: it is the only way back if you forget your password, and it isn't shown again."
+        );
+        let closed = move |s: &mut Self, cx: &mut Context<Self>| {
+            let back = move |s: &mut Self, cx: &mut Context<Self>| s.show_recovery(code, cx);
+            s.ask_or(
+                "Close without saving your recovery code? It isn't shown again.",
+                "Close",
+                |_, _| {},
+                Some(Box::new(back)),
+                cx,
+            );
+            if let Some(c) = s.confirm.as_mut() {
+                c.no = "Show the code";
+            }
+        };
+        self.ask_or(text, "I saved it", |_, _| {}, Some(Box::new(closed)), cx);
+        if let Some(c) = self.confirm.as_mut() {
+            (c.no, c.calm) = ("Close", true);
+        }
     }
 
     /// Says which saved rooms went for newer ones, or stay on this device only, if any.
@@ -1165,6 +1216,57 @@ mod shell_tests {
         let mut window = gpui::VisualTestContext::from_window(h.window.into(), cx);
         window.run_until_parked();
         assert!(window.debug_bounds("account-error").is_some());
+    }
+
+    #[gpui::test]
+    fn remove_them_says_how_many_messages_are_lost(cx: &mut TestAppContext) {
+        let h = shell("remove-dms", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                let mut ask = |dms, dms_lost| {
+                    let e = AccountEvent::AskRemoveSecrets {
+                        some_stay: false,
+                        dms,
+                        dms_lost,
+                    };
+                    s.account_event(e, cx);
+                    s.confirm.take().unwrap().text.clone()
+                };
+                assert_eq!(
+                    ask(true, 12),
+                    "Also remove your rooms, admin keys, direct messages and jam key from this device? 12 direct messages aren't known to be on your account and will be gone for good. Changing or resetting your password on another device can delete your account's copy too."
+                );
+                assert!(ask(true, 0).contains("from this device? Changing or"));
+                assert!(!ask(false, 0).contains("direct"));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn escape_never_loses_the_recovery_code(cx: &mut TestAppContext) {
+        let h = shell("recovery", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                let code = "made-up-code".to_owned();
+                s.account_event(AccountEvent::Recovery { code }, cx);
+                let escape = |s: &mut super::super::Shell, cx: &mut gpui::Context<super::super::Shell>| {
+                    let c = s.confirm.take().unwrap();
+                    if let Some(d) = c.declined {
+                        d(s, cx);
+                    }
+                };
+                escape(s, cx);
+                let asked = s.confirm.as_ref().expect("asks once more");
+                assert!(!asked.text.contains("made-up-code"));
+                escape(s, cx);
+                assert!(s.confirm.as_ref().unwrap().text.contains("made-up-code"), "back to it");
+                escape(s, cx);
+                (s.confirm.take().unwrap().then)(s, cx);
+                assert!(s.confirm.is_none(), "closed on purpose");
+            })
+            .unwrap();
     }
 
     #[gpui::test]

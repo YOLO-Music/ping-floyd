@@ -9,7 +9,7 @@
   import { version } from './whats-new.js';
   import { invite, pasteInvite, codeFor } from './invite.svelte.js';
   import { untrack } from 'svelte';
-  import { colorOf } from './tint.js';
+  import { colorOf } from './pkg/pf_wasm.js';
   import { onColor } from './appearance.js';
   import Icon from './Icon.svelte';
   import RoomFace from './RoomFace.svelte';
@@ -31,7 +31,7 @@
   const relink = $derived(refused && !!me?.relink);
   const who = $derived(acct.discordOn && acct.private && !me);
   const pic = $derived(looks[address.trim().toLowerCase()]?.pic); // the room's picture takes the app icon's place
-  const tint = $derived(colorOf({ name: name.trim() }));
+  const tint = $derived(core.ready && name.trim() ? colorOf(name.trim()) : null); // no wasm to ask until ready
   const folded = $derived(who && !guest && !localStorage.name && !name);
   const status = $derived(
     !core.ready
@@ -139,7 +139,7 @@
     {/if}
     {#if !folded}
       <div class="named">
-        <span class="face big" aria-hidden="true" style:background={name.trim() ? tint : null} style:color={name.trim() ? onColor(tint) : null}>{name.trim().slice(0, 1).toUpperCase() || '?'}</span>
+        <span class="face big" aria-hidden="true" style:background={tint} style:color={tint ? onColor(tint) : null}>{name.trim().slice(0, 1).toUpperCase() || '?'}</span>
         <label>Your name <input bind:value={name} autocomplete="nickname" maxlength="32" /></label>
       </div>
       {#if saved.rooms.length}

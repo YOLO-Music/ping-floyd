@@ -3,8 +3,7 @@
 //! `bounces/` and goes up as the region's bounce, so everyone hears it.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::RecvTimeoutError;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use gpui::Context;
@@ -18,7 +17,7 @@ use serde_json::Value;
 
 use super::JamView;
 use super::instrument::{HEARD, Here};
-use super::mix::RENDER_MAX;
+use super::mix::in_time;
 use crate::jam_export::part;
 
 /// How long after the last edit a region bounces.
@@ -260,6 +259,20 @@ impl JamView {
     }
 }
 
+/// Removes the `*.tmp` folders a render left in `folder` when the app quit in it: those older than an hour, which no
+/// render lasts (`in_time`), so never one in use.
+pub(super) fn sweep(folder: &Path, now: std::time::SystemTime) {
+    for f in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let old = f.metadata().is_ok_and(|m| {
+            let age = m.modified().ok().and_then(|t| now.duration_since(t).ok());
+            m.is_dir() && age.is_some_and(|a| a > Duration::from_secs(3_600))
+        });
+        if old && f.path().extension().is_some_and(|e| e == "tmp") {
+            let _ = std::fs::remove_dir_all(f.path());
+        }
+    }
+}
+
 /// Tells apart two bounces made within one millisecond.
 static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -289,25 +302,8 @@ fn render(folder: &Path, job: &BounceJob, rack: Option<&Rack>) -> Result<(PathBu
     let (audio, late) = if let Some(rack) = rack {
         let files = folder.join(format!("{stem}.{}.tmp", job.v));
         std::fs::create_dir_all(&files).map_err(|e| e.to_string())?;
-        // a hung plug-in never answers: it's given up on after [`RENDER_MAX`]
-        let (cancel, (over, ended)) = (AtomicBool::new(false), std::sync::mpsc::channel::<()>());
-        let got = std::thread::scope(|s| {
-            let cancel = &cancel;
-            s.spawn(move || {
-                if ended.recv_timeout(RENDER_MAX) == Err(RecvTimeoutError::Timeout) {
-                    cancel.store(true, Relaxed);
-                }
-            });
-            let got = rack.render_notes(
-                part::notes(&job.notes, 0.0),
-                length as u64,
-                pf_engine::MAX_TAIL,
-                &files,
-                cancel,
-            );
-            drop(over);
-            got
-        });
+        let notes = part::notes(&job.notes, 0.0);
+        let got = in_time(|cancel| rack.render_notes(notes, length as u64, pf_engine::MAX_TAIL, &files, cancel));
         let _ = std::fs::remove_dir_all(&files);
         // shortcut: a plug-in louder than full scale clips in its bounce; float files when the room takes them
         let (audio, late) = got?.ok_or("its plug-in took too long")?;
@@ -333,6 +329,23 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_render_cut_by_a_quit_is_swept_later_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("pf-bounce-sweep-{}", std::process::id()));
+        for d in ["rb-0-1.tmp", "kept"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+            std::fs::write(dir.join(d).join("rack-in.f32"), b"raw").unwrap();
+        }
+        std::fs::write(dir.join("rb-0-1.wav"), b"wav").unwrap();
+        let now = std::time::SystemTime::now();
+        sweep(&dir, now);
+        assert!(dir.join("rb-0-1.tmp").exists(), "it may be rendering");
+        sweep(&dir, now + Duration::from_secs(7_200));
+        let left = ["rb-0-1.tmp", "kept", "rb-0-1.wav"].map(|f| dir.join(f).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(left, [false, true, true]);
+    }
 
     #[test]
     fn a_bounce_renders_the_region_and_its_tail_into_a_wav() {

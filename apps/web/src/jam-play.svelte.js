@@ -147,6 +147,8 @@ export function toggleSolo(id) {
 }
 
 export const audio = () => context();
+/** Whether `c` is still the context the song plays on (not one a `release` or a dead output left behind). */
+export const current = (c) => c === ctx;
 function context() {
   if (ctx) return ctx;
   const c = new AudioContext({ sampleRate: RATE }); // takes are recorded on it, at the room's rate

@@ -4,6 +4,7 @@
 //! (the [`Identity`] the `Store` asks on every connect). Guests never need it.
 
 mod api;
+mod dms;
 mod flows;
 mod kept;
 mod owner;
@@ -14,11 +15,12 @@ mod sync;
 pub use kept::{ROOMS_GONE_MAX, ROOMS_MAX, rooms_cut};
 pub use owner::is_ours;
 
-pub(crate) use sync::as_kept;
+pub(crate) use sync::{as_kept, sync_hash};
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use base64::Engine as _;
 use pf_proto::{IdentityAnswer, Ms, SettingsAnswer};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -69,6 +71,8 @@ pub enum AccountCommand {
     RemoveSecrets(bool),
     /// The answer to [`AccountEvent::AskSignOutUnsaved`]: sign out although they're lost.
     SignOutUnsaved(bool),
+    /// The answer to [`AccountEvent::AskPasswordDms`]: change it although messages only on the account go.
+    PasswordAnyway(bool),
     /// Sign out one device from the list (this one: as [`AccountCommand::SignOut`]).
     SignOutDevice(String),
     /// Load the devices list, how the account signs in, and Server access.
@@ -129,15 +133,25 @@ pub enum AccountEvent {
     AskAddRooms,
     /// "Also remove your rooms, admin keys and jam key from this device?" `some_stay`: add "Rooms and admin keys only on
     /// this device stay, so you don't lose admin."
-    AskRemoveSecrets { some_stay: bool },
+    /// `dms`: this device's direct messages go too; `dms_lost`: how many of them are nowhere else.
+    AskRemoveSecrets {
+        some_stay: bool,
+        dms: bool,
+        dms_lost: usize,
+    },
     /// "The racks you saved haven't reached your account. Sign out and lose that save?"
     AskSignOutUnsaved,
-    /// The recovery code: show it once (monospace, Copy, I saved it). `reload`: settings came from the account too, so
-    /// after I saved it do what `SettingsChanged` says (today's reload waits for the code).
-    Recovery { code: String, reload: bool },
+    /// "Your direct messages couldn't be fetched from your account. …": change the password although some may be lost?
+    AskPasswordDms,
+    /// Direct messages came from the account: the inbox takes them in.
+    DmsArrived,
+    /// Some on the account can't be read by this app (a newer one's, or damaged): left alone, said once.
+    DmsUnreadable,
+    /// The recovery code: show it once (monospace, Copy, I saved it). A `SettingsChanged` came before it, if there is one.
+    Recovery { code: String },
     /// Invites that waited for this account: at launch, a sign-in, and when the app comes back.
     Invites(Vec<WaitingInvite>),
-    /// Settings came from the account: read them again and rejoin (today's reload).
+    /// Settings came from the account and are in the files: read them again now, whatever is on screen.
     SettingsChanged,
     /// A sync changed the saved scenes or strip presets: the mixer reads them again.
     ListsChanged,
@@ -192,6 +206,22 @@ pub struct SignedInVm {
     pub relink: bool,
     /// Settings the account had no room for (skipped by the server).
     pub full: Vec<String>,
+    /// Where the direct message history stands between your devices.
+    pub dms: DmSync,
+}
+
+/// The direct message history on the account (#625).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DmSync {
+    /// Not synced yet this run, or the server doesn't keep it.
+    #[default]
+    Not,
+    Synced,
+    /// Synced, but some of the oldest messages are only on this device: the account has no room for them.
+    Full,
+    /// The server refused for now (too many today, or no room at all): new ones wait on this device.
+    Busy,
 }
 
 /// The account as the UI draws it.
@@ -269,6 +299,7 @@ pub fn spawn_account<H: Http, St: Storage, C: Clock>(
         events: events_tx,
         wait: 0,
         flow: None,
+        dms: dms::Dms::default(),
         timer,
         looking: None,
         looked: 0,
@@ -294,7 +325,7 @@ impl<H: Http, St: Storage, C: Clock> Identity for AccountIdentity<H, St, C> {
     fn fresh(&self, url: RoomUrl) -> impl Future<Output = Option<String>> + MaybeSend + use<H, St, C> {
         let (api, clock, relink) = (self.api.clone(), self.clock.clone(), self.relink.clone());
         async move {
-            api.st.get("account")?;
+            let token = api.st.get("account")?;
             let aud = origin(&url.0)?;
             let out: IdentityAnswer = match tokio::select! {
                 r = api.call("identity", json!({ "aud": aud })) => Some(r),
@@ -309,6 +340,12 @@ impl<H: Http, St: Storage, C: Clock> Identity for AccountIdentity<H, St, C> {
                 Err(_) => return None,
             };
             let _ = relink.send(Some(out.relink == Some(true)));
+            // before the room hears it, and only while it's still this session's
+            if let Some(who) = who_of(&out.identity)
+                && api.st.get("account").as_deref() == Some(&token)
+            {
+                api.st.set("accountWho", &format!("{} {who}", sync::sync_hash(&token)));
+            }
             Some(out.identity)
         }
     }
@@ -320,6 +357,21 @@ impl<H: Http, St: Storage, C: Clock> Identity for AccountIdentity<H, St, C> {
     fn owner_keys(&self, url: &RoomUrl) -> Vec<String> {
         owner::keys(&self.api.st, &url.0, &self.api.base)
     }
+}
+
+/// Who a signed identity is for, as rooms name them (`a:<id>`). Not checked: it's our own.
+pub(crate) fn who_of(identity: &str) -> Option<String> {
+    let body = seal::B64.decode(identity.split('.').next()?).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    Some(format!("a:{}", claims.get("sub")?.as_str()?))
+}
+
+/// `user`'s id in rooms (`a:<id>`), if they are who is signed in here now and a room was joined as them. Tied to the
+/// session, so it's never the last person's.
+pub fn account_who<St: Storage>(st: &St, user: &str) -> Option<String> {
+    let (token, kept) = (st.get("account")?, st.get("accountWho")?);
+    let (of, who) = kept.split_once(' ')?;
+    (st.get("accountUser")? == user && of == sync::sync_hash(&token)).then(|| who.to_owned())
 }
 
 /// A socket's address as the HTTP one beside it (`wss://h` → `https://h`); any other URL as it is.
@@ -354,6 +406,7 @@ struct Account<H, St, C> {
     wait: u32,
     /// A Discord sign-in waiting for its code.
     flow: Option<String>,
+    dms: dms::Dms,
     timer: Sleep,
     /// Asking for waiting invites, beside the commands: a slow server mustn't hold them up.
     looking: Option<BoxFuture<Option<Vec<WaitingInvite>>>>,
@@ -509,6 +562,10 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         let keyless = self.api.st.get("accountKey").is_none();
         let s = self.vm.signed_in.get_or_insert_with(SignedInVm::default);
         s.keyless = keyless;
+        // offline at launch, `refresh` never says who this is: their messages must not go with a signed-out inbox's
+        if s.user.is_empty() {
+            s.user = self.api.st.get("accountUser").unwrap_or_default();
+        }
     }
 
     fn save_stamps(&self) {
@@ -557,6 +614,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             self.save_stamps();
         }
         self.settle_racks();
+        self.dms_tick().await;
     }
 
     /// Waits for the UI's answer to a question; other commands meanwhile run after this action.
@@ -568,7 +626,8 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                 Some(
                     AccountCommand::AddRooms(yes)
                     | AccountCommand::RemoveSecrets(yes)
-                    | AccountCommand::SignOutUnsaved(yes),
+                    | AccountCommand::SignOutUnsaved(yes)
+                    | AccountCommand::PasswordAnyway(yes),
                 ) => return yes,
                 Some(c) => self.later.push_back(c),
                 None => return false,
@@ -582,8 +641,11 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         let shown = ["racksOffered", "racksSaving"]
             .iter()
             .any(|k| self.api.st.get(k).is_some());
+        self.dms_forget();
         for k in [
             "account",
+            "accountUser",
+            "accountWho",
             "accountKey",
             "accountKsalt",
             "accountSync",
@@ -615,6 +677,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         } else {
             self.api.st.remove("racksTaken");
         }
+        self.dms.kept = Some(a.dms == Some(true));
         Ok(a)
     }
 
