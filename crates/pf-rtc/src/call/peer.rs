@@ -246,7 +246,7 @@ mod tests {
         let first = a.offer(false).await.unwrap().unwrap();
         let answer = b.take(SdpType::Offer, &first).await.unwrap().unwrap();
         a.take(SdpType::Answer, &answer).await.unwrap();
-        assert!(a.unanswered().is_empty());
+        assert_eq!(a.unanswered(), []);
 
         a.pc.set_configuration(config()).unwrap();
         let restart = a.offer(true).await.unwrap().unwrap();
@@ -261,7 +261,7 @@ mod tests {
         let answer = b.take(SdpType::Offer, &description.sdp).await.unwrap().unwrap();
         a.take(SdpType::Answer, &answer).await.unwrap();
         assert_eq!(a.pc.signaling_state(), SignalingState::Stable);
-        assert!(a.unanswered().is_empty());
+        assert_eq!(a.unanswered(), []);
         a.close();
         b.close();
     }

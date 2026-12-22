@@ -463,7 +463,7 @@ async fn deafen_and_undeafen_during_a_take_leave_its_mute_to_end_with_it() {
 }
 
 /// Bob, signed in on a Mac (7) and a phone (9): which of the two is in voice, if any.
-fn two_devices(s: &ServerEnd, mac: Value, phone: Value) {
+fn two_devices(s: &ServerEnd, mac: &Value, phone: &Value) {
     let members = json!([
         {"id":5,"name":"alice","voice":"lounge","admin":false},
         {"id":7,"name":"Bob","who":"a:bob","voice":mac,"admin":false},
@@ -479,7 +479,7 @@ async fn calls_volume_and_mute_for_me_follow_the_device_in_voice() {
     let (mut core, mut net) = start();
     let s = joined(&core, &mut net).await;
     core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
-    two_devices(&s, json!(false), json!("lounge"));
+    two_devices(&s, &json!(false), &json!("lounge"));
     assert_eq!(peers(&mut core).await, [MemberId(9)], "the phone is the one in voice");
     let people = core.people.borrow().clone();
     let bob = people.members.iter().find(|p| !p.is_me).unwrap();
@@ -523,7 +523,7 @@ async fn calls_volume_and_mute_for_me_follow_the_device_in_voice() {
     // they go on from the Mac: called there, still muted
     core.commands.send(set(ears)).unwrap();
     settle().await;
-    two_devices(&s, json!("lounge"), json!(false));
+    two_devices(&s, &json!("lounge"), &json!(false));
     assert_eq!(peers(&mut core).await, [MemberId(7)]);
     assert_eq!(core.people.borrow().call_id(&MemberId(7)), &MemberId(7));
     core.commands.send(set(Ears { muted: true, ..ears })).unwrap();
@@ -582,4 +582,26 @@ async fn a_reconnect_gives_the_calls_new_logins_and_says_when_everyone_is_back()
     roster(&s, &both);
     settle().await;
     assert_eq!(said(&mut core), [CallEvent::Back]);
+}
+
+/// Bob's Mac drops out of the call while their phone is only in the room: the call holds, as for anyone, until they're back
+/// or goes on from the phone.
+#[tokio::test(start_paused = true)]
+async fn a_friends_other_device_in_the_room_does_not_end_a_held_call() {
+    let (mut core, mut net) = start();
+    let s = joined(&core, &mut net).await;
+    core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
+    two_devices(&s, &json!("lounge"), &json!(false));
+    assert_eq!(peers(&mut core).await, [MemberId(7)]);
+    let phone = |voice: &Value| {
+        let members = json!([{"id":5,"name":"alice","voice":"lounge","admin":false},
+            {"id":9,"name":"Bob","who":"a:bob","voice":voice,"admin":false}]);
+        json!({"t":"members","members":members}).to_string()
+    };
+    s.to_client.send(phone(&json!(false))).unwrap();
+    settle().await;
+    let hung_up = std::iter::from_fn(|| core.calls.try_recv().ok()).any(|e| matches!(e, CallEvent::Peers { .. }));
+    assert!(!hung_up);
+    s.to_client.send(phone(&json!("lounge"))).unwrap();
+    assert_eq!(peers(&mut core).await, [MemberId(9)]);
 }

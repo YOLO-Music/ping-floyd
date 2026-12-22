@@ -75,7 +75,11 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 .iter()
                 .find(|m| m.id == g.id)
                 .is_some_and(|m| m.voice != Voice::Out || g.voice == Voice::Out);
-            Some(&g.id) != gone && !back && !members.iter().any(|m| m.id != g.id && m.name.to_lowercase() == name)
+            // an account's other device has the name too: only one that is new here, or in voice now, is them back
+            let known = |m: &Member| self.raw.iter().any(|o| o.id == m.id);
+            let other = (members.iter())
+                .any(|m| m.id != g.id && m.name.to_lowercase() == name && (m.voice != Voice::Out || !known(m)));
+            Some(&g.id) != gone && !back && !other
         });
         if self.ghosts.is_empty() {
             self.ghost_timer = None;

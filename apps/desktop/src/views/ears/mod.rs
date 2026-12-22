@@ -341,7 +341,7 @@ mod tests {
         assert!(ears_vm(&roster(), &feed, &MemberId(1), 0).is_none(), "never ourselves");
     }
 
-    /// #1448: bob is in voice on a second device (7), which is what the calls know him by.
+    /// #1448: bob is in voice on a second device (7), which is what the calls know them by.
     #[test]
     fn what_the_calls_know_of_a_friend_is_found_by_their_device_in_voice() {
         let mut people = roster();

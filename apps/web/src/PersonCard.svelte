@@ -58,7 +58,7 @@
         </div>
       {/if}
       {#if inVoice}
-        <div class="chips-row"><Delay id={card.id} /></div>
+        <div class="chips-row"><Delay id={live.callId} /></div>
         <DelayGraph id={live.callId} />
         <Faders friend={live} />
       {/if}

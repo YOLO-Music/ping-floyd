@@ -626,6 +626,7 @@ fn chats(s: &mut ServerEnd) -> Vec<Value> {
 
 /// The room gave a new id: what it never took is "Not sent", and goes only where it was meant to, when Retry says so.
 #[tokio::test(start_paused = true)]
+#[allow(clippy::too_many_lines)] // one story, start to end
 async fn unsent_messages_outlast_a_new_id_and_wait_for_retry() {
     let (mut core, mut net, _) = start();
     let mut s = joined(&mut core, &mut net).await;
@@ -693,16 +694,16 @@ async fn unsent_messages_outlast_a_new_id_and_wait_for_retry() {
         [("for the song".into(), Delivery::Failed)]
     );
     let with = |chat: &pf_core::ChatVm, name: &str| chat.dms.iter().find(|d| d.name == name).unwrap().clone();
-    let (bob, cat) = (with(&chat, "bob"), with(&chat, "cat"));
-    assert_eq!((cat.with.0, cat.gone), (2, false));
-    assert_eq!(rows(&cat.messages), [("for cat".into(), Delivery::Failed)]);
-    assert_eq!(rows(&bob.messages), [("for bob".into(), Delivery::Failed)]);
-    assert!(bob.gone, "not here: readable, and nobody else's");
+    let (to_bob, to_cat) = (with(&chat, "bob"), with(&chat, "cat"));
+    assert_eq!((to_cat.with.0, to_cat.gone), (2, false));
+    assert_eq!(rows(&to_cat.messages), [("for cat".into(), Delivery::Failed)]);
+    assert_eq!(rows(&to_bob.messages), [("for bob".into(), Delivery::Failed)]);
+    assert!(to_bob.gone, "not here: readable, and nobody else's");
     let retry_dm = |d: &pf_core::DmVm| Command::RetryDm {
         to: d.with.clone(),
         key: d.messages[0].key.clone(),
     };
-    core.commands.send(retry_dm(&bob)).unwrap();
+    core.commands.send(retry_dm(&to_bob)).unwrap();
 
     // bob is back, as 4; nothing went by itself in all this time
     s.to_client
