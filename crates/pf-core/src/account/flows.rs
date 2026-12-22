@@ -7,6 +7,7 @@ use pf_proto::{Ms, SettingEntry};
 use serde_json::{Value, json};
 
 use super::api::{self, Fail};
+use super::kept::rooms_unsent;
 use super::sync::{self, Doc};
 use super::{AccessVm, Account, AccountCommand, AccountEvent, DeviceVm, RETRY_TICKS, SignedInVm, seal};
 use crate::{Clock, Http, Storage};
@@ -273,6 +274,9 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         match self.settings(json!({ "set": set })).await {
             Ok(out) => {
                 let skipped = out.skipped.unwrap_or_default();
+                if set.contains_key("rooms") {
+                    self.rooms_unsent(skipped.iter().any(|k| k == "rooms"));
+                }
                 for (k, e) in &set {
                     // what the account now holds, to tell a later rename here from one elsewhere
                     if matches!(k.as_str(), "scenes" | "stripPresets")
@@ -310,6 +314,26 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             }
             Err(e) => self.not_sent(&e),
         }
+    }
+
+    /// Says which of Your rooms the account didn't take, once until that changes; `refused`: none of them.
+    fn rooms_unsent(&self, refused: bool) {
+        let st = &self.api.st;
+        let said = if refused {
+            Some("Your account is full, so changes to Your rooms are only on this device.".to_owned())
+        } else {
+            rooms_unsent(&sync::as_sent("rooms", st.get("rooms").unwrap_or_default()).1)
+        };
+        if said == st.get("roomsUnsent") {
+            return;
+        }
+        let Some(said) = said else {
+            return st.remove("roomsUnsent");
+        };
+        st.set("roomsUnsent", &said);
+        // beside what the union just dropped, if any: said together at the next tick
+        let said = st.get("roomsCut").map_or(said.clone(), |cut| format!("{cut} {said}"));
+        st.set("roomsCut", &said);
     }
 
     fn not_sent(&mut self, e: &Fail) -> Option<Doc> {
@@ -614,7 +638,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                     .and_then(|s| st.get(k).filter(|v| s.hash == Some(sync::sync_hash(v))));
                 let plain = if let Some(here) = waiting {
                     mine.push((k.clone(), here.clone()));
-                    Some(here)
+                    Some(sync::as_sent(k, here).0)
                 } else if seal::is_envelope(k, v) {
                     old.and_then(|old| seal::open(old, k, v))
                 } else {

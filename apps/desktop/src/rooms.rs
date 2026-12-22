@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::{fs, io};
 
-use pf_core::{RoomUrl, rooms_kept};
+use pf_core::{ROOMS_MAX, RoomUrl};
 use serde::{Deserialize, Serialize};
 
 /// The room server the app uses unless `--server` says otherwise.
@@ -248,7 +248,7 @@ impl Saved {
     }
 
     /// Puts a joined room first (replacing its older entry) and remembers the name. Its saved password joining again, or
-    /// none typed, doesn't make that password any newer (`SavedRoom::p`). The oldest ones past the limit go (`rooms_kept`): their
+    /// none typed, doesn't make that password any newer (`SavedRoom::p`). The oldest ones past the limit go (`ROOMS_MAX`): their
     /// addresses.
     pub fn remember(&mut self, address: &str, password: &str, name: &str, now_ms: u64) -> io::Result<Vec<String>> {
         let id = room_id(address);
@@ -269,8 +269,7 @@ impl Saved {
                 p,
             },
         );
-        let json: Vec<String> = (self.rooms.iter().map(serde_json::to_string)).collect::<Result<_, _>>()?;
-        let cut = self.rooms.split_off(rooms_kept(&json));
+        let cut = self.rooms.split_off(self.rooms.len().min(ROOMS_MAX));
         self.write()?;
         write_atomic(&self.dir.join("last-room.txt"), self.last.as_bytes())?;
         self.set_name(name)?;

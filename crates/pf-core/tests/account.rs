@@ -1946,3 +1946,107 @@ async fn a_room_dropped_from_a_full_list_is_named_once() {
     assert_eq!(said(&mut core), [""; 0]);
     assert!(!opened(&doc, &k, "rooms").unwrap().contains(r#""r1""#));
 }
+
+/// What a sync said about Your rooms.
+fn rooms_said(core: &mut AccountCore) -> Vec<String> {
+    let mut out = vec![];
+    while let Ok(e) = core.events.try_recv() {
+        if let AccountEvent::RoomsCut(t) = e {
+            out.push(t);
+        }
+    }
+    out
+}
+
+#[tokio::test(start_paused = true)]
+async fn forgetting_most_of_a_long_list_brings_none_back() {
+    let k = key(PW);
+    let all = rooms_at((1..=50).rev());
+    let (http, doc, _, _) = server(json!({"rooms": sealed(&k, "rooms", &all, 5)}), &[], LATER);
+    let (here, away) = (signed_in(PW), signed_in(PW));
+    away.set("rooms", &all);
+    here.set("rooms", &rooms_at((46..=50).rev()));
+    let gone: Vec<Value> = (1..=45)
+        .map(|i| json!({"address": format!("r{i}"), "t": 100 + i}))
+        .collect();
+    here.set("roomsGone", &json!(gone).to_string());
+    drop(synced(&here, http.clone()).await);
+    drop(synced(&away, http.clone()).await);
+    drop(synced(&here, http.clone()).await);
+    for held in [here.get("rooms"), away.get("rooms"), opened(&doc, &k, "rooms")] {
+        assert_eq!(joined_at(held), [50, 49, 48, 47, 46]);
+    }
+    // today's app keeps 30 of the forgets, so its own old rooms come back with its launch: gone again at our next sync
+    let t = doc.lock().unwrap()["rooms"]["t"].as_u64().unwrap() + 1;
+    let back = rooms_at((46..=50).rev().chain((6..=10).rev()));
+    doc.lock().unwrap()["rooms"] = sealed(&k, "rooms", &back, t);
+    let cut = json!(gone.iter().rev().take(30).collect::<Vec<_>>()).to_string();
+    doc.lock().unwrap()["roomsGone"] = sealed(&k, "roomsGone", &cut, t);
+    let _core = synced(&here, http).await;
+    assert_eq!(joined_at(here.get("rooms")), [50, 49, 48, 47, 46]);
+    assert_eq!(joined_at(opened(&doc, &k, "rooms")), [50, 49, 48, 47, 46]);
+    assert_eq!(joined_at(opened(&doc, &k, "roomsGone")).len(), 45);
+}
+
+/// 50 rooms with passwords of 200 characters are more than the 8,000 the server takes sealed.
+#[tokio::test(start_paused = true)]
+async fn rooms_too_long_for_the_account_stay_here_and_are_named_once() {
+    let k = key(PW);
+    let list: Vec<Value> = (1..=50)
+        .rev()
+        .map(|t| json!({"address": format!("r{t}"), "password": "p".repeat(200), "t": t}))
+        .collect();
+    let (http, doc, sets, _) = server(json!({"rooms": sealed(&k, "rooms", "[]", 5)}), &[], LATER);
+    let st = signed_in(PW);
+    st.set("rooms", &json!(list).to_string());
+    let mut core = synced(&st, http.clone()).await;
+    assert_eq!(joined_at(st.get("rooms")).len(), 50, "none is lost here");
+    let v: Value = serde_json::from_str(doc.lock().unwrap()["rooms"]["v"].as_str().unwrap()).unwrap();
+    assert!(
+        v["ct"].as_str().unwrap().len() <= 8000,
+        "the server would refuse it whole"
+    );
+    let sent = joined_at(opened(&doc, &k, "rooms"));
+    assert!(sent.len() > 10 && sent[0] == 50, "the newest go: {sent:?}");
+    let said = rooms_said(&mut core);
+    assert!(said.len() == 1 && said[0].contains("only on this device"), "{said:?}");
+    drop(core);
+    let mut core = synced(&st, http).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(rooms_said(&mut core), [""; 0]);
+    assert_eq!(sets.lock().unwrap().len(), 1, "the account holds what fits");
+    assert_eq!(joined_at(st.get("rooms")).len(), 50);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rooms_a_full_account_refuses_stay_here_and_that_is_said_once() {
+    let (http, _, sets, _) = server(json!({}), &["rooms"], LATER);
+    let st = signed_in(PW);
+    st.set("rooms", &rooms_at((1..=50).rev()));
+    let mut core = synced(&st, http.clone()).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(sets.lock().unwrap().len(), 1, "not sent again and again");
+    let said = rooms_said(&mut core);
+    assert!(said.len() == 1 && said[0].contains("account is full"), "{said:?}");
+    drop(core);
+    let mut core = synced(&st, http).await;
+    assert_eq!(rooms_said(&mut core), [""; 0]);
+    assert_eq!(joined_at(st.get("rooms")).len(), 50);
+}
+
+#[tokio::test(start_paused = true)]
+async fn fifty_rooms_here_go_up_once_over_a_newer_ten() {
+    let k = key(PW);
+    let (http, doc, sets, _) = server(json!({}), &[], LATER);
+    let st = signed_in(PW);
+    st.set("rooms", &rooms_at((1..=50).rev()));
+    drop(synced(&st, http.clone()).await);
+    let sent = sets.lock().unwrap().len();
+    // stamped long after this device's clock
+    let t = LATER / 1_000_000;
+    doc.lock().unwrap()["rooms"] = sealed(&k, "rooms", &rooms_at((41..=50).rev()), t);
+    let _core = synced(&st, http).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(sets.lock().unwrap().len(), sent + 1);
+    assert_eq!(joined_at(opened(&doc, &k, "rooms")).len(), 50);
+}
