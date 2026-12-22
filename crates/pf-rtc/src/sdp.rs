@@ -6,6 +6,15 @@ pub fn ice_ufrag(sdp: &str) -> Option<&str> {
     sdp.lines().find_map(|l| l.strip_prefix("a=ice-ufrag:"))
 }
 
+/// The mids of the slots in which an SDP's writer sends.
+pub(crate) fn sending(sdp: &str) -> Vec<&str> {
+    let sections = sdp.split("\nm=").skip(1);
+    let sends = sections.filter(|s| !s.lines().any(|l| matches!(l.trim_end(), "a=recvonly" | "a=inactive")));
+    sends
+        .filter_map(|s| s.lines().find_map(|l| l.trim_end().strip_prefix("a=mid:")))
+        .collect()
+}
+
 /// Edits an SDP so Opus runs stereo at a constant rate (up to 510 kbps) in 10 ms packets.
 ///
 /// Goes on both descriptions: the remote one tells our encoder what to send, our own tells a Chromium
@@ -101,5 +110,19 @@ mod tests {
         assert!(once.contains("a=fmtp:63 111/111\r\n"));
         assert_eq!(munge_opus(&once), once);
         assert_eq!(munge_opus("v=0\r\n"), "v=0\r\n");
+    }
+
+    #[test]
+    fn sending_lists_the_slots_that_send() {
+        let slot = |mid: &str, way: &str| format!("m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:{mid}\r\na={way}\r\n");
+        let slots = [
+            ("0", "sendrecv"),
+            ("1", "recvonly"),
+            ("2", "sendonly"),
+            ("3", "inactive"),
+        ];
+        let sdp: String = slots.iter().map(|(m, w)| slot(m, w)).collect();
+        assert_eq!(super::sending(&format!("v=0\r\n{sdp}")), ["0", "2"]);
+        assert_eq!(super::sending("v=0\r\n"), [""; 0]);
     }
 }
