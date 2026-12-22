@@ -86,6 +86,12 @@ impl JamView {
                         }
                         None
                     }
+                    // a double click opens a MIDI region's notes
+                    Part::Body if clip.midi && e.click_count == 2 && !add => {
+                        self.open_roll(key, window, cx);
+                        window.prevent_default(); // else the press focuses the room again
+                        None
+                    }
                     _ if ro || add => None,
                     Part::Body => {
                         let picks = s
@@ -162,7 +168,7 @@ impl JamView {
 
     #[allow(clippy::too_many_lines)] // one branch per thing being dragged
     pub(super) fn mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.lcd_move(e, cx) {
+        if self.lcd_move(e, cx) || self.roll_move(e, cx) {
             return;
         }
         // the button went up where no mouse-up reaches us (over the title bar): the header or the edge is let go
@@ -258,7 +264,7 @@ impl JamView {
     }
 
     pub(super) fn mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.lcd_up(window, cx) {
+        if self.lcd_up(window, cx) || self.roll_up(cx) {
             return;
         }
         if let Some((id, beat)) = self.mark_drag.take() {

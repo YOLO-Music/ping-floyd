@@ -750,6 +750,7 @@ mod shell_tests {
             ears: pf_core::Ears::default(),
             devices: Vec::new(),
             who: None,
+            lite: false,
         }
     }
 

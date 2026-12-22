@@ -557,7 +557,7 @@ async fn one_account_is_one_person_and_voice_on_another_device_moves_us_out() {
     let members = json!({"t":"members","members":[
         {"id":1,"name":"ann","who":"a:ann","device":"Mac app","voice":false,"admin":false},
         {"id":2,"name":"ann","who":"a:ann","device":"Windows browser","voice":"lounge","admin":true,"presence":"idle"},
-        {"id":3,"name":"guest","who":"g:x","voice":false,"admin":false},
+        {"id":3,"name":"guest","who":"g:x","voice":false,"admin":false,"lite":true},
         {"id":4,"name":"guest2","who":"g:y","voice":false,"admin":false}]});
     s.to_client.send(members.to_string()).unwrap();
     let p = tokio::time::timeout(Duration::from_secs(5), core.people.wait_for(|p| !p.members.is_empty()))
@@ -575,6 +575,8 @@ async fn one_account_is_one_person_and_voice_on_another_device_moves_us_out() {
     assert_eq!(ann.devices, ["Mac app", "Windows browser"]);
     assert_eq!(ann.presence, None, "active as any device is");
     assert_eq!(p.members[1].devices, Vec::<String>::new());
+    // only the app is there (#542), said per row; an account is there while any device is
+    assert_eq!((ann.lite, p.members[1].lite, p.members[2].lite), (false, true, false));
 
     core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
     // in voice before the move: the command and the server's frame otherwise race into the Store in either order
@@ -1945,4 +1947,148 @@ async fn a_room_dropped_from_a_full_list_is_named_once() {
     let mut core = synced(&st, http).await;
     assert_eq!(said(&mut core), [""; 0]);
     assert!(!opened(&doc, &k, "rooms").unwrap().contains(r#""r1""#));
+}
+
+/// What a sync said about Your rooms.
+fn rooms_said(core: &mut AccountCore) -> Vec<String> {
+    let mut out = vec![];
+    while let Ok(e) = core.events.try_recv() {
+        if let AccountEvent::RoomsCut(t) = e {
+            out.push(t);
+        }
+    }
+    out
+}
+
+#[tokio::test(start_paused = true)]
+async fn forgetting_most_of_a_long_list_brings_none_back() {
+    let k = key(PW);
+    let all = rooms_at((1..=50).rev());
+    let (http, doc, _, _) = server(json!({"rooms": sealed(&k, "rooms", &all, 5)}), &[], LATER);
+    let (here, away) = (signed_in(PW), signed_in(PW));
+    away.set("rooms", &all);
+    here.set("rooms", &rooms_at((46..=50).rev()));
+    let gone: Vec<Value> = (1..=45)
+        .map(|i| json!({"address": format!("r{i}"), "t": 100 + i}))
+        .collect();
+    here.set("roomsGone", &json!(gone).to_string());
+    drop(synced(&here, http.clone()).await);
+    drop(synced(&away, http.clone()).await);
+    drop(synced(&here, http.clone()).await);
+    for held in [here.get("rooms"), away.get("rooms"), opened(&doc, &k, "rooms")] {
+        assert_eq!(joined_at(held), [50, 49, 48, 47, 46]);
+    }
+    // today's app keeps 30 of the forgets, so its own old rooms come back with its launch: gone again at our next sync
+    let t = doc.lock().unwrap()["rooms"]["t"].as_u64().unwrap() + 1;
+    let back = rooms_at((46..=50).rev().chain((6..=10).rev()));
+    doc.lock().unwrap()["rooms"] = sealed(&k, "rooms", &back, t);
+    let cut = json!(gone.iter().rev().take(30).collect::<Vec<_>>()).to_string();
+    doc.lock().unwrap()["roomsGone"] = sealed(&k, "roomsGone", &cut, t);
+    let _core = synced(&here, http).await;
+    assert_eq!(joined_at(here.get("rooms")), [50, 49, 48, 47, 46]);
+    assert_eq!(joined_at(opened(&doc, &k, "rooms")), [50, 49, 48, 47, 46]);
+    assert_eq!(joined_at(opened(&doc, &k, "roomsGone")).len(), 45);
+}
+
+/// 50 rooms with passwords of 200 characters are more than the 8,000 the server takes sealed.
+#[tokio::test(start_paused = true)]
+async fn rooms_too_long_for_the_account_stay_here_and_are_named_once() {
+    let k = key(PW);
+    let list: Vec<Value> = (1..=50)
+        .rev()
+        .map(|t| json!({"address": format!("r{t}"), "password": "p".repeat(200), "t": t}))
+        .collect();
+    let (http, doc, sets, _) = server(json!({"rooms": sealed(&k, "rooms", "[]", 5)}), &[], LATER);
+    let st = signed_in(PW);
+    st.set("rooms", &json!(list).to_string());
+    let mut core = synced(&st, http.clone()).await;
+    assert_eq!(joined_at(st.get("rooms")).len(), 50, "none is lost here");
+    let v: Value = serde_json::from_str(doc.lock().unwrap()["rooms"]["v"].as_str().unwrap()).unwrap();
+    assert!(
+        v["ct"].as_str().unwrap().len() <= 8000,
+        "the server would refuse it whole"
+    );
+    let sent = joined_at(opened(&doc, &k, "rooms"));
+    assert!(sent.len() > 10 && sent[0] == 50, "the newest go: {sent:?}");
+    let said = rooms_said(&mut core);
+    assert!(said.len() == 1 && said[0].contains("only on this device"), "{said:?}");
+    drop(core);
+    let mut core = synced(&st, http).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(rooms_said(&mut core), [""; 0]);
+    assert_eq!(sets.lock().unwrap().len(), 1, "the account holds what fits");
+    assert_eq!(joined_at(st.get("rooms")).len(), 50);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rooms_a_full_account_refuses_stay_here_and_that_is_said_once() {
+    let (http, _, sets, _) = server(json!({}), &["rooms"], LATER);
+    let st = signed_in(PW);
+    st.set("rooms", &rooms_at((1..=50).rev()));
+    let mut core = synced(&st, http.clone()).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(sets.lock().unwrap().len(), 1, "not sent again and again");
+    let said = rooms_said(&mut core);
+    assert!(said.len() == 1 && said[0].contains("account is full"), "{said:?}");
+    drop(core);
+    let mut core = synced(&st, http).await;
+    assert_eq!(rooms_said(&mut core), [""; 0]);
+    assert_eq!(joined_at(st.get("rooms")).len(), 50);
+}
+
+#[tokio::test(start_paused = true)]
+async fn fifty_rooms_here_go_up_once_over_a_newer_ten() {
+    let k = key(PW);
+    let (http, doc, sets, _) = server(json!({}), &[], LATER);
+    let st = signed_in(PW);
+    st.set("rooms", &rooms_at((1..=50).rev()));
+    drop(synced(&st, http.clone()).await);
+    let sent = sets.lock().unwrap().len();
+    // stamped long after this device's clock
+    let t = LATER / 1_000_000;
+    doc.lock().unwrap()["rooms"] = sealed(&k, "rooms", &rooms_at((41..=50).rev()), t);
+    let _core = synced(&st, http).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(sets.lock().unwrap().len(), sent + 1);
+    assert_eq!(joined_at(opened(&doc, &k, "rooms")).len(), 50);
+}
+
+/// #550: the app tells only the room on screen its status, so a background (lite) connection carries none: someone
+/// invisible would look online through it. Only their app is there: they are listed as not here (Offline).
+#[tokio::test(start_paused = true)]
+async fn someone_only_watching_in_the_background_is_never_shown_online() {
+    use pf_core::people::{Shown, presence_of};
+    let (socket, mut net) = FakeSocket::new();
+    let (mut core, task) = spawn_with(socket, TestClock::default(), pf_core::NoIdentity);
+    tokio::spawn(task);
+    let req = JoinRequest {
+        url: RoomUrl("ws://x/room/jam".into()),
+        name: "me".into(),
+        ..JoinRequest::default()
+    };
+    core.commands.send(Command::Join(Box::new(req))).unwrap();
+    let s = net.accept().await.unwrap();
+    let welcome = json!({"t":"welcome","v":2,"id":1,"resume":"s","channels":["general"],"topics":{},"voiceChannels":[],"history":{},
+        "mine":[],"pics":{},"profiles":{},"board":[],"emoji":[],"jams":[]});
+    s.to_client.send(welcome.to_string()).unwrap();
+    // as the server lists them: bob's lite connection has no presence, whatever bob set where bob is looking; ann is
+    // idle on one device while the other only watches
+    let members = json!({"t":"members","members":[
+        {"id":1,"name":"me","who":"a:me","voice":false,"admin":false},
+        {"id":2,"name":"bob","who":"a:bob","voice":false,"admin":false,"lite":true},
+        {"id":3,"name":"ann","who":"a:ann","voice":false,"admin":false,"presence":"idle"},
+        {"id":4,"name":"ann","who":"a:ann","voice":false,"admin":false,"lite":true}]});
+    s.to_client.send(members.to_string()).unwrap();
+    let p = tokio::time::timeout(Duration::from_secs(5), core.people.wait_for(|p| !p.members.is_empty()))
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+    let shown: Vec<_> = (p.members.iter())
+        .map(|m| (m.name.as_str(), presence_of(m.presence.as_ref())))
+        .collect();
+    assert_eq!(
+        shown,
+        [("me", Shown::Online), ("bob", Shown::Offline), ("ann", Shown::Idle)]
+    );
 }

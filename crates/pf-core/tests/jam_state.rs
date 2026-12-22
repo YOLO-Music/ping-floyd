@@ -216,6 +216,43 @@ fn undo_cancels_an_unsent_edit_and_sends_the_step_for_a_sent_one() {
     assert_eq!(clip(&r.shown(), 2)["start"], 0);
 }
 
+/// #676: an undo puts a whole note list back, so it never goes over notes someone else changed since.
+#[test]
+fn undoing_a_notes_edit_never_overwrites_anothers_notes() {
+    let (mut r, _) = Room::new();
+    let (old, mine, theirs) = (
+        json!([0, 480, 60, 100]),
+        json!([0, 480, 62, 100]),
+        json!([0, 480, 72, 100]),
+    );
+    clip_set(&mut r.song, 2, "notes", old.clone());
+    clip_set(&mut r.song, 2, "v", json!(1));
+    r.jam_song(None, None);
+    let a = r.cmd(JamCmd::Op(
+        json!({ "do": "clip", "track": 1, "clip": 2, "notes": mine, "ifv": 1 }),
+    ));
+    clip_set(&mut r.song, 2, "notes", mine.clone());
+    clip_set(&mut r.song, 2, "v", json!(2));
+    r.jam_song(Some(ME), Some(req_of(&a)));
+    // their change may still be on its way: the undo says which notes it was made on, so the room can refuse it
+    let u = r.cmd(JamCmd::Undo);
+    assert_eq!((&u.send[0]["notes"], &u.send[0]["ifv"]), (&old, &json!(2)));
+    let redo_of = req_of(&u);
+    clip_set(&mut r.song, 2, "notes", old);
+    clip_set(&mut r.song, 2, "v", json!(3));
+    r.jam_song(Some(ME), Some(redo_of));
+    // once their change is here, redo says so and sends nothing
+    clip_set(&mut r.song, 2, "notes", theirs.clone());
+    clip_set(&mut r.song, 2, "v", json!(4));
+    r.jam_song(Some(ME + 1), None);
+    assert!(r.cmd(JamCmd::Redo).send.is_empty());
+    assert_eq!(
+        status(&r),
+        Some("Someone changed that take since: nothing to undo there.")
+    );
+    assert_eq!(clip(&r.shown(), 2)["notes"], theirs);
+}
+
 #[test]
 fn a_split_undoes_as_a_join_and_redoes_as_a_split() {
     let (mut r, _) = Room::new();

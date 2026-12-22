@@ -21,10 +21,12 @@ pub(super) enum Group {
     Edit,
     View,
     Notes,
+    /// The piano roll's own: their keys work only in it.
+    Roll,
 }
 
 impl Group {
-    pub const ALL: [Group; 5] = [Self::Play, Self::Move, Self::Edit, Self::View, Self::Notes];
+    pub const ALL: [Group; 6] = [Self::Play, Self::Move, Self::Edit, Self::View, Self::Notes, Self::Roll];
 
     pub fn words(self) -> &'static str {
         match self {
@@ -33,6 +35,7 @@ impl Group {
             Self::Edit => "Editing",
             Self::View => "View",
             Self::Notes => "Notes and markers",
+            Self::Roll => "Piano roll",
         }
     }
 }
@@ -76,6 +79,16 @@ pub(super) enum Do {
     Note,
     Marker,
     NextChange,
+    EditNotes,
+    NoteUp,
+    NoteDown,
+    OctaveUp,
+    OctaveDown,
+    Duplicate,
+    Quantize,
+    PrevNote,
+    NextNote,
+    DrawNote,
 }
 
 pub(super) struct Def {
@@ -115,10 +128,10 @@ defs! {
     Home "home" Move "Go to the start" "Start" ["Home"] ToStart;
     BarBack "bar-back" Move "Back one bar (cycle on: move it)" "Bar ‹" [","] BarBack;
     BarFwd "bar-fwd" Move "Forward one bar (cycle on: move it)" "Bar ›" ["."] BarFwd;
-    Back "back" Move "Back one beat" "Beat ‹" ["Left"] Back;
-    Fwd "fwd" Move "Forward one beat" "Beat ›" ["Right"] Fwd;
-    BackBar "back-bar" Move "Back by bars (or mark a take)" "Bar ‹" ["Shift+Left"] BackBar;
-    FwdBar "fwd-bar" Move "Forward by bars (or mark a take)" "Bar ›" ["Shift+Right"] FwdBar;
+    Back "back" Move "Back one beat (notes: a grid step)" "Beat ‹" ["Left"] Back;
+    Fwd "fwd" Move "Forward one beat (notes: a grid step)" "Beat ›" ["Right"] Fwd;
+    BackBar "back-bar" Move "Back by bars (mark a take; notes: shorter)" "Bar ‹" ["Shift+Left"] BackBar;
+    FwdBar "fwd-bar" Move "Forward by bars (mark a take; notes: longer)" "Bar ›" ["Shift+Right"] FwdBar;
     BackFine "back-fine" Move "Back a hair (10 ms)" "Fine ‹" ["Alt+Left"] BackFine;
     FwdFine "fwd-fine" Move "Forward a hair (10 ms)" "Fine ›" ["Alt+Right"] FwdFine;
     Split "split" Edit "Split at the playhead" "Split" ["S", "CommandOrControl+T"] Split;
@@ -129,8 +142,8 @@ defs! {
     Copy "copy" Edit "Copy the selected regions" "Copy" ["CommandOrControl+C"] Copy;
     Paste "paste" Edit "Paste at the playhead" "Paste" ["CommandOrControl+V"] Paste;
     SelectAll "select-all" Edit "Select every region" "All" ["CommandOrControl+A"] SelectAll;
-    GainUp "gain-up" Edit "Gain up 1 dB" "Gain +" ["Alt+Up"] GainUp;
-    GainDown "gain-down" Edit "Gain down 1 dB" "Gain −" ["Alt+Down"] GainDown;
+    GainUp "gain-up" Edit "Gain up 1 dB (notes: velocity)" "Gain +" ["Alt+Up"] GainUp;
+    GainDown "gain-down" Edit "Gain down 1 dB (notes: velocity)" "Gain −" ["Alt+Down"] GainDown;
     ZoomIn "zoom-in" View "Zoom in" "Zoom +" ["CommandOrControl+Right"] ZoomIn;
     ZoomOut "zoom-out" View "Zoom out" "Zoom −" ["CommandOrControl+Left"] ZoomOut;
     Fit "fit" View "Zoom to fit" "Fit" ["Z"] Fit;
@@ -143,6 +156,16 @@ defs! {
     Note "note" Notes "Add a note" "Note" ["N"] AddNote;
     Marker "marker" Notes "Add a marker" "Marker" ["M"] AddMarker;
     NextChange "next-change" Notes "Next change since you were here" "Next" ["Shift+N"] NextChange;
+    EditNotes "piano-roll" Edit "Open or close the piano roll" "Roll" ["E"] EditNotes;
+    NoteUp "note-up" Roll "Notes up a semitone" "Note ↑" ["Up"] NoteUp;
+    NoteDown "note-down" Roll "Notes down a semitone" "Note ↓" ["Down"] NoteDown;
+    OctaveUp "octave-up" Roll "Notes up an octave" "Oct ↑" ["Shift+Up"] OctaveUp;
+    OctaveDown "octave-down" Roll "Notes down an octave" "Oct ↓" ["Shift+Down"] OctaveDown;
+    Duplicate "duplicate-notes" Roll "Duplicate the selected notes" "Dupl." ["CommandOrControl+D"] Duplicate;
+    Quantize "quantize" Roll "Quantize notes" "Quant." ["Q"] Quantize;
+    PrevNote "prev-note" Roll "Select the note before" "Note ‹" ["["] PrevNote;
+    NextNote "next-note" Roll "Select the next note" "Note ›" ["]"] NextNote;
+    DrawNote "draw-note" Roll "Draw a note at the playhead" "Draw" ["P"] DrawNote;
 }
 
 /// Keys that stay as they are, for the panel: what, and (Mac, Windows) keys.
@@ -344,6 +367,9 @@ pub(super) fn bind(cx: &mut App) {
         let mut ctx = "Jam && !TextInput && !Editor && !Menu".to_owned();
         if d.act != Do::KeyMap {
             ctx.push_str(" && !KeyMap");
+        }
+        if d.group == Group::Roll {
+            ctx.push_str(" && Roll");
         }
         for k in keys {
             // Space and Enter press the control Tab is on (the room says so with `Tabbed`); one that only slides or
@@ -559,7 +585,8 @@ mod tests {
             .collect();
         let had = "space r enter home c , . left right shift-left shift-right alt-left alt-right cmd-right cmd-left z s \
                    cmd-t cmd-j delete backspace cmd-z cmd-shift-z ctrl-y cmd-a alt-up alt-down n shift-n m x i k \
-                   alt-shift-up alt-shift-down shift-z cmd-c cmd-v ?";
+                   alt-shift-up alt-shift-down shift-z cmd-c cmd-v ? \
+                   e up down shift-up shift-down cmd-d q [ ] p";
         let mut had: Vec<&str> = had.split_whitespace().collect();
         let mut got: Vec<&str> = mac.iter().map(String::as_str).collect();
         had.sort_unstable();
