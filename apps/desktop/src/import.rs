@@ -233,8 +233,9 @@ fn fill(to: &Path, name: &str, make: impl FnOnce() -> Option<Vec<u8>>) -> bool {
         return true;
     }
     let Some(bytes) = make() else { return true };
-    let made = path.parent().map_or(Ok(()), fs::create_dir_all);
-    made.and_then(|()| write_atomic(&path, &bytes))
+    let folder = path.parent().map_or(Ok(()), fs::create_dir_all);
+    folder
+        .and_then(|()| write_atomic(&path, &bytes))
         .inspect_err(|e| tracing::warn!("import: {name}: {e}"))
         .is_ok()
 }
@@ -1076,9 +1077,9 @@ mod tests {
         let rec: Kept = serde_json::from_value(read(&to.join("jam"), "rec.json")).unwrap();
         assert!(rec.click && rec.count_in == 2 && rec.bt_said);
         assert_eq!(rec.offsets, BTreeMap::from([("Scarlett".to_owned(), -12.5)]));
-        let l = crate::views::jam::load_layout(&to);
-        assert_eq!((l.size, l.sizes["s1"]), (TrackSize::L, TrackSize::Xl));
-        assert_eq!(l.tracks["s1"], BTreeMap::from([("3".to_owned(), 120)]));
+        let layout = crate::views::jam::load_layout(&to);
+        assert_eq!((layout.size, layout.sizes["s1"]), (TrackSize::L, TrackSize::Xl));
+        assert_eq!(layout.tracks["s1"], BTreeMap::from([("3".to_owned(), 120)]));
 
         let notify = read(&to, "notify.json");
         for (k, v) in all
