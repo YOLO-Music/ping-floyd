@@ -13,28 +13,13 @@ use super::model::{Song, Track, height_key, row_h};
 use super::rec::ArmNext;
 use super::{Ask, COLORS, JamView, color_of, u};
 use crate::widgets::MenuItem;
-use crate::widgets::TextInput;
+use crate::widgets::rename::Rename;
 
 /// Whose name is being typed.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Naming {
     Song,
     Track(Value),
-}
-
-/// The box a name is typed in; Enter saves it for everyone.
-pub(super) fn name_input(cx: &mut Context<JamView>) -> Entity<TextInput> {
-    let me = cx.weak_entity();
-    cx.new(|cx| {
-        TextInput::new("Name", "", cx).on_submit(move |t, window, cx| {
-            let t = t.to_owned();
-            me.update(cx, |s, cx| {
-                window.focus(&s.focus, cx); // Space, R and Ctrl+Z again
-                s.name_submit(&t, cx);
-            })
-            .ok();
-        })
-    })
 }
 
 /// What a typed name sends (none: it was left empty).
@@ -125,10 +110,21 @@ impl JamView {
         if let Naming::Track(id) = &what {
             self.show_track(id);
         }
-        self.naming = Some(what);
-        self.name_input.update(cx, |t, cx| t.set_text(now, cx));
-        let h = gpui::Focusable::focus_handle(self.name_input.read(cx), cx);
-        window.focus(&h, cx);
+        // Enter and Escape hand the keys back to the room: Space, R and Ctrl+Z again
+        window.focus(&self.focus, cx);
+        let field = Rename::new("Name", now, window, cx, Self::end_rename);
+        self.naming = Some((what, field));
+        cx.notify();
+    }
+
+    /// The name box is done: Enter or a click elsewhere keeps the new name.
+    fn end_rename(&mut self, keep: bool, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((what, field)) = self.naming.take() else {
+            return;
+        };
+        if let Some(op) = field.value(cx).filter(|_| keep).and_then(|v| name_op(&what, &v)) {
+            self.send(JamCmd::Op(op));
+        }
         cx.notify();
     }
 
@@ -149,39 +145,17 @@ impl JamView {
         }
     }
 
-    fn name_submit(&mut self, text: &str, cx: &mut Context<Self>) {
-        if let Some(op) = self.naming.take().and_then(|w| name_op(&w, text)) {
-            self.send(JamCmd::Op(op));
-        }
-        cx.notify();
-    }
-
-    fn name_box(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        div()
-            .id("jam-naming")
-            .flex_1()
-            .min_w(u(80.))
-            // the field is taller than a track head's name line: it overlaps rather than push the keys down
-            .h(u(24.))
-            .flex()
-            .flex_col()
-            .justify_center()
-            .on_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "escape" {
-                    s.naming = None;
-                    window.focus(&s.focus, cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .child(self.name_input.clone())
-            .into_any_element()
+    /// The name box, where `what`'s name was.
+    fn name_box(&self, what: &Naming) -> Option<gpui::AnyElement> {
+        let (_, field) = self.naming.as_ref().filter(|(n, _)| n == what)?;
+        let wrap = div().flex().flex_1().min_w(u(120.));
+        Some(wrap.child(field.element()).into_any_element())
     }
 
     /// The open song's name in the control bar; a click renames it for everyone.
     pub(super) fn song_name(&self, s: &Song, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if self.naming == Some(Naming::Song) {
-            return self.name_box(cx);
+        if let Some(field) = self.name_box(&Naming::Song) {
+            return field;
         }
         let name = s.name.clone();
         div()
@@ -198,8 +172,8 @@ impl JamView {
 
     /// A track's name on its header; a double click renames it (as its menu does).
     pub(super) fn track_name(&self, t: &Track, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if self.naming == Some(Naming::Track(t.id.clone())) {
-            return self.name_box(cx);
+        if let Some(field) = self.name_box(&Naming::Track(t.id.clone())) {
+            return field;
         }
         let (id, name) = (t.id.clone(), t.name.clone());
         div()

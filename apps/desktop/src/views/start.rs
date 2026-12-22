@@ -118,6 +118,16 @@ impl Shell {
             }
         })
         .detach();
+        cx.subscribe(&jam, |s, jam, e: &jam::questions::Gone, cx| {
+            let gone = e.clone();
+            let then = move |_: &mut Self, cx: &mut Context<Self>| jam.update(cx, |j, cx| j.delete_gone(gone, cx));
+            s.ask(e.question(), "Delete", then, cx);
+            // asked in the song's own window when it's out
+            if let Some(c) = s.confirm.as_mut() {
+                c.in_song = s.jam_window.is_some();
+            }
+        })
+        .detach();
         cx.subscribe(&jam, |s, _, e: &jam::rec::StopAsk, cx| {
             s.ask_stop_take(e.0.clone(), cx);
             // the song's ← asked: in its own window when it's out

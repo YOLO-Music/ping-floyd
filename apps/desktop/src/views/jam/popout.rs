@@ -27,13 +27,13 @@ pub struct Opened;
 impl EventEmitter<Opened> for JamView {}
 
 /// Draws the shell's question over the song's window, when it was asked there.
-type Ask = Box<dyn Fn(&mut Window, &mut App) -> Option<AnyElement>>;
+type Over = Box<dyn Fn(&mut Window, &mut App) -> Vec<AnyElement>>;
 
 /// The song's own window.
 pub struct JamWindow {
     jam: Entity<JamView>,
-    /// The shell's question asked from here (Stop recording?), drawn over this window.
-    ask: Ask,
+    /// What the shell draws over this window: a question asked from here, the notice.
+    over: Over,
     /// The window's own: the app's shortcuts are handled on it, around the jam room's.
     focus: FocusHandle,
     /// The window's title as last set.
@@ -50,11 +50,11 @@ fn shell(cx: &mut App, f: impl FnOnce(&mut Shell, &mut Context<Shell>)) {
 }
 
 /// Opens `jam` in its own window; `closed` runs once it's gone (by its close button or by leaving the song), and
-/// `ask` draws a question asked from the song over it.
+/// `over` draws what the shell shows over it: a question asked from the song, and the notice.
 pub fn open(
     jam: Entity<JamView>,
     closed: impl FnOnce(&mut App) + 'static,
-    ask: impl Fn(&mut Window, &mut App) -> Option<AnyElement> + 'static,
+    over: impl Fn(&mut Window, &mut App) -> Vec<AnyElement> + 'static,
     cx: &mut App,
 ) -> gpui::Task<anyhow::Result<WindowHandle<JamWindow>>> {
     // shortcut: a fixed first size, centred; keep its place as the mixer's does if people move it about
@@ -110,14 +110,14 @@ pub fn open(
                 }
             }),
             jam,
-            ask: Box::new(ask),
+            over: Box::new(over),
         })
     })
 }
 
 impl Render for JamWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ask = (self.ask)(window, cx);
+        let over = (self.over)(window, cx);
         // shortcuts and keys need a focused element: a name box or a menu that went takes the focus with it
         if window.focused(cx).is_none() {
             window.focus(&self.jam.focus_handle(cx), cx);
@@ -154,7 +154,7 @@ impl Render for JamWindow {
             .flex_col()
             .child(crate::widgets::title_bar::title_bar(title, window))
             .child(div().flex_1().min_h(px(0.)).child(self.jam.clone()))
-            .children(ask)
+            .children(over)
     }
 }
 
@@ -241,7 +241,7 @@ mod tests {
         cx.update(crate::views::bind_shortcut_keys);
         cx.run_until_parked();
         let jam = h.window.update(cx, |s, _, _| s.jam.clone()).unwrap();
-        let opening = cx.update(|cx| super::open(jam.clone(), |_| {}, |_, _| None, cx));
+        let opening = cx.update(|cx| super::open(jam.clone(), |_| {}, |_, _| Vec::new(), cx));
         cx.run_until_parked();
         let song = cx.foreground_executor().block_test(opening).unwrap();
         let mut window = VisualTestContext::from_window(song.into(), cx);
@@ -427,5 +427,20 @@ mod tests {
             h.window.read_with(&main, |s, _| s.switcher.is_some()).unwrap(),
             "after it"
         );
+    }
+
+    /// #1452: the shell's notice is drawn in the song's own window too.
+    #[gpui::test]
+    fn the_songs_window_says_the_notice_too(cx: &mut TestAppContext) {
+        let h = own_window("song-own-notice", cx);
+        let mut song = popped(&h, cx);
+        h.window
+            .update(&mut song, |s, _, cx| {
+                s.notice = Some("That channel is gone.".into());
+                cx.notify();
+            })
+            .unwrap();
+        song.run_until_parked();
+        assert!(song.debug_bounds("toast").is_some());
     }
 }

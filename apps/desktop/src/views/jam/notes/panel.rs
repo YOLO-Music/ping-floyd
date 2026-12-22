@@ -1,6 +1,7 @@
 //! The Notes panel: notes, markers and lyrics.
 use super::super::keymap::Do;
 use super::super::model::{Marker, Note, Song};
+use super::super::questions::Gone;
 use super::super::side::Side;
 use super::super::{JamView, btn, u};
 use super::{Filter, Mode, bar_of};
@@ -154,9 +155,13 @@ impl JamView {
                 })),
             )
             .child(
-                btn(format!("jam-mark-{i}-del"), "×", "Delete this marker").on_click(cx.listener(move |s, _, _, _| {
-                    s.send(JamCmd::Op(json!({ "do": "marker", "marker": id, "del": true })));
-                })),
+                btn(format!("jam-mark-{i}-del"), "×", "Delete this marker").on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        cx.emit(Gone::Marker(
+                            s.asked(json!({ "do": "marker", "marker": id, "del": true })),
+                        ));
+                    },
+                )),
             )
             .into_any_element()
     }

@@ -732,10 +732,13 @@ impl Shell {
             return; // open, or on its way (a double click)
         }
         let me = cx.weak_entity();
-        let ask = me.clone();
-        let ask = move |w: &mut gpui::Window, cx: &mut gpui::App| {
-            (ask.upgrade()?).update(cx, |s, cx| {
-                s.confirm_in_song().then(|| s.render_confirm(w, cx)).flatten()
+        let over = me.clone();
+        let over = move |w: &mut gpui::Window, cx: &mut gpui::App| {
+            over.upgrade().map_or_else(Vec::new, |s| {
+                s.update(cx, |s, cx| {
+                    let ask = s.confirm_in_song().then(|| s.render_confirm(w, cx)).flatten();
+                    ask.into_iter().chain(s.render_notice(cx)).collect()
+                })
             })
         };
         let closed = move |cx: &mut gpui::App| {
@@ -750,7 +753,7 @@ impl Shell {
             })
             .ok();
         };
-        let opening = jam::popout::open(jam, closed, ask, cx);
+        let opening = jam::popout::open(jam, closed, over, cx);
         cx.spawn(async move |this, cx| {
             let opened = opening.await;
             this.update(cx, |s, cx| {

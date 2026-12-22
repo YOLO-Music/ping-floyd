@@ -393,6 +393,9 @@ impl JamView {
                     window.focus(&s.focus, cx);
                     return cx.notify();
                 }
+                if s.compose_cancel(cx) {
+                    return;
+                }
                 // one thing a press: a drag, a mark, a question, Export, then the selection
                 if s.reorder.take().is_none()
                     && s.size_drag.take().is_none()
