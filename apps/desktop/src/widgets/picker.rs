@@ -267,19 +267,16 @@ impl Picker {
                 cx.notify();
             }
             Some(Line::Row(r)) => {
-                let (key, picked) = (r.key.clone(), r.picked);
-                self.pick(key, picked, window, cx);
+                let key = r.key.clone();
+                self.pick(key, window, cx);
             }
             _ => {}
         }
     }
 
-    fn pick(&mut self, key: String, picked: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
         self.close(window, cx);
-        // picking the one it's on would only undo its chips
-        if !picked {
-            (self.on_pick)(Picked::Row(key), window, cx);
-        }
+        (self.on_pick)(Picked::Row(key), window, cx);
     }
 
     /// ← →: the picked row's next chip.
@@ -402,6 +399,9 @@ impl Picker {
             .role(Role::RadioButton)
             .aria_label(label)
             .aria_toggled(picked.into())
+            .focusable()
+            .tab_stop(true)
+            .map(focus_ring)
             .flex()
             .items_center()
             .gap_2()
@@ -428,7 +428,7 @@ impl Picker {
             row.opacity(0.5).aria_disabled(true)
         } else {
             row.hover(|s| s.bg(rgb(pal().row)))
-                .on_click(cx.listener(move |p, _, w, cx| p.pick(key.clone(), picked, w, cx)))
+                .on_click(cx.listener(move |p, _, w, cx| p.pick(key.clone(), w, cx)))
         };
         let chips = (r.chips.iter().enumerate().filter(|_| picked)).map(|(k, c)| {
             let named = c.label.clone();
@@ -489,6 +489,9 @@ impl Picker {
                         .role(Role::Button)
                         .aria_label(label)
                         .aria_expanded(false)
+                        .focusable()
+                        .tab_stop(true)
+                        .map(focus_ring)
                         .flex()
                         .items_center()
                         .gap_2()
@@ -554,7 +557,7 @@ impl Picker {
                     "escape" => p.close(w, cx),
                     "left" if !searches => p.chip_step(false, w, cx),
                     "right" if !searches => p.chip_step(true, w, cx),
-                    "enter" | "space" if !searches => p.enter(w, cx),
+                    "enter" | "space" if !searches && p.at.is_some() => p.enter(w, cx),
                     _ => return,
                 }
                 cx.stop_propagation();
@@ -644,12 +647,12 @@ mod tests {
         cx.update(crate::widgets::text_field::bind_keys);
         let picked = Rc::new(std::cell::RefCell::new(Vec::new()));
         let to = Rc::clone(&picked);
-        let (picker, cx) = cx.add_window_view(|_, cx| {
+        let (view, cx) = cx.add_window_view(|_, cx| {
             let on_pick = move |p, _: &mut Window, _: &mut App| to.borrow_mut().push(p);
             Picker::new(on_pick, cx)
         });
         let names = ["a", "b", "c", "d", "e", "f", "g", "h", "web"];
-        picker.update_in(cx, |p, window, cx| {
+        view.update_in(cx, |p, window, cx| {
             p.set(Content {
                 sections: vec![section("Desk", false, &names)],
                 ..Content::default()

@@ -656,7 +656,12 @@ impl MixerWindow {
 
     fn strip_picked(&mut self, strip: StripId, picked: Picked) {
         match picked {
-            Picked::Row(id) => self.send(MixerCommand::StripDevice { strip, id }),
+            // re-picking the strip's own device would put its input back to In 1 + 2
+            Picked::Row(id) => {
+                if !(self.vm.strips.iter()).any(|s| s.id == strip && s.source_id.as_deref() == Some(id.as_str())) {
+                    self.send(MixerCommand::StripDevice { strip, id });
+                }
+            }
             Picked::Chip(k) => {
                 let chip = (self.vm.strips.iter().find(|s| s.id == strip)).and_then(|s| s.channels.get(k));
                 if let Some(channel) = chip.map(|c| c.channel) {
