@@ -537,6 +537,13 @@ impl Shell {
         jam.update(cx, |j, _| j.space = Some(space.clone()));
         cx.subscribe(&jam, |s, jam, _: &jam::popout::PopOut, cx| s.pop_out_jam(jam, cx))
             .detach();
+        // a key played in the piano roll, on the path the app's own sounds take
+        cx.subscribe(&jam, |s, _, e: &jam::roll::Audition, _| {
+            if let Some(out) = &s.voice_ui.cue_out {
+                out.play(pf_engine::Kind::Cue, &[e.0.as_slice()]);
+            }
+        })
+        .detach();
         cx.subscribe(&jam, |s, jam, _: &jam::popout::Opened, cx| {
             if !s.front_jam_window(cx) && s.prefs.jam_own_window {
                 s.pop_out_jam(jam, cx);

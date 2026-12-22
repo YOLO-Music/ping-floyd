@@ -50,7 +50,7 @@ pub fn notes_of(region: &Value) -> Vec<Note> {
             vel: vel.clamp(1, 127) as u8,
         })
         .collect();
-    out.sort_by_key(|n| n.id());
+    out.sort_by_key(Note::id);
     out
 }
 
@@ -275,7 +275,7 @@ mod tests {
             ]
         );
         assert_eq!(flat(&[got[1], got[0]]), [0, 480, 60, 127, 480, 240, 72, 64]);
-        assert!(notes_of(&json!({})).is_empty());
+        assert_eq!(notes_of(&json!({})), []);
     }
 
     #[test]

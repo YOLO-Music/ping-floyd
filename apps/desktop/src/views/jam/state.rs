@@ -45,6 +45,8 @@ impl JamView {
             self.hold_device();
             self.mix_sync(); // off for a song closed; a new one's racks follow its plan
             self.sel.clear();
+            self.roll.open = None;
+            self.roll.touched.clear();
             self.track = None;
             self.bars = None; // the menu's boxes were the last song's
             self.lcd.scrub = None; // the typing box goes in `lcd_follow_selection`, which has the window
@@ -118,6 +120,7 @@ impl JamView {
                 self.reorder = None; // the lifted track is gone
             }
             self.prune_arms();
+            self.roll_follow(cx);
         }
         self.arm_new(&v);
         if let (Some(Ask::Track(op, seen)), Some(id)) = (&mut self.ask, &self.song_id) {
