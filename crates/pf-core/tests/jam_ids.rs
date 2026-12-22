@@ -406,3 +406,210 @@ fn no_mix_of_edits_ever_touches_a_friends_region() {
         assert_eq!(regions(&r.shown()), r.regions(), "seed {seed}");
     }
 }
+
+// ---- review ----
+
+/// A refused copy's number goes to bob; an op from a view that still meant the refused copy.
+#[test]
+fn rv_an_op_on_a_refused_copy_never_names_a_friends() {
+    let mut r = Room::new();
+    r.cmd(JamCmd::Op(copy(2, 200_000)));
+    r.refuse();
+    r.bob(500_000);
+    let JamCmd::Op(mut op) = mv(10, 300_000) else { panic!() };
+    op["seen"] = json!(0);
+    r.cmd(JamCmd::Op(op));
+    r.settle();
+    assert_eq!(r.regions()[2..], [at(10, "bob", 500_000)]);
+}
+
+fn all_clips(s: &Value) -> Vec<(u64, u64, String, u64, u64)> {
+    let mut v: Vec<_> = tracks(s)
+        .iter()
+        .flat_map(|t| {
+            t["clips"].as_array().unwrap().iter().map(|c| {
+                (
+                    t["id"].as_u64().unwrap(),
+                    c["id"].as_u64().unwrap(),
+                    c["by"].as_str().unwrap().to_owned(),
+                    c["start"].as_u64().unwrap(),
+                    c["length"].as_u64().unwrap(),
+                )
+            })
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+fn bobs_all(s: &Value) -> Value {
+    let mut c = all_clips(s);
+    c.retain(|c| c.2 == "bob");
+    let mut t: Vec<_> = tracks(s)
+        .iter()
+        .filter(|t| t["by"] == "bob")
+        .map(|t| (t["id"].as_u64().unwrap(), t["name"].to_string()))
+        .collect();
+    t.sort();
+    let m: Vec<_> = s["markers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["name"].as_str().unwrap().starts_with("bob"))
+        .cloned()
+        .collect();
+    json!([c, t, m])
+}
+
+#[test]
+fn rv_fuzz_everything() {
+    let mut bad = Vec::new();
+    for seed in 1..=100u64 {
+        let got = std::panic::catch_unwind(|| fuzz(seed));
+        if let Err(e) = got {
+            let m = e.downcast_ref::<String>().cloned().unwrap_or_else(|| "?".into());
+            bad.push((seed, m.chars().take(900).collect::<String>()));
+        }
+    }
+    println!("{} bad", bad.len());
+    for b in bad.iter().take(4) {
+        println!("{} {}", b.0, b.1);
+    }
+    assert!(bad.is_empty());
+}
+
+#[allow(clippy::too_many_lines)]
+fn fuzz(seed: u64) {
+    let mut r = Room::new();
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut rnd = |k: u64| {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s % k
+    };
+    let mut log: Vec<String> = Vec::new();
+    let mut last = bobs_all(&r.song);
+    for _ in 0..60 {
+        let shown = r.shown();
+        let mine: Vec<(u64, u64, u64, u64)> = all_clips(&shown)
+            .into_iter()
+            .filter(|c| c.2 == "ann")
+            .map(|c| (c.0, c.1, c.3, c.4))
+            .collect();
+        let my_tracks: Vec<u64> = tracks(&shown)
+            .iter()
+            .filter(|t| t["by"] == "ann" && t["sound"].is_null())
+            .map(|t| t["id"].as_u64().unwrap())
+            .collect();
+        let my_marks: Vec<u64> = shown["markers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["name"] == "mine")
+            .map(|m| m["id"].as_u64().unwrap())
+            .collect();
+        let start = rnd(1_000) * 4_800;
+        let c = (!mine.is_empty()).then(|| mine[rnd(mine.len() as u64) as usize]);
+        let t = (!my_tracks.is_empty()).then(|| my_tracks[rnd(my_tracks.len() as u64) as usize]);
+        let k = rnd(22);
+        let mut op = |r: &mut Room, v: Value| {
+            log.push(v.to_string());
+            r.cmd(JamCmd::Op(v));
+        };
+        match (k, c, t) {
+            (0..=1, Some(c), Some(t)) => op(&mut r, json!({"do":"copy","track":c.0,"clip":c.1,"start":start,"to":t})),
+            (2, Some(c), _) => op(&mut r, json!({"do":"clip","track":c.0,"clip":c.1,"start":start})),
+            (3, Some(c), Some(t)) if t != c.0 => {
+                op(&mut r, json!({"do":"clip","track":c.0,"clip":c.1,"to":t,"start":start}));
+            }
+            (4..=5, Some(c), _) if c.3 > 9_600 => {
+                op(&mut r, json!({"do":"split","track":c.0,"clip":c.1,"at":c.2 + c.3 / 2}));
+            }
+            (6, ..) => op(&mut r, json!({"do":"addtrack","name":"mine"})),
+            (7, _, Some(t)) => op(&mut r, json!({"do":"track","track":t,"name":format!("n{start}")})),
+            (8, ..) => op(&mut r, json!({"do":"marker","at":start / 4_800,"name":"mine"})),
+            (9, ..) if !my_marks.is_empty() => {
+                op(&mut r, json!({"do":"marker","marker":my_marks[0],"at":start / 4_800}));
+            }
+            (10, Some(c), Some(t)) => {
+                log.push(format!("paste2 {c:?} -> {t}"));
+                r.cmd(JamCmd::Ops(vec![
+                    json!({"do":"copy","track":c.0,"clip":c.1,"start":start,"to":t}),
+                    json!({"do":"copy","track":c.0,"clip":c.1,"start":start + 200_000,"to":t}),
+                ]));
+            }
+            (11..=12, ..) => {
+                log.push("undo".into());
+                r.cmd(JamCmd::Undo);
+            }
+            (13, ..) => {
+                log.push("redo".into());
+                r.cmd(JamCmd::Redo);
+            }
+            (14, ..) if !r.wire.is_empty() && rnd(3) == 0 => {
+                log.push("refuse".into());
+                r.refuse();
+            }
+            (15, ..) => {
+                log.push("bob".into());
+                r.bob(start);
+            }
+            (16, ..) => {
+                log.push("bob track/marker".into());
+                let op = if rnd(2) == 0 {
+                    json!({"do":"addtrack","name":"bob"})
+                } else {
+                    json!({"do":"marker","at":start / 4_800,"name":format!("bob{start}")})
+                };
+                if r.change(&op, "bob").is_ok() {
+                    r.say(None);
+                }
+            }
+            (17, ..) if rnd(3) == 0 => {
+                let n = rnd(r.wire.len() as u64 + 1);
+                log.push(format!("drop, {n} landed"));
+                for _ in 0..n {
+                    let f = r.wire.pop_front().unwrap();
+                    let _ = r.change(&f, "ann");
+                }
+                r.wire.clear();
+                r.jam.offline();
+                r.join();
+                r.say(None);
+            }
+            (18, ..) if !r.wire.is_empty() && rnd(3) == 0 => {
+                log.push("slow".into());
+                let f = r.wire.pop_front().unwrap();
+                r.refuse_with(&f, "Slow down: too many jam changes at once.");
+            }
+            (19, Some(c), _) => op(&mut r, json!({"do":"comment","track":c.0,"clip":c.1,"at":c.2,"text":"x"})),
+            _ if !r.wire.is_empty() => {
+                log.push("answer".into());
+                r.answer();
+            }
+            _ => {}
+        }
+        assert_eq!(bobs_all(&r.shown()), bobs_all(&r.song), "bob's as shown: {log:#?}");
+        let now = bobs_all(&r.song);
+        if !matches!(k, 15 | 16) {
+            assert_eq!(now, last, "bob's changed in the room: {log:#?}");
+        }
+        last = now;
+    }
+    let want = bobs_all(&r.song);
+    for _ in 0..400 {
+        while !r.wire.is_empty() {
+            r.answer();
+        }
+        if r.pending() == 0 {
+            break;
+        }
+        r.now += 12_000;
+        let fx = r.jam.tick(r.now);
+        r.take(fx);
+    }
+    assert_eq!(r.pending(), 0, "stuck: {log:#?}");
+    assert_eq!(bobs_all(&r.song), want, "bob's at the end {log:#?}");
+    assert_eq!(all_clips(&r.shown()), all_clips(&r.song), "{log:#?}");
+}

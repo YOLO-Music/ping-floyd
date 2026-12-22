@@ -1215,3 +1215,51 @@ fn a_file_for_a_track_still_on_its_way_waits_for_its_real_id() {
         let _ = std::fs::remove_dir_all(&d);
     }
 }
+
+/// Review: quit while a file waits for a track the room hasn't answered for.
+#[test]
+fn rv_a_quit_before_the_track_is_answered_never_puts_the_file_on_a_friends() {
+    let d = dir("rv-guess-quit");
+    let mut s = song();
+    let mut a = open(&d, 1_000, &s);
+    a.command(JamCmd::Op(json!({ "do": "addtrack" })), 2_000);
+    let path = d.join("riff.wav");
+    wav(&path, 48_000);
+    let import = JamCmd::Import {
+        song: "s1".into(),
+        path,
+        ext: "wav".into(),
+        name: "Riff".into(),
+        start: 0.0,
+        length: 48_000.0,
+        track: Some(json!(5)),
+    };
+    assert!(uploads(&a.command(import, 2_100)).is_empty());
+    drop(a);
+    s["tracks"].as_array_mut().unwrap().push(json!({ "id": 5, "name": "T", "by": "bob", "clips": [] }));
+    s["next"] = json!(6);
+    let (_b, fx) = launch(&d, 9_000);
+    let up = uploads(&fx);
+    assert_ne!(up[0].get("track"), Some(&json!(5)), "bob's track");
+}
+
+/// Review: a take armed on a guessed track that moved before the take ended.
+#[test]
+fn rv_a_take_armed_on_a_guess_lands_on_its_track() {
+    let d = dir("rv-guess-take");
+    let mut s = song();
+    let mut a = open(&d, 1_000, &s);
+    let fx = a.command(JamCmd::Op(json!({ "do": "addtrack" })), 2_000);
+    let req = fx.send[0]["req"].clone();
+    let mut sc = sidecar("t1", false);
+    sc.track = json!(5);
+    a.command(JamCmd::TakeArmed(sc), 2_100);
+    wav(&take_file(&d, "t1", "wav").unwrap(), 96_000);
+    let tracks = s["tracks"].as_array_mut().unwrap();
+    tracks.push(json!({ "id": 5, "name": "T", "by": "bob", "clips": [] }));
+    tracks.push(json!({ "id": 6, "name": "T", "by": "ann", "clips": [] }));
+    s["next"] = json!(7);
+    a.frame(&json!({ "t": "jamSong", "song": s, "from": 1, "req": req }).to_string(), 2_200);
+    let fx = finished(&mut a, "t1", 3_000);
+    assert_eq!(uploads(&fx)[0].get("track"), Some(&json!(6)));
+}

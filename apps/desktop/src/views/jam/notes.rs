@@ -47,7 +47,7 @@ pub(super) enum Mode {
 /// The Notes panel's state in the view.
 pub(super) struct NotesState {
     /// The song the box's mode was set in.
-    song: Option<String>,
+    pub song: Option<String>,
     pub filter: Filter,
     pub input: gpui::Entity<TextInput>,
     pub mode: Mode,

@@ -227,6 +227,8 @@ impl JamState {
             renumber_steps(o, &map);
             o.dry.retain(|v| id_of(v).is_none_or(|id| !dead.contains(&id)));
             o.unbounced.retain(|id| !dead.contains(id));
+            self.move_seq += 1;
+            o.moves.push((self.move_seq, map));
         }
         // a take or a file for it is never lost: it goes on a new track; what was rendered of a region has no place
         let is_dead = |v: Option<&Value>| v.and_then(id_of).is_some_and(|id| dead.contains(&id));

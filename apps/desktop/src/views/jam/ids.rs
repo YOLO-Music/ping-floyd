@@ -78,6 +78,11 @@ impl JamView {
             Some(Ask::Takes(ops)) => ops.iter_mut().for_each(|op| renumber(op, map)),
             _ => {}
         }
+        self.rec.arms.iter_mut().filter_map(|a| a.1.as_mut()).for_each(|t| id(t, map));
+        if let super::notes::Mode::Reply(v) | super::notes::Mode::Edit(v) | super::notes::Mode::Rename(v) = &mut self.nt.mode {
+            id(v, map);
+        }
+        self.drag = None;
         self.menu = None; // its items name the old ones
     }
 

@@ -1875,3 +1875,126 @@ fn the_shared_question_keeps_the_jams_words_up_to_date(cx: &mut TestAppContext) 
     set_vm(&mut v, other);
     assert!(v.debug_bounds("confirm-no").is_none(), "gone with its song");
 }
+
+fn rv_region(id: u32, by: &str) -> Value {
+    json!({ "id": id, "blob": "b", "ext": "flac", "by": by, "start": 0, "in": 0, "length": 48_000 })
+}
+
+fn rv_on(clips: &Value) -> JamVm {
+    open(&json!([{ "id": 1, "name": "Gtr", "by": "", "clips": clips }]))
+}
+
+#[gpui::test]
+fn rv_picks_follow_in_a_second_room_too(cx: &mut TestAppContext) {
+    let h = shell("rv-second-room", false, cx);
+    let mut first = rv_on(&json!([rv_region(10, "")]));
+    first.open.as_mut().unwrap().moves = vec![(5, [(8, 10)].into())];
+    set(&h, first, cx);
+    set(&h, JamVm::default(), cx); // left; another room's core counts from 1 again
+    let mut guessed = rv_on(&json!([rv_region(10, "")]));
+    guessed.open.as_mut().unwrap().id = "s9".into();
+    guessed.open.as_mut().unwrap().pending = 1;
+    set(&h, guessed, cx);
+    h.window
+        .update(cx, |s, _, cx| s.jam.update(cx, |j, _| j.sel = ["10".into()].into()))
+        .unwrap();
+    let mut real = rv_on(&json!([rv_region(10, "Bob"), rv_region(11, "")]));
+    real.open.as_mut().unwrap().id = "s9".into();
+    real.open.as_mut().unwrap().moves = vec![(1, [(10, 11)].into())];
+    set(&h, real, cx);
+    let sel = h.window.update(cx, |s, _, cx| s.jam.read(cx).sel.clone()).unwrap();
+    assert_eq!(sel.into_iter().collect::<Vec<_>>(), ["11"], "never Bob's");
+}
+
+#[gpui::test]
+fn rv_an_arm_follows_its_track(cx: &mut TestAppContext) {
+    let h = shell("rv-arm", false, cx);
+    let mut guessed = open(&json!([track(1, ""), track(2, "")]));
+    guessed.open.as_mut().unwrap().pending = 1;
+    set(&h, guessed, cx);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.jam.update(cx, |j, _| j.rec.arms = vec![("mic".into(), Some(json!(2)))]);
+        })
+        .unwrap();
+    let mut real = open(&json!([track(1, ""), track(2, "Bob"), track(3, "")]));
+    real.open.as_mut().unwrap().moves = vec![(1, [(2, 3)].into())];
+    set(&h, real, cx);
+    assert_eq!(arms(&h, cx), vec![("mic".to_owned(), Some(json!(3)))]);
+}
+
+#[gpui::test]
+fn rv_a_drag_under_way_never_moves_bobs(cx: &mut TestAppContext) {
+    let mut h = shell("rv-drag", false, cx);
+    let mut guessed = rv_on(&json!([rv_region(10, "")]));
+    guessed.open.as_mut().unwrap().pending = 1;
+    set(&h, guessed, cx);
+    let d = super::model::Drag::Move {
+        picks: vec![(0, 0, 0.0)],
+        from: 0.0,
+        by: 96_000.0,
+        t0: 0,
+        dt: 0,
+        grab: 0,
+        copy: false,
+    };
+    h.window
+        .update(cx, |s, _, cx| s.jam.update(cx, |j, _| j.drag = Some(d)))
+        .unwrap();
+    let mut real = rv_on(&json!([rv_region(10, "Bob"), rv_region(11, "")]));
+    real.open.as_mut().unwrap().moves = vec![(1, [(10, 11)].into())];
+    set(&h, real, cx);
+    sent(&mut h);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.jam.update(cx, |j, _| {
+                if let Some(d) = j.drag.take() {
+                    j.finish(&d);
+                }
+            });
+        })
+        .unwrap();
+    for c in sent(&mut h) {
+        if let Command::Jam(JamCmd::Op(op)) = c {
+            assert_ne!(op["clip"], json!(10), "bob's: {op}");
+        }
+    }
+}
+
+#[gpui::test]
+fn rv_a_marker_being_renamed_follows(cx: &mut TestAppContext) {
+    let mut h = shell("rv-rename", false, cx);
+    let marks = |m: Value| {
+        let mut v = rv_on(&json!([]));
+        let o = v.open.as_mut().unwrap();
+        o.song = Some(Arc::new(json!({ "name": "Blue", "bpm": 120, "tracks": [], "markers": m })));
+        v
+    };
+    let mut guessed = marks(json!([{ "id": 10, "at": 4, "name": "Marker 1" }]));
+    guessed.open.as_mut().unwrap().pending = 1;
+    set(&h, guessed, cx);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.jam.update(cx, |j, _| {
+                j.nt.song = Some("s1".into());
+                j.nt.mode = super::notes::Mode::Rename(json!(10));
+            });
+        })
+        .unwrap();
+    let mut real = marks(json!([{ "id": 10, "at": 8, "name": "Bob's" }, { "id": 11, "at": 4, "name": "Marker 1" }]));
+    real.open.as_mut().unwrap().moves = vec![(1, [(10, 11)].into())];
+    set(&h, real, cx);
+    sent(&mut h);
+    h.window
+        .update(cx, |s, _, cx| s.jam.update(cx, |j, cx| j.note_submit("Chorus", cx)))
+        .unwrap();
+    cx.run_until_parked();
+    let ops: Vec<Value> = sent(&mut h)
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Jam(JamCmd::Op(op)) => Some(op),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ops[0]["marker"], json!(11), "{ops:?}");
+}

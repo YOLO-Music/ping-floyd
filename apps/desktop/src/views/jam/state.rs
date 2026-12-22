@@ -44,6 +44,7 @@ impl JamView {
             self.song_id = id;
             self.hold_device();
             self.mix_sync(); // off for a song closed; a new one's racks follow its plan
+            self.ids_seen = 0;
             self.sel.clear();
             self.roll.open = None;
             self.roll.touched.clear();
