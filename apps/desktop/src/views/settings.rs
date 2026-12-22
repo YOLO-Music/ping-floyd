@@ -462,4 +462,30 @@ mod escape_tests {
         cx.run_until_parked();
         assert!(h.window.update(cx, |s, _, _| s.settings_ui.is_none()).unwrap());
     }
+
+    #[gpui::test]
+    fn a_deleted_room_takes_its_settings_page_with_it(cx: &mut gpui::TestAppContext) {
+        let h = crate::views::harness::shell("settings-deleted-room", false, cx);
+        h.room.send_modify(|r| r.phase = pf_core::Phase::Joined);
+        h.window
+            .update(cx, |s, _, cx| {
+                s.entered = true;
+                s.open_settings(Section::Danger, cx);
+                s.notice = Some("Ada removed the room password.".into());
+            })
+            .unwrap();
+        cx.run_until_parked();
+        h.room.send_modify(|r| {
+            r.phase = pf_core::Phase::Removed(pf_core::Problem {
+                message: "Ada deleted the room.".into(),
+                code: Some(pf_proto::ErrorCode::Deleted),
+            });
+        });
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, _| {
+                assert!(s.settings_ui.is_none() && s.notice.is_none());
+            })
+            .unwrap();
+    }
 }
