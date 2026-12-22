@@ -104,7 +104,7 @@
         {#if m.system}
           <li class="system">{m.text}</li>
         {:else}
-          <li class="msg" class:beth={partied.has(partyKey(m))} tabindex="-1" use:longpress={(el) => actionsFor(m, el)}>
+          <li class="msg" class:beth={partied.has(partyKey(m.id))} tabindex="-1" use:longpress={(el) => actionsFor(m, el)}>
             <b>{m.name}</b>
             {#if m.poll}<PollCard {m} channel={chat.name} />{:else}<Linked text={m.text} />{/if}
             <button type="button" class="tools-toggle icon" aria-label="Message actions" onclick={(e) => actionsFor(m, e.currentTarget.closest('li'))}><Icon name="ellipsis" /></button>

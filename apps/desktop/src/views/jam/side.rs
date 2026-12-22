@@ -47,6 +47,8 @@ pub(super) struct SongChat {
     pub scroll: ScrollHandle,
     /// The last message we scrolled to, so a new one (not a redraw) moves the list.
     pub scrolled: Option<usize>,
+    /// The messages that set off the party: a rainbow behind each (the shell says which).
+    pub rainbows: Vec<MsgId>,
 }
 
 /// A song row's right-click.
@@ -76,6 +78,7 @@ impl SongChat {
             typing: TypingNote::default(),
             scroll: ScrollHandle::new(),
             scrolled: None,
+            rainbows: Vec::new(),
         }
     }
 }
@@ -200,6 +203,11 @@ impl JamView {
 
     pub(super) fn chat_cmd(&self, c: Command) {
         let _ = self.commands.send(c); // the Store ends only when the app closes
+    }
+
+    pub(crate) fn set_rainbows(&mut self, rainbows: Vec<MsgId>, cx: &mut Context<Self>) {
+        self.sc.rainbows = rainbows;
+        cx.notify();
     }
 
     pub(super) fn set_chat(&mut self, chat: ChatVm, cx: &mut Context<Self>) {
@@ -335,7 +343,13 @@ impl JamView {
             .py_1()
             .rounded_sm()
             .when(picked, |d| d.bg(rgb(pal().row)))
+            .relative()
             .hover(|d| d.bg(rgb(pal().hover)))
+            .children(
+                (m.id.as_ref())
+                    .filter(|id| self.sc.rainbows.contains(id))
+                    .map(|_| crate::views::chat::rainbow()),
+            )
             .child(crate::views::chat::message_head(
                 div()
                     .text_size(u(13.))

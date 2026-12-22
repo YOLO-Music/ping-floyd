@@ -4,12 +4,12 @@
 // `effects` and `babytalk` events (live only). Everything drawn is text, never markup.
 import { SvelteSet } from 'svelte/reactivity';
 import { magicLook } from '../../../renderer/magic.ts';
-import { core, me } from './core.svelte.js';
+import { core, deafened, session } from './core.svelte.js';
 import { rec } from './record.svelte.js';
 import { presence } from './me.js';
 import { running } from './cues.svelte.js';
 import { playFx } from './fx-sounds.ts';
-import { babyFace, bethSays } from './pkg/pf_wasm.js';
+import { babyFace } from './pkg/pf_wasm.js';
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const el = (tag, props, ...kids) => {
@@ -19,7 +19,7 @@ const el = (tag, props, ...kids) => {
 };
 
 // sounds: never into a take, and only once the browser allows sound
-const deafenedOrTaking = () => !!me()?.deafened || ['starting', 'recording', 'measuring'].includes(rec.state);
+const deafenedOrTaking = () => deafened() || ['starting', 'recording', 'measuring'].includes(rec.state);
 // all but the party's also obey the message sound and Do Not Disturb
 const quiet = () => deafenedOrTaking() || presence() === 'dnd' || core.notifyVm.switches.find((s) => s.key === 'msgSound')?.on === false;
 function play(kind) {
@@ -32,7 +32,7 @@ function play(kind) {
 /** pf-core's `effects` event: at most 3, layered. A magic word's marker comes as the room's JSON. */
 export function onEffects(list) {
   for (const fx of list) {
-    if (fx.kind === 'beth') bethParty(fx.text);
+    if (fx.kind === 'beth') bethParty(fx.text, fx.msg);
     else if (fx.kind === 'choco') chocoParty();
     else {
       try {
@@ -61,23 +61,13 @@ function burst(layer, n, paint) {
 // ---------- the party ----------
 /** The messages that set it off this session, in whichever channel: the rainbow on each (Chat.svelte, Song.svelte). */
 export const partied = new SvelteSet();
-export const partyKey = (m) => `${m.id} ${m.ts}`;
-// The event names no message: it is the newest one saying it, in the view model the same change of the core brings
-// (published right after the event, so a timer's turn later it is here).
-function markParty(phrase) {
-  setTimeout(() => {
-    let best;
-    for (const c of [...core.chat.channels, ...core.chat.songs])
-      for (const m of c.messages.slice(-10)) // the last few: ours still on their way may follow it
-        if (m.id != null && !m.system && !(best?.ts >= m.ts) && bethSays(m.text, phrase ?? undefined)) best = m;
-    if (best) partied.add(partyKey(best));
-  });
-}
+// message numbers are one row across a room's channels and song chats, but each room counts its own
+export const partyKey = (id) => `${session.address}\n${id}`;
 // confetti, a banner and a fanfare (not while deafened), at most every 10 s. All of it is removed after 3 s. text: the
 // room's own phrase that set it off, for the banner (admin-typed: textContent only).
 let bethAt = 0;
-function bethParty(text) {
-  markParty(text);
+function bethParty(text, msg) {
+  if (msg != null) partied.add(partyKey(msg));
   if (document.hidden || Date.now() - bethAt < 10000) return;
   bethAt = Date.now();
   const party = el('div', { className: 'beth-party' }, el('div', { className: 'beth-banner', textContent: `🏳️‍🌈 ${text ? text.toUpperCase() : 'BETH IS GAY'} 🏳️‍🌈` }));

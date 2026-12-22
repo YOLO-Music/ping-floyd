@@ -219,7 +219,7 @@ impl RoomFx {
                     let after = if still { 0.0 } else { 2.4 };
                     self.push(2, after, life, Kind::Splats, bits, "", still);
                 }
-                Effect::Magic { fx } => sounds.extend(self.magic(fx, still, now)),
+                Effect::Magic { fx } => sounds.extend(self.magic(fx, still, Some(now))),
                 _ => {}
             }
         }
@@ -244,11 +244,17 @@ impl RoomFx {
         if on { FxSound::BabyOn } else { FxSound::BabyOff }
     }
 
-    /// A magic word's marker (`{ id }` or `{ style, emoji, sound }`, as JSON); its sound, if it played.
-    fn magic(&mut self, marker: &str, still: bool, now: Instant) -> Option<FxSound> {
+    /// An admin's Preview of a marker, only here: never rationed, and it doesn't use up the next real one.
+    pub(crate) fn preview(&mut self, marker: &str) -> Option<FxSound> {
+        self.magic(marker, self.still(), None)
+    }
+
+    /// A magic word's marker (`{ id }` or `{ style, emoji, sound }`, as JSON); its sound, if it played. A live one
+    /// says `now`, for its gate.
+    fn magic(&mut self, marker: &str, still: bool, now: Option<Instant>) -> Option<FxSound> {
         let m = serde_json::from_str::<Fx>(marker).ok()?;
         let (key, layers) = look_of(&m)?;
-        if !self.gate(&format!("mw:{key}"), now) {
+        if now.is_some_and(|now| !self.gate(&format!("mw:{key}"), now)) {
             return None;
         }
         let sound = match &m.id {
@@ -393,6 +399,12 @@ impl RoomFx {
             .collect();
         // the message itself is already in the chat: nothing here for a screen reader, and no mouse handlers
         Some(paint::element(cmds))
+    }
+
+    /// How many layers are playing.
+    #[cfg(test)]
+    pub(crate) fn layers(&self) -> usize {
+        self.playing.len()
     }
 
     /// The party set off by message `id` in `room`: its row carries a rainbow.
@@ -566,7 +578,7 @@ mod tests {
     };
 
     fn word(fx: &mut RoomFx, marker: &str) -> Option<FxSound> {
-        fx.magic(marker, false, Instant::now())
+        fx.magic(marker, false, Some(Instant::now()))
     }
 
     /// One emoji bit of `kind`, drawn `t` seconds in: its centre and turn.
@@ -632,7 +644,7 @@ mod tests {
         assert!(o(false, 3.9) < 0.6 && o(true, 3.9) > 0.99);
 
         let mut f = RoomFx::default();
-        f.magic(r#"{"id":"pizza"}"#, true, Instant::now());
+        f.magic(r#"{"id":"pizza"}"#, true, Some(Instant::now()));
         assert_eq!(f.playing[0].layer.bits.len(), 12, "fewer, still");
         let b = &f.playing[0].layer;
         let draws = |t| {
@@ -647,8 +659,8 @@ mod tests {
         };
         assert_eq!(draws(0.5), draws(1.5), "nothing moves");
         // no shake, flash, confetti or lights
-        f.magic(r#"{"id":"storm"}"#, true, Instant::now());
-        f.magic(r#"{"id":"party"}"#, true, Instant::now());
+        f.magic(r#"{"id":"storm"}"#, true, Some(Instant::now()));
+        f.magic(r#"{"id":"party"}"#, true, Some(Instant::now()));
         assert!(f.shakes.is_empty());
         assert!(
             f.playing
@@ -805,6 +817,22 @@ mod tests {
             f.rainbow(Some("lair"), MsgId(n));
         }
         assert_eq!(f.rainbows(Some("lair")).len(), RAINBOWS, "bounded");
+    }
+
+    #[test]
+    fn a_preview_is_never_rationed_and_uses_up_no_real_one() {
+        let mut f = RoomFx::default();
+        let cat = r#"{"id":"cat"}"#;
+        let meow = || Some(FxSound::Magic("meow".into()));
+        assert_eq!(f.preview(cat), meow());
+        assert_eq!(f.preview(cat), meow(), "not rationed");
+        assert_eq!(
+            f.play(&[Effect::Magic { fx: cat.into() }]),
+            [meow().unwrap()],
+            "the real one still plays"
+        );
+        assert_eq!(f.preview(cat), meow(), "nor after a real one");
+        assert_eq!(f.playing.len(), 4);
     }
 
     #[test]

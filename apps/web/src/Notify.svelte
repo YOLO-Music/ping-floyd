@@ -2,7 +2,7 @@
   import Notice from './ui/Notice.svelte';
   // The page's side of notifications: tells the core where we look (it decides what is worth a notification), shows the
   // in-app toasts, opens what one points at, and fires Saved reminders (every 30 s, and 5 s after launch for ones missed).
-  import { core, session, me, notifyView, dueSaved, inbox } from './core.svelte.js';
+  import { core, session, me, deafened, notifyView, dueSaved, inbox } from './core.svelte.js';
   import { ui, showInbox } from './page.svelte.js';
   import { toasts, pick, onOpen, show, go } from './notify.svelte.js';
 
@@ -23,7 +23,7 @@
       channel: chat && ui.view.kind === 'channel' ? ui.view.name : null,
       dm: chat && ui.view.kind === 'dm' ? (core.inbox.thread?.member ?? null) : null,
       dnd: self?.presence === 'dnd',
-      deafened: !!self?.deafened
+      deafened: deafened()
     });
   });
 

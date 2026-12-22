@@ -493,4 +493,54 @@ mod escape_tests {
             })
             .unwrap();
     }
+
+    #[gpui::test]
+    fn room_settings_tiles_play_for_you(cx: &mut gpui::TestAppContext) {
+        let draw = |v: &mut gpui::VisualTestContext| {
+            v.update(|w, _| w.refresh());
+            v.run_until_parked();
+        };
+        let h = crate::views::harness::shell("magic-tiles", false, cx);
+        h.room.send_modify(|r| {
+            r.phase = pf_core::Phase::Joined;
+            r.magic = Some(pf_proto::MagicWords {
+                off: Vec::new(),
+                custom: vec![pf_proto::MagicWord {
+                    word: "purple monkey".into(),
+                    style: "rain".into(),
+                    emoji: vec!["🐒".into()],
+                    sound: "pop".into(),
+                    on: true,
+                }],
+            });
+        });
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.entered = true;
+                s.open_settings(Section::Magic, cx);
+            })
+            .unwrap();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        v.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(2400.)));
+        draw(&mut v);
+        for tile in ["magic-play-mine-0", "magic-play-0", "magic-style-1", "magic-preview"] {
+            let count =
+                |v: &mut gpui::VisualTestContext| h.window.update(v, |s, _, _| s.notify_ui.fx.layers()).unwrap();
+            if tile == "magic-preview" {
+                h.window
+                    .update(&mut v, |s, _, cx| {
+                        let u = s.settings_ui.as_ref().unwrap();
+                        u.magic_emoji.update(cx, |t, cx| t.set_text("🐒", cx));
+                    })
+                    .unwrap();
+                draw(&mut v);
+            }
+            let before = count(&mut v);
+            let at = v.debug_bounds(tile).expect(tile).center();
+            v.simulate_click(at, gpui::Modifiers::none());
+            v.run_until_parked();
+            assert!(count(&mut v) > before, "{tile}");
+        }
+    }
 }
