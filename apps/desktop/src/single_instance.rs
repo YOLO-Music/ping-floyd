@@ -28,25 +28,11 @@ type Held = ();
 pub fn acquire(settings: &Path, link: Option<&str>, links: mpsc::UnboundedSender<String>) -> Option<Guard> {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
-        use windows_sys::Win32::System::Threading::CreateMutexW;
-        let name: Vec<u16> = "Local\\PingFloydNext-SingleInstance\0".encode_utf16().collect();
-        // an update restarts us while the old copy is still closing: give it a moment before giving up
-        for _ in 0..20 {
-            // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call.
-            let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-            // SAFETY: reads the thread's last error right after the call above.
-            let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
-            if !h.is_null() && !exists {
-                if let Err(e) = win::listen(settings, links) {
-                    eprintln!("single-instance: a second launch can't hand this copy a link: {e}");
-                }
-                return Some(Guard {
-                    held: h as usize,
-                    shows: None,
-                });
+        if let Some(held) = win::lock("Local\\PingFloydNext-SingleInstance\0") {
+            if let Err(e) = win::listen(settings, links) {
+                eprintln!("single-instance: a second launch can't hand this copy a link: {e}");
             }
-            std::thread::sleep(std::time::Duration::from_millis(150));
+            return Some(Guard { held, shows: None });
         }
         if let Some(url) = link {
             win::hand_off(settings, url);
@@ -97,6 +83,28 @@ mod win {
     use tokio::sync::mpsc::UnboundedSender;
 
     const PORT_FILE: &str = "instance.port";
+
+    /// Takes the mutex `name` (NUL-terminated), or `None` when another copy still holds it after 3 s: an update
+    /// restarts us while the old copy is still closing.
+    pub fn lock(name: &str) -> Option<usize> {
+        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let name: Vec<u16> = name.encode_utf16().collect();
+        for _ in 0..20 {
+            // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call.
+            let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+            // SAFETY: reads the thread's last error right after the call above.
+            let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+            if !h.is_null() && !exists {
+                return Some(h as usize);
+            }
+            // our own handle would keep the lock alive after the other copy has closed
+            // SAFETY: `h` is the handle just opened, or null, which CloseHandle refuses; nothing uses it after this.
+            unsafe { CloseHandle(h) };
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        None
+    }
 
     fn new_token() -> io::Result<String> {
         let mut b = [0u8; 16];
@@ -173,6 +181,20 @@ mod win {
     #[allow(clippy::unwrap_used)]
     mod tests {
         use super::*;
+
+        /// Quit and quickly reopen: the new copy starts trying while the old one still holds the lock.
+        #[test]
+        fn a_new_copy_gets_the_lock_once_the_old_one_has_closed() {
+            let name = format!("Local\\pf-lock-{}\0", std::process::id());
+            let old = lock(&name).expect("the first copy takes the lock");
+            let closing = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                // SAFETY: `old` is the open handle `lock` returned; nothing uses it after this.
+                unsafe { windows_sys::Win32::Foundation::CloseHandle(old as _) };
+            });
+            assert!(lock(&name).is_some(), "the old copy has closed");
+            closing.join().unwrap();
+        }
 
         #[test]
         fn a_link_reaches_the_first_copy_only_with_its_token() {

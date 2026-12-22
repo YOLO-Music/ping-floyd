@@ -96,6 +96,7 @@ impl Shell {
             text: text.into(),
             yes,
             no: "Cancel",
+            calm: false,
             then: Box::new(then),
             focus: cx.focus_handle(),
             focused: false,
@@ -441,7 +442,7 @@ impl Shell {
             c.back = window.focused(cx);
             window.focus(&c.focus, cx);
         }
-        let (text, focus, yes, no) = (c.text.clone(), c.focus.clone(), c.yes, c.no);
+        let (text, focus, yes, no, red) = (c.text.clone(), c.focus.clone(), c.yes, c.no, !c.calm);
         let answer = cx.listener(|s, ok: &bool, w, cx| {
             let Some(c) = s.confirm.take() else { return };
             if let Some(f) = &c.back {
@@ -458,6 +459,7 @@ impl Shell {
             text.into(),
             no,
             allowed.then_some(yes),
+            red,
             &focus,
             move |ok, w, cx| {
                 answer(&ok, w, cx);

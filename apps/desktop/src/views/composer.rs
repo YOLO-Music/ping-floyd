@@ -459,7 +459,7 @@ impl Shell {
         let this = cx.weak_entity();
         let search = cx.new(|cx| {
             let (t1, t2) = (this.clone(), this.clone());
-            TextInput::new("Search emoji", "Find an emoji", cx)
+            TextInput::new("Search emoji", "Search emoji", cx)
                 .on_change(move |_, _, cx| {
                     t1.update(cx, |_, cx| cx.notify()).ok();
                 })

@@ -196,7 +196,9 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .build()
         .context("starting the core runtime")?;
-    let server = args.server.clone().unwrap_or_else(|| DEFAULT_SERVER.to_string());
+    // a build for trying Next out opens on the test site (packaging/win/build.sh)
+    let home = option_env!("PF_NEXT_SERVER").unwrap_or(DEFAULT_SERVER);
+    let server = args.server.clone().unwrap_or_else(|| home.to_string());
     // accounts (optional): the Store asks it for a room's signed identity on each connect; a guest's answer is none
     let device = if cfg!(target_os = "macos") {
         "Mac app"

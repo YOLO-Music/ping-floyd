@@ -32,6 +32,8 @@ pub(crate) struct PeopleUi {
     folded: [bool; 3],
     /// The person card open, and its focus (the card itself first, back to what opened it on close).
     pub card: Option<MemberId>,
+    /// Or the card of someone in the Offline list, by account.
+    pub(super) offline_card: Option<String>,
     pub card_focus: FocusRule,
     /// The open conversation, shown in place of the channel; its scroll, and how many messages it had.
     pub dm_scroll: gpui::ScrollHandle,
@@ -71,8 +73,20 @@ pub(crate) fn next_midnight() -> u64 {
         })
 }
 
+/// A person in the member list, as a button that opens their card.
+fn person_row(id: String, name: &str) -> gpui::Stateful<gpui::Div> {
+    focus_ring(
+        div()
+            .id(SharedString::from(id))
+            .role(Role::Button)
+            .aria_label(name.to_owned())
+            .focusable()
+            .tab_stop(true),
+    )
+}
+
 /// Whole local days between `ms` and today (an Offline row's "Last seen …").
-fn days_ago(ms: u64) -> i64 {
+pub(super) fn days_ago(ms: u64) -> i64 {
     let tz = jiff::tz::TimeZone::system();
     let day = |ms: u64| {
         jiff::Timestamp::from_millisecond(i64::try_from(ms).unwrap_or(i64::MAX))
@@ -295,7 +309,7 @@ impl PeopleUi {
         let status_text = field("Custom status", "What's up?", |s, _, cx| s.save_custom(cx), cx);
         let (t1, t2) = (cx.weak_entity(), cx.weak_entity());
         let emoji_search = cx.new(|cx| {
-            TextInput::new("Search emoji", "Find a status emoji", cx)
+            TextInput::new("Search emoji", "Search emoji", cx)
                 .on_change(move |_, _, cx| {
                     t1.update(cx, |_, cx| cx.notify()).ok();
                 })
@@ -324,6 +338,7 @@ impl PeopleUi {
             sent: None,
             folded: [false; 3],
             card: None,
+            offline_card: None,
             card_focus: FocusRule::new(cx),
             dm_scroll: gpui::ScrollHandle::new(),
             renaming: None,
@@ -466,45 +481,38 @@ impl Shell {
                     .child(line),
             );
         }
-        focus_ring(
-            div()
-                .id(SharedString::from(format!("member-{}", p.id.0)))
-                .role(Role::Button)
-                .aria_label(p.name.clone())
-                .aria_description(title.clone())
-                .focusable()
-                .tab_stop(true),
-        )
-        .tooltip(tip(title))
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_1()
-        .py(gpui::rems(2. / 16.))
-        .when(shown == Shown::Offline || p.ghost, |d| d.opacity(0.5))
-        .hover(|d| d.bg(rgb(pal().row)))
-        .on_click(open)
-        .on_mouse_down(MouseButton::Right, move |e, w, cx| {
-            let (id, pos) = (id2.clone(), e.position);
-            t2.update(cx, |s, cx| s.person_menu(&id, pos, w, cx)).ok();
-        })
-        .on_key_down({
-            let (id, t) = (p.id.clone(), cx.weak_entity());
-            move |e, w, cx| {
-                if crate::widgets::a11y::is_menu_key(e) {
-                    let pos = w.mouse_position();
-                    t.update(cx, |s, cx| {
-                        s.menu_by_key = true;
-                        s.person_menu(&id, pos, w, cx);
-                    })
-                    .ok();
+        person_row(format!("member-{}", p.id.0), &p.name)
+            .aria_description(title.clone())
+            .tooltip(tip(title))
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_1()
+            .py(gpui::rems(2. / 16.))
+            .when(shown == Shown::Offline || p.ghost, |d| d.opacity(0.5))
+            .hover(|d| d.bg(rgb(pal().row)))
+            .on_click(open)
+            .on_mouse_down(MouseButton::Right, move |e, w, cx| {
+                let (id, pos) = (id2.clone(), e.position);
+                t2.update(cx, |s, cx| s.person_menu(&id, pos, w, cx)).ok();
+            })
+            .on_key_down({
+                let (id, t) = (p.id.clone(), cx.weak_entity());
+                move |e, w, cx| {
+                    if crate::widgets::a11y::is_menu_key(e) {
+                        let pos = w.mouse_position();
+                        t.update(cx, |s, cx| {
+                            s.menu_by_key = true;
+                            s.person_menu(&id, pos, w, cx);
+                        })
+                        .ok();
+                    }
                 }
-            }
-        })
-        .child(avatar(&p.name, p.pic.as_deref(), Some(shown), 32.))
-        .child(who.flex_1())
-        .child(tags)
-        .into_any_element()
+            })
+            .child(avatar(&p.name, p.pic.as_deref(), Some(shown), 32.))
+            .child(who.flex_1())
+            .child(tags)
+            .into_any_element()
     }
 
     fn group_head(&self, i: usize, title: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -566,13 +574,20 @@ impl Shell {
             out = out.child(self.group_head(2, &format!("Offline — {}", g.offline_len()), cx));
             if !self.people_ui.folded[2] {
                 out = out.children(g.offline_here.iter().map(|p| Self::member_row(p, cx)));
-                // not a button: there's no one here to open
+                // opens their card where their account means something (a hosted room's word doesn't)
+                let opens = self.account_room();
                 out = out.children(g.offline.iter().map(|o| {
                     let seen = people::last_seen(days_ago(o.seen.0));
-                    div()
-                        .id(SharedString::from(format!("offline-{}", o.who)))
-                        .aria_label(o.name.clone())
-                        .aria_description(seen.clone())
+                    let (who, t) = (o.who.clone(), cx.weak_entity());
+                    let id = format!("offline-{}", o.who);
+                    let row = if opens {
+                        person_row(id, &o.name).cursor_pointer().on_click(move |_, w, cx| {
+                            t.update(cx, |s, cx| s.open_offline(who.clone(), w, cx)).ok();
+                        })
+                    } else {
+                        div().id(SharedString::from(id)).aria_label(o.name.clone())
+                    };
+                    row.aria_description(seen.clone())
                         .tooltip(tip(seen))
                         .flex()
                         .items_center()
@@ -716,14 +731,23 @@ impl Shell {
             self.open_profile(w, cx);
         } else {
             self.people_ui.card_focus.opening(w, cx);
+            self.people_ui.offline_card = None;
             self.people_ui.card = Some(id.clone());
             self.people_ui.card_at = (!w.last_input_was_keyboard()).then(|| w.mouse_position());
         }
         cx.notify();
     }
 
+    fn open_offline(&mut self, who: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.close_card(cx);
+        self.people_ui.card_focus.opening(w, cx);
+        self.people_ui.offline_card = Some(who);
+        self.people_ui.card_at = (!w.last_input_was_keyboard()).then(|| w.mouse_position());
+    }
+
     pub(super) fn close_card(&mut self, cx: &mut Context<Self>) {
-        if self.people_ui.card.take().is_some() {
+        let offline = self.people_ui.offline_card.take().is_some();
+        if self.people_ui.card.take().is_some() || offline {
             self.people_ui.card_focus.closing();
         }
         cx.notify();
@@ -798,6 +822,31 @@ mod shell_tests {
         window.run_until_parked();
         let card = h.window.read_with(&window, |s, _| s.people_ui.card.clone()).unwrap();
         assert_eq!(card, Some(MemberId(2)));
+    }
+
+    #[gpui::test]
+    fn someone_offline_has_a_card_until_they_come_in(cx: &mut TestAppContext) {
+        let h = shell("offline-card", false, cx);
+        let offline = pf_core::OfflineVm {
+            who: "a:dee".into(),
+            name: "Dee".into(),
+            pic: None,
+            seen: pf_proto::Ms(0),
+        };
+        h.window
+            .update(cx, |s, w, cx| {
+                s.people = Rc::new(PeopleVm {
+                    offline: vec![offline],
+                    ..PeopleVm::default()
+                });
+                s.open_offline("a:dee".into(), w, cx);
+                assert!(s.render_people_overlays(w, cx).is_some());
+                // they came in: gone from the Offline list
+                s.people = Rc::new(PeopleVm::default());
+                assert!(s.render_people_overlays(w, cx).is_none());
+                assert_eq!(s.people_ui.offline_card, None);
+            })
+            .unwrap();
     }
 }
 
