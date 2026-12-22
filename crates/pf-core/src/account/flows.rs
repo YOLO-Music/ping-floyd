@@ -117,6 +117,11 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         if self.api.st.get("account").is_none() {
             return;
         }
+        // another server's session (a test build shares this folder): its token is never sent here
+        if (self.api.st.get("accountServer")).is_some_and(|s| s != self.api.base) {
+            self.forget();
+            return self.event(AccountEvent::Error("Signed out. Sign in again.".into()));
+        }
         // the app quit while the password was changing: the key here may be the old one, and would seal what comes next.
         // Or during a sign-in, before the account's settings were merged: everything here would go over them
         if self.api.st.get("accountChanging").is_some() {
@@ -128,6 +133,8 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         let Ok(me) = self.call::<api::Refresh>("refresh", json!({})).await else {
             return;
         };
+        // a session from before this was kept: the server that just took it is its own
+        self.api.st.set("accountServer", &self.api.base);
         self.this_is(me);
         if self.api.st.unsure() {
             return; // the ticks go on once everything can be read; what's newer waits for the next launch
@@ -478,6 +485,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         // until the merge is done: cut off before, the next launch signs out (`launch`)
         st.set("accountChanging", "1");
         st.set("account", &out.token);
+        st.set("accountServer", &self.api.base);
         st.set("accountUser", &out.user);
         self.dms_forget(); // another sign-in's book
         st.remove("accountSync");

@@ -1,6 +1,6 @@
 // node apps/web/test/phone.mjs: the web app on pf-wasm at phone size, in headless Chrome (muted, fake mic) against local
 // wrangler dev (never a deploy). Tab A is a 390 px touch phone, tab B a computer. Ports: 8987, 8988, 8989 (a fake KLIPY
-// for GIF search), 8992 (a fake Google for Drive), 8993 and 8994 (the Next test site's two Workers, for Sign in with Discord against a fake Discord), 9581
+// for GIF search), 8992 (a fake Google for Drive), 8993 and 8994 (the Next test site's Worker, for Sign in with Discord against a fake Discord), 9581
 // and 9582 (two Chromes: the account checks run beside the rest), each plus PF_PORT_OFFSET. NO_BUILD=1 reuses apps/web/dist; CHROME: Chrome's path if it isn't in the usual place;
 // SHOTS=<dir> saves phone-size screenshots of the sign-in screens there.
 // Ported checks (parity.md "The web app" and "Phones"): the names are today's web-e2e ones where there is one.
@@ -1486,33 +1486,24 @@ async function accountAndDiscord(room) {
   await clickText(e, '.sheet button', 'I saved it');
   check('...and after I saved it the page reloads with the account settings', await e.until(`return window.__mark !== 3 && !!localStorage.account`, 20000), await e.evaluate(`return JSON.stringify([window.__mark, Object.keys(localStorage), $('.sheet')?.textContent.slice(0, 120)])`));
 
-  // --- Sign in with Discord (#1094): the Next test site's Worker (wrangler.next.toml: private, the accounts in another
-  // Worker) beside a stand-in for the real one, as server/next-test.test.js, with a fake Discord; only dev.one is listed ---
+  // --- Sign in with Discord (#1094): the Next test site's Worker (wrangler.next.toml: private, its own
+  // accounts), as server/next-test.test.js, with a fake Discord; only dev.one is listed ---
   const dc = await createRequire(import.meta.url)(path.join(ROOT, 'scripts/fake-discord.js'))();
   process.on('exit', () => dc.server.close());
   const NSITE = `http://127.0.0.1:${NWR}`;
   const srv = path.join(ROOT, 'server'),
     slash = (p) => p.replace(/\\/g, '/'),
     main = `main = "${slash(path.join(srv, 'worker.ts'))}"`;
+  const vars = { DISCORD_CLIENT_ID: 'dcid', DISCORD_CLIENT_SECRET: 'dsecret', DISCORD_AUTH: `${dc.url}/oauth2/authorize`, DISCORD_API: `${dc.url}/api`, ALLOWED_DISCORD: 'dev.one' };
   const nextToml = fs
     .readFileSync(path.join(srv, 'wrangler.next.toml'), 'utf8')
     .replace('main = "worker.ts"', main)
     .replace('directory = "../apps/web/dist"', `directory = "${slash(DIST)}"`)
     .replace(/^routes = .*$/m, '') // the page's own origin, which signed identities name
     .replace('https://next.shittydev.com/auth/discord', `${NSITE}/auth/discord`)
-    .replaceAll('"ping-floyd"', '"pf-next-accounts"');
-  const vars = { DISCORD_CLIENT_ID: 'dcid', DISCORD_CLIENT_SECRET: 'dsecret', DISCORD_AUTH: `${dc.url}/oauth2/authorize`, DISCORD_API: `${dc.url}/api`, ALLOWED_DISCORD: 'dev.one' };
-  const realToml = `${fs
-    .readFileSync(path.join(srv, 'wrangler.toml'), 'utf8')
-    .replace('name = "ping-floyd"', 'name = "pf-next-accounts"')
-    .replace('main = "worker.ts"', main)
-    .replace(/^directory = .*$/m, `directory = "${slash(path.join(ROOT, 'out/renderer'))}"`)
-    .replace(/^routes = .*$/m, '')}\n[vars]\n${Object.entries(vars)
-    .map(([k, v]) => `${k} = ${JSON.stringify(v)}`)
-    .join('\n')}\n`;
+    .replace('[vars]\n', () => `[vars]\n${Object.entries(vars).map(([k, v]) => `${k} = ${JSON.stringify(v)}\n`).join('')}`);
   fs.writeFileSync(path.join(tmp, 'next.toml'), nextToml);
-  fs.writeFileSync(path.join(tmp, 'real.toml'), realToml);
-  start('npx', ['wrangler', 'dev', '-c', path.join(tmp, 'next.toml'), '-c', path.join(tmp, 'real.toml'), '--ip', '127.0.0.1', '--port', `${NWR}`, '--inspector-port', `${NINSP}`, '--persist-to', path.join(tmp, 'next-state')], { cwd: srv });
+  start('npx', ['wrangler', 'dev', '-c', path.join(tmp, 'next.toml'), '--ip', '127.0.0.1', '--port', `${NWR}`, '--inspector-port', `${NINSP}`, '--persist-to', path.join(tmp, 'next-state')], { cwd: srv });
   if (!(await up(`${NSITE}/account/discord`))) throw new Error('the test site did not start');
   const nroom = `next${Date.now().toString(36)}`;
   const d = await page(true, chromes[1]);

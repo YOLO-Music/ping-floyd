@@ -644,6 +644,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         self.dms_forget();
         for k in [
             "account",
+            "accountServer",
             "accountUser",
             "accountWho",
             "accountKey",
