@@ -52,6 +52,8 @@ pub(super) struct Rec {
     pub(super) arms: Vec<(String, Option<Value>)>,
     /// Track id → the strip it was last armed with.
     pub(super) inputs: BTreeMap<String, String>,
+    /// The arms changed while an edit of ours was unanswered: still to be kept for the next launch.
+    pub(super) save_due: bool,
     pub(super) click: bool,
     /// Your click's volume (none picked: the usual).
     pub(super) click_level: Option<f64>,

@@ -20,6 +20,13 @@ pub(super) struct Making {
     open: oneshot::Sender<String>,
 }
 
+impl Making {
+    /// The ids it holds.
+    pub(super) fn ids(&mut self) -> impl Iterator<Item = &mut Value> {
+        std::iter::once(&mut self.track).chain(&mut self.had)
+    }
+}
+
 impl JamView {
     /// One empty bar on track `id` at sample `at`, on the beat with Snap, as a dragged region lands.
     pub(super) fn new_region(&mut self, id: &Value, at: f64, window: &mut Window, cx: &mut Context<Self>) {

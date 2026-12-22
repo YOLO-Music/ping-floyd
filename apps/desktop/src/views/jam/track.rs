@@ -225,7 +225,13 @@ impl JamView {
         let duplicate = (!self.read_only()).then(|| {
             let (me, id) = (me.clone(), t.id.clone());
             MenuItem::new("Duplicate track", move |_, cx| {
-                me.update(cx, |s, _| s.send(JamCmd::DupTrack(id.clone()))).ok();
+                me.update(cx, |s, cx| {
+                    if !s.id_waits() {
+                        s.send(JamCmd::DupTrack(id.clone()));
+                    }
+                    cx.notify();
+                })
+                .ok();
             })
         });
         // not while anyone records on it, you included (today's `held`)

@@ -15,6 +15,9 @@ use super::{Moving, skipped};
 use crate::jam::take::{UPLOADS_SPENT, next_try};
 use crate::jam::vm::MovingVm;
 
+/// Failures of an entry before its words show.
+const QUIET_TRIES: u32 = 2;
+
 /// The file this computer has for `f`: the cached one, else (a dry take's `key`) the copy recorded here.
 fn here(dir: &Path, f: &FileRef, key: Option<&str>) -> Option<PathBuf> {
     let cached = cache_file(dir, &f.blob, f.ext.as_deref().unwrap_or("wav"));
@@ -146,6 +149,10 @@ impl JamState {
         if text == UPLOADS_SPENT {
             self.out_hold = now.saturating_add(60_000);
             return;
+        }
+        // never in silence for long: its words show, and it still goes again
+        if r.tries >= QUIET_TRIES && r.kind != "move" && !text.starts_with("Slow down") {
+            self.trying.insert(r.id, text.to_owned());
         }
         let d = (self.db.0.as_ref()).map(|d| d.retry_out(r.id, r.tries + 1, next_try(r.tries, now)));
         self.db_ok(d);

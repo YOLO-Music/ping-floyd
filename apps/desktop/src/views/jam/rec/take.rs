@@ -77,6 +77,10 @@ impl JamView {
                 "No input could be armed: nothing was recorded. Press R on an input.",
             );
         }
+        // a track of ours the room hasn't answered for: its number may turn out a friend's
+        if routes.iter().any(Option::is_some) && self.id_waits() {
+            return;
+        }
         let locks = self.vm.open.as_ref().map_or_else(Vec::new, |o| o.locks.clone());
         if let Some(no) = record::refusal(&src, &routes, &locks) {
             return say(self, &no);

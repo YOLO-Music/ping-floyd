@@ -1,15 +1,16 @@
 //! My edits: applied at once through the rules, queued for the room, coalesced, and undone.
 
+use std::ops::Range;
+
 use serde_json::{Map, Value, json};
 
-use crate::jam::edit::{
-    Dir, Edit, EditKind, Whole, clip_edit, copy_ref, edit_step, group_edits, make_edit, make_ref, step_sent,
-};
+use crate::jam::edit::{Dir, Edit, EditKind, Whole, clip_edit, edit_step, group_edits, make_edit, step_sent};
 
-use crate::jam::js::{deep_eq, get, has, list, n, nan, same, str_of};
+use crate::jam::js::{deep_eq, get, has, list, nan, same, str_of};
 
 use crate::jam::rules::{Caps, Me, Opts, clips_of, error_of, jam_batch, jam_change};
 
+use super::ids::{Renumber, made as made_by, renumber_edit, renumber_steps};
 use super::{BATCH_MAX, COALESCE, JamState, Open, Pending, Step, UNDO_MAX};
 
 pub(super) fn frame_of(msg: &Value, song: &str, req: u32) -> Value {
@@ -188,8 +189,9 @@ fn on_these_notes(shown: &Value, mut m: Value) -> Value {
     m
 }
 
-/// The undo entry for an op the user made, from the song as shown (clip edits, splits and joins: today's undo).
-fn edit_of(shown: &Value, msg: &Value, copies: f64) -> Option<Edit> {
+/// The undo entry for an op the user made, from the song as shown (clip edits, splits and joins: today's undo); `id`: of
+/// the region it makes, if any.
+fn edit_of(shown: &Value, msg: &Value, id: u64) -> Option<Edit> {
     if op_of(msg) == "order" {
         return order_edit(shown, msg);
     }
@@ -199,7 +201,7 @@ fn edit_of(shown: &Value, msg: &Value, copies: f64) -> Option<Edit> {
     }
     if op_of(msg) == "midi" {
         // a .mid import's regions, each on a new track, aren't undone
-        return Some(make_edit(track, n(nan(shown, "next") + copies), msg));
+        return Some(make_edit(track, id.into(), msg));
     }
     let clips = list(shown, "tracks")
         .iter()
@@ -235,7 +237,7 @@ fn edit_of(shown: &Value, msg: &Value, copies: f64) -> Option<Edit> {
             Some(Edit {
                 kind: EditKind::Copy,
                 track: dest.clone(),
-                clip: n(nan(shown, "next") + copies),
+                clip: id.into(),
                 before: Some(Map::from_iter([
                     ("track".to_owned(), track.clone()),
                     ("clip".to_owned(), c["id"].clone()),
@@ -285,6 +287,9 @@ fn edit_of(shown: &Value, msg: &Value, copies: f64) -> Option<Edit> {
         _ => None,
     }
 }
+
+/// The song after some ops, and the ids each made.
+type Folded = (Value, Vec<Range<u64>>);
 
 impl JamState {
     /// Online with the room's own copy of the song.
@@ -355,10 +360,29 @@ impl JamState {
         Ok(after)
     }
 
-    /// Bodies applied in turn, as the room will.
-    fn fold(&self, song: &Value, msgs: &[Value], now: u64, made: &mut Vec<Value>) -> Result<Value, String> {
-        msgs.iter()
-            .try_fold(song.clone(), |s, m| self.apply_mine(&s, m, now, made))
+    /// Bodies applied in turn, as the room will: the song after them, and the ids each makes.
+    fn fold(&self, song: &Value, msgs: &[Value], now: u64, made: &mut Vec<Value>) -> Result<Folded, String> {
+        let mut s = song.clone();
+        let mut ids = Vec::new();
+        for m in msgs {
+            let after = self.apply_mine(&s, m, now, made)?;
+            ids.push(made_by(&s, &after));
+            s = after;
+        }
+        Ok((s, ids))
+    }
+
+    /// The ids each of `ops` makes, sent as `whole` (which makes `ids`).
+    fn ids_each(&self, song: &Value, ops: &[Value], whole: &[Value], ids: &[Range<u64>], now: u64) -> Vec<Range<u64>> {
+        if whole.len() == ops.len() {
+            return ids.to_vec();
+        }
+        let none = || vec![0..0; ops.len()];
+        if ids.iter().all(Range::is_empty) {
+            return none(); // a big song isn't applied again for nothing
+        }
+        self.fold(song, ops, now, &mut Vec::new())
+            .map_or_else(|_| none(), |f| f.1)
     }
 
     /// The user's edits: undo entries made, checked on what's shown, queued (one batch when the room has batches).
@@ -389,6 +413,7 @@ impl JamState {
             .iter()
             .cloned()
             .map(|mut o| {
+                self.caught_up(&mut o);
                 if let Some(m) = o.as_object_mut() {
                     m.remove("song");
                 }
@@ -398,38 +423,26 @@ impl JamState {
         let ops = ops.as_slice();
         // refused here as the room would: nothing queued, its words shown
         let whole = self.group(ops.to_vec());
-        let after = match self.fold(&shown, &whole, now, &mut made) {
+        let (after, ids) = match self.fold(&shown, &whole, now, &mut made) {
             Ok(a) => a,
             Err(e) => {
                 self.status = Some(e);
                 return;
             }
         };
-        let mut copies = 0.0;
         let mut edits: Vec<Edit> = if ops.iter().any(|o| op_of(o) == "group") {
             group_edits(&shown, &after)
         } else {
-            ops.iter()
-                .filter_map(|m| {
-                    let e = edit_of(&shown, m, copies);
-                    copies += f64::from(u8::from(op_of(m) == "copy"));
-                    e
-                })
+            (ops.iter().zip(self.ids_each(&shown, ops, &whole, &ids, now)))
+                .filter_map(|(m, ids)| edit_of(&shown, m, ids.start))
                 .collect()
         };
         #[allow(clippy::cast_precision_loss)] // ms since 1970 fit an f64 exactly
         for e in edits.iter_mut().filter(|e| e.kind == EditKind::Gain) {
             e.at = Some(now as f64);
         }
-        let reqs = self.queue(whole, &id);
+        let reqs = self.queue(whole.into_iter().zip(ids), &id);
         if let Some(o) = &mut self.open {
-            // a copy's new id is a guess (the song's next): remapped to the room's once the song shows it
-            o.parts
-                .extend(ops.iter().zip(&edits).filter_map(|(m, e)| match op_of(m) {
-                    "copy" => copy_ref(e, m),
-                    "midi" => make_ref(e),
-                    _ => None,
-                }));
             if !edits.is_empty() && !o.undo.last_mut().is_some_and(|top| merged(top, &edits, &reqs)) {
                 o.undo.push(Step { edits, reqs });
                 if o.undo.len() > UNDO_MAX {
@@ -452,11 +465,11 @@ impl JamState {
             .collect()
     }
 
-    /// Queues bodies for `song` behind the pending ones (an unsent op on the same target and fields takes the new one's
-    /// place), and gives their reqs.
-    fn queue(&mut self, bodies: Vec<Value>, song: &str) -> Vec<u32> {
+    /// Queues bodies (with the ids each makes) for `song` behind the pending ones (an unsent op on the same target and
+    /// fields takes the new one's place), and gives their reqs.
+    fn queue(&mut self, bodies: impl IntoIterator<Item = (Value, Range<u64>)>, song: &str) -> Vec<u32> {
         let mut reqs = Vec::new();
-        for msg in bodies {
+        for (msg, makes) in bodies {
             match self.pending.back_mut() {
                 Some(last) if !last.sent && last.song == song && coalesces(&last.msg, &msg) => {
                     last.msg = msg;
@@ -469,6 +482,7 @@ impl JamState {
                         msg,
                         req: self.req,
                         sent: false,
+                        makes,
                     });
                     reqs.push(self.req);
                 }
@@ -494,9 +508,15 @@ impl JamState {
             .any(|t| t.reqs.iter().any(|r| s.reqs.contains(r)));
         let unsent = |r: &u32| self.pending.iter().any(|p| p.req == *r && !p.sent);
         if dir == Dir::Undo && !shared && !s.reqs.is_empty() && s.reqs.iter().all(unsent) {
-            self.pending.retain(|p| !s.reqs.contains(&p.req));
+            let (back, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+                .into_iter()
+                .partition(|p| s.reqs.contains(&p.req));
+            self.pending = keep.into();
             o.redo.push(s);
             o.dirty = true;
+            for p in back {
+                self.drop_made(&p.song, p.makes);
+            }
             return;
         }
         let (Some(shown), id, mut made) = (o.shown.clone(), o.id.clone(), o.made.clone()) else {
@@ -509,44 +529,46 @@ impl JamState {
             self.status = Some("Someone changed that take since: nothing to undo there.".into());
             return;
         };
-        let mut bodies: Vec<Value> = msgs
-            .iter()
-            .cloned()
-            .map(|mut m| {
-                if let Some(x) = m.as_object_mut() {
-                    x.remove("song");
-                }
-                m
-            })
-            .collect();
+        // each with the edit it is of
+        let mut bodies: Vec<(usize, Value)> = msgs.iter().cloned().enumerate().collect();
+        for (_, m) in &mut bodies {
+            if let Some(x) = m.as_object_mut() {
+                x.remove("song");
+            }
+        }
         // groups that go, then those that come back, then the tracks' order
-        bodies.sort_by_key(|m| match op_of(m) {
+        bodies.sort_by_key(|(_, m)| match op_of(m) {
             "group" if m.get("tracks").and_then(Value::as_array).is_some_and(Vec::is_empty) => 0,
             "order" => 2,
             _ => 1,
         });
-        let whole = self.group(bodies);
-        if let Err(e) = self.fold(&shown, &whole, now, &mut made) {
-            // refused here (a friend's record lock, say): the step stays, to try once that's over
-            self.status = Some(e);
-            if let Some(o) = &mut self.open {
-                if dir == Dir::Undo {
-                    o.undo.push(s);
-                } else {
-                    o.redo.push(s);
+        let (of, bodies): (Vec<usize>, Vec<Value>) = bodies.into_iter().unzip();
+        let whole = self.group(bodies.clone());
+        let ids = match self.fold(&shown, &whole, now, &mut made) {
+            Ok((_, ids)) => ids,
+            Err(e) => {
+                // refused here (a friend's record lock, say): the step stays, to try once that's over
+                self.status = Some(e);
+                if let Some(o) = &mut self.open {
+                    if dir == Dir::Undo {
+                        o.undo.push(s);
+                    } else {
+                        o.redo.push(s);
+                    }
                 }
+                return;
             }
-            return;
+        };
+        // what a step makes again has a new id: every entry naming the old one names it
+        let mut again = Renumber::new();
+        for (i, made) in of.into_iter().zip(self.ids_each(&shown, &bodies, &whole, &ids, now)) {
+            let old = step_sent(&mut s.edits[i], &msgs[i]).and_then(|r| r.part.as_u64());
+            again.extend(old.filter(|_| !made.is_empty()).map(|old| (old, made.start)));
         }
+        s.edits.iter_mut().for_each(|e| renumber_edit(e, &again));
+        s.reqs = self.queue(whole.into_iter().zip(ids), &id);
         if let Some(o) = &mut self.open {
-            for (e, m) in s.edits.iter_mut().zip(&msgs) {
-                if let Some(r) = step_sent(e, m) {
-                    o.parts.push(r);
-                }
-            }
-        }
-        s.reqs = self.queue(whole, &id);
-        if let Some(o) = &mut self.open {
+            renumber_steps(o, &again);
             o.dirty = true;
             if dir == Dir::Undo {
                 o.redo.push(s);

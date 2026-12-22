@@ -65,6 +65,9 @@ impl JamView {
 
     /// Bounce now and Retry: region `clip`'s bounce, whoever's it is, at once.
     pub(super) fn bounce_region(&mut self, clip: &Value, cx: &mut Context<Self>) {
+        if self.id_waits() {
+            return cx.notify();
+        }
         let Some(job) = self.src.as_ref().and_then(|s| bounce_job(s, clip)) else {
             return;
         };
