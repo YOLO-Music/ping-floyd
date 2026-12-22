@@ -10,6 +10,7 @@ pub use ops::{
     pasted, picked, split_ops, track_raw, volume_db, volume_op,
 };
 
+use super::groups::{TrackGroup, groups_of};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 #[cfg(test)]
@@ -163,6 +164,8 @@ pub struct Song {
     /// The song's lyrics / chords text (`edit`'s `text`).
     pub text: String,
     pub tracks: Vec<Track>,
+    /// Track groups (#672), each one's tracks together in `tracks`.
+    pub groups: Vec<TrackGroup>,
     pub notes: Vec<Note>,
     pub marks: Vec<Marker>,
 }
@@ -346,6 +349,7 @@ impl Song {
                 .unwrap_or(4.0),
             text: s(v, "text"),
             tracks,
+            groups: groups_of(v),
             notes,
             marks,
         }
@@ -515,7 +519,17 @@ pub fn rows(song: &Song, size: TrackSize, own: &BTreeMap<String, u32>, open: &BT
     let mut y = 0.0;
     song.tracks
         .iter()
-        .map(|t| {
+        .enumerate()
+        .map(|(i, t)| {
+            // a group's header sits above its first track; folded, its tracks have no row of their own
+            if let Some(k) = song.group_at(i) {
+                if i == 0 || song.group_at(i - 1) != Some(k) {
+                    y += song.groups[k].head_h();
+                }
+                if song.groups[k].folded {
+                    return Row { y, h: 0.0, base: 0.0 };
+                }
+            }
             let base = own.get(&height_key(t)).map_or_else(|| row_h(size), |h| *h as f32);
             let lanes = t
                 .clips

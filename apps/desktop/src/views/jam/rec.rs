@@ -29,7 +29,7 @@ use super::JamView;
 use crate::mixer::meter::Meter;
 use crate::widgets::TextInput;
 
-const REC: u32 = 0x00f3_8ba8;
+pub(super) const REC: u32 = 0x00f3_8ba8;
 /// How long the room has to give the lock, and the engine to close a take's files.
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 const DONE_WAIT: Duration = Duration::from_secs(15);
@@ -50,6 +50,8 @@ impl EventEmitter<StopAsk> for JamView {}
 pub(super) struct Rec {
     /// Strip key → the track it records onto (`None`: a new track).
     pub(super) arms: Vec<(String, Option<Value>)>,
+    /// Track id → the strip it was last armed with.
+    pub(super) inputs: BTreeMap<String, String>,
     pub(super) click: bool,
     /// The song to open once the take under way has landed (Stop, asked by a click on it).
     then_open: Option<String>,

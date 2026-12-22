@@ -29,6 +29,8 @@ pub(super) fn slots(rows: &[Row], lifted: Option<(usize, f32, f32)>) -> Vec<f32>
     let mut y = 0.;
     let mut out = vec![0.; rows.len()];
     for k in order {
+        // the group header's gap goes with the row under it
+        y += rows[k].y - k.checked_sub(1).map_or(0., |p| rows[p].y + rows[p].h);
         out[k] = y;
         y += rows[k].h;
     }
@@ -124,11 +126,15 @@ impl JamView {
         let order = (0..s.tracks.len().min(rows.len())).filter(|k| Some(*k) != lifted.map(|l| l.0));
         for i in order.chain(lifted.map(|l| l.0)) {
             let (t, r) = (&s.tracks[i], &rows[i]);
-            let picked = self.inspector && i == self.picked_track(s);
+            let picked = if self.heads.is_empty() {
+                self.inspector && i == self.picked_track(s)
+            } else {
+                self.heads.contains(&t.id.to_string())
+            };
             let up = matches!(lifted, Some((f, ..)) if f == i);
             let top = slots[i] - self.y0;
             let ry = r.y;
-            if top + r.h < 0. || top > view_h {
+            if r.h <= 0. || top + r.h < 0. || top > view_h {
                 continue;
             }
             let (mute, solo) = self.track_lamps(t, ("jam-mute", "jam-solo"), ("M", "S"), i, cx);
@@ -370,7 +376,8 @@ impl JamView {
                     })
                     .capture_any_mouse_down({
                         let tid = tid.clone();
-                        cx.listener(move |s, _, _, cx| {
+                        cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                            s.select_head(&tid, e.modifiers, cx);
                             s.pick_head(&tid);
                             cx.notify();
                         })
@@ -429,6 +436,6 @@ impl JamView {
                     ),
             );
         }
-        col
+        col.children(self.render_group_heads(s, rows, view_h, window, cx))
     }
 }

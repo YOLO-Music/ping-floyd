@@ -1,6 +1,6 @@
 //! What the room holds and hears from the core, and the commands it sends.
 use super::files::note_uploads;
-use super::model::{RATE, Song, Transport};
+use super::model::{RATE, Transport};
 use super::xfer::Xfer;
 use super::{Ask, JamView, popout, rec, side};
 use gpui::Context;
@@ -11,7 +11,6 @@ use pf_core::jam::together::TogetherEvent;
 use pf_core::jam::vm::JamVm;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::oneshot;
@@ -102,7 +101,7 @@ impl JamView {
         }
         let src = v.open.as_ref().and_then(|o| o.song.clone());
         if src.as_ref().map(Arc::as_ptr) != self.src.as_ref().map(Arc::as_ptr) {
-            self.song = src.as_deref().map(|s| Rc::new(Song::from_json(s)));
+            self.song = src.as_deref().map(|s| self.parsed(s));
             if let (Some(p), Some(s)) = (&self.export, &src) {
                 let s = s.clone();
                 p.update(cx, |p, cx| p.set_song(s, cx));

@@ -32,6 +32,7 @@ mod bar;
 mod dragging;
 mod edit;
 mod files;
+mod groups;
 mod heads;
 mod labels;
 mod menus;
@@ -167,6 +168,7 @@ mod keys {
             AddNote,
             ToggleMix,
             ToggleInspector,
+            GroupTracks,
             ToggleClick,
             OpenKeys
         ]
@@ -268,6 +270,12 @@ pub struct JamView {
     rec: rec::Rec,
     /// Your solo: track ids (as JSON text). Your own, never the song's.
     solo: BTreeSet<String>,
+    /// Track headers picked with ⌘/Ctrl or Shift (#672).
+    heads: BTreeSet<String>,
+    /// The groups you folded (`song:group`).
+    // shortcut: kept while the app runs only; save it with the layout if people miss it
+    folded_groups: BTreeSet<String>,
+    group_lift: Option<groups::GroupLift>,
     /// What Copy took: (track id, the region as the song has it).
     copied: Vec<(Value, Value)>,
     menu: Option<OpenMenu>,
@@ -423,6 +431,9 @@ impl JamView {
             bounces: bounce::Bounces::default(),
             rec: rec::Rec::default(),
             solo: BTreeSet::new(),
+            heads: BTreeSet::new(),
+            folded_groups: BTreeSet::new(),
+            group_lift: None,
             copied: Vec::new(),
             menu: None,
             export: None,

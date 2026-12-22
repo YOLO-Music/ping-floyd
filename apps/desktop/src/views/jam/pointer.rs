@@ -166,7 +166,9 @@ impl JamView {
             return;
         }
         // the button went up where no mouse-up reaches us (over the title bar): the header or the edge is let go
-        if e.pressed_button != Some(MouseButton::Left) && (self.size_drag.is_some() || self.reorder.is_some()) {
+        if e.pressed_button != Some(MouseButton::Left)
+            && (self.size_drag.is_some() || self.reorder.is_some() || self.group_lift.is_some())
+        {
             let up = MouseUpEvent {
                 button: MouseButton::Left,
                 position: e.position,
@@ -199,6 +201,15 @@ impl JamView {
                 .map(|s| model::snap(s, self.geo.at(x).max(0.0), !self.snap));
             if let (Some(d), Some(at)) = (&mut self.note_drag, at) {
                 *d = (d.0.clone(), at, true);
+            }
+            cx.notify();
+            return;
+        }
+        if self.group_lift.is_some() {
+            let y = self.local(e.position).1 - RULER_H + self.y0;
+            if let Some(l) = &mut self.group_lift {
+                l.moved = l.moved || (y - l.y).abs() > 4.0;
+                l.y = y;
             }
             cx.notify();
             return;
@@ -293,6 +304,9 @@ impl JamView {
             cx.notify();
             return;
         }
+        if self.group_lift.is_some() {
+            return self.let_go_group(cx);
+        }
         if self.reorder.is_some() {
             let lifted = self.lifted();
             self.reorder = None;
@@ -303,8 +317,9 @@ impl JamView {
             if !self.moved {
                 self.track_menu(f, e.position, window, cx);
             } else if let Some(s) = self.song.clone() {
-                let to = drop_index(&rows(&s, self.size(), self.own_heights(), &self.folders), f, py);
-                self.move_track(f, to);
+                let rows = rows(&s, self.size(), self.own_heights(), &self.folders);
+                let to = drop_index(&rows, f, py);
+                self.drop_track(&rows, f, to, py);
             }
             cx.notify();
             return;

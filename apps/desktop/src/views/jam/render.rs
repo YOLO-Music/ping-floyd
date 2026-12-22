@@ -3,8 +3,9 @@ use super::bar::tracks_label;
 use super::heads::slots;
 use super::keys::{
     AddMarker, AddNote, Back, BackBar, BackFine, BarBack, BarFwd, Copy, Delete, Enter, Escape, Fit, FitTracks, Fwd,
-    FwdBar, FwdFine, GainDown, GainUp, Join, NextChange, OpenKeys, Paste, PlayStop, Record, Redo, SelectAll, Shorter,
-    Split, Taller, ToStart, ToggleClick, ToggleCycle, ToggleInspector, ToggleMix, Undo, ZoomIn, ZoomOut,
+    FwdBar, FwdFine, GainDown, GainUp, GroupTracks, Join, NextChange, OpenKeys, Paste, PlayStop, Record, Redo,
+    SelectAll, Shorter, Split, Taller, ToStart, ToggleClick, ToggleCycle, ToggleInspector, ToggleMix, Undo, ZoomIn,
+    ZoomOut,
 };
 use super::model::{
     CYCLE_H, Drag, MARK_H, PUNCH_H, RATE, RULER_H, cycle_after, gain_ops, join_ops, preview, rows, split_ops,
@@ -376,6 +377,7 @@ impl JamView {
             .on_action(cx.listener(|s, _: &Undo, _, _| s.send(JamCmd::Undo)))
             .on_action(cx.listener(|s, _: &Redo, _, _| s.send(JamCmd::Redo)))
             .on_action(cx.listener(|s, _: &ToggleInspector, _, cx| s.toggle_inspector(cx)))
+            .on_action(cx.listener(|s, _: &GroupTracks, _, cx| s.group_picked(cx)))
             .on_action(cx.listener(|s, _: &ToggleClick, _, cx| s.toggle_metronome(cx)))
             .on_action(cx.listener(|s, _: &OpenKeys, w, cx| s.toggle_keys(w, cx)))
             .on_action(cx.listener(|s, _: &Escape, window, cx| {

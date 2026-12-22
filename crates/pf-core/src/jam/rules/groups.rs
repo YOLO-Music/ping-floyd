@@ -1,5 +1,5 @@
 //! Track groups (#672, shared/rules.ts `group` and `grouped`): a song's `groups`, `[{id, name, color, tracks}]`.
-use super::*;
+use super::{COLORS, Changed, TRACKS, Value, err, get, int_in, json, list, n, nan, num, plain, put, same, set, str_of};
 
 /// The tracks in `ids`' order, when it names exactly them.
 pub(super) fn reordered(tracks: &[Value], ids: Option<&Value>) -> Option<Vec<Value>> {
@@ -101,7 +101,10 @@ pub(super) fn change(song: &Value, msg: &Value, changed: &Changed<'_>) -> Value 
     set(&mut g, "id", id.unwrap_or_else(|| n(next)));
     let mut name = plain(get(msg, "name"), 40);
     if name.is_empty() {
-        name = old_g.and_then(|g| str_of(g, "name")).unwrap_or("Group").to_owned();
+        old_g
+            .and_then(|g| str_of(g, "name"))
+            .unwrap_or("Group")
+            .clone_into(&mut name);
     }
     set(&mut g, "name", name);
     let color = int_in(get(msg, "color"), 0.0, COLORS - 1.0)

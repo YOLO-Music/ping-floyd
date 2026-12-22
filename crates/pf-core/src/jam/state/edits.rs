@@ -155,6 +155,24 @@ fn merged(top: &mut Step, edits: &[Edit], reqs: &[u32]) -> bool {
     same_drag
 }
 
+/// Only a group's volume move is undone; one track's own fader isn't.
+fn gain_edit(shown: &Value, msg: &Value) -> Option<Edit> {
+    gain_move(msg)?;
+    let track = get(msg, "track")?;
+    let t = list(shown, "tracks").iter().find(|t| same(get(t, "id"), Some(track)))?;
+    let gain = |v: Value| Some(Map::from_iter([("gain".to_owned(), v)]));
+    Some(Edit {
+        kind: EditKind::Gain,
+        track: track.clone(),
+        clip: Value::Null,
+        before: gain(get(t, "gain").cloned().unwrap_or(json!(1))),
+        after: gain(get(msg, "gain").cloned()?),
+        at: None,
+        whole: None,
+        part: None,
+    })
+}
+
 /// The undo entry for an op the user made, from the song as shown (clip edits, splits and joins: today's undo).
 fn edit_of(shown: &Value, msg: &Value, copies: f64) -> Option<Edit> {
     if op_of(msg) == "order" {
@@ -162,20 +180,7 @@ fn edit_of(shown: &Value, msg: &Value, copies: f64) -> Option<Edit> {
     }
     let track = get(msg, "track")?;
     if op_of(msg) == "track" {
-        // only a group's volume move is undone; one track's own fader isn't
-        gain_move(msg)?;
-        let t = list(shown, "tracks").iter().find(|t| same(get(t, "id"), Some(track)))?;
-        let gain = |v: &Value| Some(Map::from_iter([("gain".to_owned(), get(v, "gain").cloned()?)]));
-        return Some(Edit {
-            kind: EditKind::Gain,
-            track: track.clone(),
-            clip: Value::Null,
-            before: gain(t).or_else(|| Some(Map::from_iter([("gain".to_owned(), json!(1))]))),
-            after: gain(msg),
-            at: None,
-            whole: None,
-            part: None,
-        });
+        return gain_edit(shown, msg);
     }
     let clips = list(shown, "tracks")
         .iter()

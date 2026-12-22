@@ -95,7 +95,7 @@ impl JamView {
         let slots = slots(rows, self.lifted());
         for (ti, ((t, r), y)) in s.tracks.iter().zip(rows).zip(slots).enumerate() {
             let top = RULER_H + y - self.y0;
-            if top + r.h < RULER_H || top > view_h {
+            if r.h <= 0. || top + r.h < RULER_H || top > view_h {
                 continue;
             }
             for (ci, c) in t.clips.iter().enumerate() {

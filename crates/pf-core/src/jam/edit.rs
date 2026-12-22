@@ -305,8 +305,8 @@ fn order_of(song: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn one(k: &str, v: Value) -> Option<Map<String, Value>> {
-    Some(Map::from_iter([(k.to_owned(), v)]))
+fn one(k: &str, v: Value) -> Map<String, Value> {
+    Map::from_iter([(k.to_owned(), v)])
 }
 
 /// The undo entries of a change to the song's groups, from the song before and after it.
@@ -340,7 +340,7 @@ pub fn group_edits(a: &Value, b: &Value) -> Vec<Edit> {
         .collect();
     let (x, y) = (order_of(a), order_of(b));
     if x != y {
-        let (x, y) = (one("order", x.into()), one("order", y.into()));
+        let (x, y) = (Some(one("order", x.into())), Some(one("order", y.into())));
         out.push(entry(EditKind::Arrange, Value::Null, x, y));
     }
     out

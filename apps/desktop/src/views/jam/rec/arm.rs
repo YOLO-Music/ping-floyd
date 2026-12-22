@@ -23,6 +23,9 @@ pub(crate) struct Kept {
     /// Follow the playhead is off (it starts on).
     #[serde(default)]
     pub(crate) follow_off: bool,
+    /// Song id → each track's last input (track id → strip key), for a group's R.
+    #[serde(default)]
+    pub(crate) inputs: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// + Track with an input: the strip, the tracks there were, and when to give up (the room or we refused it).
@@ -72,6 +75,7 @@ impl JamView {
         self.rec.click = k.click;
         self.rec.count_in = k.count_in.min(2);
         self.rec.arms = song.and_then(|s| k.songs.get(s).cloned()).unwrap_or_default();
+        self.rec.inputs = song.and_then(|s| k.inputs.get(s).cloned()).unwrap_or_default();
         self.rec.offsets = k.offsets;
         self.rec.offset_shown.take(); // the field shows what was kept
         self.rec.bt_said = k.bt_said;
@@ -79,7 +83,12 @@ impl JamView {
     }
 
     /// Keeps Click, Count-in and this song's arms for the next launch (written whole, then renamed).
-    pub(in crate::views::jam) fn rec_save(&self) {
+    pub(in crate::views::jam) fn rec_save(&mut self) {
+        for (key, track) in &self.rec.arms {
+            if let Some(t) = track {
+                self.rec.inputs.insert(t.to_string(), key.clone());
+            }
+        }
         let (Some(dir), Some(song)) = (&self.dir, &self.song_id) else {
             return;
         };
@@ -94,6 +103,7 @@ impl JamView {
         } else {
             k.songs.insert(song.clone(), self.rec.arms.clone());
         }
+        k.inputs.insert(song.clone(), self.rec.inputs.clone());
         let tmp = dir.join("rec.json.tmp");
         let ok = serde_json::to_vec(&k)
             .ok()

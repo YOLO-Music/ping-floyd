@@ -20,6 +20,7 @@ use crate::widgets::TextInput;
 pub(super) enum Naming {
     Song,
     Track(Value),
+    Group(Value),
 }
 
 /// The box a name is typed in; Enter saves it for everyone.
@@ -43,11 +44,12 @@ fn name_op(what: &Naming, text: &str) -> Option<Value> {
     (!name.is_empty()).then(|| match what {
         Naming::Song => json!({ "do": "edit", "name": name }),
         Naming::Track(id) => json!({ "do": "track", "track": id, "name": name }),
+        Naming::Group(id) => json!({ "do": "group", "group": id, "name": name }),
     })
 }
 
 /// The colours' names, in `COLORS`' order (today's `COLOR_NAMES`).
-const COLOR_NAMES: [&str; 12] = [
+pub(super) const COLOR_NAMES: [&str; 12] = [
     "Red", "Orange", "Yellow", "Lime", "Green", "Teal", "Sky", "Blue", "Violet", "Purple", "Pink", "Silver",
 ];
 
@@ -156,7 +158,7 @@ impl JamView {
         cx.notify();
     }
 
-    fn name_box(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn name_box(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         div()
             .id("jam-naming")
             .flex_1()
