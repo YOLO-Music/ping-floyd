@@ -1700,6 +1700,7 @@ try {
     check(`${size}: the message box is wide, one line, no scrollbar`, box[0] >= 180 && box[1] <= 48 && box[2] <= 0, JSON.stringify(box));
     if (size === 'side') {
       const n = await a.evaluate(`document.body.classList.add('typing-open'); const t = document.createElement('p'); t.className = 'toast'; t.textContent = 'A notice'; $('.top').append(t); const got = [t.getBoundingClientRect().height, $('.top .title').getBoundingClientRect().height]; t.remove(); document.body.classList.remove('typing-open'); return got`);
+      check('a phone on its side has no column of ⋯ under the messages (a long press opens them)', await a.evaluate(`return $$('.tools-toggle').length > 0 && $$('.tools-toggle').every((b) => !b.getBoundingClientRect().height)`));
       check('a notice still shows while you type on a phone on its side; the rest of the top bar goes', n[0] > 0 && n[1] === 0, JSON.stringify(n));
     }
     for (const [name, open] of [['drawer', '.menu-btn'], ['more', '.top [aria-label="More"]'], ['search', '.top [aria-label="Search"]']]) {
@@ -1870,7 +1871,7 @@ try {
   await sleep(500);
   check('the recovery code has nothing over it and Escape does not close it', await e.evaluate(`const open = $$('dialog[open]'); return open.length === 1 && !!open[0].querySelector('[data-recovery]')`), await e.evaluate(`return $$('dialog[open]').map((d) => d.getAttribute('aria-label')).join()`));
   const code = await e.evaluate(`return $('[data-recovery]').textContent.trim()`);
-  await e.send('Page.bringToFront'); // a hidden tab checks only once it is seen again
+  await e.evaluate(`Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })`); // only a seen tab checks; headless on a Mac keeps this window hidden
   await e.evaluate(`window.__mark = 1; window.__f = window.fetch; window.fetch = (u, ...x) => (u === '/' ? Promise.resolve(new Response('<meta name="build" content="newer">')) : __f.call(window, u, ...x)); document.dispatchEvent(new Event('visibilitychange'))`);
   check('a new deploy while the recovery code shows offers the button, not a reload', await e.until(`return !!$('.web-update') && window.__mark === 1 && !!$('[data-recovery]')`, 10000), await e.evaluate(`return JSON.stringify([document.visibilityState, $('meta[name=build]')?.content, window.__mark, !!$('[data-recovery]'), $('.web-update')?.textContent])`));
   await e.evaluate(`window.fetch = __f`);

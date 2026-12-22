@@ -287,7 +287,7 @@ input[type='range'] { accent-color: var(--accent); }
   button, button.icon { min-height: var(--tap); min-width: var(--tap); }
   .tools-toggle { display: block; position: static; opacity: 1; }
 }
-@media (pointer: coarse) and (max-width: 700px) {
+@media (pointer: coarse) and (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
   .tools-toggle { display: none; }
 }
 /* screen share (#978) */
