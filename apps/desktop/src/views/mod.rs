@@ -324,6 +324,8 @@ pub struct Shell {
     list: ListState,
     /// The read time when the channel was opened: the New line goes over what came after it.
     new_since: Option<Ms>,
+    /// The open channel you marked unread: not read on sight again (`mark_unread`).
+    unread_held: Option<String>,
     /// Messages that arrived below the view while scrolled up (the jump pill says them).
     below: usize,
     offset_ms: i64,
@@ -514,6 +516,13 @@ impl Shell {
             let to = moved.iter().find(|(from, _)| *from == c.name);
             to.map_or(&c.name, |(_, to)| to).clone()
         });
+        // read elsewhere since it was marked unread: the hold is over
+        if let Some(held) = &self.unread_held {
+            let unread = |c: &ChatVm| c.channels.iter().any(|c| c.name == *held && c.unread > 0);
+            if unread(&self.chat) && !unread(v) {
+                self.unread_held = None;
+            }
+        }
         let mut v = v.clone();
         let (session, people) = (self.current.as_deref().map(crate::rooms::room_id), self.people.clone());
         self.inbox_take(&session.unwrap_or_default(), &people, &mut v.dms, cx);

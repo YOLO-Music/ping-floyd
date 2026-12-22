@@ -12,6 +12,11 @@
   import Icon from './Icon.svelte';
   import SpaceBanner from './ui/SpaceBanner.svelte';
   import Linked from './Linked.svelte';
+  import MessageMenu from './MessageMenu.svelte';
+  import PollCard from './PollCard.svelte';
+  import TypingLine from './TypingLine.svelte';
+  import { typer, reader } from './chatting.js';
+  import { longpress } from './longpress.js';
   import SongNotes from './SongNotes.svelte';
   import { notesView, toggleNotes, sidePanel, showSide, songNotes } from './jam-notes.svelte.js';
 
@@ -38,8 +43,10 @@
     }
   });
 
+  const reading = reader();
   $effect(() => {
-    if (chat?.unread && ui.visible && (!desk || sidePanel.tab === 'chat')) send('markRead', { channel: chat.name });
+    if (desk && sidePanel.tab !== 'chat') return reading.leave();
+    if (chat && ui.visible) reading.see(chat);
   });
 
   const desk = $derived(!ui.phone); // a computer (and a wide tablet): one header row, the timeline, a panel beside it
@@ -74,6 +81,12 @@
 
   onDestroy(release); // leaving the tab or the song stops the mix (it would play over the call) and frees its takes
   let text = $state('');
+  const typed = typer();
+  let actions = $state(null); // the message whose menu is open
+  function actionsFor(m, el) {
+    el.focus({ preventScroll: true }); // the sheet gives the focus back to the message
+    actions = m;
+  }
   const sendChat = (e) => {
     e.preventDefault();
     if (!text.trim()) return;
@@ -86,13 +99,27 @@
   <section class="song-chat" aria-label="Song chat" bind:this={chatBox}>
     {#if !desk}<h3><Icon name="message-square" /> Song chat</h3>{/if}
     <ul class="found">
-      {#each chat?.messages ?? [] as m (m.key)}<li class:system={m.system}>{#if m.system}{m.text}{:else}<b>{m.name}</b> <Linked text={m.text} />{/if}</li>{:else}<li class="empty">No messages about this song yet.</li>{/each}
+      {#each chat?.messages ?? [] as m (m.key)}
+        {#if m.system}
+          <li class="system">{m.text}</li>
+        {:else}
+          <li class="msg" tabindex="-1" use:longpress={(el) => actionsFor(m, el)}>
+            <b>{m.name}</b>
+            {#if m.poll}<PollCard {m} channel={chat.name} />{:else}<Linked text={m.text} />{/if}
+            <button type="button" class="tools-toggle icon" aria-label="Message actions" onclick={(e) => actionsFor(m, e.currentTarget.closest('li'))}><Icon name="ellipsis" /></button>
+          </li>
+        {/if}
+      {:else}
+        <li class="empty">No messages about this song yet.</li>
+      {/each}
     </ul>
+    <TypingLine names={chat?.typing} />
     <form class="search" onsubmit={sendChat}>
-      <input bind:value={text} aria-label="Message about this song" placeholder="Message about this song" autocomplete="off" enterkeyhint="send" />
+      <input bind:value={text} oninput={(e) => typed(`jam:${open.id}`, e.currentTarget.value)} aria-label="Message about this song" placeholder="Message about this song" autocomplete="off" enterkeyhint="send" />
       <button class="primary" type="submit" disabled={!text.trim()}>Send</button>
     </form>
   </section>
+  {#if actions}<MessageMenu m={actions} channel={chat?.name} onclose={() => (actions = null)} onunread={reading.hold} />{/if}
 {/snippet}
 
 <div class="song" class:desk data-song={open.id}>

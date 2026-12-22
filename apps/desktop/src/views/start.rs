@@ -279,6 +279,7 @@ impl Shell {
             rows: Rc::default(),
             list: chat::new_list(),
             new_since: None,
+            unread_held: None,
             below: 0,
             offset_ms: time::offset_ms(),
             hovered: None,
