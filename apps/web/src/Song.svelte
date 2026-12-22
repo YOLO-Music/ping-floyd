@@ -1,4 +1,5 @@
 <script>
+  import Segments from './ui/Segments.svelte';
   // An open song (#1134): the mix with a playhead, its tracks and takes, who is recording, and the song's chat.
   // Everything is pf-core's `JamVm.open` (the song as the room will have it); the page only draws it and plays it.
   import { untrack, onDestroy, tick } from 'svelte';
@@ -155,9 +156,7 @@
       {:else if sidePanel.tab}
         <aside class="side" aria-label="Notes, chat and lyrics">
           <div class="side-head">
-            <div class="segment side-tabs" role="group" aria-label="Panel">
-              {#each TABS as [k, words] (k)}<button aria-pressed={sidePanel.tab === k} onclick={() => showSide(k)}>{words}{k === 'chat' && chat?.unread ? ` · ${chat.unread}` : ''}</button>{/each}
-            </div>
+            <Segments class="side-tabs" label="Panel" options={TABS.map(([k, words]) => [k, k === 'chat' && chat?.unread ? `${words} · ${chat.unread}` : words])} value={sidePanel.tab} pick={showSide} />
             <button class="icon" aria-label="Close the panel" onclick={() => showSide('')}><Icon name="x" /></button>
           </div>
           {#if sidePanel.tab === 'chat'}{@render songChat()}{:else}<SongNotes {open} part={sidePanel.tab} />{/if}

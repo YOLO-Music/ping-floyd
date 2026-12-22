@@ -2,9 +2,6 @@
 //! `pingfloyd://discord?proof=NNNNNN` and nothing else. The link comes from any app or page on the machine: untrusted.
 //! The proof alone is useless: only the app holding the sign-in's flow id can finish it.
 
-/// The URL scheme, as today's app registers it.
-pub const SCHEME: &str = "pingfloyd";
-
 /// The 6 digits of a sign-in link, or `None` for anything else (another host, path, query or extra part).
 #[must_use]
 pub fn proof_of(url: &str) -> Option<String> {

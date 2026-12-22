@@ -12,6 +12,8 @@ use gpui::{AppContext as _, Context, ImageDecodeLimits, RenderImage, Size};
 
 /// A picture's bytes past this are refused (today's previews are ≤ 100 KB; GIFs a few MB).
 const MAX_BYTES: u64 = 16 << 20;
+/// The most a picture may take once decoded (4 bytes a pixel).
+const MAX_DECODED: u64 = 64 << 20;
 /// Sources kept.
 const KEEP: usize = 200;
 
@@ -67,8 +69,8 @@ impl Images {
                 .background_spawn(async move {
                     let bytes = fetch(&s)?;
                     let limits = ImageDecodeLimits {
-                        max_image_bytes: 64 << 20,
-                        max_frame_bytes: 64 << 20,
+                        max_image_bytes: MAX_DECODED,
+                        max_frame_bytes: MAX_DECODED,
                     };
                     decoder.decode(&bytes, None, limits)?.context("not a picture")
                 })
@@ -92,6 +94,17 @@ impl Images {
         })
         .detach();
     }
+}
+
+/// Whether a picture someone else sent is small enough to hand to GPUI's `img()`, which decodes up to 512 MB. Reads
+/// only its header.
+// shortcut: one frame's size; a small animation with very many frames still decodes them all
+pub(crate) fn fits(bytes: &[u8]) -> bool {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|r| r.into_dimensions().ok())
+        .is_some_and(|(w, h)| u64::from(w) * u64::from(h) * 4 <= MAX_DECODED)
 }
 
 /// The natural size of a loaded picture, in pixels.

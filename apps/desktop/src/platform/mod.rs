@@ -307,6 +307,25 @@ pub fn launched_at_login() -> bool {
 /// Set once at start by a test copy (`--mute-audio`): the OS settings and global hotkeys stay untouched.
 pub static TEST_COPY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The shell's say on ⌘Q (`ask_before_quit`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // Windows has no ⌘Q; its Quit is the tray's
+struct AskQuit(std::rc::Rc<dyn Fn(&mut App)>);
+impl gpui::Global for AskQuit {}
+
+/// From now on ⌘Q runs `ask`, which quits or asks first.
+pub fn ask_before_quit(cx: &mut App, ask: impl Fn(&mut App) + 'static) {
+    cx.set_global(AskQuit(std::rc::Rc::new(ask)));
+}
+
+/// ⌘Q and the app menu's Quit. Before the window is up there is nothing to lose.
+#[cfg(target_os = "macos")]
+fn quit_by_hand(cx: &mut App) {
+    match cx.try_global::<AskQuit>().map(|a| a.0.clone()) {
+        Some(ask) => ask(cx),
+        None => cx.quit(),
+    }
+}
+
 /// Opens `url` in the browser, except from a test copy (`--mute-audio`), which logs it: tests never open the owner's
 /// browser. Every external open goes through here.
 pub fn open_url(url: &str, cx: &App) {

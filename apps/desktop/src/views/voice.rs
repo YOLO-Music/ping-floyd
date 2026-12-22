@@ -34,7 +34,7 @@ impl Shell {
     pub(super) fn set_links(&mut self, v: BTreeMap<MemberId, pf_rtc::Link>, cx: &mut Context<Self>) {
         let feed = &mut self.voice_ui.feed;
         feed.links = v.into_iter().map(|(id, l)| (id, l.into())).collect();
-        log_delays(feed, super::call_view::now_ms());
+        log_delays(feed, super::people::now_ms());
         cx.notify();
     }
 }

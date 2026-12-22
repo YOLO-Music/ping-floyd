@@ -1,4 +1,5 @@
 <script>
+  import Segments from './ui/Segments.svelte';
   import Question from './ui/Question.svelte';
   // Scheduled jams (pf-core's `schedule`): the room's list, your answer (Going is the room's; Maybe and Can't go stay on
   // this device), and add, edit and delete for a jam's maker or an admin. Times show in this device's own zone.
@@ -50,11 +51,7 @@
         <span class="hint">{when(e.when)}{e.voice ? ` · ${e.voice}` : ''} · by {e.by}</span>
       </div>
       <p class="hint going">{e.going.length ? `Going: ${e.going.join(', ')}` : 'Nobody is going yet.'}</p>
-      <div class="segment" role="group" aria-label={`Your answer to ${e.title}`}>
-        {#each ANSWERS as [k, words] (k)}
-          <button aria-pressed={e.me === k} onclick={() => send('schedule', { t: 'rsvp', c: { id: e.id, rsvp: k } })}>{words}</button>
-        {/each}
-      </div>
+      <Segments label={`Your answer to ${e.title}`} options={ANSWERS} value={e.me} pick={(k) => send('schedule', { t: 'rsvp', c: { id: e.id, rsvp: k } })} />
       <div class="chips-row">
         <button class="chip" onclick={() => saveIcs(e)}><Icon name="download" /> Add to calendar</button>
         {#if e.mine || admin}

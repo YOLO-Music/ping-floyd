@@ -317,6 +317,7 @@ fn due(st: &serde_json::Value, since: std::time::Instant) -> bool {
 async fn take_input(n: usize, st: &serde_json::Value, cx: &mut gpui::AsyncApp) {
     if st["do"] == "quit" {
         eprintln!("smoke: PASS, {n} steps");
+        crate::mixer::flush_saves(); // exit() skips the quit hooks
         std::process::exit(0);
     }
     if let Err(why) = input_step(st, cx).await {
