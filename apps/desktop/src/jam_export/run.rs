@@ -105,8 +105,16 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir); // what can't go now goes at the next launch
-        let _ = std::fs::remove_file(self.dir.with_extension("lock"));
+        clear(&self.dir);
+    }
+}
+
+/// The folder and then its lock: one that can't go now (a virus scanner holds a file) keeps it, and goes at the next
+/// launch.
+fn clear(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+    if !dir.exists() {
+        let _ = std::fs::remove_file(dir.with_extension("lock"));
     }
 }
 
@@ -116,8 +124,7 @@ pub(super) fn clear_scratch(jam: &Path) {
         let lock = f.path();
         let ours = lock.extension().is_some_and(|e| e == "lock");
         if ours && std::fs::File::open(&lock).is_ok_and(|f| f.try_lock().is_ok()) {
-            let _ = std::fs::remove_dir_all(lock.with_extension(""));
-            let _ = std::fs::remove_file(&lock);
+            clear(&lock.with_extension(""));
         }
     }
 }
@@ -438,6 +445,24 @@ mod tests {
         clear_scratch(&jam);
         assert!(!left.exists() && !left.with_extension("lock").exists());
         assert!(running.dir.exists(), "another copy's");
+        // a file in it held open: the folder stays, and its lock, so the next launch clears it
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let mut hold = std::fs::OpenOptions::new();
+            let held = (hold
+                .write(true)
+                .create(true)
+                .share_mode(0)
+                .open(running.dir.join("held")))
+            .unwrap();
+            let dir = running.dir.clone();
+            drop(running);
+            assert!(dir.exists() && dir.with_extension("lock").exists());
+            drop(held);
+            clear_scratch(&jam);
+        }
+        #[cfg(not(windows))]
         drop(running);
         assert_eq!(std::fs::read_dir(jam.join("export")).unwrap().count(), 0);
         clear_scratch(&jam.join("none"));
@@ -466,6 +491,7 @@ mod tests {
         })
         .unwrap();
         let strip = StripSpec {
+            id: 0,
             input: InputSpec::Mono(0),
             mix: MixSpec::default(),
             slots: vec![Some(SlotSpec {
@@ -543,6 +569,7 @@ mod tests {
         })
         .unwrap();
         let strip = |class: &str| StripSpec {
+            id: 0,
             input: InputSpec::Mono(0),
             mix: MixSpec::default(),
             slots: vec![Some(SlotSpec {
