@@ -559,6 +559,8 @@ impl Mixer {
                 .app
                 .clone()
                 .or_else(|| s.input.label.clone())
+                // nothing picked: the ASIO driver the engine took for it
+                .or_else(|| (self.device.driver.as_ref()).and(self.device.name.clone()))
                 .unwrap_or_else(|| "Default mic".into()),
             low_latency: low,
             can_low_latency: s.input.app.is_none() && !s.daw(),

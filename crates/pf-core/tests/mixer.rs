@@ -3768,6 +3768,7 @@ fn a_fresh_strip_on_an_asio_driver_lights_it_and_can_leave_it_for_the_default_ou
     m.apply(driver_opened("Made Up ASIO", 8, 4), &st);
     assert_eq!(lit_output(&m).as_deref(), Some("Made Up ASIO"));
     let vm = m.vm();
+    assert_eq!(vm.strips[0].source, "Made Up ASIO", "the strip says what it runs on");
     let names: Vec<_> = vm
         .output_devices
         .iter()

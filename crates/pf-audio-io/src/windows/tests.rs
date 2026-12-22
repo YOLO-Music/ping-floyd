@@ -219,6 +219,10 @@ fn a_period_another_app_locked_is_opened_at_that_period() {
     };
     let locked: Error = ::windows::core::Error::from(AUDCLNT_E_ENGINE_PERIODICITY_LOCKED).into();
     let o = open(locked.clone(), Some(BufferSize::F256), false).unwrap();
+    assert!(
+        locked.to_string().contains("0x88890028"),
+        "Windows has no words for it: {locked}"
+    );
     assert_eq!(o.config.buffer, BufferSize::F256, "what it runs at");
     assert_eq!(o.refused, None, "exclusive was never tried: nothing to say of it");
     let o = open(locked.clone(), Some(BufferSize::F256), true).unwrap();

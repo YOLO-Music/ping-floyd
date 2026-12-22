@@ -155,6 +155,14 @@ impl Drop for WasapiStream {
     }
 }
 
+/// Windows' words for an error, or its code: it has none for its own audio errors.
+fn words(e: &::windows::core::Error) -> String {
+    match e.message() {
+        m if m.trim().is_empty() => format!("Windows audio error {:#010X}", e.code().0),
+        m => m,
+    }
+}
+
 impl From<::windows::core::Error> for Error {
     fn from(e: ::windows::core::Error) -> Self {
         let code = e.code();
@@ -171,9 +179,9 @@ impl From<::windows::core::Error> for Error {
         ]
         .contains(&code)
         {
-            Self::Unsupported(e.message())
+            Self::Unsupported(words(&e))
         } else {
-            Self::Driver(e.message())
+            Self::Driver(words(&e))
         }
     }
 }
