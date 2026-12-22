@@ -560,6 +560,8 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
     /// next sign-in brings it back); what only this device has stays, so admin is never lost.
     async fn sign_out(&mut self, everywhere: bool) {
         let st = self.api.st.clone();
+        // first: any call may find the session ended elsewhere and forget it
+        let user = st.get("accountUser").unwrap_or_default();
         self.send_waiting().await;
         // never blocked for good: asked, and a yes goes through
         if self.racks_unsaved() && !self.ask(AccountEvent::AskSignOutUnsaved).await {
@@ -596,12 +598,12 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                 st.remove(k);
             }
         }
-        let user = st.get("accountUser").unwrap_or_default();
-        let lost = self.dms_only_here(&user).await;
+        let on_account = self.dms_held(&user).await;
         let body = if everywhere { json!({ "all": true }) } else { json!({}) };
         // signed out here either way
         let _ = self.api.call::<Value>("logout", body).await;
         self.forget();
+        let lost = self.dms_only_here(&user, &on_account); // now: some may have come during the request
         if (!held.is_empty() || lost.is_some())
             && self
                 .ask(AccountEvent::AskRemoveSecrets {
