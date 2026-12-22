@@ -920,6 +920,10 @@ impl WebFriend {
                     data: Signal::Description { description: d },
                     ..
                 }) => {
+                    // a list that changes between descriptions can leave their picture dark for good (`Peer::only_vp8`)
+                    for codec in ["VP9/", "AV1/", "H264/", "H265/"] {
+                        assert!(!d.sdp.contains(codec), "our {} lists {codec}", d.kind);
+                    }
                     let offer = d.kind == "offer";
                     let kind = if offer { SdpType::Offer } else { SdpType::Answer };
                     let remote = Sdp::parse(&d.sdp, kind).unwrap();

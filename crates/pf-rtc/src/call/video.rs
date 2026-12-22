@@ -5,7 +5,6 @@
 
 use std::time::{Duration, Instant};
 
-use libwebrtc::MediaType;
 use libwebrtc::audio_source::native::NativeAudioSource;
 use libwebrtc::media_stream::MediaStream;
 use libwebrtc::media_stream_track::MediaStreamTrack;
@@ -16,7 +15,7 @@ use libwebrtc::prelude::{
     NV12Buffer, RtcAudioTrack, RtcVideoTrack, RtpSender, RtpTransceiverDirection, VideoBuffer, VideoFrame,
     VideoResolution, VideoRotation,
 };
-use libwebrtc::rtp_parameters::{DegradationPreference, RtpCodecCapability};
+use libwebrtc::rtp_parameters::DegradationPreference;
 use libwebrtc::video_frame::native::VideoFrameBufferExt;
 use libwebrtc::video_source::native::NativeVideoSource;
 use libwebrtc::video_stream::native::NativeVideoStream;
@@ -128,8 +127,8 @@ fn pusher(source: NativeVideoSource) -> Box<dyn FnMut(&Frame<'_>) + Send> {
 /// subsampled picture needs, kept between frames so a steady stream allocates only the picture it hands out.
 ///
 /// Colour: libyuv's `i420_to_argb` is BT.601 limited range. That is what the stream says: we send VP8 only (see
-/// `vp8_first`), whose colour-space bit means BT.601, and `pusher` converts with the same matrix; the wrapper doesn't
-/// expose a frame's own colour space, so there is nothing else to read.
+/// `Peer::only_vp8`), whose colour-space bit means BT.601, and `pusher` converts with the same matrix; the wrapper
+/// doesn't expose a frame's own colour space, so there is nothing else to read.
 fn picture(buffer: &dyn VideoBuffer, max_width: u32, full: &mut Vec<u8>) -> Option<Picture> {
     let owned;
     let i420 = match (buffer.as_i420(), buffer.as_native()) {
@@ -208,12 +207,6 @@ fn stop(peer: &Peer, sender: Option<RtpSender>) {
             tracing::debug!("stopping a transceiver: {e}");
         }
     }
-}
-
-/// VP8 first: what an answer lists first is what the other end sends.
-pub(super) fn vp8_first(mut codecs: Vec<RtpCodecCapability>) -> Vec<RtpCodecCapability> {
-    codecs.sort_by_key(|c| !c.mime_type.eq_ignore_ascii_case("video/VP8"));
-    codecs
 }
 
 impl Task {
@@ -343,14 +336,9 @@ impl Task {
         if kind == VideoKind::Camera {
             self.label_camera(id); // before the offer that carries it, on the same socket, so it lands first
         }
-        let vp8 = vp8_first(self.factory.get_rtp_sender_capabilities(MediaType::Video).codecs);
         let Some(peer) = self.peers.get_mut(id) else { return };
         match peer.add_own(MediaStreamTrack::Video(track), &stream) {
             Ok(slot) => {
-                // keep VP8 (today's rule): H.264 stalled VideoToolbox for seconds
-                if let Err(e) = slot.set_codec_preferences(vp8) {
-                    tracing::debug!("codec preferences: {e}");
-                }
                 let sender = slot.sender();
                 match kind {
                     VideoKind::Screen => peer.video.screen = Some(sender),

@@ -68,8 +68,8 @@ pub(crate) struct Peer {
     pub(crate) window: super::stats::Window,
     /// Our video senders on it, and its video coming in.
     pub(crate) video: super::video::PeerVideo,
-    /// The video codecs we can receive, VP8 first.
-    receives: Vec<RtpCodecCapability>,
+    /// VP8 and what repairs its losses (`only_vp8`).
+    vp8: Vec<RtpCodecCapability>,
 }
 
 impl Peer {
@@ -96,6 +96,9 @@ impl Peer {
         pc.on_track(Some(Box::new(move |t| {
             drop(tx.send(Event::Track(i.clone(), generation, t)));
         })));
+        let mut vp8 = factory.get_rtp_receiver_capabilities(MediaType::Video).codecs;
+        let others = ["video/VP9", "video/AV1", "video/H264", "video/H265"];
+        vp8.retain(|c| !others.iter().any(|o| c.mime_type.eq_ignore_ascii_case(o)));
         Ok(Self {
             pc,
             generation,
@@ -113,7 +116,7 @@ impl Peer {
             kinds: Vec::new(),
             window: super::stats::Window::default(),
             video: super::video::PeerVideo::default(),
-            receives: super::video::vp8_first(factory.get_rtp_receiver_capabilities(MediaType::Video).codecs),
+            vp8,
         })
     }
 
@@ -169,6 +172,7 @@ impl Peer {
             offer_to_receive_audio: None,
             offer_to_receive_video: None,
         };
+        self.only_vp8();
         let offer = self
             .pc
             .create_offer(options)
@@ -239,7 +243,7 @@ impl Peer {
         if kind != SdpType::Offer {
             return Ok(None);
         }
-        self.prefer_received();
+        self.only_vp8();
         let answer = self
             .pc
             .create_answer(AnswerOptions::default())
@@ -248,15 +252,15 @@ impl Peer {
         self.set_local(answer, SdpType::Answer).await.map(Some)
     }
 
-    /// Slots we don't send in (a friend's) keep to codecs we can receive. Without preferences, the answer to a web friend
-    /// whose camera went off lists what we can send too, and our next offer repeats that list as ours to receive:
-    /// libwebrtc refuses it.
-    fn prefer_received(&self) {
+    /// Every video slot, ours and the friend's, lists VP8 alone in each description of ours. A list that changes between
+    /// our answer and our next offer (VP9's profiles and H.265's parameters do) has libwebrtc make the slot's decoder
+    /// anew, and a packet still waiting for the old one takes the new one's output away for good: the friend's picture
+    /// stays dark. And a codec we can only send, listed in an answer, is one our next offer is refused for.
+    /// VP8 as in today's app: H.264 stalled `VideoToolbox` for seconds.
+    fn only_vp8(&self) {
         for t in self.pc.transceivers() {
-            let video = matches!(t.receiver().track(), Some(MediaStreamTrack::Video(_)));
-            if video
-                && t.sender().track().is_none()
-                && let Err(e) = t.set_codec_preferences(self.receives.clone())
+            if matches!(t.receiver().track(), Some(MediaStreamTrack::Video(_)))
+                && let Err(e) = t.set_codec_preferences(self.vp8.clone())
             {
                 tracing::debug!("codec preferences: {e}");
             }
