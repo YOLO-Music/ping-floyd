@@ -39,3 +39,38 @@ fn a_groups_r_arms_the_members_that_had_an_input_and_folding_is_yours(cx: &mut T
         })
         .unwrap();
 }
+
+#[gpui::test]
+fn a_linked_edit_is_refused_whole_while_one_of_its_tracks_records(cx: &mut TestAppContext) {
+    let h = shell("jam-group-lock", false, cx);
+    let clip = |id: u32| json!({ "id": id, "start": 0, "len": 96000, "offset": 0, "blob": "x", "length": 96000 });
+    let mut vm = open(&json!([
+        { "id": 1, "name": "A", "clips": [clip(11)] },
+        { "id": 2, "name": "B", "clips": [clip(12)] },
+    ]));
+    let o = vm.open.as_mut().unwrap();
+    std::sync::Arc::make_mut(o.song.as_mut().unwrap())["groups"] =
+        json!([{ "id": 9, "name": "Drums", "color": 0, "tracks": [1, 2] }]);
+    o.locks = vec![pf_core::jam::vm::LockVm {
+        name: "Ben".into(),
+        tracks: Some(vec![json!(2)]),
+        mine: false,
+    }];
+    h.window
+        .update(cx, |s, _, cx| {
+            s.jam.update(cx, |j, cx| {
+                j.set_vm(vm, cx);
+                let song = j.song.clone().unwrap();
+                j.sel = std::collections::BTreeSet::from([song.tracks[0].clips[0].key.clone()]);
+                j.link_sel();
+                assert_eq!(j.sel.len(), 2);
+                // with the chip off it is one region again, and that one may still go
+                let all = super::super::model::delete_ops(&song, &j.sel);
+                j.ops(all);
+                assert_eq!(j.status.as_deref(), Some("Ben is recording on “B”: wait for the take."));
+                j.toggle_linked(&json!(9), cx);
+                assert!(!j.song.as_ref().unwrap().groups[0].linked);
+            });
+        })
+        .unwrap();
+}
