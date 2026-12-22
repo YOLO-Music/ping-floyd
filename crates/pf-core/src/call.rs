@@ -22,6 +22,9 @@ pub enum CallEvent {
     Muted(bool),
     /// Each friend's playback gains, with Deafen, their Mute for me and Mute friends' instruments applied.
     Gains(BTreeMap<MemberId, Gains>),
+    /// Another room's call from here on (ids start over, the old calls are closed): answer `Command::HandedOver`, so a
+    /// signal sent for the old room never reaches the new one.
+    HandOver,
     /// The Audio quality choice.
     Quality(AudioQuality),
     /// Max everything: our speech at the music rate too.

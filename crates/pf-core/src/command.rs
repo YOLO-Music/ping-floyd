@@ -256,6 +256,9 @@ pub enum Command {
         /// Friends whose screen share we're receiving.
         shares: Vec<MemberId>,
     },
+    /// The platform's calls answer [`CallEvent::HandOver`](crate::CallEvent::HandOver): what they send from now on is the
+    /// new room's.
+    HandedOver,
     /// Scheduled jams: add, edit, answer, delete (the list is `RoomVm.schedule`).
     Schedule(crate::schedule::ScheduleCmd),
 }

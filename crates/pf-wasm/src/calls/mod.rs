@@ -404,6 +404,7 @@ impl Calls {
                 self.max_all = on;
                 self.tune_all();
             }
+            CallEvent::HandOver => {} // one room at a time on the web
             CallEvent::Buffer(b) => {
                 self.buffer = b;
                 for peer in self.peers.values() {

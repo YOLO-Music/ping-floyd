@@ -145,6 +145,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             return;
         }
         self.jam_voice_timer = None;
+        let joining = self.voice.is_none();
         if jam(&channel) {
             if !jam(&self.voice) {
                 self.voice_back.clone_from(&self.voice);
@@ -156,6 +157,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         }
         self.voice.clone_from(&channel);
         self.send_voice(None);
+        // muted before this room let us in: it was never told
+        if let Some((muted, deafened)) = self.mic.filter(|m| joining && (m.0 || m.1)) {
+            self.send(&ClientMsg::Mic { muted, deafened });
+        }
         let fx = self.jam.voice_asked(channel, self.clock.now_ms());
         self.jam_effects(fx);
     }

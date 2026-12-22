@@ -24,6 +24,12 @@ pub enum JamCmd {
         dir: Option<PathBuf>,
         layout: Layout,
     },
+    /// As `Init`, for a second room beside the first: the takes a crash left were queued at launch already, and one just
+    /// ending must not go twice.
+    Attach {
+        dir: Option<PathBuf>,
+        layout: Layout,
+    },
     Open(String),
     Close,
     New {
@@ -157,7 +163,12 @@ impl JamState {
         match c {
             JamCmd::Init { dir, layout } => {
                 self.layout = layout;
-                self.init(dir, now);
+                self.init(dir);
+                self.recover(now);
+            }
+            JamCmd::Attach { dir, layout } => {
+                self.layout = layout;
+                self.init(dir);
             }
             JamCmd::Open(id) => self.open_song(&id, &mut fx),
             JamCmd::Close => self.close(now),

@@ -286,7 +286,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             self.mine.clear();
             self.pics.clear();
             self.profiles.clear();
-            self.chat = ChatVm::default();
+            self.chat = ChatVm {
+                room: self.chat.room.take(),
+                ..ChatVm::default()
+            };
             self.people = PeopleVm {
                 room: self.people.room.take(),
                 ..PeopleVm::default()
@@ -299,6 +302,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             self.typing.clear();
             self.deadlines.clear();
             self.room = RoomVm {
+                room: self.room.room.take(),
                 lite,
                 key,
                 call: self.room.call.settings(),

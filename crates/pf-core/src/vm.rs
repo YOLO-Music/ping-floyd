@@ -14,6 +14,20 @@ pub(crate) trait Revised {
     fn revision_mut(&mut self) -> &mut u64;
 }
 
+/// Puts `cur` in the watch if anything but its revision changed, one revision on.
+pub(crate) fn put<T: PartialEq + Clone + Revised>(tx: &tokio::sync::watch::Sender<T>, cur: &T) {
+    tx.send_if_modified(|old| {
+        let mut next = cur.clone();
+        *next.revision_mut() = *old.revision_mut();
+        if next == *old {
+            return false;
+        }
+        *next.revision_mut() += 1;
+        *old = next;
+        true
+    });
+}
+
 macro_rules! revised {
     ($t:ty) => {
         impl Revised for $t {
@@ -56,6 +70,8 @@ pub enum Phase {
 #[allow(clippy::struct_excessive_bools)] // the room's own switches
 pub struct RoomVm {
     pub revision: u64,
+    /// The room it's of, as [`PeopleVm::room`].
+    pub room: Option<crate::RoomUrl>,
     pub phase: Phase,
     pub me: Option<MemberId>,
     /// A lite session: history and roster only.
@@ -269,6 +285,8 @@ pub struct DmVm {
 #[serde(rename_all = "camelCase")]
 pub struct ChatVm {
     pub revision: u64,
+    /// The room it's of, as [`PeopleVm::room`].
+    pub room: Option<crate::RoomUrl>,
     pub channels: Vec<ChannelVm>,
     /// The open songs' chats (`jam:<id>`), apart from the room's channels.
     pub songs: Vec<ChannelVm>,

@@ -15,7 +15,7 @@ use crate::jam::vm::JamVm;
 use crate::platform::{BoxFuture, Clock, Conn, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket};
 mod rename;
 
-use crate::vm::{ChannelVm, ChatVm, Delivery, Event, OfflineVm, PeopleVm, Phase, Problem, Revised, RoomVm};
+use crate::vm::{ChannelVm, ChatVm, Delivery, Event, OfflineVm, PeopleVm, Phase, Problem, RoomVm, put};
 
 mod connection;
 mod direct;
@@ -384,18 +384,6 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     }
 
     fn publish(&self) {
-        fn put<T: PartialEq + Clone + Revised>(tx: &watch::Sender<T>, cur: &T) {
-            tx.send_if_modified(|old| {
-                let mut next = cur.clone();
-                *next.revision_mut() = *old.revision_mut();
-                if next == *old {
-                    return false;
-                }
-                *next.revision_mut() += 1;
-                *old = next;
-                true
-            });
-        }
         put(&self.out.room, &self.room);
         put(&self.out.chat, &self.chat);
         put(&self.out.people, &self.people);
@@ -550,6 +538,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             | Command::SetMaxEverything(_)
             | Command::SetVoiceBuffer(_)
             | Command::CallState { .. }) => self.call_command(c),
+            Command::HandedOver => {} // `rooms.rs`'s
             Command::SetStatus {
                 status,
                 emoji,
