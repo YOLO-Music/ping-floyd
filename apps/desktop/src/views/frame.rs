@@ -68,7 +68,7 @@ impl Shell {
 
     /// The sidebar: room name and its buttons, channels, voice channels, then the voice panel and your row.
     #[allow(clippy::too_many_lines)]
-    pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn render_sidebar(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal();
         let this = cx.weak_entity();
         let room = self.current.clone().unwrap_or_default();
@@ -194,7 +194,8 @@ impl Shell {
             .children(self.render_dm_rows(cx))
             .child(voice_list)
             .child(heading("Jams").child(icon("flask-conical", 14., rgb(AMBER))))
-            .child(jam_row);
+            .child(jam_row)
+            .children(self.render_songs(window, cx));
         if self.room.phase != pf_core::Phase::Joined {
             scroll = scroll.child(crate::widgets::notice::line("reconnecting", "Reconnecting…".into()).p_2());
         }
@@ -211,6 +212,7 @@ impl Shell {
         // the dock has every call control: while it shows, this keeps the status only
         let dock = self.call_shown();
         if let Some(channel) = self.me_in_voice() {
+            let channel = self.voice_name(channel);
             let mixer_btn = icon_btn("mixer", "sliders-vertical", "Mixer", None)
                 .debug_selector(|| "mixer-button".into())
                 .on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx)));

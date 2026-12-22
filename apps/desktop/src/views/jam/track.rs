@@ -132,6 +132,15 @@ impl JamView {
         cx.notify();
     }
 
+    /// A name typed in Song settings.
+    pub(super) fn menu_name(&self, text: &str) {
+        if !self.read_only()
+            && let Some(op) = name_op(&Naming::Song, text)
+        {
+            self.send(JamCmd::Op(op));
+        }
+    }
+
     fn name_submit(&mut self, text: &str, cx: &mut Context<Self>) {
         if let Some(op) = self.naming.take().and_then(|w| name_op(&w, text)) {
             self.send(JamCmd::Op(op));

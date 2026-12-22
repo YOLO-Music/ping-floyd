@@ -25,4 +25,5 @@ pub mod storage;
 pub mod synth;
 pub mod take;
 pub mod together;
+pub mod tree;
 pub mod vm;
