@@ -5,14 +5,14 @@ use std::time::Instant;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred, div, px, rgb,
 };
 use pf_core::{AudioDeviceVm, COLORS, MixerCommand as C, NoiseMode, SlotAt, SlotVm, StripVm};
 
 use super::look;
 use super::{
-    AMBER, DragSlot, DragStrip, GREEN, Ghost, MixerWindow, Open, RED, chip, face, hex, icon_chip, lamp, menu_face,
-    menu_row, sends, take_locked, twin_number, x_chip,
+    AMBER, DragSlot, DragStrip, GREEN, Ghost, MixerWindow, Open, RED, chip, face, hex, icon_chip, lamp, menu_row,
+    sends, take_locked, twin_number, x_chip,
 };
 use crate::palette::pal;
 use crate::views::{FocusNext, FocusPrev};
@@ -186,7 +186,13 @@ impl MixerWindow {
             .when(!full, gpui::Styled::hidden)
             .child(self.source(&s, this));
         if self.open == Some(Open::Source(id)) {
-            mid = mid.child(self.source_list(&s, this));
+            // over the strip, not in it: the lamps stay where they are, and in the window
+            let t = this.clone();
+            let list = self.source_list(&s, this).on_mouse_down_out(move |_, _, cx| {
+                cx.stop_propagation(); // else the name's own button opens it again
+                t.update(cx, |m, cx| m.toggle(Open::Source(id), cx)).ok();
+            });
+            mid = mid.child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(list)));
         }
         if !s.channels.is_empty() {
             mid = mid.child(channel_chips(&s, self.vm.taking, this));
@@ -992,7 +998,12 @@ impl MixerWindow {
             .justify_center()
             .text_size(gpui::rems(11. / 16.))
             .overflow_hidden();
-        let name = div().flex_1().min_w(px(0.)).truncate().child(s.source.clone());
+        let name = div()
+            .id(("source-name", id.0))
+            .flex_1()
+            .min_w(px(0.))
+            .truncate()
+            .child(s.source.clone());
         // an app's sound has no device (nor a dry copy)
         if s.record_dry.is_none() {
             return well.text_color(rgb(pal().muted)).child(name).into_any_element();
@@ -1024,7 +1035,6 @@ impl MixerWindow {
             .focusable()
             .tab_stop(true)
             .map(focus_ring)
-            .tooltip(crate::widgets::tooltip::tip(full_name))
             .when(s.pick_mic, |d| {
                 d.bg(look::tint(AMBER, 0.35))
                     .border_1()
@@ -1036,7 +1046,8 @@ impl MixerWindow {
                     .items_center()
                     .gap(gpui::rems(2. / 16.))
                     .when(taking, |d| d.opacity(0.5))
-                    .child(name)
+                    // on the name only: over the arrow it would cover it
+                    .child(name.tooltip(crate::widgets::tooltip::tip(full_name)))
                     .children(number.map(|k| div().flex_none().child(format!("#{k}"))))
                     .child(icon("chevron-down", 10., rgb(pal().muted))),
             )
@@ -1070,7 +1081,7 @@ impl MixerWindow {
     }
 
     /// Every input the engine lists, the strip's own picked; one that's unplugged stays, picked and saying so.
-    fn source_list(&self, s: &StripVm, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
+    fn source_list(&self, s: &StripVm, this: &WeakEntity<MixerWindow>) -> gpui::Stateful<gpui::Div> {
         let (id, n) = (s.id, s.number);
         let mut p = div()
             .id(("sources", id.0))
@@ -1081,30 +1092,20 @@ impl MixerWindow {
             .flex_col()
             .gap(gpui::rems(2. / 16.))
             .p_1()
+            .w(gpui::rems(240. / 16.))
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .accessibility_id(crate::widgets::SCROLLS)
+            .occlude()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(look::line()))
+            .shadow(vec![look::shadow(4., 16., 0.35, false)])
             .bg(rgb(pal().bg));
         // keyed by device, so a relist never moves the focus to another one
         let row = |key: &str, label: String, name: String, note: String, picked: bool| {
-            menu_face((gpui::ElementId::from(("source-row", id.0)), key.to_owned()), label)
-                .role(Role::RadioButton)
-                .aria_toggled(if picked {
-                    accesskit::Toggled::True
-                } else {
-                    accesskit::Toggled::False
-                })
-                // the name wraps: it's what tells devices apart
-                .h_auto()
-                .py_1()
-                .flex_col()
-                .items_start()
-                .gap_0()
-                .when(picked, |d| d.bg(look::tint(pal().accent, 0.3)))
-                .child(div().w_full().child(name))
-                .child(
-                    div()
-                        .text_size(gpui::rems(10. / 16.))
-                        .text_color(rgb(pal().muted))
-                        .child(note),
-                )
+            let key = (gpui::ElementId::from(("source-row", id.0)), key.to_owned());
+            super::device_row(key, label, name, note, picked)
         };
         if s.unplugged {
             p = p.child(row(

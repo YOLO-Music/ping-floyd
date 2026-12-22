@@ -6,7 +6,6 @@ use gpui::{
     StatefulInteractiveElement, Styled, Toggled, Window, div, prelude::*, rgb,
 };
 use pf_core::Command;
-use pf_core::jam::state::JamCmd;
 use pf_core::{ChannelVm, ChatVm, MessageVm};
 use pf_proto::{MsgId, Reply};
 
@@ -175,8 +174,7 @@ impl JamView {
         let (me, id) = (cx.weak_entity(), id.to_owned());
         items.push(MenuItem::new("Open", move |_, cx| {
             me.update(cx, |s, cx| {
-                s.show(Some(&id), cx);
-                s.send(JamCmd::Open(id.clone()));
+                s.open_asked(&id, cx);
             })
             .ok();
         }));
@@ -596,6 +594,9 @@ impl JamView {
         if !self.vm.songs.iter().any(|s| s.id == id) {
             self.status = Some("That song is gone.".into());
             return cx.notify();
+        }
+        if !self.may_open(id, cx) {
+            return;
         }
         self.link_song = Some(id.to_owned());
         self.go_bar = Some(bar);

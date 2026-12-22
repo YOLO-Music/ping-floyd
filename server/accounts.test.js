@@ -353,6 +353,28 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
   assert.ok(JSON.stringify(after.settings).length <= SYNC_MAX);
 });
 
+test("settings: Next's effect racks are only kept encrypted, outside the 64 KB, and never aged out (#1093)", async () => {
+  const ip = '10.0.77.1';
+  const up = await call('signup', { user: 'racks-user', password: 'rack password 1' }, ip);
+  const token = up.token;
+  const key = await syncKey('rack password 1', up.ksalt);
+  const big = await sealValue(key, 'racks', 'x'.repeat(96 * 1024));
+  const plain = await call('settings', { token, enc: 'v1', set: { racks: { v: '{"inputs":[]}', t: 1 } } }, ip);
+  assert.equal(plain.racks, true);
+  assert.deepStrictEqual(plain.skipped, ['racks']);
+  const kept = await call('settings', { token, enc: 'v1', set: { racks: { v: big, t: 1 } } }, ip);
+  assert.equal(kept.settings.racks.v, big);
+  // t = 1 is long past GONE_KEEP: the next write must not prune it, and a full 64 KB doc still takes the rest
+  const later = await call('settings', { token, enc: 'v1', set: { saved: { v: '[]', t: 2 }, name: { v: 'Rack', t: 2 } } }, ip);
+  assert.equal(later.settings.racks.v, big);
+  assert.equal(later.settings.name.v, 'Rack');
+  const huge = await sealValue(key, 'racks', 'x'.repeat(100 * 1024));
+  assert.deepStrictEqual((await call('settings', { token, enc: 'v1', set: { racks: { v: huge, t: 3 } } }, ip)).skipped, ['racks']);
+  assert.equal((await call('settings', { token }, ip)).settings.racks, undefined); // an app without enc never gets it
+  const reset = await call('recover', { user: 'racks-user', code: up.recovery, password: 'rack password 2' }, ip);
+  assert.equal((await call('settings', { token: reset.token, enc: 'v1' }, ip)).settings.racks, undefined);
+});
+
 test('settings: roomsGone (#765) is kept when well formed; a plain rooms list keeps its save times', async () => {
   const ip = '10.0.5.8';
   const { token } = await call('signup', { user: 'roomie', password: 'roomie password' }, ip);

@@ -22,7 +22,7 @@ use crate::platform::{MaybeSend, Storage};
 use crate::vm::Revised;
 
 pub use device::{AudioDevice, DeviceChoiceVm, InputChoiceVm};
-pub use scenes::{SavedVm, SceneCommand};
+pub use scenes::{RacksVm, SavedVm, SceneCommand};
 pub use vm::{AddGuess, AudioDeviceVm, GateVm, JamStripVm, MasterVm, MixerVm, SlotVm, StripVm, Track};
 
 /// Who the Song (the backing track and the jam song) plays for: today's `rtc.playsFor` 'me', 'call', 'all'.
@@ -786,6 +786,8 @@ pub struct Mixer {
     engine_problem: Option<String>,
     /// Where friends and Hear play: the device picked (its id), if not the one the strips run on. Saved.
     output_pick: Option<String>,
+    /// Its name, to say which device is unplugged. Saved.
+    output_name: Option<String>,
     output_problem: Option<String>,
     /// Why each aux slot's app doesn't play.
     app_problems: [Option<String>; AUX],
@@ -794,6 +796,10 @@ pub struct Mixer {
     /// The saved scenes and strip presets, checked.
     scenes: Vec<Json>,
     presets: Vec<Json>,
+    /// The account's effect racks, while its server keeps them.
+    account_racks: Option<RacksVm>,
+    /// Plug-in names saved with them, for one not installed here.
+    rack_names: std::collections::BTreeMap<String, String>,
     /// The mix's fingerprint as last saved or loaded as a scene.
     last_scene: Option<String>,
     /// The Scenes panel's last word: saved, loaded, what was left out.
@@ -877,6 +883,7 @@ impl Mixer {
             devices: None,
             device: Device::default(),
             output_pick: st.get("monitorDevice").filter(|d| !d.is_empty()),
+            output_name: st.get("monitorDeviceName").filter(|d| !d.is_empty()),
             output_problem: None,
             app_problems: Default::default(),
             sent: Sent::default(),
@@ -900,6 +907,8 @@ impl Mixer {
                 .unwrap_or_default(),
             scenes: Vec::new(),
             presets: Vec::new(),
+            account_racks: None,
+            rack_names: std::collections::BTreeMap::new(),
             last_scene: None,
             scene_status: None,
             plays_for: PlaysFor::Me,
@@ -1158,12 +1167,15 @@ impl Mixer {
     fn plugin_name(&self, uid: &str) -> String {
         self.plugins.iter().find(|p| p.uid == uid).map_or_else(
             || {
-                if self.scanned {
-                    "Plug-in not found"
-                } else {
-                    "Plug-in loading…"
-                }
-                .to_owned()
+                let saved = self.rack_names.get(uid).cloned();
+                saved.unwrap_or_else(|| {
+                    if self.scanned {
+                        "Plug-in not found"
+                    } else {
+                        "Plug-in loading…"
+                    }
+                    .to_owned()
+                })
             },
             |p| p.name.clone(),
         )
