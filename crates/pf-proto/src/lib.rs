@@ -66,6 +66,7 @@ pub(crate) const SERVER_T: &[&str] = &[
     "voiceChannels",
     "jams",
     "chat",
+    "system",
     "update",
     "dm",
     "pins",

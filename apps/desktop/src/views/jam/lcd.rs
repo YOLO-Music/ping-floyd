@@ -197,6 +197,13 @@ impl JamView {
                 }
                 cx.stop_propagation();
             }))
+            // Enter and Space; the mouse types on the way up, unless it scrubbed
+            .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
+                if e.is_keyboard() {
+                    let v0 = s.song.as_ref().map_or(0.0, |song| f.of(song, &s.sel));
+                    s.lcd_type(f, v0, w, cx);
+                }
+            }))
             .cursor(CursorStyle::ResizeUpDown)
             .rounded(u(4.))
             .hover(|d| d.bg(tint(LCD_TEXT, 0.08)))
@@ -249,15 +256,21 @@ impl JamView {
         if sc.moved {
             self.lcd_send(sc.field, sc.now, cx);
         } else {
-            self.lcd.typing = Some(sc.field);
-            self.lcd.typing_for.clone_from(&self.sel);
-            self.lcd.typing_song.clone_from(&self.song_id);
-            self.lcd.input.update(cx, |t, cx| t.set_text(&format!("{}", sc.v0), cx));
-            let h = gpui::Focusable::focus_handle(self.lcd.input.read(cx), cx);
-            window.focus(&h, cx);
+            self.lcd_type(sc.field, sc.v0, window, cx);
         }
         cx.notify();
         true
+    }
+
+    /// The field's type-in box, holding `v0`.
+    fn lcd_type(&mut self, f: Field, v0: f64, window: &mut Window, cx: &mut Context<Self>) {
+        self.lcd.typing = Some(f);
+        self.lcd.typing_for.clone_from(&self.sel);
+        self.lcd.typing_song.clone_from(&self.song_id);
+        self.lcd.input.update(cx, |t, cx| t.set_text(&format!("{v0}"), cx));
+        let h = gpui::Focusable::focus_handle(self.lcd.input.read(cx), cx);
+        window.focus(&h, cx);
+        cx.notify();
     }
 
     fn lcd_send(&mut self, f: Field, to: f64, cx: &mut Context<Self>) {

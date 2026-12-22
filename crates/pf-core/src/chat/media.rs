@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use fancy_regex::Regex;
 use url::Url;
 
-use crate::helpers::jsre;
+use crate::jsre;
 use crate::{ImageVm, PreviewVm};
 
 /// At most this many pictures a message.

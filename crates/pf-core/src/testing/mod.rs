@@ -1,6 +1,9 @@
 //! In-memory fakes of the platform traits (ADR-021), so the session is tested without sockets or real time.
 //! Run tests with `#[tokio::test(start_paused = true)]`: time then jumps to the next timer when everything is idle.
 
+#[cfg(test)]
+pub(crate) mod ts;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

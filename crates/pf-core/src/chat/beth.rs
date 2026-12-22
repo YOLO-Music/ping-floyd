@@ -1,9 +1,11 @@
 //! Chat effects and the baby faces (`renderer/beth.ts`): an easter egg, no user docs.
 
+// A port of today's TypeScript, kept close to it so the fixtures match bit for bit.
+#![allow(clippy::decimal_bitwise_operands, clippy::format_collect)]
 // the SVG strings are copied from the TS, whose `#` colours need the hashes in some and not others
 #![allow(clippy::needless_raw_string_hashes)]
 
-use super::{js, jsre};
+use crate::{js, jsre};
 use fancy_regex::Regex;
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
@@ -183,4 +185,60 @@ pub fn baby_face(seed: f64, name: &str) -> String {
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="13" cy="37" r="4" fill="{skin}"/><circle cx="51" cy="37" r="4" fill="{skin}"/><circle cx="32" cy="36" r="19" fill="{skin}"/>{hair}{hat}<g fill="#222">{eyes}</g><circle cx="21" cy="42" r="3.5" fill="#ff8fa3" opacity=".5"/><circle cx="43" cy="42" r="3.5" fill="#ff8fa3" opacity=".5"/>{mouth}{extra}</svg>"##
     )
+}
+
+#[cfg(test)]
+// Tests may unwrap: a bad fixture should fail loudly.
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use crate::chat::beth;
+    use crate::testing::ts::same;
+    use crate::testing::ts::{cases, load};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn beth_matches_the_ts() {
+        let f = load(include_str!("../../fixtures/beth.json"));
+        for (i, o) in cases(&f, "beth") {
+            same!(json!(beth::is_beth(i.as_str().unwrap())), o, "{i}");
+        }
+        for (i, o) in cases(&f, "choco") {
+            same!(json!(beth::is_choco(i.as_str().unwrap())), o, "{i}");
+        }
+        for (i, o) in cases(&f, "eeNorm") {
+            same!(json!(beth::ee_norm(i.as_str().unwrap())), o, "{i}");
+        }
+        for (i, o) in cases(&f, "squeeze") {
+            same!(json!(beth::squeeze(i.as_str().unwrap())), o, "{i}");
+        }
+        let strings = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|s| s.as_str().map(String::from))
+                .collect()
+        };
+        for (i, o) in cases(&f, "eeHit") {
+            same!(json!(beth::ee_hit(i[0].as_str().unwrap(), &strings(&i[1]))), o, "{i}");
+        }
+        for (i, o) in cases(&f, "chatEffects") {
+            let got: Vec<Value> = beth::chat_effects(i[0].as_str().unwrap(), &strings(&i[1]), &strings(&i[2]))
+                .into_iter()
+                .map(|e| match e {
+                    beth::Effect::Beth { text: Some(t) } => json!({"kind": "beth", "text": t}),
+                    beth::Effect::Beth { text: None } => json!({"kind": "beth"}),
+                    beth::Effect::Choco => json!({"kind": "choco"}),
+                    beth::Effect::Magic { fx } => json!({"kind": "magic", "fx": fx}),
+                })
+                .collect();
+            same!(Value::Array(got), o, "{i}");
+        }
+        for (i, o) in cases(&f, "babyFace") {
+            same!(
+                json!(beth::baby_face(i[0].as_f64().unwrap(), i[1].as_str().unwrap())),
+                o,
+                "{i}"
+            );
+        }
+    }
 }

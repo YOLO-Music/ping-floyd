@@ -651,7 +651,7 @@ export class Room extends DurableObject {
   // at most every stored message (KEEP per channel). The text and name are matched here, not in SQL: SQLite's lower() and
   // NOCASE fold ASCII only, and É must find é (as in a hosted room).
   search(s) {
-    const where = [`json_extract(msg, '$.text') IS NOT NULL`],
+    const where = [`json_extract(msg, '$.text') IS NOT NULL`, `json_extract(msg, '$.system') IS NULL`],
       args = [];
     const add = (sql, ...a) => {
       where.push(sql);

@@ -114,14 +114,14 @@ fn running_daw() -> Option<&'static str> {
 }
 
 /// The status dialog's emoji for a search: Unicode's list only.
-pub(crate) fn status_emoji_found(q: &str) -> Vec<&'static pf_core::helpers::emoji::Emoji> {
-    use pf_core::helpers::emoji;
+pub(crate) fn status_emoji_found(q: &str) -> Vec<&'static pf_core::chat::emoji::Emoji> {
+    use pf_core::chat::emoji;
     emoji::find(&emoji::query_of(q), &[], emoji::all())
 }
 
 /// A status's emoji must be one of Unicode's (or none).
 pub(super) fn is_status_emoji(e: &str) -> bool {
-    e.is_empty() || pf_core::helpers::emoji::all().iter().any(|x| x.e == e)
+    e.is_empty() || pf_core::chat::emoji::all().iter().any(|x| x.e == e)
 }
 
 thread_local! {

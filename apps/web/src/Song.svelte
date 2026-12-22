@@ -84,7 +84,7 @@
   <section class="song-chat" aria-label="Song chat" bind:this={chatBox}>
     {#if !desk}<h3><Icon name="message-square" /> Song chat</h3>{/if}
     <ul class="found">
-      {#each chat?.messages ?? [] as m (m.key)}<li><b>{m.name}</b> <Linked text={m.text} /></li>{:else}<li class="empty">No messages about this song yet.</li>{/each}
+      {#each chat?.messages ?? [] as m (m.key)}<li class:system={m.system}>{#if m.system}{m.text}{:else}<b>{m.name}</b> <Linked text={m.text} />{/if}</li>{:else}<li class="empty">No messages about this song yet.</li>{/each}
     </ul>
     <form class="search" onsubmit={sendChat}>
       <input bind:value={text} aria-label="Message about this song" placeholder="Message about this song" autocomplete="off" enterkeyhint="send" />
@@ -188,6 +188,7 @@
   .dot-rec { width: 8px; height: 8px; border-radius: 50%; background: #ed4245; display: inline-block; }
   .warn { color: #f0b232; }
   .song-chat { padding-bottom: 8px; }
+  .found li.system { color: var(--muted); font-size: 12px; }
   .song-chat h3 { display: flex; align-items: center; gap: 6px; }
   .song-chat :is(h3, li, .search) { padding-inline: 12px; }
   /* a phone: the name, then the transport, then the rest, each on its own row */

@@ -1,5 +1,5 @@
 //! Scenes (the whole mix) and strip presets (one strip's processing), as today's `renderer/scenes.ts` keeps them:
-//! `scenes`, `stripPresets` and `presetsGone` in today's shapes (`helpers::presets` checks and maps them), and the
+//! `scenes`, `stripPresets` and `presetsGone` in today's shapes (`presets` checks and maps them), and the
 //! Low latency strips' racks of each under `presetRacks:<uuid>` (`{racks: {<key>: rack}}`, today's
 //! `presets/<uuid>.json`), which never leave the computer.
 
@@ -9,11 +9,11 @@ use serde_json::Value;
 
 use super::{EngineChange, Input, Mixer, StripId, new_key};
 use crate::account::as_kept;
-use crate::helpers::presets::{
+use crate::platform::Storage;
+use crate::presets::{
     GONE_MAX, Json, PRESETS_CHARS, PRESETS_MAX, Recall, SCENES_CHARS, SCENES_MAX, gone_from, low_of, mix_sig,
     preset_fits, preset_from, preset_onto, presets_from, recall_scene, scene_inputs, scene_name, scenes_from,
 };
-use crate::platform::Storage;
 
 /// A saved scene or strip preset, as the Scenes panel lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]

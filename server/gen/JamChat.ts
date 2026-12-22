@@ -5,4 +5,8 @@ import type { MsgId } from "./MsgId";
 /**
  * The song chat's messages when a song is opened, or `rationed` (the app keeps what it has).
  */
-export type JamChat = { channel: string, msgs?: Array<ChatMessage>, mine?: Array<MsgId>, rationed?: boolean, };
+export type JamChat = { channel: string, msgs?: Array<ChatMessage>, mine?: Array<MsgId>, rationed?: boolean, 
+/**
+ * Its system lines (#637), beside `msgs`: an app from before them shows none.
+ */
+system?: Array<ChatMessage>, };
