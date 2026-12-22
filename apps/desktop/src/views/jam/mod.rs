@@ -1145,6 +1145,9 @@ impl JamView {
             self.transport.pos = at; // where the engine stopped
             self.player.stop(); // and ends a take
             self.rec_stopped();
+        } else if let Some(no) = rec::cant_play(self.player.device_state()) {
+            self.status = Some(no.into());
+            self.player.mixer(pf_core::MixerCommand::Retry); // the next Play finds it open, or another one
         } else {
             self.transport.play_cycled(Instant::now(), end, self.loop_span());
             self.player.cycle(self.loop_span());

@@ -178,11 +178,21 @@ fn cant_record(device: Option<DeviceState>) -> Option<&'static str> {
     }
 }
 
-/// What to say when the transport must stop: the engine died, or a take's device went and isn't coming back.
+/// Why Play can't start now: the device didn't open, or stopped for good. With no engine the playhead runs on the clock.
+pub(super) fn cant_play(device: Option<DeviceState>) -> Option<&'static str> {
+    (device == Some(DeviceState::Closed)).then_some(
+        "No audio device is running: trying it again, so press Play in a moment, or pick another in the mixer.",
+    )
+}
+
+/// What to say when the transport must stop: the engine died, or the device went and isn't coming back.
 fn cut_off(died: bool, recording: bool, device: Option<DeviceState>) -> Option<&'static str> {
     match (died, recording) {
         (true, true) => Some("The audio engine stopped while you recorded: the take so far is kept."),
         (true, false) => Some("The audio engine stopped: press Play to go on."),
+        (false, false) if device == Some(DeviceState::Closed) => {
+            Some("The audio device stopped, and the song with it: press Play to try it again.")
+        }
         (false, true) if device == Some(DeviceState::Closed) => {
             Some("The audio device stopped while you recorded: the take so far is kept. Pick a device in the mixer.")
         }
@@ -669,10 +679,13 @@ impl JamView {
         let Some(why) = cut_off(died, recording, self.player.device_state()) else {
             return;
         };
-        if self.transport.playing() {
+        // a play for everyone goes on with the others, unheard here
+        let theirs = !died && !recording && self.vm.together.play.as_ref().is_some_and(|p| p.joined);
+        if self.transport.playing() && !theirs {
             let at = self.now();
             self.transport.stop(Instant::now(), self.loop_span());
             self.transport.pos = at;
+            self.player.stop(); // the engine doesn't play on by itself once a device opens
             self.status = Some(why.into());
         }
         if recording {
@@ -1245,17 +1258,25 @@ mod tests {
         assert!(cut_off(true, true, None).unwrap().contains("engine stopped while"));
         assert!(cut_off(true, false, Some(D::Opening)).unwrap().contains("press Play"));
         for d in [Some(D::Opening), Some(D::Running), None] {
-            assert_eq!(
-                cut_off(false, true, d),
-                None,
-                "{d:?}: a reset, or the engine's end not counted yet"
-            );
+            for recording in [true, false] {
+                assert_eq!(
+                    cut_off(false, recording, d),
+                    None,
+                    "{d:?}: a reset, or the engine's end not counted yet"
+                );
+            }
         }
-        assert_eq!(
-            cut_off(false, false, Some(D::Closed)),
-            None,
-            "no take: the playhead runs on the clock"
-        );
+    }
+
+    #[test]
+    fn a_failed_output_stops_the_song_and_says_so_and_play_tries_it_again() {
+        use super::{DeviceState as D, cant_play, cut_off};
+        let stopped = cut_off(false, false, Some(D::Closed)).unwrap();
+        assert!(stopped.contains("press Play to try it again"));
+        assert!(cant_play(Some(D::Closed)).unwrap().contains("trying it again"));
+        for d in [Some(D::Opening), Some(D::Running), None] {
+            assert_eq!(cant_play(d), None, "{d:?}: it plays, or as soon as the device runs");
+        }
     }
 
     #[test]
