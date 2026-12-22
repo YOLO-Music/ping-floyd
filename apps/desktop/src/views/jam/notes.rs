@@ -722,7 +722,18 @@ impl JamView {
             out.push(
                 div()
                     .id(format!("jam-flag-m{i}"))
+                    .debug_selector(move || format!("jam-flag-m{i}"))
                     .role(Role::Button)
+                    .focusable()
+                    .tab_stop(true)
+                    // Enter and Space (the mouse's press is below)
+                    .on_click(cx.listener(move |s, e: &gpui::ClickEvent, _, cx| {
+                        if e.is_keyboard() {
+                            s.seek(at);
+                            cx.notify();
+                        }
+                    }))
+                    .focus_visible(|d| d.shadow(vec![crate::mixer::look::ring()]))
                     .aria_label(SharedString::from(format!("Marker {}, bar {}", m.name, bar_of(s, at))))
                     .absolute()
                     .left(u(x))

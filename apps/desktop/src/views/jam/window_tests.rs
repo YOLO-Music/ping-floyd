@@ -1646,4 +1646,26 @@ mod key_map {
         hit(&mut v, "space");
         assert!(jam(&h, &mut v, |j, _, _| j.transport.playing()));
     }
+
+    /// The ruler's marker flags are a Tab stop, and Enter goes to the marker.
+    #[gpui::test]
+    fn a_marker_flag_jumps_by_keyboard(cx: &mut TestAppContext) {
+        let found = (1..60).any(|n| {
+            let (h, mut v) = room("jam-keys-marker", cx);
+            let mut vm = open(&lanes());
+            vm.open.as_mut().unwrap().song = Some(Arc::new(json!({ "id": "s1", "name": "Blue", "bpm": 120,
+                "tracks": lanes(), "markers": [{ "id": 7, "at": 8, "name": "Chorus" }] })));
+            h.window
+                .update(&mut v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(vm, cx)))
+                .unwrap();
+            draw(&mut v);
+            for _ in 0..n {
+                v.simulate_keystrokes("shift-tab");
+                draw(&mut v);
+            }
+            hit(&mut v, "enter");
+            (jam(&h, &mut v, |j, _, _| j.now()) - 192_000.).abs() < 1.
+        });
+        assert!(found);
+    }
 }
