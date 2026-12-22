@@ -37,7 +37,7 @@
   });
 
   $effect(() => {
-    if (chat?.unread && ui.visible) send('markRead', { channel: chat.name });
+    if (chat?.unread && ui.visible && (!desk || sidePanel.tab === 'chat')) send('markRead', { channel: chat.name });
   });
 
   const desk = $derived(!ui.phone); // a computer (and a wide tablet): one header row, the timeline, a panel beside it
@@ -154,7 +154,7 @@
         <aside class="side" aria-label="Notes, chat and lyrics">
           <div class="side-head">
             <div class="segment side-tabs" role="group" aria-label="Panel">
-              {#each TABS as [k, words] (k)}<button aria-pressed={sidePanel.tab === k} onclick={() => showSide(k)}>{words}</button>{/each}
+              {#each TABS as [k, words] (k)}<button aria-pressed={sidePanel.tab === k} onclick={() => showSide(k)}>{words}{k === 'chat' && chat?.unread ? ` · ${chat.unread}` : ''}</button>{/each}
             </div>
             <button class="icon" aria-label="Close the panel" onclick={() => showSide('')}><Icon name="x" /></button>
           </div>
