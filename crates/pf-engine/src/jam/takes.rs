@@ -1,8 +1,8 @@
 //! Takes on disk: the writer thread's streams, each take's `.done`, and recovering a dead engine's.
 
-use super::{Finish, Recording, WRITE_EVERY};
+use super::{Finish, Place, Recording, WRITE_EVERY};
 use crate::wire::JamTakeDone;
-use rtrb::Consumer;
+use pf_audio::TapOut;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{Ordering::Acquire, Ordering::Relaxed};
@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver};
 
 /// One take's FLAC as it's written.
 pub(super) struct TakeOut {
-    from: Consumer<f32>,
+    from: TapOut,
     path: PathBuf,
     mono: bool,
     flac: Option<pf_files::FlacStream>,
@@ -19,13 +19,16 @@ pub(super) struct TakeOut {
     written: u64,
     /// The silence written first.
     lag: usize,
+    /// The silence written where frames were dropped, and the file's first frame of it.
+    silence: u64,
+    gap: Option<u64>,
     l: Vec<f32>,
     r: Vec<f32>,
 }
 
 impl TakeOut {
     /// Creates the file; `lag` frames of silence first (a dry copy's), not counted as tapped.
-    pub(super) fn open(from: Consumer<f32>, path: PathBuf, mono: bool, lag: usize) -> Self {
+    pub(super) fn open(from: TapOut, path: PathBuf, mono: bool, lag: usize) -> Self {
         let mut t = Self {
             from,
             path,
@@ -35,6 +38,8 @@ impl TakeOut {
             error: None,
             written: 0,
             lag,
+            silence: 0,
+            gap: None,
             l: Vec::new(),
             r: Vec::new(),
         };
@@ -67,20 +72,37 @@ impl TakeOut {
         }
     }
 
-    /// Everything in the ring onto the file (dropped, after a write failed).
+    /// Everything in the ring onto the file (dropped, after a write failed), silence where frames are missing, so what
+    /// comes after them stays in time.
     pub(super) fn drain(&mut self) {
-        let Ok(chunk) = self.from.read_chunk(self.from.slots() & !1) else {
+        let Ok(chunk) = self.from.audio.read_chunk(self.from.audio.slots() & !1) else {
             return;
         };
         let (a, b) = chunk.as_slices();
         self.l.clear();
         self.r.clear();
-        for pair in a.as_chunks::<2>().0.iter().chain(b.as_chunks::<2>().0) {
+        let mut pairs = a.as_chunks::<2>().0.iter().chain(b.as_chunks::<2>().0);
+        let end = self.written + chunk.len() as u64 / 2;
+        // a gap at the end waits for the frames after it
+        while let Some(gap) = self.from.gaps.peek().ok().copied().filter(|g| g.at < end) {
+            let _ = self.from.gaps.pop();
+            for pair in pairs.by_ref().take((gap.at - self.written) as usize) {
+                self.l.push(pair[0]);
+                self.r.push(pair[1]);
+            }
+            self.written = gap.at;
+            self.gap.get_or_insert(self.lag as u64 + gap.at + self.silence);
+            self.silence += gap.frames;
+            let len = self.l.len() + gap.frames as usize;
+            self.l.resize(len, 0.0);
+            self.r.resize(len, 0.0);
+        }
+        for pair in pairs {
             self.l.push(pair[0]);
             self.r.push(pair[1]);
         }
         chunk.commit_all();
-        self.written += self.l.len() as u64;
+        self.written = end;
         let (Some(flac), Some(file)) = (&mut self.flac, &mut self.file) else {
             return;
         };
@@ -117,7 +139,9 @@ impl TakeOut {
                 self.error = Some(e.to_string());
             }
         }
-        done.frames = self.written + self.lag as u64;
+        done.frames = self.written + self.silence + self.lag as u64;
+        // dropped to the end: the file is that much short
+        done.gap = self.gap.or((done.dropped > self.silence).then_some(done.frames));
         done.error = self.error.take();
         tell_done(&self.path, &done);
     }
@@ -180,6 +204,7 @@ pub(crate) fn recover(path: &Path) {
             latency: 0.0,
             cycle: None,
             dropped: 0,
+            gap: None,
             moved: 0.0,
             error: (!path.exists()).then(|| "the audio engine wasn't running".into()),
         },
@@ -193,12 +218,11 @@ pub(crate) fn recover(path: &Path) {
 
 /// The take writer: empties the rings into the files every [`WRITE_EVERY`], and once told the take is over (and
 /// the callback has stopped tapping), closes them.
-/// `since`: the takes begun when it was armed, if none was under way; `guess`: its place as armed, kept in
-/// `<file>.rec` once it taps.
+/// `take`: its place as the callback records it; `guess`: its latency as armed, kept in `<file>.rec` once it taps.
 pub(super) fn write_takes(
-    files: Vec<(Consumer<f32>, PathBuf, bool, usize)>,
+    files: Vec<(TapOut, PathBuf, bool, usize)>,
     rec: &Recording,
-    since: Option<u64>,
+    take: &Place,
     finish: &Receiver<Finish>,
     guess: &Finish,
 ) {
@@ -209,22 +233,22 @@ pub(super) fn write_takes(
     let mut asked: Option<Finish> = None;
     let over = |f: &Finish| {
         f.seq
-            .is_none_or(|s| rec.acked.load(Acquire) >= s && !rec.on.load(Acquire))
+            .is_none_or(|s| rec.closed.load(Acquire) >= s || rec.acked.load(Acquire) >= s && !take.on.load(Acquire))
     };
-    let tapped = || since.is_none_or(|b| rec.begun.load(Acquire) != b);
     let mut placed = false;
     loop {
         outs.iter_mut().for_each(TakeOut::drain);
-        if !placed && tapped() {
+        if !placed && take.begun.load(Acquire) {
             placed = true;
             for (i, out) in outs.iter().enumerate() {
                 out.keep_place(Some(&JamTakeDone {
-                    at: rec.at.load(Relaxed),
-                    head: rec.head.load(Relaxed),
+                    at: take.at.load(Relaxed),
+                    head: take.head.load(Relaxed),
                     frames: 0,
                     latency: guess.latency.get(i).copied().unwrap_or(0.0),
                     cycle: guess.cycle,
                     dropped: 0,
+                    gap: None,
                     moved: 0.0,
                     error: None,
                 }));
@@ -237,6 +261,7 @@ pub(super) fn write_takes(
             Ok(f) => asked = Some(f),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(WRITE_EVERY); // at once from here on: the callback's answer may be blocks away
                 asked.get_or_insert(Finish {
                     seq: None,
                     latency: Vec::new(),
@@ -253,11 +278,12 @@ pub(super) fn write_takes(
         moved: 0.0,
         cycle: None,
     });
-    let (at, head, frames) = if tapped() {
-        (rec.at.load(Relaxed), rec.head.load(Relaxed), rec.frames.load(Relaxed))
-    } else {
-        (0, 0, 0) // stopped before it played: an empty take
-    };
+    // stopped before it played: all 0, an empty take
+    let (at, head, frames) = (
+        take.at.load(Relaxed),
+        take.head.load(Relaxed),
+        take.frames.load(Relaxed),
+    );
     for (i, out) in outs.into_iter().enumerate() {
         let done = JamTakeDone {
             at,
@@ -266,6 +292,7 @@ pub(super) fn write_takes(
             latency: f.latency.get(i).copied().unwrap_or(0.0),
             cycle: f.cycle,
             dropped: frames.saturating_sub(out.written),
+            gap: None,
             moved: f.moved,
             error: None,
         };

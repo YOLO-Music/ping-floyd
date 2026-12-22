@@ -149,7 +149,8 @@ pub enum MixerCommand {
     Deafened(bool),
     /// A plug-in's state changed in the engine (a knob in its editor): kept with its slot, if `uid` still sits there.
     SlotState {
-        strip: usize,
+        /// The strip's own id ([`crate::EngineStrip::id`]), wherever it is by now.
+        id: u32,
         slot: usize,
         uid: String,
         state: String,

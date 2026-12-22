@@ -1,13 +1,13 @@
 //! The main thread's side of the jam room: requests, arming and recording takes, and what the callback is told.
 
 use super::{
-    Click, Control, Ends, Finish, Group, Latency, Loader, MAX_AHEAD, MEASURED_MAX, Msg, Player, STEMS, TAKE_RING,
-    Writer, player_with, sample, wall_ms, write_takes,
+    Click, Control, Ends, Finish, Group, Latency, Loader, MAX_AHEAD, MEASURED_MAX, Msg, Place, Player, STEMS,
+    TAKE_RING, Taps, Writer, player_with, sample, wall_ms, write_takes,
 };
 use crate::stream::Pool;
 use crate::wire::{JamArmTake, JamTrack, Request};
 use pf_audio::Tap;
-use rtrb::RingBuffer;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
 use std::sync::mpsc::{self};
@@ -142,17 +142,13 @@ impl Control {
         aux: impl Fn(usize) -> Option<f64>,
     ) {
         self.finish();
+        self.recording = (false, None); // its own Record starts it, never the last take's
         self.adjust = if adjust.is_finite() { adjust } else { 0.0 };
         let mut taps = Vec::with_capacity(takes.len());
         let mut files = Vec::with_capacity(takes.len());
         for t in takes {
-            let (ring, from) = RingBuffer::new(TAKE_RING);
-            taps.push(Tap {
-                strip: t.strip,
-                dry: t.dry,
-                ring,
-                dropped: 0,
-            });
+            let (tap, from) = Tap::new(t.strip, t.dry, TAKE_RING);
+            taps.push(tap);
             // a dry copy starts the rack's latency late, so it lines up with the take (today's `lag`)
             let lag = if t.dry {
                 self.chains.get(t.strip).copied().unwrap_or(0)
@@ -162,6 +158,11 @@ impl Control {
             files.push((from, t.path, mono(t.strip), lag));
         }
         let strips: Vec<(usize, Option<f64>)> = taps.iter().map(|t| (t.strip, aux(t.strip))).collect();
+        let take = Arc::<Place>::default();
+        let taps = Taps {
+            taps,
+            take: Arc::clone(&take),
+        };
         if self.ends.is_some() {
             self.send(Msg::Taps(taps));
         } else {
@@ -172,8 +173,7 @@ impl Control {
         }
         let (finish, done) = mpsc::channel();
         let rec = Arc::clone(&self.rec);
-        // tapping already (armed mid-take): these taps join the take under way
-        let since = (!rec.on.load(Acquire)).then(|| rec.begun.load(Acquire));
+        let place = Arc::clone(&take);
         // its place as it stands now, kept in `<file>.rec` for an engine that dies mid-take
         let guess = Finish {
             seq: None,
@@ -186,7 +186,7 @@ impl Control {
         };
         let spawned = std::thread::Builder::new()
             .name("pf-engine-take".into())
-            .spawn(move || write_takes(files, &rec, since, &done, &guess));
+            .spawn(move || write_takes(files, &rec, &place, &done, &guess));
         match spawned {
             Ok(_) => {
                 self.writer = Some(Writer {
@@ -194,7 +194,7 @@ impl Control {
                     strips,
                     out: None,
                     moved: 0.0,
-                    since,
+                    take,
                     from: None,
                     until: None,
                 });
@@ -241,12 +241,11 @@ impl Control {
 
     /// Whether the take under way plays what it keeps: past its count-in, and the pre-roll to the record point.
     pub(super) fn kept(&self) -> bool {
-        let (Some(w), rec) = (&self.writer, &self.rec) else {
-            return false;
-        };
-        let begun = w.since.is_none_or(|b| rec.begun.load(Acquire) != b);
-        let past = rec.frames.load(Relaxed).checked_sub(rec.head.load(Relaxed));
-        begun && past.is_some_and(|p| w.from.is_none_or(|f| rec.at.load(Relaxed) + p >= sample(f)))
+        let Some(w) = &self.writer else { return false };
+        let take = &w.take;
+        let begun = take.begun.load(Acquire);
+        let past = take.frames.load(Relaxed).checked_sub(take.head.load(Relaxed));
+        begun && past.is_some_and(|p| w.from.is_none_or(|f| take.at.load(Relaxed) + p >= sample(f)))
     }
 
     /// Where the callback ends the take under way by itself: once its slowest strip's frames reach the punch-out.
@@ -405,16 +404,22 @@ impl Control {
     pub(crate) fn closed(&mut self, pos: Option<u64>) {
         self.ends = None;
         self.pos = pos.unwrap_or(self.pos);
-        self.rec.on.store(false, Release);
+        // no callback takes the requests it was sent any more: a take that waits for one is over (#1448)
+        self.rec.closed.store(self.seq, Release);
         self.finish();
     }
 
     /// Hands decoded songs to the player and drops the ones it gave back; closes a take the callback punched out.
-    pub(crate) fn tick(&mut self) {
-        if self.writer.is_some() && self.seq > 0 && self.rec.ended.load(Acquire) == self.seq {
+    /// The songs' files that couldn't be read.
+    pub(crate) fn tick(&mut self) -> Vec<PathBuf> {
+        // one armed since, its Record not sent yet, has nothing to end (#1448)
+        let sent = self.writer.as_ref().is_some_and(|w| w.out.is_some());
+        if sent && self.rec.ended.load(Acquire) == self.seq {
             self.finish();
         }
+        let mut unread = Vec::new();
         while let Ok(song) = self.loaded.try_recv() {
+            unread.extend_from_slice(&song.unread);
             self.song = Some(Arc::clone(&song));
             self.send(Msg::Song(song));
         }
@@ -422,6 +427,7 @@ impl Control {
             while e.garbage.pop().is_ok() {}
             while e.taps.pop().is_ok() {}
         }
+        unread
     }
 
     fn send(&mut self, m: Msg) {

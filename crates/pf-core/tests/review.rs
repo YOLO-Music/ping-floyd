@@ -436,3 +436,61 @@ async fn f13_a_pendings_row_key_stays_when_the_rooms_copy_arrives() {
         .unwrap();
     assert_eq!(rows(&core)[0].0, before);
 }
+
+/// Whoever is signed in now: `None` signed out.
+#[derive(Clone, Default)]
+struct Whose(Arc<std::sync::Mutex<Option<&'static str>>>);
+
+impl Identity for Whose {
+    fn fresh(&self, _url: RoomUrl) -> impl Future<Output = Option<String>> + Send + use<> {
+        std::future::ready(self.0.lock().unwrap().map(pf_core::testing::identity))
+    }
+    fn signed_in(&self) -> bool {
+        self.0.lock().unwrap().is_some()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_person_gets_a_new_id_and_none_of_the_last_ones_direct_messages() {
+    for asked in [true, false] {
+        let (socket, mut net) = FakeSocket::new();
+        let who = Whose::default();
+        *who.0.lock().unwrap() = Some("ann");
+        let (mut core, task) = spawn_with(socket, TestClock::default(), who.clone());
+        tokio::spawn(task);
+        join(&core);
+        let mut s = net.accept().await.unwrap();
+        next_json(&mut s).await;
+        s.to_client.send(welcome(5, "s1", false, json!([]))).unwrap();
+        core.room.wait_for(|r| r.phase == Phase::Joined).await.unwrap();
+        core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
+        assert_eq!(next_json(&mut s).await["t"], "voice");
+        let dm = json!({"t": "dm", "msg": {"from": 6, "to": 5, "name": "bob", "text": "to ann", "ts": 9}});
+        s.to_client.send(dm.to_string()).unwrap();
+        core.chat.wait_for(|c| !c.dms.is_empty()).await.unwrap();
+        *who.0.lock().unwrap() = Some("zoe");
+        if asked {
+            let key = Some("zoes".to_owned());
+            core.commands.send(Command::Reidentify { key }).unwrap();
+            assert_eq!(next_json(&mut s).await["joined"], false, "friends hang up on ann");
+            assert_eq!(next_json(&mut s).await["t"], "leave");
+        } else {
+            drop(s); // the line dropped before the app said it
+        }
+        let mut s = net.accept().await.unwrap();
+        let j = next_json(&mut s).await;
+        assert_eq!(j["identity"], pf_core::testing::identity("zoe"));
+        assert!(j["resume"].is_null(), "not ann's id: {j}");
+        if asked {
+            assert_eq!(j["key"], "zoes");
+        }
+        core.chat.wait_for(|c| c.dms.is_empty()).await.unwrap();
+        s.to_client.send(welcome(9, "s9", false, json!([]))).unwrap();
+        let back = next_json(&mut s).await;
+        assert_eq!(
+            (&back["t"], &back["joined"]),
+            (&json!("voice"), &json!(true)),
+            "the call goes on"
+        );
+    }
+}

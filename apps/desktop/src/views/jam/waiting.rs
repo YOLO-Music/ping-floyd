@@ -30,7 +30,7 @@ pub(super) fn ghosts<'a>(waiting: &'a [WaitingVm], song: &'a Song) -> impl Itera
         })
 }
 
-fn clock(samples: f64) -> String {
+pub(super) fn clock(samples: f64) -> String {
     let s = (samples / RATE).round().max(0.0) as u64;
     format!("{}:{:02}", s / 60, s % 60)
 }

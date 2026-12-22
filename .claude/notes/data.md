@@ -34,6 +34,7 @@ One rule, `pf-core/src/account/kept.rs`, for the desktop (`Saved::remember`), th
 | pttKey, midi (the picked pedal's mute and talk); tray.json's mute, deafen and overlay keys | `keys.json` |
 | saved, reactUse, `drafts:` | `saved.json`, `reactions.json`, `drafts.json` |
 | the notification keys (`account_store::is_notify`), `mentionsSeen:` | `notify.json` |
+| direct messages (Next only, #625): `inbox:<user>` (the history, "" signed out), `inboxIn:<user> <n>` (what the account brought, until the inbox takes it in), `inboxSync:<user>` (what the account holds) | `dms.json`; the account's `dms` table (accounts.md) |
 | inputs, protect, mixerTab, scenes, stripPresets, presetsGone | `mixer.json` (racks: read from today's folder as each is asked for) |
 | jamClick, jamCountIn, jamBtHint, `jamOffset:` | `jam/rec.json` |
 | jamTrackH, `jamH:` | `jam-layout.json` |

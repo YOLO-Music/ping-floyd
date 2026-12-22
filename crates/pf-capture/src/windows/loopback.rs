@@ -159,6 +159,55 @@ fn drain(capture: &IAudioCaptureClient, ring: &mut rtrb::Producer<f32>) -> ::win
     Ok(())
 }
 
+/// What an activation is told, on the heap until its handler goes: Windows holds the handler until the activation is
+/// over, and may read these until then, also once we stopped waiting.
+struct Asked {
+    params: *mut AUDIOCLIENT_ACTIVATION_PARAMS,
+    /// A `VT_BLOB` pointing at `params`. `ManuallyDrop`, as its Drop would `PropVariantClear` (free) our blob.
+    prop: *mut ManuallyDrop<PROPVARIANT>,
+}
+
+impl Asked {
+    fn new(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> Self {
+        let params = Box::into_raw(Box::new(AUDIOCLIENT_ACTIVATION_PARAMS {
+            ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+                ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                    TargetProcessId: pid,
+                    ProcessLoopbackMode: mode,
+                },
+            },
+        }));
+        let prop = Box::into_raw(Box::new(ManuallyDrop::new(PROPVARIANT {
+            Anonymous: PROPVARIANT_0 {
+                Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
+                    vt: VT_BLOB,
+                    wReserved1: 0,
+                    wReserved2: 0,
+                    wReserved3: 0,
+                    Anonymous: PROPVARIANT_0_0_0 {
+                        blob: BLOB {
+                            cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+                            pBlobData: params.cast(),
+                        },
+                    },
+                }),
+            },
+        })));
+        Self { params, prop }
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        // SAFETY: both came from `Box::into_raw` in `new` and are freed only here, with the handler that owns them.
+        unsafe {
+            drop(Box::from_raw(self.prop));
+            drop(Box::from_raw(self.params));
+        }
+    }
+}
+
 /// Signals when the async activation finishes; must be agile, as the docs require.
 mod handler {
     #![allow(clippy::pedantic, reason = "the implement macro's output")]
@@ -172,8 +221,12 @@ mod handler {
     use ::windows::Win32::System::Com::{IAgileObject, IAgileObject_Impl};
     use ::windows::core::{Ref, implement};
 
+    /// Who waits, and what the activation reads: alive as long as Windows holds this.
     #[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]
-    pub(super) struct Activated(pub(super) SyncSender<()>);
+    pub(super) struct Activated(
+        pub(super) SyncSender<()>,
+        #[expect(dead_code, reason = "held for Windows, freed with this")] pub(super) super::Asked,
+    );
 
     impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
         fn ActivateCompleted(&self, _: Ref<IActivateAudioInterfaceAsyncOperation>) -> ::windows::core::Result<()> {
@@ -185,49 +238,79 @@ mod handler {
     impl IAgileObject_Impl for Activated_Impl {}
 }
 
-fn activate(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> Result<IAudioClient, CaptureError> {
-    let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
-        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
-            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
-                TargetProcessId: pid,
-                ProcessLoopbackMode: mode,
-            },
-        },
-    };
-    // a VT_BLOB pointing at `params`: ManuallyDrop, as its Drop would PropVariantClear (free) our stack blob
-    let prop = ManuallyDrop::new(PROPVARIANT {
-        Anonymous: PROPVARIANT_0 {
-            Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
-                vt: VT_BLOB,
-                wReserved1: 0,
-                wReserved2: 0,
-                wReserved3: 0,
-                Anonymous: PROPVARIANT_0_0_0 {
-                    blob: BLOB {
-                        cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
-                        pBlobData: (&raw mut params).cast(),
-                    },
-                },
-            }),
-        },
-    });
+/// Asks for `pid`'s loopback with `start` and waits up to `wait` for the handler to be called. What `start` is given to
+/// point at lives as long as the handler, so it must hold that for as long as it reads it.
+fn ask<T>(
+    pid: u32,
+    mode: PROCESS_LOOPBACK_MODE,
+    wait: Duration,
+    start: impl FnOnce(*const PROPVARIANT, &IActivateAudioInterfaceCompletionHandler) -> ::windows::core::Result<T>,
+) -> Result<T, CaptureError> {
+    let asked = Asked::new(pid, mode);
+    let prop = asked.prop.cast_const().cast::<PROPVARIANT>(); // ManuallyDrop is transparent
     let (tx, rx) = mpsc::sync_channel(1);
-    let handler: IActivateAudioInterfaceCompletionHandler = handler::Activated(tx).into();
-    // SAFETY: prop and params outlive the activation, which we wait for below before returning.
-    let operation = unsafe {
-        ActivateAudioInterfaceAsync(
-            VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
-            &IAudioClient::IID,
-            Some(&raw const *prop),
-            &handler,
-        )
-    }?;
-    rx.recv_timeout(Duration::from_secs(5))
+    let handler: IActivateAudioInterfaceCompletionHandler = handler::Activated(tx, asked).into();
+    let started = start(prop, &handler)?;
+    rx.recv_timeout(wait)
         .map_err(|_| CaptureError::Os("app audio activation timed out".into()))?;
+    Ok(started)
+}
+
+fn activate(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> Result<IAudioClient, CaptureError> {
+    let operation = ask(pid, mode, Duration::from_secs(5), |prop, handler| {
+        // SAFETY: the handler owns what `prop` points at, and Windows holds the handler until the activation is over,
+        // also past our wait.
+        unsafe {
+            ActivateAudioInterfaceAsync(
+                VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+                &IAudioClient::IID,
+                Some(prop),
+                handler,
+            )
+        }
+    })?;
     let (mut result, mut client) = (HRESULT(0), None);
     // SAFETY: the operation has completed; valid out-pointers.
     unsafe { operation.GetActivateResult(&raw mut result, &raw mut client) }?;
     result.ok()?;
     Ok(client.ok_or(CaptureError::NotFound)?.cast()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #1448: an activation that outlasts our wait still reads what it was told, as long as it holds the handler.
+    #[test]
+    fn an_activation_past_its_wait_still_has_what_it_was_told() {
+        let mut held = None;
+        let got = ask(
+            4_321,
+            PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+            Duration::from_millis(20),
+            |prop, handler| {
+                held = Some((prop, handler.clone())); // as Windows does; never answered
+                Ok(())
+            },
+        );
+        assert!(matches!(got, Err(CaptureError::Os(e)) if e.contains("timed out")));
+        // other heap and stack use, over anything that was freed
+        let noise: Vec<Box<[u8; 64]>> = (0..1_000).map(|_| Box::new([0xA5; 64])).collect();
+        let (prop, handler) = held.unwrap();
+        // SAFETY: the handler held here owns the PROPVARIANT and the parameters its blob points at.
+        let (vt, size, told) = unsafe {
+            let v = &(*prop).Anonymous.Anonymous;
+            let blob = v.Anonymous.blob;
+            #[expect(clippy::cast_ptr_alignment, reason = "it came from a Box of them")]
+            let params = &*blob.pBlobData.cast::<AUDIOCLIENT_ACTIVATION_PARAMS>();
+            (v.vt, blob.cbSize as usize, params.Anonymous.ProcessLoopbackParams)
+        };
+        assert_eq!((vt, size), (VT_BLOB, size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>()));
+        assert_eq!(told.TargetProcessId, 4_321);
+        assert_eq!(
+            told.ProcessLoopbackMode,
+            PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
+        );
+        drop((handler, noise));
+    }
 }

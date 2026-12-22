@@ -249,6 +249,23 @@ impl crate::ReadStore for MemReads {
     }
 }
 
+/// Signed in as `user`, whom rooms know as `a:<id>`.
+pub fn signed_in_as(st: &impl crate::Storage, user: &str, id: &str) {
+    let token = format!("token of {user}");
+    st.set("accountUser", user);
+    st.set("account", &token);
+    let hash = crate::account::sync_hash(&token);
+    st.set("accountWho", &format!("{hash} a:{id}"));
+}
+
+/// A signed identity as the account server gives it, for the account `id`.
+#[must_use]
+pub fn identity(id: &str) -> String {
+    use base64::Engine as _;
+    let claims = serde_json::json!({ "sub": id }).to_string();
+    format!("{}.signature", crate::account::seal::B64.encode(claims))
+}
+
 /// A friend's message, as a room delivered it.
 #[must_use]
 pub fn message(name: &str, text: &str, ts: u64) -> crate::MessageVm {

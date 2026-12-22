@@ -140,6 +140,7 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
         pins_known: BTreeSet::new(),
         stickers_asked: BTreeSet::new(),
         signed_in: false,
+        who: None,
         req: None,
         resume: None,
         reconnecting: 0,
@@ -255,6 +256,8 @@ struct Store<S, C, I, R> {
     poll_floor: u64,
     /// The last connect carried a signed identity: only then does the room keep our read times.
     signed_in: bool,
+    /// Whose the direct messages held here are: an account (`a:<id>`), or "" for a guest who isn't signed in.
+    who: Option<String>,
     req: Option<JoinRequest>,
     /// Our id back for a seamless reconnect; a new secret comes with each welcome.
     resume: Option<Resume>,
@@ -563,6 +566,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             | Command::SetVoiceBuffer(_)
             | Command::CallState { .. }) => self.call_command(c),
             Command::HandedOver => {} // `rooms.rs`'s
+            Command::Reidentify { key } => self.reidentify(key),
             Command::SetStatus {
                 status,
                 emoji,

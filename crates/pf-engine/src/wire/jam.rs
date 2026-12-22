@@ -1,24 +1,7 @@
-//! The jam room's songs, renders and takes as they cross the pipe.
+//! The jam room's songs and takes as they cross the pipe.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-
-/// What a rebounce renders.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct JamRender {
-    /// The strip whose rack (its slots not bypassed, in order) it runs through.
-    pub strip: usize,
-    /// A 48 kHz audio file (mono or stereo).
-    pub source: PathBuf,
-    /// Its first frame.
-    pub from: u64,
-    /// Frames of it.
-    pub length: u64,
-    /// Frames of silence after, for the rack's tails.
-    pub tail: u64,
-    /// The 24-bit stereo WAV it makes (a new file).
-    pub out: PathBuf,
-}
 
 /// One armed strip.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -48,8 +31,11 @@ pub struct JamTakeDone {
     pub latency: f64,
     /// The cycle while it recorded.
     pub cycle: Option<(f64, f64)>,
-    /// Frames lost (the writer fell behind): its timing can't be trusted past them.
+    /// Frames lost (the writer fell behind): silence in the file, or missing at its end.
     pub dropped: u64,
+    /// The file's first frame of them.
+    #[serde(default)]
+    pub gap: Option<u64>,
     /// The most the output moved while it recorded, in samples (headphones dropped out, or came back): what was played
     /// then is that far from its place. `latency` is the one it started with.
     #[serde(default)]
