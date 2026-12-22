@@ -925,8 +925,9 @@ impl Shell {
             cx.notify();
             return false;
         };
-        if i != self.channel {
-            self.open_channel(i, cx);
+        // the same channel under a conversation or the jam room still has to be shown
+        if i != self.channel || !self.channel_shown() {
+            self.show_channel(i, cx);
         }
         true
     }
