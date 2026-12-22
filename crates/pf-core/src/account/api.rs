@@ -61,6 +61,7 @@ impl<H: Http, St: Storage> Api<H, St> {
             body.insert("token".into(), t.clone().into());
         }
         let had = self.st.get("accountKsalt");
+        let changing = what == "password";
         let fetch = self
             .http
             .fetch(format!("{}/{what}", self.base), Some(Value::Object(body).to_string()));
@@ -75,6 +76,10 @@ impl<H: Http, St: Storage> Api<H, St> {
                 return Err(Fail::SignedOut(
                     text(&out, "error").unwrap_or_else(|| "Signed out. Sign in again.".into()),
                 ));
+            }
+            // the server failed on the way: the change may have gone through, as with no answer at all
+            if changing && res.status >= 500 {
+                return Err(Fail::Offline);
             }
             if !(200..300).contains(&res.status) {
                 return Err(Fail::Refused {

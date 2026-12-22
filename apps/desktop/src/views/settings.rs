@@ -114,7 +114,7 @@ impl Shell {
         palette::apply(self.prefs.theme(), self.prefs.accent_rgb(), self.os_dark);
         cx.refresh_windows(); // the mixer's and the song's own windows follow the theme live
         if let Err(e) = crate::prefs::save(&self.settings, &self.prefs) {
-            tracing::warn!("saving settings: {e}");
+            self.not_saved("your settings", &e);
         }
         cx.notify();
     }

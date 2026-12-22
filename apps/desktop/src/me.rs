@@ -1,8 +1,8 @@
 //! You, on this device: your status, chat font, profile picture and profile, kept in `me.json` in the settings folder
 //! (today's localStorage `presence…`, `status…`, `activity`, `chatFont`, `pic`, `profile`).
+use std::io;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 use base64::Engine as _;
 use pf_core::people::MyStatus;
@@ -32,26 +32,17 @@ pub struct MeFile {
 }
 
 impl MeFile {
-    /// Reads `dir/me.json`; a missing or damaged file is the defaults (a damaged one is left for the next save to replace).
+    /// Reads `dir/me.json`; a missing or damaged file is the defaults (a damaged one is set aside like `rooms.json`).
     #[must_use]
     pub fn load(dir: &Path) -> Self {
         let path = dir.join("me.json");
-        let me = fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| {
-                serde_json::from_str(&t)
-                    .map_err(|e| tracing::warn!("{} is damaged: {e}", path.display()))
-                    .ok()
-            })
-            .unwrap_or_default();
+        let me = crate::rooms::read_json(&path);
         Self { path, me }
     }
 
     /// Writes it through a temp file and a rename.
     pub fn save(&self) -> io::Result<()> {
-        let tmp = self.path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec(&self.me)?)?;
-        fs::rename(&tmp, &self.path)
+        crate::rooms::write_atomic(&self.path, &serde_json::to_vec(&self.me)?)
     }
 }
 
@@ -120,6 +111,8 @@ pub fn emoji_from(bytes: &[u8]) -> Option<String> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
