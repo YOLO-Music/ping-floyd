@@ -10,6 +10,7 @@
   import Question from './ui/Question.svelte';
   import Sheet from './ui/Sheet.svelte';
 
+  inbox('pull'); // what your other devices added
   const vm = $derived(core.inbox);
   const key = $derived(ui.view.with);
   const thread = $derived(vm.thread?.key === key ? vm.thread : null);

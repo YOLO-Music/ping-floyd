@@ -37,6 +37,7 @@ fancy-regex = "0.14"
 tracing = "0.1"
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 proptest = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 tokio-tungstenite = "0.28"

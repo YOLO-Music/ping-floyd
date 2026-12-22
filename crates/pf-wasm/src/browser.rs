@@ -263,9 +263,12 @@ impl App {
         watch!(chat_shown, "chat");
         watch!(core.people, "people");
         watch!(account.vm, "account");
-        let (mut events, cb) = (account.events, on_update.clone());
+        let (mut events, cb, dms) = (account.events, on_update.clone(), inbox.clone());
         spawn_local(async move {
             while let Some(e) = events.recv().await {
+                if matches!(e, pf_core::AccountEvent::DmsArrived) {
+                    dms.arrived();
+                }
                 tell(&cb, "accountEvent", &e);
             }
         });

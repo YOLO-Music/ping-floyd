@@ -12,7 +12,7 @@ use crate::{Delivery, ImageVm, MessageVm, Storage};
 
 pub(crate) mod shared;
 
-/// Asks the account for what other devices added. An inbox that never asked gets nothing: the web app has none yet.
+/// Asks the account for what other devices added. An inbox that never asked gets nothing.
 pub(crate) const PULL: &str = "inboxPull";
 
 /// Lines kept per conversation (the oldest go first).

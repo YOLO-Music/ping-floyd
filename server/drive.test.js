@@ -346,7 +346,7 @@ test('unlinked: a revoked token tells everyone and every call says relink; unlin
 });
 
 test('in the room server: /oauth/google and { t: "drive" } (admins link and unlink, members see the status)', async () => {
-  const worker = await unstable_dev('worker.ts', {
+  const worker = await unstable_dev('test-clock.js', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
     persist: false,
@@ -425,8 +425,11 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
       clip = track?.clips[0];
     } while (!clip);
     assert.deepEqual([clip.blob, clip.drive, clip.size, clip.by], ['take-file-0001', true, 3000, 'alice']);
+    const ahead = (ms) => fetch(`http://127.0.0.1:${worker.port}/__ahead?ms=${ms}`);
+    await ahead(2 * 3600e3); // long after: an hour used to be all it was remembered (#1589)
     a.send({ t: 'jam', do: 'uploaded', ticket: t.ticket, file: 'take-file-0001', req: 3 }); // a retry whose answer was lost (#1078)
     assert.deepEqual(await a.next('jamTicket'), { t: 'jamTicket', req: 3, blob: 'take-file-0001' }, 'answered again, not added twice');
+    await ahead(0);
     a.send({ t: 'jam', do: 'uploaded', ticket: t.ticket, file: 'other-file', req: 3 }); // a ticket is spent
     assert.match((await a.next('jamTicket')).error, /used, or is unknown/);
     a.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: bytes.length, start: 0, length: 48000, req: 4 });

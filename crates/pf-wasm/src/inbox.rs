@@ -46,10 +46,6 @@ impl pf_core::Storage for InboxStore {
         v
     }
     fn set(&self, key: &str, value: &str) {
-        // shortcut: the inbox asking the account to sync; the web's own history sync isn't built, so it never asks
-        if key == "inboxPull" {
-            return;
-        }
         LocalStore.set(key, value);
         if self.get(key).as_deref() != Some(value) {
             tell(&self.cb, "event", &json!({"t": "notice", "c": NOT_KEPT}));
@@ -94,6 +90,8 @@ enum Ask {
     Off(bool),
     /// Another tab wrote the history.
     Reload,
+    /// The inbox is on screen: what the account's other devices added is asked for.
+    Pull,
 }
 
 struct State {
@@ -279,6 +277,14 @@ impl Host {
             }
             !s.core.hidden(&key)
         });
+    }
+
+    /// The account brought messages from another device (`AccountEvent::DmsArrived`).
+    pub(crate) fn arrived(&self) {
+        self.set_owner();
+        self.sync();
+        self.s.borrow_mut().core.take_in();
+        self.feed();
     }
 
     /// The open room changed.
@@ -497,6 +503,7 @@ impl Host {
                     (s.open, s.looking) = (key.clone(), seen);
                     if seen && let Some(k) = &key {
                         s.core.read(k);
+                        s.core.pull();
                     }
                 }
                 if seen {
@@ -513,6 +520,7 @@ impl Host {
             Ask::Unblock(key) => self.s.borrow_mut().core.unblock(&key, js_sys::Date::now() as u64),
             Ask::Off(off) => self.s.borrow_mut().core.set_off(off),
             Ask::Reload => {} // `sync` above read it
+            Ask::Pull => self.s.borrow().core.pull(),
         }
         self.flush();
         Ok(out)

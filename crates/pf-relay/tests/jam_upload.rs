@@ -186,3 +186,35 @@ async fn a_used_ticket_gets_its_blob_again_and_a_bad_one_is_refused() {
     assert_eq!((status, body["error"].as_str()), (410, Some("The room was deleted.")));
     r.close().await;
 }
+
+/// A retry after the host restarted (#1589): the take's ticket is kept with it, so the same blob, not a second riff.
+#[tokio::test]
+async fn a_landed_ticket_outlives_a_restart_of_the_host() {
+    let data = std::env::temp_dir().join(format!("pf-relay-test-{}-relanded", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let opts = || Options {
+        port: 0,
+        host: Some("127.0.0.1".parse().unwrap()),
+        password: "pw".into(),
+        data_file: data.join("chat.json"),
+    };
+    let r = Relay::start(opts()).await.unwrap();
+    let mut alice = connect_async(format!("ws://127.0.0.1:{}/room/x", r.addr.port()))
+        .await
+        .unwrap()
+        .0;
+    send(&mut alice, json!({"t": "join", "name": "alice", "password": "pw"})).await;
+    next_t(&mut alice, "welcome").await;
+    let t = ticket(&mut alice, 1).await;
+    let (status, body) = post(r.addr.port(), &t, &mp3()).await;
+    assert_eq!(status, 200);
+    let blob = body["blob"].clone();
+    drop(alice);
+    r.close().await;
+
+    let r = Relay::start(opts()).await.unwrap();
+    let (status, body) = post(r.addr.port(), &t, &mp3()).await;
+    assert_eq!((status, &body["blob"]), (200, &blob));
+    r.close().await;
+    let _ = std::fs::remove_dir_all(&data);
+}

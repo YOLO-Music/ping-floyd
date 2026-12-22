@@ -75,7 +75,7 @@ const up = async (url, ms = 60000) => {
   return false;
 };
 const wrangler = (port = WR, insp = INSP, state = 'state', more = []) =>
-  start('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', `${port}`, '--inspector-port', `${insp}`, '--persist-to', path.join(tmp, state), ...more, '--assets', DIST, '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${KLIPY}/v2`, ...Object.entries({ GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'csecret', DRIVE_KEY: 'a test key, not a real one', GOOGLE_API: `http://127.0.0.1:${GOOG}`, GOOGLE_TOKEN: `http://127.0.0.1:${GOOG}/token`, DRIVE_REDIRECT: `${SITE}/oauth/google` }).flatMap(([k, v]) => ['--var', `${k}:${v}`])], {
+  start('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', `${port}`, '--inspector-port', `${insp}`, '--persist-to', path.join(tmp, state), ...more, '--assets', DIST, '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${KLIPY}/v2`, ...Object.entries({ GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'csecret', DRIVE_KEY: 'a test key, not a real one', GOOGLE_API: `http://127.0.0.1:${GOOG}`, GOOGLE_TOKEN: `http://127.0.0.1:${GOOG}/token`, DRIVE_REDIRECT: `${SITE}/oauth/google`, ACCOUNT_CALLS: 300 }).flatMap(([k, v]) => ['--var', `${k}:${v}`])], {
     cwd: path.join(ROOT, 'server')
   });
 // a fake KLIPY (its Tenor-style v2 API) for the room server's GIF search: six GIFs per search
@@ -1680,6 +1680,55 @@ async function alsoIn() {
   await shots('also-in-offline');
 }
 
+// --- A camera off and on again while the friend's answers are very late (#1589): the offer goes again after 10 s, so
+// two answers come for it, and the second must not be taken for the next offer's ---
+async function lateAnswer() {
+  const { browser } = chromes[2];
+  const fresh = async () => ({ ...chromes[2], ctx: (await browser('Target.createBrowserContext')).result.browserContextId });
+  const enter = async (name) => {
+    const p = await page(false, await fresh());
+    await p.go(SITE);
+    await p.until(`return !!$('.join-card')`, 15000);
+    await join(p, 'lateanswer', name);
+    await p.until(`return !!$('.sidebar .voice-chan')`, 15000);
+    await p.evaluate(`$('.sidebar .voice-chan').click()`);
+    await p.until(`return !!$('.voice-bar .cam') || !!$('.voice-card.picked .join-voice')`);
+    await p.evaluate(`$('.voice-card.picked .join-voice')?.click()`);
+    await p.until(`return !!$('.voice-bar .cam')`, 15000);
+    return p;
+  };
+  const a = await enter('ann');
+  const b = await enter('bob');
+  const camera = async (button, a) => {
+    await a.evaluate(`$('.voice-bar .cam').click()`);
+    await a.until(`return $('dialog.sheet[aria-label=Camera] video')?.videoWidth > 0 || !!$('dialog.sheet[aria-label=Camera] .stop')`, 15000);
+    await a.evaluate(`$('dialog.sheet[aria-label=Camera] ${button}').click()`);
+  };
+  // frames still arriving, not a last picture left standing
+  const live = `const v = $('.tile video:not(.mine)'); if (!v?.videoWidth) return false; const t = v.currentTime; await new Promise((r) => setTimeout(r, 1000)); return v.isConnected && v.currentTime > t`;
+  // bob's camera on and off twice leaves ann two video slots she never sent on: her camera takes one each time it
+  // comes on, so the offer for "on again" looks like the one before it
+  for (const n of [1, 2]) {
+    await camera('.primary', b);
+    check(`late answer: A sees bob's camera (${n})`, await a.until(live, 20000));
+    await camera('.stop', b);
+    await a.until(`return !$('.tile video:not(.mine)')`, 10000);
+    await sleep(1000);
+  }
+  await camera('.primary', a);
+  check('late answer: B sees the camera to begin with', await b.until(live, 20000));
+  await b.evaluate(`window.__send = WebSocket.prototype.send; window.__held = 0; WebSocket.prototype.send = function (d) { if (/"kind":"answer"|"type":"answer"/.test(d)) { __held++; setTimeout(() => __send.call(this, d), 12000); } else __send.call(this, d); }`);
+  await camera('.stop', a);
+  await sleep(1000);
+  await camera('.primary', a);
+  await sleep(27000); // both late answers, and the next offer's own
+  const held = await b.evaluate(`return __held`);
+  await b.evaluate(`WebSocket.prototype.send = __send`);
+  check('late answer: the camera turned off and on again reaches B', held >= 2 && (await b.until(live, 15000)), `${held} answers held`);
+  await a.close();
+  await b.close();
+}
+
 // --- One inbox across rooms (#625). ivy is a guest on a phone with both rooms
 // saved; otto is signed in, so ivy has one conversation with him whichever room he is in ---
 async function inboxAcross() {
@@ -1932,6 +1981,28 @@ async function inboxAcross() {
   check('inbox: "Remove them" takes the history with it, and nothing writes it back', await z.until(`return !!$('.join-card') && !localStorage['inbox:zoe_w'] && !Object.keys(localStorage).some((k) => k.startsWith('inboxSent:'))`, 15000), await z.evaluate(`return Object.keys(localStorage).join() + ' ' + localStorage['inbox:zoe_w']`));
   await z.close();
   await ivy.close();
+
+  // otto's other computer: his conversation with another account comes through his own (#625, #1589). One with a
+  // guest, as ivy's, stays on its device
+  await o.go(at); // a reload: its account sends what it has at once, not at the next five minutes
+  await o.until(`return !!$('.room-icon.dms')`, 20000);
+  const second = await page(false, await fresh());
+  await second.go(at);
+  await second.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
+  await click(second, '#account-open');
+  await second.until(`return !!$('.acct-form')`);
+  await fill(second, '[aria-label=Username]', 'otto_w');
+  await fill(second, '[aria-label=Password]', 'a long enough pw 1');
+  await second.evaluate(`$('.acct-form').requestSubmit()`);
+  await second.until(`return !$('.acct-form')`, 30000);
+  await sleep(3000); // the account's settings came: the page reloads
+  if (!(await second.until(`return !!$('.room-icon.dms')`, 5000))) await enter(second, 'depot', 'otto');
+  await second.until(`return !!$('.room-icon.dms')`, 20000);
+  await click(second, '.room-icon.dms');
+  const came = await second.until(`const b = $$('.inbox .chan').find((x) => x.textContent.includes('ann')); b?.click(); return !!b`, 30000);
+  check('inbox: the history follows you to your other devices', !!came && (await has(second, 'still for ann')) && (await lines(second)).includes('for ann|still for ann'), await second.evaluate(`return $('.inbox')?.textContent ?? $('body').textContent.slice(0, 200)`));
+  check('inbox: …and says where it is kept', await second.until(`return $('.inbox .kept')?.textContent === "Kept on your devices, encrypted on your account. Pictures aren't kept."`, 10000), await second.evaluate(`return $('.inbox .kept')?.textContent`));
+  await second.close();
   await o.close();
 }
 
@@ -2169,7 +2240,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(pianoRoll).then(alsoIn).then(inviteByWho).then(waysOut).then(inboxAcross); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(pianoRoll).then(alsoIn).then(inviteByWho).then(waysOut).then(inboxAcross).then(lateAnswer); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 

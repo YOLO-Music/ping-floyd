@@ -336,6 +336,24 @@ pub fn open_url(url: &str, cx: &App) {
     }
 }
 
+/// Opens one of our own files in the OS's app for it, except from a test copy, as [`open_url`].
+pub fn open_file(path: &std::path::Path, cx: &App) {
+    if TEST_COPY.load(std::sync::atomic::Ordering::Relaxed) {
+        tracing::info!("test copy: not opened: {}", path.display());
+    } else {
+        cx.open_with_system(path);
+    }
+}
+
+/// The third-party notices the packaged app ships (#983; packaging/notices.sh), if this copy has them: in the Mac
+/// bundle's Resources, beside the program on Windows.
+pub fn notices_file() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = if cfg!(target_os = "macos") { "../Resources" } else { "." };
+    let file = exe.parent()?.join(dir).join("THIRD-PARTY-NOTICES.txt");
+    file.is_file().then_some(file)
+}
+
 /// A test copy (`--mute-audio`) never changes the OS's Start with the computer. Call once at start.
 pub fn mark_test_copy(on: bool) {
     TEST_COPY.store(on, std::sync::atomic::Ordering::Relaxed);

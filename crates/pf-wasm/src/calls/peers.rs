@@ -6,6 +6,7 @@ use pf_rtc::{ice_ufrag, munge_opus};
 
 use super::{Calls, Handler, In, Peer, RESEND_POLLS, WATCHDOG, warn};
 use crate::browser::WebClock;
+use std::cell::Cell;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -72,6 +73,7 @@ impl Calls {
         {
             self.label_camera(id, cam);
         }
+        peer.resent.set(true);
         self.send(id, described("offer", offer.sdp()));
     }
 
@@ -155,6 +157,8 @@ impl Calls {
                 restart: false,
                 restarting: false,
                 waited: 0,
+                resent: Cell::new(false),
+                doubtful: false,
                 cam_in: None,
                 share_out: Vec::new(),
                 share_in: None,
@@ -262,6 +266,14 @@ impl Calls {
         {
             return;
         }
+        // an answer to nothing: ours took the second answer of the offer before it for its own, and this is its own
+        // (#1589: a camera back on stayed unsent). Offered again, so both ends agree.
+        if kind == RtcSdpType::Answer && peer.pc.signaling_state() == RtcSignalingState::Stable {
+            if std::mem::take(&mut peer.doubtful) {
+                self.offer(&from, false).await;
+            }
+            return;
+        }
         // the polite side's own offer is rolled back by the browser (implicit rollback)
         let pc = peer.pc.clone();
         let remote = RtcSessionDescriptionInit::new(kind);
@@ -312,6 +324,7 @@ impl Calls {
             return;
         }
         (peer.restarting, peer.waited) = (restart, 0);
+        peer.doubtful = peer.resent.replace(false);
         // the logins this call began with may have run out by now
         if restart && let Err(e) = pc.set_configuration_with_configuration(&self.config()) {
             warn(&format!("new ICE servers for {}", id.0), &e);

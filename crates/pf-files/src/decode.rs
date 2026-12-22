@@ -44,12 +44,13 @@ pub fn decode_chunks(
 ) -> Result<(), Error> {
     let f = std::fs::File::open(path).map_err(|_| Error::Decode("the file can't be read"))?;
     let ext = path.extension().and_then(|e| e.to_str());
-    chunks(Box::new(f), ext, sink)
+    chunks(Box::new(f), ext, SAMPLES_MAX, sink)
 }
 
 fn chunks(
     src: Box<dyn symphonia::core::io::MediaSource>,
     ext: Option<&str>,
+    samples_max: u64, // `SAMPLES_MAX`; a test's is small
     mut to: impl FnMut(u32, u16, &[f32]) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let mut total = 0;
@@ -58,7 +59,7 @@ fn chunks(
             return Err(Error::Decode("the file's sample rate can't be converted"));
         }
         total += s.len() as u64;
-        if total > SAMPLES_MAX {
+        if total > samples_max {
             return Err(Error::Decode("too long to play here"));
         }
         to(rate, channels, s)
@@ -126,7 +127,7 @@ fn decode_max(bytes: Vec<u8>, ext: Option<&str>, max_secs: u32) -> Result<Decode
         rate: 0,
         channels: 0,
     };
-    chunks(Box::new(Cursor::new(bytes)), ext, |rate, channels, s| {
+    chunks(Box::new(Cursor::new(bytes)), ext, SAMPLES_MAX, |rate, channels, s| {
         collect(&mut out, rate, channels, s, max_secs)
     })?;
     finish(out)
@@ -273,6 +274,15 @@ mod tests {
         let two_secs = wav_bytes(&tone(96_000), Depth::Int16, 48_000, &mut || 0.0).unwrap();
         assert!(decode_48k_max(two_secs.clone(), Some("wav"), 1).is_err());
         assert_eq!(decode_48k_max(two_secs, Some("wav"), 2).unwrap()[0].len(), 96_000);
+    }
+
+    #[test]
+    fn a_file_past_two_hours_of_samples_stops_with_an_error() {
+        assert_eq!(SAMPLES_MAX, 2 * 3600 * 48_000 * 2);
+        let bytes = wav_bytes(&tone(4800), Depth::Int16, 48_000, &mut || 0.0).unwrap(); // 9600 samples
+        let read = |max| chunks(Box::new(Cursor::new(bytes.clone())), Some("wav"), max, |_, _, _| Ok(()));
+        assert!(matches!(read(9599), Err(Error::Decode("too long to play here"))));
+        assert!(read(9600).is_ok());
     }
 
     #[test]

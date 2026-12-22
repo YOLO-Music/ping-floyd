@@ -92,7 +92,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         self.dms_here().then_some((user, st.get("accountKey")?))
     }
 
-    /// The server keeps them, and there's an inbox here to keep them too (the web app has none).
+    /// The server keeps them, and there's an inbox here to keep them too (one has asked, `inbox::PULL`).
     pub(super) fn dms_here(&self) -> bool {
         self.dms.kept == Some(true) && self.dms.on
     }
