@@ -22,7 +22,7 @@ use crate::capture::{Preview, Previews};
 use crate::media::{CallMedia, Remote};
 use crate::palette::RED;
 use crate::platform::Permission;
-use crate::widgets::button::{icon_btn, pick, quiet};
+use crate::widgets::button::{danger, icon_btn, pick, quiet};
 use crate::widgets::modal::{card, scrim};
 use crate::widgets::switch::switch;
 use crate::widgets::{Slider, slider};
@@ -531,9 +531,9 @@ impl Shell {
         };
         if let Some(s) = &vm.screen {
             let pop = if s.popped {
-                button("put-back", "Put back").on_click(sends(cx, ShareCommand::PopOut(false)))
+                quiet("put-back", "Put back").on_click(sends(cx, ShareCommand::PopOut(false)))
             } else {
-                button("pop-out", "Pop out").on_click(sends(cx, ShareCommand::PopOut(true)))
+                quiet("pop-out", "Pop out").on_click(sends(cx, ShareCommand::PopOut(true)))
             };
             let picture = if s.popped {
                 video(&None, "Your share is in its own window.")
@@ -569,7 +569,7 @@ impl Shell {
                             .items_center()
                             .child(div().flex_1().text_color(rgb(pal().error)).child(caption))
                             .child(pop)
-                            .child(button("stop-sharing", "Stop sharing").on_click(sends(cx, ShareCommand::StopShare))),
+                            .child(danger("stop-sharing", "Stop sharing").on_click(sends(cx, ShareCommand::StopShare))),
                     )
                     .child(div().flex_1().min_h(px(0.)).bg(rgb(0x0011_111b)).child(picture))
                     .child(
@@ -637,12 +637,12 @@ impl Shell {
             )
             .children(self.share_sound(id, window, cx))
             .child(if windowed {
-                button("friend-put-back", "Put back").on_click(cx.listener(|s, _, _, cx| s.close_friend_win(cx)))
+                quiet("friend-put-back", "Put back").on_click(cx.listener(|s, _, _, cx| s.close_friend_win(cx)))
             } else {
-                button("friend-pop-out", "Pop out").on_click(open_friend(id, VideoKind::Screen, false, cx))
+                quiet("friend-pop-out", "Pop out").on_click(open_friend(id, VideoKind::Screen, false, cx))
             })
-            .child(button("friend-full-screen", "Full screen").on_click(open_friend(id, VideoKind::Screen, true, cx)))
-            .child(button("stop-watching", "Stop watching").on_click(watch));
+            .child(quiet("friend-full-screen", "Full screen").on_click(open_friend(id, VideoKind::Screen, true, cx)))
+            .child(danger("stop-watching", "Stop watching").on_click(watch));
         let shown = if windowed {
             video(&None, "This share is in its own window.")
         } else {

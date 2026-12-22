@@ -279,7 +279,8 @@ impl Shell {
             .gap_1()
             .p_2()
             .rounded(rems(8. / 16.))
-            .bg(rgb(p.panel))
+            .border_1()
+            .border_color(rgb(p.row))
             .child(div().font_weight(gpui::FontWeight::BOLD).child(e.title.clone()))
             .child(div().child(format!(
                 "{}{}",
