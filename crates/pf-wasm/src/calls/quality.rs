@@ -128,6 +128,13 @@ impl Calls {
         let mut levels = Vec::new();
         for (id, peer) in &self.peers {
             if peer.pc.connection_state() != RtcPeerConnectionState::Connected {
+                // a moment of lost connection isn't the end of a share: leaving it out here would end our watching
+                if peer.connected
+                    && let Some((stream, _)) = &peer.share_in
+                {
+                    now[4].push(id.clone());
+                    shares.insert(id.0, stream.clone());
+                }
                 continue;
             }
             now[0].push(id.clone());

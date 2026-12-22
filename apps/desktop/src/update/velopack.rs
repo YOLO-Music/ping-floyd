@@ -188,7 +188,10 @@ impl Updater for VelopackUpdater {
         // Update(Mac) waits for us to exit, installs without a window and relaunches; exiting at once is what
         // Velopack's own apply_updates_and_restart does
         match manager.wait_exit_then_apply_updates(&asset, true, true, Vec::<String>::new()) {
-            Ok(()) => std::process::exit(0),
+            Ok(()) => {
+                crate::mixer::flush_saves(); // exit() skips the quit hooks
+                std::process::exit(0)
+            }
             Err(e) => self.0.emit(failed(&reason(&e))),
         }
     }

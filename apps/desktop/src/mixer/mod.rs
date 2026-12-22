@@ -46,7 +46,7 @@ use tokio::sync::mpsc;
 
 use self::engine::Engine;
 use self::meter::Meter;
-pub use self::saved::FileStorage;
+pub use self::saved::{FileStorage, flush_saves, save_on_quit};
 use crate::palette::{AMBER, GREEN, RED, pal};
 use crate::views::ears::Track;
 use crate::views::{

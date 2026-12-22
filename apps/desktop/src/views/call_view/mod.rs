@@ -414,6 +414,7 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, on: &OnActi
                 .id("voice-status")
                 .role(Role::Status)
                 .text_color(rgb(status_color))
+                .aria_label(s.status.text())
                 .child(s.status.text()),
         );
     let area = div()
