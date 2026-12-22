@@ -51,12 +51,34 @@ pub fn write(name: &str, drums: bool, notes: &[f64], bpm: f64, beats: u32) -> Ve
     ];
     // (tick, on, key, velocity): a note's off sorts before the next one's on at the same tick
     let mut at: Vec<(u32, bool, u8, u8)> = Vec::new();
-    for &[tick, ticks, key, vel] in notes.as_chunks::<4>().0 {
-        let tick = tick.clamp(0.0, 1e8);
-        let (key, vel) = (key.clamp(0.0, 127.0) as u8, vel.clamp(1.0, 127.0) as u8);
-        at.push((tick as u32, true, key, vel));
-        at.push(((tick + ticks.clamp(1.0, 1e8)) as u32, false, key, 0));
+    let mut all: Vec<(u32, u32, u8, u8)> = notes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[tick, ticks, key, vel]| {
+            let tick = tick.clamp(0.0, 1e8);
+            let end = (tick + ticks.clamp(1.0, 1e8)) as u32;
+            (
+                tick as u32,
+                end,
+                key.clamp(0.0, 127.0) as u8,
+                vel.clamp(1.0, 127.0) as u8,
+            )
+        })
+        .collect();
+    all.sort_by_key(|n| n.0);
+    // today's writeMid: a note ends at the next strike of its key, and a second strike on one tick is left out
+    let mut last: BTreeMap<u8, (u32, u32)> = BTreeMap::new(); // key -> its note sounding: (tick, end)
+    for (tick, end, key, vel) in all {
+        match last.get(&key) {
+            Some(&(was, _)) if was == tick => continue,
+            Some(&(_, ends)) => at.push((ends.min(tick), false, key, 0)),
+            None => {}
+        }
+        at.push((tick, true, key, vel));
+        last.insert(key, (tick, end));
     }
+    at.extend(last.into_iter().map(|(key, (_, end))| (end, false, key, 0)));
     at.sort_unstable();
     let channel = if drums { 9 } else { 0 };
     let mut track = vec![event(0, TrackEventKind::Meta(MetaMessage::TrackName(name.as_bytes())))];
@@ -238,6 +260,12 @@ mod tests {
         assert_eq!((f.parts[0].name.as_str(), f.parts[0].drums), ("Keys", false));
         assert_eq!(f.parts[0].notes, notes);
         assert!(read(&write("Kit", true, &notes, 120.0, 4)).unwrap().parts[0].drums);
+        // overlapping on one key: the long one ends where the next strikes, a second strike on a tick is left out
+        let over = [
+            0.0, 960.0, 60.0, 100.0, 480.0, 120.0, 60.0, 90.0, 480.0, 60.0, 60.0, 80.0,
+        ];
+        let got = read(&write("Keys", false, &over, 90.0, 4)).unwrap();
+        assert_eq!(got.parts[0].notes, [0.0, 480.0, 60.0, 100.0, 480.0, 120.0, 60.0, 90.0]);
     }
 
     /// A format-1 file at 96 PPQ: track 1 a C4 for a quarter then an E4 note-off by zero velocity, on channel 1 with
