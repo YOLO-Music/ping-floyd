@@ -160,8 +160,10 @@ type OnPick = Rc<dyn Fn(Picked, &mut Window, &mut App)>;
 pub struct Picker {
     content: Content,
     open: bool,
-    /// No button, only the list: `Some` with where to put it, else where the owner draws it.
-    popup: Option<Option<Point<Pixels>>>,
+    /// No button, only the list.
+    bare: bool,
+    /// Where a bare list goes, if not where its owner draws it.
+    put: Option<Point<Pixels>>,
     query: Entity<TextInput>,
     /// The highlighted line, by [`Line::id`]: a list that changes under it never moves it onto another.
     at: Option<String>,
@@ -198,7 +200,8 @@ impl Picker {
         Self {
             content: Content::default(),
             open: false,
-            popup: None,
+            bare: false,
+            put: None,
             query,
             at: None,
             unfolded: HashSet::new(),
@@ -219,7 +222,7 @@ impl Picker {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut p = Self::new(on_pick, cx);
-        p.popup = Some(at);
+        (p.bare, p.put) = (true, at);
         p.set(content);
         p.toggle(window, cx);
         p
@@ -252,7 +255,7 @@ impl Picker {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
             self.toggle(window, cx);
-            if self.popup.is_some() {
+            if self.bare {
                 (self.on_pick)(Picked::Closed, window, cx);
             }
         }
@@ -629,8 +632,8 @@ impl Render for Picker {
         let field = self.query.read(cx).focus_handle(cx);
         let target = self.searches().then_some(&field);
         self.focus.settle(window, cx, self.open, target);
-        let face = self.popup.is_none().then(|| self.face(cx));
-        let at = self.popup.flatten();
+        let face = (!self.bare).then(|| self.face(cx));
+        let at = self.put;
         let list = self.open.then(|| {
             let panel = self.panel(window, cx);
             // from the button's foot, over whatever is under it, and in the window

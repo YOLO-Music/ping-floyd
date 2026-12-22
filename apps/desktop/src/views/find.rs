@@ -144,9 +144,12 @@ impl Shell {
 
     /// The composer's GIF button: trending first, then what's typed; a pick sends its link to the open channel.
     pub(super) fn gif_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(channel) = self.chat.channels.get(self.channel).map(|c| c.name.clone()) else {
+        // into the open direct message, else the open channel
+        let dm = self.dm_open().map(str::to_owned);
+        let channel = self.chat.channels.get(self.channel).map(|c| c.name.clone());
+        if dm.is_none() && channel.is_none() {
             return;
-        };
+        }
         self.send_command(Command::Gifs {
             q: String::new(),
             pos: None,
@@ -186,7 +189,7 @@ impl Shell {
                 let rich = s.compose.rich.clone();
                 let mut grid = div().flex().flex_wrap().gap_2();
                 for (i, r) in g.results.iter().enumerate() {
-                    let (text, ch) = (gif_text(&r.url, r.w, r.h, &g.q), channel.clone());
+                    let (text, ch, dm) = (gif_text(&r.url, r.w, r.h, &g.q), channel.clone(), dm.clone());
                     let thumb = rich.update(cx, |rich, cx| rich.thumb(&r.preview, 128., 96., cx));
                     grid = grid.child(
                         focus_ring(
@@ -204,11 +207,15 @@ impl Shell {
                         .overflow_hidden()
                         .children(thumb)
                         .on_click(cx.listener(move |s, _, w, cx| {
-                            s.send_command(Command::SendChat {
-                                channel: ch.clone(),
-                                text: text.clone(),
-                                reply: None,
-                            });
+                            if let Some(k) = &dm {
+                                s.send_dm(k, &text, cx);
+                            } else if let Some(channel) = ch.clone() {
+                                s.send_command(Command::SendChat {
+                                    channel,
+                                    text: text.clone(),
+                                    reply: None,
+                                });
+                            }
                             s.close_modal(w, cx);
                         })),
                     );

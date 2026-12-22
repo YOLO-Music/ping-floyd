@@ -15,7 +15,7 @@ use super::harness::{Harness, shell};
 struct Open {
     h: Harness,
     sent: mpsc::UnboundedReceiver<C>,
-    _vm: watch::Sender<MixerVm>,
+    vm: watch::Sender<MixerVm>,
 }
 
 /// Two mic strips, the second with a plug-in in its first slot.
@@ -58,7 +58,7 @@ fn open(name: &str, cx: &mut TestAppContext) -> Open {
         })
         .unwrap();
     cx.run_until_parked();
-    Open { h, sent, _vm: vm }
+    Open { h, sent, vm }
 }
 
 impl Open {
@@ -202,7 +202,7 @@ fn replace_opens_the_plug_in_list_grouped_by_maker_and_searched(cx: &mut TestApp
             aliases: Vec::new(),
         })
         .collect();
-    o._vm.send(vm.clone()).unwrap();
+    o.vm.send(vm.clone()).unwrap();
     let mixer = o.window(cx);
     let mut v = VisualTestContext::from_window(mixer.into(), cx);
     v.run_until_parked();
