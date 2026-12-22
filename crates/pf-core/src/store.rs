@@ -17,6 +17,8 @@ use crate::command::{Command, JoinRequest, RoomUrl};
 use crate::jam::state::{Effects, JamState};
 use crate::jam::vm::JamVm;
 use crate::platform::{BoxFuture, Clock, Conn, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket};
+mod rename;
+
 use crate::vm::{
     ChannelVm, ChatVm, Delivery, DmVm, DriveVm, Event, FileVm, GifsVm, ImageVm, MessageVm, OfflineVm, PeopleVm,
     PersonVm, Phase, PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, Revised, RiffVm, RoomVm, SearchVm, SoundsVm,
@@ -1708,14 +1710,15 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.profiles.insert(id, profile);
                 self.paint_people();
             }
-            // our account joined voice on another device: out of voice here, still in the room
-            ServerMsg::Moved => {
+            // our account joined voice on another device, or an admin disconnected us: out of voice here, still in the room
+            ServerMsg::Moved { .. } => {
                 self.voice = None;
                 self.send_voice(None);
                 self.event(Event::Moved);
             }
             ServerMsg::Open { open } => self.room.open = open,
             ServerMsg::RoomLook { name, pic } => self.set_look(name, pic),
+            ServerMsg::ChannelRenamed { from, to, voice } => self.channel_renamed(&from, &to, voice),
             ServerMsg::Babytalk { on, seed } => {
                 if on != self.room.babytalk {
                     self.event(Event::Babytalk(on));

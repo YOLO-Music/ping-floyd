@@ -354,6 +354,11 @@ pub enum JamReq {
     DelSong {
         song: SongId,
     },
+    /// A copy of a track beside it (#667), made by the room.
+    DupTrack {
+        song: SongId,
+        track: TrackId,
+    },
     AddTrack {
         song: SongId,
         #[serde(default, skip_serializing_if = "Option::is_none")]

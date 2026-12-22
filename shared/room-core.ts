@@ -7,7 +7,7 @@ import { CHANNELS, VOICE_CHANNELS, voiceOf, clickBack, dmEntry, forwardEntry, no
 import { isChat, chatEntry, shown, magicFx, babySeedOf, isMessageChange, messageChange, searchSpec, readsOf, newerReads, str } from './rules.ts'; // chat
 import { historyFor, jamShown, jamSongFor, jamList } from './rules.ts'; // the jam room
 import { joinName, topicsOf } from './rules.ts'; // joins
-import { adminError, roomNameChange, roomPicChange, boardChange, emojiChange, eventChange, eventsFor, topicChange, channelChange, eeChange, magicOf, magicChange, openNotice, babySeed, babyNotice } from './rules.ts'; // stored room settings
+import { adminError, roomNameChange, roomPicChange, boardChange, emojiChange, eventChange, eventsFor, topicChange, channelChange, renameChange, eeChange, magicOf, magicChange, openNotice, babySeed, babyNotice } from './rules.ts'; // stored room settings
 
 export interface Member {
   id: number;
@@ -46,6 +46,7 @@ export interface RoomPort<M extends Member> {
   rekey?(): void | Promise<void>; // someone may have lost access: peek keys change (room server only)
   // the stored chat, SQL-shaped (the room server reads rows, never everything): message ids are each server's own
   chat: {
+    rename?(from: string, to: string): void | Promise<void>; // a channel's messages and read places move (#667); a server without it can't rename text channels
     add(entry: object): { entry: any; done?: Promise<void> }; // stored with its id (the channel trimmed as each server does)
     get(channel: string, id: number): any; // a stored message (messageChange checks its channel)
     put(entry: any): void; // a changed message, by its id
@@ -456,6 +457,16 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     },
     newvoice: voiceChannel,
     deletevoice: voiceChannel,
+    renamechannel: renameChannel,
+    renamevoice: renameChannel,
+    // out of voice, still in the room: their app hangs up on `moved`, as for a move to another device
+    disconnect(me, msg, them) {
+      if (!them.voice) return notice(me, "They aren't in voice.");
+      port.update(them, OUT as Partial<M>);
+      port.send(them, { t: 'moved', by: me.name });
+      port.roster();
+      all({ t: 'notice', text: `${me.name} disconnected ${them.name} from voice.` });
+    },
     // #483: anyone may join without the password, until turned off
     async open(me, msg) {
       const open = msg.open === true;
@@ -600,6 +611,40 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     all({ t: 'voiceChannels', voiceChannels: change.channels });
     if (msg.do === 'deletevoice') port.roster();
     all({ t: 'notice', text: `${me.name} ${msg.do === 'newvoice' ? 'added' : 'deleted'} 🔊 ${change.name}.` });
+  }
+  // `channelRenamed` goes first, so apps move what they keep under the old name before the new list arrives
+  function renameChannel(me: M, msg: any) {
+    const voice = msg.do === 'renamevoice';
+    const change = renameChange(voice ? voiceChannels() : (kv.get('channels') ?? CHANNELS), msg);
+    if (change.error) return notice(me, change.error);
+    const { from, to } = change;
+    if (!to) return;
+    if (!voice && !port.chat.rename) return notice(me, "This room can't rename text channels.");
+    const slow = limit('channelRename', me, LIMITS.channelRename);
+    if (slow) return notice(me, slow);
+    const renamed = { t: 'channelRenamed', from, to, ...(voice && { voice }) },
+      tag = voice ? '🔊 ' : '#';
+    const done = voice ? undefined : port.chat.rename!(from, to);
+    kv.put(voice ? 'voiceChannels' : 'channels', change.channels);
+    all(renamed);
+    if (voice) {
+      // the people in it stay in it, and its scheduled jams follow
+      for (const m of port.members()) if (m.voice === from) port.update(m, { voice: to } as Partial<M>);
+      all({ t: 'voiceChannels', voiceChannels: change.channels });
+      port.roster();
+      const events: any[] = kv.get('events') ?? [];
+      if (events.some((e) => e.voice === from)) {
+        const next = events.map((e) => (e.voice === from ? { ...e, voice: to } : e));
+        kv.put('events', next);
+        for (const m of port.members()) port.send(m, eventsFor(next, m));
+      }
+    } else {
+      const topics = Object.fromEntries(Object.entries(kv.get('topics') ?? {}).map(([k, v]) => [k === from ? to : k, v]));
+      kv.put('topics', topics);
+      all({ t: 'channels', channels: change.channels, topics });
+    }
+    all({ t: 'notice', text: `${me.name} renamed ${tag}${from} to ${tag}${to}.` });
+    return done;
   }
   function together(me: M, msg: any) {
     const out: any = me.voice && togetherOf(msg, Date.now());

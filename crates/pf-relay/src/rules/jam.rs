@@ -33,6 +33,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod duptrack;
+
 /// Extra fields spread over a song: `None` removes the key (JS `undefined`).
 type Extra = Vec<(&'static str, Option<Value>)>;
 
@@ -1580,6 +1582,7 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Who, o: &JamOpts) -> Value 
             set(&mut copy, "changed", Value::from(now));
             json!({ "song": copy })
         }
+        "duptrack" => duptrack::change(&cx),
         "addtrack" => {
             let sound = msg.get("sound").and_then(|s| instrument_of(Some(s)));
             if msg.get("sound").is_some() && sound.is_none() {

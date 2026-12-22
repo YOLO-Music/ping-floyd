@@ -37,6 +37,9 @@ const ADMIN: &[&str] = &[
     "ee",
     "roomname",
     "roompic",
+    "renamechannel",
+    "renamevoice",
+    "disconnect",
 ];
 
 /// The kinds of `signal.data`, by the key each has.
@@ -237,6 +240,7 @@ fn review_928_frames_parse_and_round_trip() {
 fn a_newer_rooms_extras_leave_an_older_app_alone() {
     // what an app from before them does with #621/#622: an unknown message is skipped, unknown welcome fields ignored
     assert!(matches!(parse_server(r#"{"t":"somethingNewer","name":"x"}"#), Ok(None)));
+    assert!(matches!(parse_server(r#"{"t":"moved","somethingNewer":"x"}"#), Ok(Some(ServerMsg::Moved { by: None }))));
     let mut w = samples("server", "welcome").remove(0);
     w["somethingNewer"] = "x".into();
     assert!(matches!(parse_server(&w.to_string()), Ok(Some(ServerMsg::Welcome(_)))));

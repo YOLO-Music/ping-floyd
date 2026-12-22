@@ -499,7 +499,7 @@ pub fn truthy(v: &Value) -> bool {
     }
 }
 
-fn channel_name(s: Option<&Value>) -> Option<String> {
+pub fn channel_name(s: Option<&Value>) -> Option<String> {
     let n = str_of(s).trim().to_lowercase();
     let n = n.strip_prefix('#').unwrap_or(&n);
     let n: String = n.split_whitespace().collect::<Vec<_>>().join("-");
@@ -523,7 +523,7 @@ pub fn admin_error(me: &Who, msg: &Value, target: Option<&Target>) -> Option<Str
         return Some("Only room admins can do that.".into());
     }
     let d = str_of(msg.get("do"));
-    if matches!(d, "kick" | "ban" | "admin" | "unadmin") {
+    if matches!(d, "kick" | "ban" | "admin" | "unadmin" | "disconnect") {
         let Some(t) = target else {
             return Some("They aren't in the room.".into());
         };

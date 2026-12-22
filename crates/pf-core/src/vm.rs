@@ -367,8 +367,10 @@ pub enum Event {
     Notice(String),
     /// The room made us an admin, or told us its key: keep it.
     Key(String),
-    /// Our account joined voice on another device.
+    /// We were taken out of voice: our account joined it on another device, or an admin disconnected us.
     Moved,
+    /// An admin renamed a channel (#667): what the app keeps under `from` moves to `to`.
+    ChannelRenamed { from: String, to: String, voice: bool },
     /// A reconnect didn't get our id back (a new one): everything was cleared and rebuilt from the new welcome.
     SessionReset,
     /// The jam room's: an engine command, the layout to keep, a song we made opened.

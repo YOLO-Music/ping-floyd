@@ -218,6 +218,19 @@ pub enum AdminReq {
     DeleteVoice {
         name: String,
     },
+    /// A text channel's new name (#667): its history, topic, pins and read places move with it.
+    RenameChannel {
+        name: String,
+        to: String,
+    },
+    RenameVoice {
+        name: String,
+        to: String,
+    },
+    /// Out of voice, still in the room (#667).
+    Disconnect {
+        id: MemberId,
+    },
     Topic {
         name: String,
         text: String,

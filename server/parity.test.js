@@ -686,8 +686,10 @@ const cases = {
     b.send({ t: 'pins', channel: 'off-topic' });
     assert.deepEqual((await b.next('pins')).msgs.map((m) => m.id), [msg.id]);
     b.send({ t: 'react', channel: 'off-topic', id: msg.id, emoji: '👍' });
-    assert.equal((await a.next('update')).msg.channel, 'off-topic');
+    assert.equal((await until(a, 'update', (m) => m.msg.reactions)).msg.channel, 'off-topic');
     b.send({ t: 'chat', channel: 'random', text: 'old name' }); // an app that hasn't heard yet: not stored
+    b.send({ t: 'pins', channel: 'off-topic' }); // answered after it: the room has had it before #random is back
+    await b.next('pins');
     a.send({ t: 'admin', do: 'newchannel', name: 'random' });
     await until(a, 'channels', (m) => m.channels.includes('random'));
     assert.deepEqual((await member(s, 'dave')).welcome.history.random, []);
@@ -728,7 +730,7 @@ const cases = {
     a.send({ t: 'jam', do: 'new', name: 'Riff' });
     const { song } = await a.next('jamSong');
     await b.next('jamSong');
-    a.send({ t: 'jam', do: 'midi', song: song.id, name: 'Keys', sound: { kind: 'piano' }, start: 0, length: 48000, notes: [] });
+    a.send({ t: 'jam', do: 'midi', song: song.id, name: 'Keys', sound: { kind: 'keys' }, start: 0, length: 48000, notes: [] });
     const made = (await until(b, 'jamSong', (m) => m.song.tracks.length)).song;
     const track = made.tracks.at(-1);
     b.send({ t: 'jam', do: 'duptrack', song: song.id, track: track.id });
