@@ -50,6 +50,7 @@ const REFUSALS: &[&str] = &[
     "Only whoever wrote it (or an admin) can change a note.",
     "Pick another take first.",
     "Slow down: too many jam changes at once.",
+    "Someone else changed these notes",
     "Slow down: too many uploads this minute.",
     "Slow down: your connection has saved a lot in this room today.",
     "Song notes are text up to ",

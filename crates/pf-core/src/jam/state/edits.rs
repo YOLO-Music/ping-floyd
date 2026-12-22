@@ -171,7 +171,7 @@ fn edit_of(shown: &Value, msg: &Value, copies: f64) -> Option<Edit> {
         }
         "clip" => {
             let mut change = msg.as_object()?.clone();
-            for k in ["do", "song", "track", "clip", "req"] {
+            for k in ["do", "song", "track", "clip", "req", "ifv"] {
                 change.remove(k);
             }
             Some(clip_edit(track, c, &change, None))

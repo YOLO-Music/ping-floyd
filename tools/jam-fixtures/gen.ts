@@ -396,6 +396,15 @@ if (batch)
     if (out.song) out.song = songRef(out.song);
     cases.push({ fn: 'jamBatch', songs: input.songs.map(songRef), msg: input.msg, me: input.me, opts: { now }, out });
   }
+// a list of notes sent with the version it was made on (#676): refused once the notes moved on. Fixed, no dice: the walk above stays
+{
+  const step = (s: any[], msg: any) => (rules.jamChange(s, msg, MEMBERS[0], { now: 1 }) as any).song;
+  let midi = step([], { do: 'new' });
+  midi = step([midi], { do: 'midi', song: midi.id, start: 0, length: 96000, notes: [0, 480, 60, 100], sound: { kind: 'keys' } });
+  const t = midi.tracks[0],
+    c = t.clips[0];
+  for (const ifv of [1, 2, '1', null]) changeCase([midi], { do: 'clip', song: midi.id, track: t.id, clip: c.id, notes: [480, 240, 62, 90], ifv }, MEMBERS[0], { now: 8 });
+}
 
 // ---------- jam-pass's helpers
 const allClips = states.flat().flatMap((s) => s.tracks.flatMap((t) => t.clips.map((c) => ({ s, t, c }))));
