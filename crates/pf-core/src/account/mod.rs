@@ -5,6 +5,7 @@
 
 mod api;
 mod flows;
+mod owner;
 mod person;
 pub(crate) mod seal;
 mod sync;
@@ -284,21 +285,16 @@ impl<H: Http, St: Storage, C: Clock> Identity for AccountIdentity<H, St, C> {
             Some(out.identity)
         }
     }
+
+    fn owner_keys(&self, url: &RoomUrl) -> Vec<String> {
+        owner::keys(&self.api.st, &url.0, &self.api.base)
+    }
 }
 
 /// A URL's origin as a browser gives it: scheme, host and a port that isn't the scheme's default.
 fn origin(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    let scheme = scheme.to_ascii_lowercase();
-    let auth = rest.split(['/', '?', '#']).next()?;
-    let host = auth.rsplit_once('@').map_or(auth, |(_, h)| h).to_ascii_lowercase();
-    let default = match scheme.as_str() {
-        "ws" | "http" => ":80",
-        "wss" | "https" => ":443",
-        _ => return None,
-    };
-    let host = host.strip_suffix(default).unwrap_or(&host);
-    (!host.is_empty()).then(|| format!("{scheme}://{host}"))
+    let u = url::Url::parse(url).ok()?;
+    matches!(u.scheme(), "ws" | "wss" | "http" | "https").then(|| u.origin().ascii_serialization())
 }
 
 type Sleep = BoxFuture<()>;
@@ -557,5 +553,10 @@ mod tests {
         );
         assert_eq!(origin("ws://u:p@host/room").as_deref(), Some("ws://host"));
         assert_eq!(origin("file:///x"), None);
+        // the host a browser goes to, not the one after the @
+        assert_eq!(
+            origin(r"wss://evil.example\@ping.shittydev.com/room/x").as_deref(),
+            Some("wss://evil.example")
+        );
     }
 }

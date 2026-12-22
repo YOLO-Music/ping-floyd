@@ -113,7 +113,7 @@ mod tests {
         // the error left standing outlives a change of page
         h.window
             .update(cx, |s, _, cx| {
-                s.open_settings(super::super::settings::Section::Appearance, cx);
+                s.open_settings(crate::settings_nav::Section::Appearance, cx);
                 s.close_settings(cx);
                 assert!(s.notice.is_some());
             })

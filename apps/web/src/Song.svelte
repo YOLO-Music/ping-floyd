@@ -207,7 +207,7 @@
   .desk .tools { margin-left: auto; }
   .desk .body { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--bg-3); }
   .desk .lanes { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-  .side { width: 320px; flex: none; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--bg-3); }
+  .side { width: 280px; flex: none; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--bg-3); }
   .side-head { display: flex; align-items: center; justify-content: space-between; padding-right: 4px; }
   .side :global(.notes), .side .song-chat { flex: 1; min-height: 0; overflow-y: auto; }
   .side .song-chat { display: flex; flex-direction: column; }
@@ -219,8 +219,9 @@
   @container (max-width: 699px) {
     .transport { order: 1; flex: 1 0 100%; justify-content: center; }
   }
-  /* not wide enough for the panel beside the timeline: under it, at a fixed height */
-  @container (max-width: 899px) {
+  /* a narrow window: the panel under the timeline */
+  @media (min-width: 1200px) { .side { width: 320px; } }
+  @media (max-width: 999px) {
     .desk .body { flex-direction: column; }
     .side { width: auto; height: max(232px, calc(100% - 520px)); border-left: 0; border-top: 1px solid var(--bg-3); }
   }

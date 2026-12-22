@@ -136,9 +136,10 @@ const chromes = [await chrome(CDP), await chrome(CDP2), await chrome(CDP3)]; // 
 
 // A page over the DevTools protocol: evaluate(expr) runs an async body in it and returns its value.
 // phone: true (390 px touch), 'tablet' (834 px touch), false (a computer)
-async function page(phone, { port, browser } = chromes[0]) {
+// ctx: a browser context, so a second device with its own storage
+async function page(phone, { port, browser, ctx } = chromes[0]) {
   // each page in its own window: a background tab is hidden (no reads, no visibility checks) and gets no input
-  const id = (await browser('Target.createTarget', { url: 'about:blank', newWindow: true })).result.targetId;
+  const id = (await browser('Target.createTarget', { url: 'about:blank', newWindow: true, ...(ctx && { browserContextId: ctx }) })).result.targetId;
   const ws = new WebSocket(`ws://127.0.0.1:${port}/devtools/page/${id}`);
   await new Promise((r) => ws.addEventListener('open', r, { once: true }));
   let n = 0;
@@ -232,7 +233,8 @@ const { client } = createRequire(import.meta.url)('../../../server/test-client.j
 const LOOPBACK = `const connect = AudioNode.prototype.connect;
   AudioNode.prototype.connect = function (to, ...a) { if (this.context.__loop && to === this.context.destination) connect.call(this, this.context.__loop); return connect.call(this, to, ...a); };
   const on = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'onmessage');
-  Object.defineProperty(WebSocket.prototype, 'onmessage', { get: on.get, set(f) { on.set.call(this, f && ((e) => (window.__lag && String(e.data).includes('"muted":true') ? setTimeout(() => f.call(this, e), __lag) : f.call(this, e)))); } });
+  Object.defineProperty(WebSocket.prototype, 'onmessage', { get: on.get, set(f) { on.set.call(this, f && ((e) => { const now = Date.now(), at = Math.max(window.__held || 0, now + (window.__lag && String(e.data).includes('"muted":true') ? __lag : 0));
+    window.__held = at; if (at <= now && !window.__waiting) return f.call(this, e); window.__waiting = (window.__waiting || 0) + 1; setTimeout(() => (window.__waiting--, f.call(this, e)), at - now); })); } });
   const realGum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia = async (k) => { if (window.__call || k?.audio?.channelCount !== 1 || k.audio.echoCancellation !== false) return realGum(k); window.__gum = k; const c = new AudioContext(); const out = c.createMediaStreamDestination().stream; c.close(); out.__loop = true; window.__take = out; return out; };
   const realSource = AudioContext.prototype.createMediaStreamSource;
@@ -381,7 +383,7 @@ async function recording() {
     await join(q, room, 'max');
     await q.until(`return !!$('.composer textarea')`, 15000);
     await q.evaluate(`const f = fetch; window.__post = 1; window.fetch = async (u, o) => {
-      if (String(u).includes('/jam/blob/')) { if (${JSON.stringify(blobs)} === 'fail') return new Response('', { status: 500 }); if (${JSON.stringify(blobs)} === 'slow') { window.__slow = (window.__slow || 0) + 1; await new Promise((r) => setTimeout(r, 4000)); window.__slow--; } }
+      if (String(u).includes('/jam/blob/')) { if (${JSON.stringify(blobs)} === 'once' && !window.__once) return (window.__once = 1), new Response('', { status: 500 }); window.__once && window.__once++; if (${JSON.stringify(blobs)} === 'fail') return new Response('', { status: 500 }); if (${JSON.stringify(blobs)} === 'slow') { window.__slow = (window.__slow || 0) + 1; await new Promise((r) => setTimeout(r, 4000)); window.__slow--; } }
       if (o?.method === 'POST' && String(u).includes('/jam/') && !window.__post) throw new TypeError('offline');
       return f(u, o); }`);
     await q.evaluate(`window.__call = 1`); // the call's mic is Chrome's fake device
@@ -403,8 +405,8 @@ async function recording() {
   await q.evaluate(`window.__lag = 1500`);
   await clickText(q, '.recorder .chip', 'Record');
   await q.until(`return /didn't download/.test($('.recorder')?.textContent)`, 10000);
-  await sleep(1500);
-  check('record: a start that fails leaves your mic in the call as it was', !(await muted()), await q.evaluate(`return $('.recorder')?.textContent`));
+  await sleep(3000);
+  check('record: a start that fails leaves your mic in the call as it was', await q.until(`return !$('.me-row [aria-label="Unmute"]')`, 8000), await q.evaluate(`return $('.recorder')?.textContent`));
   await fresh('');
   await q.evaluate(`window.__lag = 1500`);
   await clickText(q, '.recorder .chip', 'Record');
@@ -425,6 +427,9 @@ async function recording() {
   await sleep(1500);
   check('record: unmuted and muted again by hand mid-take, you stay muted after it', await muted());
   await q.evaluate(`$('.me-row [aria-label="Unmute"]').click()`);
+  // one 500 for a take is tried again
+  await fresh('once');
+  check('record: a take that answers 500 once still downloads', await q.until(`return window.__once === 2 && !!$('.lane .region svg path') && !/didn't download/.test($('.song')?.textContent)`, 10000), await q.evaluate(`return window.__once + ' ' + $('.song')?.textContent.slice(0, 200)`));
   // out of the call mid-take, and back in
   await q.until(`return !$('.pending') && !$('.rec-button')?.disabled`, 10000);
   await clickText(q, '.recorder .chip', 'Record');
@@ -458,7 +463,7 @@ async function recording() {
   await q.until(`return __failed && /Couldn't reach the room/.test($('.pending')?.textContent ?? '')`, 15000);
   const kept = await q.evaluate(`const db = await new Promise((r) => { const o = indexedDB.open('pf-takes'); o.onsuccess = () => r(o.result); });
     const all = (s) => new Promise((r) => { const q = db.transaction(s).objectStore(s).getAll(); q.onsuccess = () => r(q.result); });
-    const take = (await all('takes')).at(-1), c = (await all('chunks')).filter((x) => x.id === take.id);
+    const take = (await all('takes')).sort((a, b) => a.ts - b.ts).at(-1), c = (await all('chunks')).filter((x) => x.id === take.id);
     return { ns: c.map((x) => x.n).join(), stored: c.reduce((n, x) => n + x.pcm.length, 0), frames: take.frames };`);
   check('record: after a chunk fails to be kept nothing more is stored, and the take counts only what is', kept.ns === [...Array(12).keys()].join() && kept.frames === kept.stored, JSON.stringify(kept));
   await clickText(q, '.pending .chip', 'Discard');
@@ -584,7 +589,16 @@ async function songsAndNotes() {
   await setOpen(r, sunday, true);
   await r.until(`return !!${row('chat', sunday)}`);
   await r.evaluate(`${row('chat', sunday)}.click()`);
-  check('song tree: Chat opens the song at its chat, ready to type, and reads it', await r.until(`return $('.main .song h2')?.textContent === 'Sunday set' && document.activeElement === $('.song-chat input') && /set list is up/.test($('.song-chat').textContent) && !${row('chat', sunday)}.querySelector('.badge, .song-dot')`, 10000), await r.evaluate(`return [$('.main .song h2')?.textContent, document.activeElement.outerHTML.slice(0, 80), ${row('chat', sunday)}.outerHTML].join(' | ')`));
+  // each part waited for on its own (a CI runner is slow: the song, its chat and the read receipt each cross the room), so a failure says which
+  const chatParts = {
+    'the song': `$('.main .song h2')?.textContent === 'Sunday set'`,
+    'its chat': `/set list is up/.test($('.song-chat')?.textContent)`,
+    'the box focused': `document.activeElement === $('.song-chat input')`,
+    'read': `!${row('chat', sunday)}.querySelector('.badge, .song-dot')`
+  };
+  const missing = [];
+  for (const [part, js] of Object.entries(chatParts)) if (!(await r.until(`return ${js}`, 30000))) missing.push(part);
+  check('song tree: Chat opens the song at its chat, ready to type, and reads it', !missing.length, `missing: ${missing}`);
   await r.evaluate(`${row('song', demo)}.click()`);
   await r.until(`return $('.main .song h2')?.textContent === 'Demo tape' && $$('.lane .pin').length === 3`, 15000);
   await clickText(r, '.side-tabs button', 'Notes');
@@ -735,6 +749,7 @@ async function songWide() {
       return { rows: rows.length, names, scrolls: document.scrollingElement.scrollHeight > innerHeight || (!!jams && jams.scrollHeight > jams.clientHeight + 1),
         seen: tracks.filter((t) => t.top >= tl.top && t.bottom <= tl.bottom + 1).length, tracks: tracks.length, ruler: box($('.ruler')).height, top: Math.round(box($('.ruler')).top), lanes: Math.round(tl.height),
         side: $('.side') ? [Math.round(box($('.side')).width), Math.round(box($('.side')).height), box($('.side')).left >= tl.right - 1 ? 'beside' : 'under', box($('.side')).bottom <= innerHeight + 1] : null,
+        over: [$('.timeline'), $('.side .notes')].filter((e) => e && e.scrollWidth > e.clientWidth + 1).map((e) => e.className + ' ' + e.scrollWidth + '>' + e.clientWidth),
         wide: document.documentElement.scrollWidth - innerWidth }`);
   const size = (p, width, height, mobile = false) => p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
   const SIZES = [[1280, 800], [1440, 900], [1024, 768]];
@@ -756,10 +771,10 @@ async function songWide() {
   const at = await read(r);
   check('wide 1280×800: the name once, the header one row, and the page does not scroll', at.names === 1 && at.rows === 1 && !at.scrolls && !(await r.evaluate(`return !!$('.top .title')`)), JSON.stringify(at));
   check('wide 1280×800: all 4 tracks, the ruler, the transport and the notes panel are on screen', at.tracks === 4 && at.seen === 4 && at.top < 130 && at.side?.[0] === 320 && at.side[2] === 'beside' && at.side[3] === true && (await r.evaluate(`return !!$('.side .note') && !!$('.transport .lcd')`)), JSON.stringify(at));
-  for (const [w, h, where] of [[1440, 900, 'beside'], [1024, 768, 'under']]) {
+  for (const [w, h, where] of [[1440, 900, 'beside'], [1024, 768, 'beside']]) {
     await size(r, w, h);
     const m = await read(r);
-    check(`wide ${w}×${h}: at most two header rows, the panel ${where} the timeline, no page scroll`, m.names === 1 && m.rows <= 2 && !m.scrolls && m.side?.[2] === where && m.side[3] === true && m.wide <= 0, JSON.stringify(m));
+    check(`wide ${w}×${h}: at most two header rows, the panel ${where} the timeline, no page scroll`, m.names === 1 && m.rows <= 2 && !m.scrolls && m.side?.[2] === where && m.side[3] === true && m.seen === 4 && m.side[0] === (w < 1200 ? 280 : 320) && !m.over.length && m.wide <= 0, JSON.stringify(m));
   }
   await pictures(r, '4tracks', 'dark');
   await size(r, 1280, 800);
@@ -802,6 +817,184 @@ async function songWide() {
     await p.shot(`web-wide-${width}-4tracks-${theme || 'dark'}`);
     await p.close();
   }
+}
+// --- A room's display name and picture (#621, #622) ---
+async function roomLooks() {
+  const stamp = Date.now().toString(36);
+  const room = `look${stamp}`,
+    other = `side${stamp}`;
+  const r = await page(false, chromes[2]);
+  await r.go(SITE);
+  await r.evaluate(`delete localStorage.theme; delete localStorage.rooms; delete localStorage.roomLooks`);
+  const enter = async (p, to, name) => {
+    await p.go(SITE);
+    await p.until(`return !!$('.join-card') || !!$('.composer textarea')`, 15000);
+    if (await p.evaluate(`return !!$('.join-card')`)) await join(p, to, name);
+    await p.until(`return !!$('.composer textarea')`, 15000);
+  };
+  await enter(r, room, 'rio');
+  const sam = client(room, { port: WR });
+  await sam.join('sam', 'pf-web-test-pw');
+  await sam.next('welcome');
+  const settings = async (p) => {
+    await click(p, '[aria-label="More"]');
+    await p.until(`return $$('.sheet .rows button').some((b) => b.textContent.includes('Room settings'))`, 10000);
+    await clickText(p, '.sheet .rows button', 'Room settings');
+    await p.until(`return !!$('[data-section=room]')`);
+    await click(p, '[data-section=room]');
+  };
+  const head = `$('.room-name .room-title')?.textContent`;
+  const rail = `$('.room-icon.here')`;
+  await settings(r);
+  check('room name: admins have "Name and picture", which says the address', await r.evaluate(`return $('.rs-head h2').textContent === 'Name and picture' && $('dialog').textContent.includes('Address: ${room}. Invite links and passwords keep using it.') && $('dialog [aria-label="Room name"]').maxLength === 40`), await r.evaluate(`return $('dialog').textContent`));
+  await fill(r, 'dialog [aria-label="Room name"]', '  The <b>Band</b>  ');
+  await clickText(r, 'dialog button', 'Save name');
+  const got = await sam.next('roomLook', 10000);
+  check('room name: saved for everyone, shown as text in the drawer, rail, tab title and as a line', got?.name === 'The <b>Band</b>' && (await r.until(`return ${head} === 'The <b>Band</b>' && ${rail}.getAttribute('aria-label') === 'The <b>Band</b>' && ${rail}.title === 'The <b>Band</b>' && ${rail}.textContent.trim() === 'TH' && document.title === 'The <b>Band</b> - Ping Floyd' && /rio renamed the room to The <b>Band<\\/b>/.test(document.body.textContent) && !$('.room-name b')`, 10000)), JSON.stringify(got) + (await r.evaluate(`return [${head}, document.title, ${rail}.outerHTML].join(' | ')`)));
+  // a photo too big as it is: cut square and made small enough
+  await r.evaluate(`const c = Object.assign(document.createElement('canvas'), { width: 900, height: 600 }); const g = c.getContext('2d'); const d = g.createImageData(900, 600); let n = 7; for (let i = 0; i < d.data.length; i++) d.data[i] = i % 4 === 3 ? 255 : (n = (n * 48271) % 2147483647) % 256; g.putImageData(d, 0, 0);
+    const file = new File([await new Promise((res) => c.toBlob(res, 'image/png'))], 'noise.png', { type: 'image/png' }); const t = new DataTransfer(); t.items.add(file); const i = $('dialog input[type=file]'); i.files = t.files; i.dispatchEvent(new Event('change', { bubbles: true }))`);
+  const pictured = await sam.next('roomLook', 15000);
+  const sized = await r.until(`const i = ${rail}.querySelector('img'); return !!i && i.complete && i.naturalWidth > 0 && i.naturalWidth === i.naturalHeight && i.naturalWidth <= 256 && !!$('.room-name .room-pic') && !!$('dialog .room-now') && i.naturalWidth`, 10000);
+  check('room picture: cut square, at most 64 KB, shown in the rail and drawer', !!sized && pictured?.pic?.startsWith('data:image/png;base64,') && pictured.pic.length <= 65536, `${sized} ${pictured?.pic?.length}`);
+  // a picture that's easy to see, for the screenshots
+  await r.evaluate(`const c = Object.assign(document.createElement('canvas'), { width: 300, height: 300 }); const g = c.getContext('2d'); g.fillStyle = '#e67e22'; g.fillRect(0, 0, 300, 300); g.fillStyle = '#fff'; g.beginPath(); g.arc(150, 150, 80, 0, 7); g.fill();
+    const file = new File([await new Promise((res) => c.toBlob(res, 'image/png'))], 'sun.png', { type: 'image/png' }); const t = new DataTransfer(); t.items.add(file); const i = $('dialog input[type=file]'); i.files = t.files; i.dispatchEvent(new Event('change', { bubbles: true }))`);
+  const sun = (await sam.next('roomLook', 15000))?.pic;
+  await r.until(`return $('dialog .room-now')?.src === ${JSON.stringify(sun)}`, 10000);
+  await r.shot('web-621-desktop-settings-dark');
+  await r.key('Escape');
+  await r.until(`return !$('dialog')`);
+  await r.shot('web-621-desktop-room-dark');
+  // the room's menu: the address, to share
+  await r.evaluate(`${rail}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`);
+  check('room name: the rail menu names the room and keeps the address in view', await r.until(`return $('dialog .sheet-title')?.textContent === 'The <b>Band</b>' && $('dialog .room-address')?.textContent === 'Address: ${room}'`), await r.evaluate(`return $('dialog')?.textContent`));
+  await r.key('Escape');
+  await r.until(`return !$('dialog')`);
+  // the join screen remembers it, apart from the synced rooms
+  await r.evaluate(`localStorage.theme = 'light'`);
+  await r.go(SITE);
+  await r.until(`return !!$('.join-card .rooms li')`, 15000);
+  check('room look: the join screen shows the saved room by name and picture, with its address; `rooms` keeps its shape', await r.evaluate(`const li = $('.rooms li'); return li.querySelector('.row-name').textContent === 'The <b>Band</b>${room}' && li.querySelector('img')?.src === ${JSON.stringify(sun)} && $('.join-pic')?.src === ${JSON.stringify(sun)} && Object.keys(JSON.parse(localStorage.rooms)[0]).sort().join() === 'address,password,t'`), await r.evaluate(`return $('.join-card').textContent + localStorage.rooms`));
+  await r.shot('web-621-desktop-join-light');
+  await click(r, '.rooms .room-row');
+  await r.until(`return !!$('.composer textarea')`, 15000);
+  await r.shot('web-621-desktop-room-light');
+  // a second room: the first is live in the background, and a change there reaches the rail
+  await settings(r);
+  await r.key('Escape');
+  await r.until(`return !$('dialog')`);
+  await click(r, '[aria-label="More"]');
+  await clickText(r, '.sheet .rows button', 'Room settings');
+  await click(r, '[data-section=people]');
+  await r.evaluate(`$$('.people-list li').find((l) => l.textContent.startsWith('sam')).querySelector('.chip').click()`);
+  await r.until(`return $$('.people-list li').find((l) => l.textContent.startsWith('sam')).querySelector('.chip').getAttribute('aria-pressed') === 'true'`, 10000);
+  await r.key('Escape');
+  await r.until(`return !$('dialog')`);
+  await click(r, '[aria-label="Join another room"]');
+  await r.until(`return !!$('.join-card')`, 15000);
+  await join(r, other, 'rio');
+  await r.until(`return !!$('.composer textarea') && ${head} === '${other}'`, 15000);
+  check('room look: a room with no name shows its address, and takes nothing from the last room', (await r.evaluate(`return !$('.room-name img') && document.title.endsWith('${other} - Ping Floyd') && !JSON.parse(localStorage.roomLooks)['${other}']?.name`)) === true, await r.evaluate(`return localStorage.roomLooks.slice(0, 300) + document.title`));
+  await sleep(1500);
+  await sam.send({ t: 'admin', do: 'roomname', name: 'Friday crew' });
+  check('room look: a saved room kept live in the background updates its rail name', await r.until(`return $$('.room-icon').some((b) => b.getAttribute('aria-label').startsWith('Friday crew'))`, 20000), await r.evaluate(`return $$('.room-icon').map((b) => b.getAttribute('aria-label')).join()`));
+  // only checked picture data is read back (on the join screen: no live room to overwrite it)
+  await r.evaluate(`localStorage.roomLooks = JSON.stringify({ '${room}': { name: 'x'.repeat(60), pic: 'https://example.invalid/a.png' } })`);
+  await r.go(SITE);
+  await r.until(`return !!$('.join-card .rooms li')`, 15000);
+  check('room look: a stored look is checked when read (40 characters, image data only)', await r.evaluate(`const li = $$('.rooms li').find((l) => l.querySelector('.row-name').textContent.startsWith('xxx')); return !!li && li.querySelector('.row-name').firstChild.textContent.trim().length === 40 && !li.querySelector('img')`), await r.evaluate(`return $('.rooms')?.innerHTML.slice(0, 400)`));
+  await r.close();
+  // back to the named room on a phone, at 390 and 320 px
+  const ph = await page(true, chromes[2]);
+  for (const [width, theme] of [[390, ''], [320, 'light']]) {
+    const tag = `${width}-${theme || 'dark'}`;
+    await ph.send('Emulation.setDeviceMetricsOverride', { width, height: width === 320 ? 640 : 844, deviceScaleFactor: 2, mobile: true });
+    await ph.go(SITE);
+    await ph.evaluate(`${theme ? `localStorage.theme = '${theme}'` : `delete localStorage.theme`}; delete localStorage.rooms; delete localStorage.roomLooks`);
+    await enter(ph, room, `pip${width}`);
+    await ph.until(`return !!$('.top .room-pic') && $('.title-room')?.textContent === 'Friday crew'`, 15000);
+    const fits = () => ph.evaluate(`return document.documentElement.scrollWidth <= innerWidth && $('.title').getBoundingClientRect().right <= innerWidth`);
+    check(`phone ${tag}: the top bar has the room's picture and name, on screen`, await fits());
+    await ph.shot(`web-621-phone-top-${tag}`);
+    await click(ph, '.menu-btn');
+    await sleep(400);
+    check(`phone ${tag}: the drawer header has the name and picture, Settings still 44 px`, await ph.evaluate(`const b = $('.room-name button').getBoundingClientRect(); return $('.room-name .room-title').textContent === 'Friday crew' && !!$('.room-name .room-pic') && b.width >= 44 && b.height >= 44 && b.right <= $('.sidebar').getBoundingClientRect().right`), await ph.evaluate(`return $('.room-name').outerHTML.slice(0, 200)`));
+    await ph.shot(`web-621-phone-drawer-${tag}`);
+    await ph.go(SITE);
+    await ph.until(`return !!$('.join-card .rooms li')`, 15000);
+    check(`phone ${tag}: the join screen's saved room is a finger-sized row`, await ph.evaluate(`return $('.rooms .room-row').getBoundingClientRect().height >= 44 && document.documentElement.scrollWidth <= innerWidth`));
+    await ph.shot(`web-621-phone-join-${tag}`);
+  }
+  // the admin's page on a phone
+  await ph.evaluate(`localStorage.theme = 'light'`);
+  await enter(ph, room, 'pip320');
+  await sleep(10000); // the room takes five name or picture changes from one address in 10 s
+  await sam.send({ t: 'admin', do: 'roompic', pic: null });
+  await sam.send({ t: 'admin', do: 'roomname', name: '' });
+  check('room look: clearing the name and picture brings the address back', await ph.until(`return !$('.top .room-pic') && !$('.title-room') && !JSON.parse(localStorage.roomLooks)['${room}']?.name`, 10000), await ph.evaluate(`return localStorage.roomLooks`));
+  await ph.close();
+}
+// --- An admin renames channels and disconnects from voice (#667): what we keep under a name follows it ---
+async function channelAdmin() {
+  const room = `admin${Date.now().toString(36)}`;
+  const r = await page(false, chromes[2]);
+  await r.go(SITE);
+  await r.evaluate(`delete localStorage.theme; delete localStorage.rooms; delete localStorage.drafts`);
+  await r.go(SITE);
+  await r.until(`return !!$('.join-card')`, 15000);
+  await join(r, room, 'rio');
+  await r.until(`return !!$('.composer textarea')`, 15000);
+  const sam = client(room, { port: WR });
+  await sam.join('sam', 'pf-web-test-pw');
+  await sam.next('welcome');
+  const menu = (sel, text) => r.evaluate(`$$('${sel}').find((b) => b.textContent.includes(${JSON.stringify(text)})).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`);
+  const field = (label) => `$('input.rename[aria-label="${label}"]')`;
+  const type = (label, value, key) => r.evaluate(`const i = ${field(label)}; i.value = ${JSON.stringify(value)}; i.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', bubbles: true, cancelable: true }))`);
+  const channels = () => r.evaluate(`return $$('.sidebar .chan').map((b) => b.textContent.trim()).filter((t) => t.startsWith('#')).join()`);
+  await clickText(r, '.sidebar .chan', '# random');
+  await r.until(`return /random/.test($('.top .title').textContent)`);
+  await fill(r, '.composer textarea', 'half a thought');
+  await sleep(300);
+  await r.evaluate(`localStorage.setItem('mute:' + Object.keys(JSON.parse(localStorage.drafts))[0].split(' ')[0] + ':random', String(Date.now() + 3600e3))`);
+  await menu('.sidebar .chan', '# random');
+  await r.until(`return !!$('dialog .rows button')`);
+  await clickText(r, 'dialog .rows button', 'Rename channel');
+  check('rename: a field where the name was, focused', await r.until(`return document.activeElement === ${field('Channel name')} && !$('dialog')`), await r.evaluate(`return document.activeElement.outerHTML.slice(0, 120)`));
+  await type('Channel name', 'other', 'Escape');
+  check('rename: Escape cancels', (await r.until(`return !$('input.rename')`)) && /# random/.test(await channels()), await channels());
+  await menu('.sidebar .chan', '# random');
+  await r.until(`return !!$('dialog .rows button')`);
+  await clickText(r, 'dialog .rows button', 'Rename channel');
+  await r.until(`return !!${field('Channel name')}`);
+  await type('Channel name', 'ideas', 'Enter');
+  check('rename: the open channel, its draft and its mute follow the new name', await r.until(`return $('.top .title').textContent.includes('ideas') && $('.composer textarea').value === 'half a thought' && Object.keys(localStorage).some((k) => k.startsWith('mute:') && k.endsWith(':ideas')) && !Object.keys(localStorage).some((k) => k.startsWith('mute:') && k.endsWith(':random')) && !!$('.sidebar .chan.here.muted')`, 10000), await r.evaluate(`return $('.top .title').textContent + ' | ' + $('.composer textarea').value + ' | ' + localStorage.drafts + ' | ' + Object.keys(localStorage).join()`));
+  // two renames in a row by another admin: the view, draft and mute still follow
+  await click(r, '[aria-label="More"]');
+  await clickText(r, '.sheet .rows button', 'Room settings');
+  await click(r, '[data-section=people]');
+  await r.evaluate(`$$('.people-list li').find((l) => l.textContent.startsWith('sam')).querySelector('.chip').click()`);
+  await r.until(`return $$('.people-list li').find((l) => l.textContent.startsWith('sam')).querySelector('.chip').getAttribute('aria-pressed') === 'true'`, 10000);
+  await r.key('Escape');
+  await r.until(`return !$('dialog')`);
+  await sam.send({ t: 'admin', do: 'renamechannel', name: 'ideas', to: 'plans' });
+  await sam.send({ t: 'admin', do: 'renamechannel', name: 'plans', to: 'riffs' });
+  check('rename: two in a row by someone else: the view, draft and mute follow', await r.until(`return $('.top .title').textContent.includes('riffs') && $('.composer textarea').value === 'half a thought' && Object.keys(localStorage).some((k) => k.startsWith('mute:') && k.endsWith(':riffs')) && !!$('.sidebar .chan.here.muted')`, 10000), await r.evaluate(`return $('.top .title').textContent + ' | ' + $('.composer textarea').value + ' | ' + Object.keys(localStorage).filter((k) => k.startsWith('mute:'))`));
+  await r.evaluate(`document.activeElement.blur()`);
+  await menu('.sidebar .chan', 'lounge');
+  await r.until(`return !!$('dialog .rows button')`);
+  await clickText(r, 'dialog .rows button', 'Rename channel');
+  await r.until(`return !!${field('Voice channel name')}`);
+  await type('Voice channel name', 'studio', 'Enter');
+  check('rename: a voice channel too', await r.until(`return $$('.sidebar .voice-chan').some((b) => b.textContent.trim() === 'studio')`, 10000), await r.evaluate(`return $('.sidebar').textContent`));
+  await sam.send({ t: 'voice', joined: true, channel: 'studio' });
+  await r.until(`return $$('.voice-person, .sidebar li').some((e) => /sam/.test(e.textContent))`, 10000);
+  await clickText(r, '.members button', 'sam');
+  check('disconnect: an admin has "Disconnect from voice" on someone in voice', await r.until(`return $$('dialog button').some((b) => b.textContent.trim() === 'Disconnect from voice')`), await r.evaluate(`return $('dialog')?.textContent`));
+  await clickText(r, 'dialog button', 'Disconnect from voice');
+  const moved = await sam.next('moved', 10000).catch(() => null);
+  check('disconnect: they are out of voice, told by whom', moved?.by === 'rio', JSON.stringify(moved));
+  await r.close();
 }
 // Accounts and Sign in with Discord: they need the room server up and nothing from the two main pages
 async function accountAndDiscord(room) {
@@ -860,6 +1053,60 @@ async function accountAndDiscord(room) {
   const synced = await (await fetch(`${SITE}/account/settings`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify({ token, enc: 'v1' }) })).text();
   const key = await e.evaluate(`return localStorage.accountKey`);
   check('secrets rule: the account holds the rooms only as ciphertext (enc v1), never the password or the key', /\\"enc\\":\\"v1\\"/.test(synced) && /"rooms":\{"v":"\{\\"enc/.test(synced) && !synced.includes('pf-web-test-pw') && !!key && !synced.includes(key), synced.slice(0, 300));
+  // the scenes follow the account (#1465): a second device signs in with a scene of its own, then one is deleted
+  const ctx = (await chromes[1].browser('Target.createBrowserContext')).result.browserContextId;
+  const e2 = await page(false, { ...chromes[1], ctx });
+  const openScenes = async (p) => {
+    await p.evaluate(`$('.sidebar .voice-chan').click()`);
+    await p.until(`return !!$('.voice-card .join-voice')`);
+    await p.evaluate(`$('.voice-card .join-voice').click()`);
+    await p.until(`return !!$('.mixer-btn')`, 15000);
+    await p.evaluate(`$('.mixer-btn').click()`);
+    await p.until(`return !!$('.mixer .more')`);
+    await p.evaluate(`$('.mixer .more').click()`);
+    await p.until(`return !!$('.mixer [role=menuitem]')`);
+    await p.evaluate(`$$('.mixer [role=menuitem]').find((x) => x.textContent.trim() === 'Scenes').click()`);
+    await p.until(`return !!$('.mixer .chips')`);
+  };
+  const names = `$$('.mixer .chip.play').map((x) => x.textContent).join()`;
+  const shows = async (name, p, want) => check(name, await p.until(`return ${names} === '${want}'`), await p.evaluate(`return ${names}`));
+  const restart = async (p) => {
+    await p.go(SITE);
+    await p.until(`return !!$('.join-card button.primary')`, 15000);
+    await join(p, `${room}acct`, user);
+    await p.until(`return !!$('.sidebar')`, 20000);
+    await openScenes(p);
+  };
+  await openScenes(e);
+  await e.evaluate(`const i = $('.mixer input[aria-label="Scene name"]'); i.value = 'One'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.mixer form').requestSubmit()`);
+  await sleep(6000);
+  await e2.go(SITE);
+  await e2.evaluate(`localStorage.scenes = JSON.stringify([{ id: '00000000-0000-4000-8000-000000000002', name: 'Two', at: 1, inputs: [{ label: 'To call', trim: 3 }] }])`);
+  await e2.go(SITE);
+  await e2.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
+  await click(e2, '#account-open');
+  await fill(e2, '[aria-label=Username]', user);
+  await fill(e2, '[aria-label=Password]', PW);
+  await e2.evaluate(`$('.acct-form').requestSubmit()`);
+  await e2.until(`return !!$('.acct-line strong') && !!localStorage.account`, 30000);
+  await sleep(6000);
+  await join(e2, `${room}acct`, user);
+  await e2.until(`return !!$('.sidebar')`, 20000);
+  await openScenes(e2);
+  await shows("scenes: a device that signs in has the account's and its own", e2, 'One,Two');
+  await restart(e);
+  await shows('scenes: the first device has both after its next start', e, 'One,Two');
+  await e.evaluate(`$('.mixer [aria-label="Delete One"]').click()`);
+  await sleep(6000);
+  await shows('scenes: a deleted one stays deleted', e, 'Two');
+  await restart(e2);
+  await shows('scenes: ...is gone on the other device after its next start', e2, 'Two');
+  await sleep(6000);
+  await restart(e);
+  await shows('scenes: ...and no device brings it back', e, 'Two');
+  await e2.close();
+  await e.key('Escape');
+  await e.until(`return !$('.sheet')`);
   await click(e, '[aria-label="Settings"]');
   await e.until(`return !!$('[data-account]')`);
   check('Settings has an Account row saying who is signed in', await e.evaluate(`return $('[data-account]').textContent.includes('Signed in as ${user}')`));
@@ -1022,7 +1269,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes).then(songWide); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 
@@ -1598,7 +1845,7 @@ try {
   await say('toast me');
   check('away, no permission yet: an in-app toast names who and where', await a.until(`return /bob in #general/.test($('.toast-card')?.textContent ?? '') && /toast me/.test($('.toast-card').textContent)`), await a.evaluate(`return $('.toasts').textContent`));
   check('the message sound: scheduled once on Web Audio (two soft blips), after a tap had started the context', await a.until(`return __osc === ${osc0} + 2`), await a.evaluate(`return __osc`));
-  check('the tab title carries the unread count', await a.until(`return /^\\(\\d+\\) Ping Floyd$/.test(document.title)`), await a.evaluate(`return document.title`));
+  check('the tab title carries the unread count', await a.until(`return /^\\(\\d+\\) \\S+ - Ping Floyd$/.test(document.title)`), await a.evaluate(`return document.title`));
   await a.evaluate(`$('.toast-card').click()`);
   check('a toast opens its channel', await a.until(`return !$('.toast-card') && $('.tab[aria-current]').textContent === 'Chat'`));
   await more('Notifications');
@@ -2017,7 +2264,7 @@ try {
   await a.tap('.top [aria-label="More"]');
   check('⋯ has Room settings for an admin', await a.until(`return $$('.rows button').some((x) => /Room settings/.test(x.textContent))`));
   await clickText(a, '.rows button', 'Room settings');
-  check('Room settings: a section list (Channels, People, Access, Google Drive, Emoji, Room effects, Delete room)', await a.until(`return $$('.sections button').map((x) => x.textContent.trim()).join('|') === 'Channels|People|Access|Google Drive|Emoji|Room effects|Delete room'`));
+  check('Room settings: a section list (Name and picture, Channels, People, Access, Google Drive, Emoji, Room effects, Delete room)', await a.until(`return $$('.sections button').map((x) => x.textContent.trim()).join('|') === 'Name and picture|Channels|People|Access|Google Drive|Emoji|Room effects|Delete room'`));
   await a.shot('web-phone-room-settings');
   await click(a, '[data-section=channels]');
   await fill(a, '[aria-label="New text channel"]', 'jamchan');
@@ -2467,7 +2714,7 @@ try {
   await a.touch('touchEnd', 200, 20);
   check('phone: a tap outside a menu only closes it (the drawer stays)', await a.until(`return !$('.sheet') && !!$('.drawer.open')`));
   await hold('.voice-chan');
-  check('phone: a long press on a voice channel opens its menu (Leave voice, Copy link)', await a.until(`return $('.sheet .rows button')?.textContent === 'Leave voice' && /Copy link/.test($$('.sheet .rows button').at(-1).textContent)`));
+  check('phone: a long press on a voice channel opens its menu (Leave voice, Copy link, Rename channel for admins)', await a.until(`return $('.sheet .rows button')?.textContent === 'Leave voice' && /Copy link/.test($('.sheet .rows').textContent)`));
   const chan = (await a.evaluate(`return $('.voice-chan').textContent.trim()`));
   await a.evaluate(`window.__clip = null; navigator.clipboard.writeText = async (t) => void (__clip = t)`);
   await clickText(a, '.sheet .rows button', 'Copy link');

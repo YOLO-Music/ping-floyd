@@ -410,3 +410,22 @@ fn a_background_rooms_notifier_follows_that_rooms_own_mute_and_level() {
     assert_eq!(bg.feed(OTHER, &more, T0 + 5000), Alerts::default());
     assert_eq!(bg.vm(T0).channels["general"].muted, Some(0));
 }
+
+#[test]
+fn a_renamed_channels_bell_and_mute_move_and_neither_name_keeps_anothers() {
+    let n = Notifier::new(MemStorage::default());
+    n.set_level(URL, "general", Level::Nothing);
+    n.mute(URL, Some("general"), Some(0), T0);
+    n.set_level(URL, "random", Level::All);
+    let default = n.level_of(URL, "never-set");
+    let mut n = n;
+    n.rename(URL, "general", "lobby");
+    assert_eq!(n.level_of(URL, "lobby"), Level::Nothing);
+    assert!(n.muted(URL, Some("lobby"), T0).is_some());
+    // the old name starts afresh, for a channel made with it later
+    assert_eq!(n.level_of(URL, "general"), default);
+    assert!(n.muted(URL, Some("general"), T0).is_none());
+    // a channel with no bell of its own doesn't take one left by an earlier channel of its new name
+    n.rename(URL, "nobell", "random");
+    assert_eq!(n.level_of(URL, "random"), default);
+}

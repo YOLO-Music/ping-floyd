@@ -4,7 +4,8 @@
 //! copy in memory), `tray.json`, `jam-cache/` and `takes/`. Its `racks/` are read by the mixer's own storage as each
 //! strip asks (`mixer::racks`, #993's mapping). Each of Next's files is written only when it
 //! doesn't exist yet, so a second run (a launch that quit mid-copy) changes nothing already there. A missing or
-//! damaged folder imports what it can and never stops the launch.
+//! damaged folder imports what it can (a damaged item is left out, not its list) and never stops the launch. What has
+//! no place in Next is in `NOT_BROUGHT`, and `imported.json` says so.
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -15,32 +16,72 @@ use std::{fs, io};
 use pf_core::jam::files::{cache_file, safe_name, take_file};
 use pf_core::jam::pass::{Pass, Span};
 use pf_core::jam::take::{Sidecar, write_sidecar};
-use serde_json::Value;
+use pf_core::jam::vm::{Layout, TrackSize};
+use pf_core::presets::{Json, gone_from, presets_from, scenes_from};
+use pf_core::{AudioQuality, VoiceBuffer};
+use pf_proto::{Presence, Profile};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 
-use crate::keys::Keys;
+use crate::account_store::is_notify;
+use crate::ingame::Corner;
+use crate::keys::{Keys, PEDAL};
 use crate::me::Me;
+use crate::palette::{Theme, parse_hex};
 use crate::prefs::{Prefs, ZOOMS};
-use crate::rooms::{SavedRoom, write_atomic};
+use crate::rooms::{DEFAULT_SERVER, SavedRoom, room_url, write_atomic};
+use crate::views::jam::rec::{Kept, OFFSET_MAX};
+use crate::views::saved::SavedMsg;
 
-/// Written in Next's folder once the import has run, with what it said: it never runs again.
+/// Written in Next's folder once the settings are over, with what the import said (`jam: false` until the jam files are
+/// too, which a launch that quit mid-copy leaves for the next): then it never runs again.
 const DONE: &str = "imported.json";
 /// Today's page's origin in Chromium's localStorage keys: it loads `index.html` from a file.
 const ORIGIN: &[u8] = b"_file://\x00";
-/// The keys notify.json keeps (pf-core's notify, under today's names), and its per-room prefixes.
-const NOTIFY: [&str; 11] = [
-    "notify",
-    "notifyToast",
-    "notifyBadge",
-    "notifyFlash",
-    "msgSound",
-    "msgSoundKind",
-    "soundJoin",
-    "soundBoard",
-    "jamVoice",
-    "jamSongs",
-    "jamTakes",
+/// Today's keys (one ending in `:` is a prefix) with no place in Next, and why. Two are in no key: the message sound's own
+/// file (Chromium's `IndexedDB`) and Start with the computer (the system's list, by app).
+const NOT_BROUGHT: [(&str, &str); 28] = [
+    ("account", "Next signs in on its own"),
+    ("accountKey", "Next signs in on its own"),
+    ("accountKsalt", "Next signs in on its own"),
+    ("accountSync", "Next signs in on its own"),
+    (
+        "syncSkip",
+        "signing in to Next asks again whether your rooms go to the account",
+    ),
+    ("roomsGone", "the account holds the rooms you forgot"),
+    ("address", "Next opens the last room of Your rooms"),
+    ("guest", "Next's join card keeps its own choice"),
+    (
+        "people",
+        "Next doesn't keep each friend's volume and mute between launches",
+    ),
+    ("guitarsOff", "Next starts with friends' instruments on"),
+    (
+        "outputId",
+        "today's id for a device means nothing outside today's app: pick the Output again",
+    ),
+    (
+        "camera",
+        "today's id for a device means nothing outside today's app: pick the camera again",
+    ),
+    ("speaker", "iPhone only"),
+    ("notifyAsked", "browsers only"),
+    ("soundVolume", "Next's soundboard has no volume of its own"),
+    ("clipMinutes", "Next has no Clip that"),
+    ("clipLen", "Next has no Clip that"),
+    ("safeHint", "a limit of today's sound engine"),
+    ("lastVersion", "Next's What's new goes by its own versions"),
+    ("jamCoach", "a tip of today's jam room"),
+    ("jamArmHint", "a tip of today's jam room"),
+    ("jamNotesDone", "Next's jam notes have their own filter"),
+    ("jamMix:", "the dry copies these play stay with today's app"),
+    ("jamSeen:", "Next doesn't mark songs as new"),
+    ("seen:", "Next starts with each room's history read"),
+    ("peek:", "the room gives it again at the next join"),
+    ("jamOffset:default", "it names no device"),
+    ("jamTake:", ""), // with the takes themselves (`jam_files`)
 ];
-const NOTIFY_PREFIXES: [&str; 3] = ["notify:", "notifyRoom:", "mute:"];
 
 static SUMMARY: OnceLock<String> = OnceLock::new();
 
@@ -53,14 +94,20 @@ pub fn summary() -> Option<String> {
 /// Imports today's settings into `settings` on Next's first launch (`base`: the folder both apps' folders are in).
 /// The settings land before this returns; the jam cache and takes are copied on a thread of their own.
 pub fn run(base: &Path, settings: &Path) {
-    if settings.join(DONE).exists() {
+    let before = settings.join(DONE);
+    let before: Option<Value> = (before.exists())
+        .then(|| fs::read(before).ok().and_then(|b| serde_json::from_slice(&b).ok()))
+        .map(Option::unwrap_or_default);
+    if before.as_ref().is_some_and(|b| b["jam"] != false) {
         return;
     }
     let from = crate::mixer::racks::today_dir(base);
     if !from.is_dir() {
-        return done(settings, &[]); // nothing to bring over: never look again
+        return done(settings, &[], true); // nothing to bring over: never look again
     }
-    let mut notes = Vec::new();
+    let mut notes: Vec<String> = (before.as_ref())
+        .and_then(|b| serde_json::from_value(b["notes"].clone()).ok())
+        .unwrap_or_default();
     let local = match local_storage(&from.join("Local Storage").join("leveldb")) {
         Ok(l) => l,
         Err(e) => {
@@ -70,12 +117,22 @@ pub fn run(base: &Path, settings: &Path) {
             BTreeMap::new()
         }
     };
-    settings_files(&from, settings, &local, &mut notes);
-    let _ = SUMMARY.set(line(&local).into());
+    // once only: later, what's missing in Next is missing on purpose, and signed in, an old value brought over then would
+    // count as this computer's newest
+    let mut kept = true;
+    if before.is_none() && !signed_in(settings) {
+        kept = settings_files(&from, settings, &local, &mut notes);
+        let _ = SUMMARY.set(line(&local).into());
+        if kept {
+            done(settings, &notes, false);
+        }
+    }
     let to = settings.to_path_buf();
     let copying = std::thread::Builder::new().name("pf-import".into()).spawn(move || {
         notes.extend(jam_files(&from, &to.join("jam"), &local));
-        done(&to, &notes);
+        if kept {
+            done(&to, &notes, true);
+        }
     });
     if let Err(e) = copying {
         tracing::warn!("import: {e}");
@@ -91,11 +148,23 @@ fn line(local: &BTreeMap<String, String>) -> &'static str {
     }
 }
 
-fn done(settings: &Path, notes: &[String]) {
-    for n in notes {
-        tracing::info!("{n}");
+/// Whether Next is signed in: an import that couldn't finish before is too late for the settings.
+fn signed_in(settings: &Path) -> bool {
+    (fs::read(settings.join("account.json")).ok())
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .is_some_and(|a| a.get("account").is_some())
+}
+
+/// Keeps what the import said; `jam`: the jam files are over too.
+fn done(settings: &Path, notes: &[String], jam: bool) {
+    let mut body = serde_json::json!({ "notes": notes });
+    if jam {
+        for n in notes {
+            tracing::info!("{n}");
+        }
+    } else {
+        body["jam"] = false.into();
     }
-    let body = serde_json::json!({ "notes": notes });
     if let Err(e) = write_atomic(&settings.join(DONE), body.to_string().as_bytes()) {
         tracing::warn!("import: {e}");
     }
@@ -156,17 +225,44 @@ fn text(b: &[u8]) -> Option<String> {
     }
 }
 
-/// Writes `name` in Next's folder from `make`, unless the file is there already or there is nothing to write.
-fn fill(to: &Path, name: &str, make: impl FnOnce() -> Option<Vec<u8>>) {
+/// Writes `name` in Next's folder from `make`, unless the file is there already or there is nothing to write. False when
+/// the write failed: the next launch tries again.
+fn fill(to: &Path, name: &str, make: impl FnOnce() -> Option<Vec<u8>>) -> bool {
     let path = to.join(name);
     if path.exists() {
-        return;
+        return true;
     }
-    if let Some(bytes) = make()
-        && let Err(e) = write_atomic(&path, &bytes)
-    {
-        tracing::warn!("import: {name}: {e}");
-    }
+    let Some(bytes) = make() else { return true };
+    let folder = path.parent().map_or(Ok(()), fs::create_dir_all);
+    folder
+        .and_then(|()| write_atomic(&path, &bytes))
+        .inspect_err(|e| tracing::warn!("import: {name}: {e}"))
+        .is_ok()
+}
+
+/// The items of a JSON list that read as `T`; a damaged one is left out.
+fn list<T: DeserializeOwned>(text: &str) -> Option<Vec<T>> {
+    let all: Vec<Value> = serde_json::from_str(text).ok()?;
+    Some(all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
+/// The entries of a JSON object that read as `T`; a damaged one is left out.
+fn entries_of<T: DeserializeOwned>(text: &str) -> BTreeMap<String, T> {
+    let all: Map<String, Value> = serde_json::from_str(text).unwrap_or_default();
+    all.into_iter()
+        .filter_map(|(k, v)| Some((k, serde_json::from_value(v).ok()?)))
+        .collect()
+}
+
+/// A track height by today's name.
+fn size_of(name: &str) -> Option<TrackSize> {
+    Some(match name {
+        "S" => TrackSize::S,
+        "M" => TrackSize::M,
+        "L" => TrackSize::L,
+        "XL" => TrackSize::Xl,
+        _ => return None,
+    })
 }
 
 fn json_of(v: &impl serde::Serialize) -> Option<Vec<u8>> {
@@ -174,56 +270,100 @@ fn json_of(v: &impl serde::Serialize) -> Option<Vec<u8>> {
 }
 
 #[allow(clippy::too_many_lines)] // one block per file of Next's
-fn settings_files(from: &Path, to: &Path, local: &BTreeMap<String, String>, notes: &mut Vec<String>) {
+fn settings_files(from: &Path, to: &Path, local: &BTreeMap<String, String>, notes: &mut Vec<String>) -> bool {
     let get = |k: &str| local.get(k).map(String::as_str);
+    let on = |k: &str| get(k) == Some("on");
+    let under =
+        |prefix: &'static str| (local.iter()).filter_map(move |(k, v)| Some((k.strip_prefix(prefix)?, v.as_str())));
+    let mut ok = true;
     let tray: Value = fs::read_to_string(from.join("tray.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
     let flag = |k: &str| tray.get(k).and_then(Value::as_bool);
 
-    fill(to, "rooms.json", || {
-        let rooms: Vec<SavedRoom> = serde_json::from_str(get("rooms")?).ok()?;
-        json_of(&rooms)
-    });
-    fill(to, "name.txt", || {
+    ok &= fill(to, "rooms.json", || json_of(&list::<SavedRoom>(get("rooms")?)?));
+    ok &= fill(to, "name.txt", || {
         Some(get("name")?.trim().as_bytes().to_vec()).filter(|n| !n.is_empty())
     });
-    fill(to, "admin-keys.json", || {
-        let keys: BTreeMap<&str, &str> = local
-            .iter()
-            .filter_map(|(k, v)| Some((k.strip_prefix("adminKey:")?, v.as_str())))
-            .collect();
+    ok &= fill(to, "admin-keys.json", || {
+        let keys: BTreeMap<&str, &str> = under("adminKey:").collect();
         (!keys.is_empty()).then(|| json_of(&keys)).flatten()
     });
-    fill(to, "me.json", || {
-        let me = Me {
+    // which songs, tracks and takes in a room are yours goes by these
+    ok &= fill(to, "account.json", || {
+        let kept: BTreeMap<&str, &str> = (["ownerKey", "ownerKeysOld"].into_iter())
+            .filter_map(|k| Some((k, get(k)?)))
+            .collect();
+        (!kept.is_empty()).then(|| json_of(&kept)).flatten()
+    });
+    ok &= fill(to, "me.json", || {
+        let mut me = Me {
             pic: get("pic").filter(|p| p.starts_with("data:image/")).map(Into::into),
-            profile: get("profile").and_then(|p| serde_json::from_str(p).ok()),
-            chat_font: get("chatFont").map(Into::into),
+            chat_font: get("chatFont")
+                .filter(|f| pf_core::people::CHAT_FONTS.contains(f))
+                .map(Into::into),
             ..Me::default()
         };
+        if let Some(p) = get("profile") {
+            let mut p: BTreeMap<String, String> = entries_of(p);
+            let profile = Profile {
+                color: p.remove("color"),
+                font: p.remove("font"),
+                about: p.remove("about"),
+            };
+            me.profile = Some(profile).filter(|p| p.color.is_some() || p.font.is_some() || p.about.is_some());
+        }
+        let time = |k: &str| get(k).and_then(|t| t.parse::<u64>().ok());
+        let s = &mut me.status;
+        s.presence = match (get("dnd"), get("presence")) {
+            (Some("1"), _) => Some(Presence::Dnd),
+            (_, Some("idle")) => Some(Presence::Idle),
+            (_, Some("invisible")) => Some(Presence::Invisible),
+            _ => None,
+        };
+        s.presence_until = time("presenceUntil").filter(|_| s.presence.is_some());
+        s.text = get("statusText").unwrap_or_default().into();
+        s.emoji = get("statusEmoji").unwrap_or_default().into();
+        s.status_until = time("statusUntil");
+        s.show_daw = on("activity");
         (me != Me::default()).then(|| json_of(&me)).flatten()
     });
-    fill(to, "settings.json", || {
+    ok &= fill(to, "settings.json", || {
         let d = Prefs::default();
         // today's zoom is a factor (1.1), Next's a percent
         let zoom = get("zoom")
             .and_then(|z| z.parse::<f64>().ok())
             .and_then(|z| ZOOMS.iter().copied().find(|s| (f64::from(*s) - z * 100.0).abs() < 0.5));
         let p = Prefs {
-            theme: get("theme").map_or(d.theme.clone(), Into::into),
-            accent: get("accent").map(Into::into),
+            theme: get("theme")
+                .filter(|t| Theme::from_key(t).key() == *t)
+                .map_or(d.theme.clone(), Into::into),
+            accent: get("accent").filter(|a| parse_hex(a).is_some()).map(Into::into),
             zoom: zoom.unwrap_or(d.zoom),
             close_quits: flag("closeQuits").unwrap_or(d.close_quits),
             show_menu_bar: !flag("noMenuBar").unwrap_or(!d.show_menu_bar),
             show_dock_icon: !flag("noDock").unwrap_or(!d.show_dock_icon),
             tray_hint_shown: flag("hinted").unwrap_or(d.tray_hint_shown),
+            overlay: on("overlay"),
+            overlay_corner: Corner::from_key(get("overlayCorner").unwrap_or_default()).key().into(),
+            signin_hint_off: get("signinHinted").is_some(),
+            audio_quality: match get("audioQuality") {
+                Some("high") => AudioQuality::High,
+                Some("saver") => AudioQuality::DataSaver,
+                _ => AudioQuality::Max,
+            },
+            max_all: on("audioMaxAll"),
+            voice_buffer: if get("voiceBuffer") == Some("smooth") {
+                VoiceBuffer::Smoothest
+            } else {
+                VoiceBuffer::Lowest
+            },
             ..d.clone()
         };
         (p != d).then(|| serde_json::to_vec_pretty(&p).ok()).flatten()
     });
-    fill(to, "keys.json", || {
+    ok &= fill(to, "keys.json", || {
         let mut keys = Keys {
             ptt: get("pttKey").filter(|k| !k.is_empty()).map(Into::into),
             ..Keys::default()
@@ -231,7 +371,7 @@ fn settings_files(from: &Path, to: &Path, local: &BTreeMap<String, String>, note
         if let Some(Value::Object(global)) = tray.get("keys") {
             for (action, acc) in global {
                 let Some(acc) = acc.as_str() else { continue };
-                if action == "mute" || action == "deafen" {
+                if matches!(action.as_str(), "mute" | "deafen" | "overlay") {
                     if keys.set_global(action, Some(acc.into())).is_err() {
                         notes.push(format!(
                             "Your {action} hotkey ({acc}) isn't one Next takes: set it again."
@@ -242,28 +382,142 @@ fn settings_files(from: &Path, to: &Path, local: &BTreeMap<String, String>, note
                 }
             }
         }
+        // the picked pedal's; another's presses are learned again
+        let pedal: Value = get("midi")
+            .and_then(|m| serde_json::from_str(m).ok())
+            .unwrap_or_default();
+        if let Some(device) = pedal["device"].as_str().filter(|d| !d.is_empty()) {
+            keys.midi_device = Some(device.into());
+            for (action, id) in pedal["binds"][device].as_object().into_iter().flatten() {
+                let Some(id) = id.as_str().filter(|id| pedal_id(id)) else {
+                    continue;
+                };
+                if PEDAL.iter().any(|(a, _)| a == action) {
+                    keys.bind_midi(action, id.into());
+                } else {
+                    notes.push(format!("Your pedal's {action} has no place in Next yet."));
+                }
+            }
+        }
         (keys != Keys::default()).then(|| json_of(&keys)).flatten()
     });
-    fill(to, "saved.json", || {
-        let saved: Value = serde_json::from_str(get("saved")?).ok()?;
-        saved.is_array().then(|| json_of(&saved)).flatten()
+    ok &= fill(to, "saved.json", || json_of(&list::<SavedMsg>(get("saved")?)?));
+    ok &= fill(to, "reactions.json", || {
+        let used: BTreeMap<String, u32> = entries_of(get("reactUse")?);
+        (!used.is_empty()).then(|| json_of(&used)).flatten()
     });
-    fill(to, "notify.json", || {
+    ok &= fill(to, "drafts.json", || {
+        let drafts: BTreeMap<String, BTreeMap<String, Draft>> = under("drafts:")
+            .map(|(room, d)| (room_url(DEFAULT_SERVER, room).0, entries_of(d)))
+            .collect();
+        (!drafts.is_empty()).then(|| json_of(&drafts)).flatten()
+    });
+    ok &= fill(to, "notify.json", || {
         let kept: BTreeMap<&str, &str> = local
             .iter()
-            .filter(|(k, _)| NOTIFY.contains(&k.as_str()) || NOTIFY_PREFIXES.iter().any(|p| k.starts_with(p)))
+            .filter(|(k, _)| is_notify(k) || k.starts_with("mentionsSeen:"))
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
         (!kept.is_empty()).then(|| json_of(&kept)).flatten()
     });
-    // the mixer's own keys; its racks it reads from today's folder itself, strip by strip
-    fill(to, "mixer.json", || {
-        let kept: BTreeMap<&str, &str> = ["inputs", "protect"]
-            .into_iter()
-            .filter_map(|k| Some((k, get(k)?)))
-            .collect();
+    // the mixer's own keys; its racks (a scene's and a preset's too) it reads from today's folder itself, as each is asked
+    // for. The lists have no sync stamp, so a sign-in unites them with the account's, and what was deleted stays deleted
+    ok &= fill(to, "mixer.json", || {
+        let text = |l: Vec<Json>| (!l.is_empty()).then(|| Json::Arr(l).stringify());
+        let gone = gone_from(get("presetsGone"));
+        let kept: BTreeMap<&str, String> = [
+            (
+                "inputs",
+                get("inputs").and_then(|i| serde_json::to_string(&list::<Map<String, Value>>(i)?).ok()),
+            ),
+            ("protect", get("protect").map(Into::into)),
+            (
+                "mixerView",
+                get("mixerTab")
+                    .filter(|t| matches!(*t, "inputs" | "friends"))
+                    .map(Into::into),
+            ),
+            ("scenes", text(scenes_from(get("scenes")))),
+            ("stripPresets", text(presets_from(get("stripPresets")))),
+            (
+                "presetsGone",
+                (!gone.is_empty()).then(|| serde_json::to_string(&gone).ok()).flatten(),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| Some((k, v?)))
+        .collect();
         (!kept.is_empty()).then(|| json_of(&kept)).flatten()
     });
+    ok &= fill(to, "jam/rec.json", || {
+        let mut k = Kept {
+            click: on("jamClick"),
+            count_in: get("jamCountIn")
+                .and_then(|n| n.parse().ok())
+                .filter(|n| *n <= 2)
+                .unwrap_or(1),
+            bt_said: get("jamBtHint").is_some(),
+            ..Kept::default()
+        };
+        for (device, ms) in under("jamOffset:").filter(|(d, _)| *d != "default") {
+            if device.ends_with(" (browser)") || device.ends_with(" (shared)") {
+                notes.push(format!(
+                    "The recording offset of {device} isn't brought over: Next opens the device its own way. Set it again."
+                ));
+            } else if let Some(ms) = ms.parse::<f64>().ok().filter(|n| n.is_finite() && *n != 0.0) {
+                k.offsets.insert(device.into(), ms.clamp(-OFFSET_MAX, OFFSET_MAX));
+            }
+        }
+        let any = ["jamClick", "jamCountIn", "jamBtHint"].iter().any(|k| get(k).is_some()) || !k.offsets.is_empty();
+        any.then(|| json_of(&k)).flatten()
+    });
+    ok &= fill(to, "jam-layout.json", || {
+        let mut l = Layout {
+            size: get("jamTrackH").and_then(size_of).unwrap_or_default(),
+            ..Layout::default()
+        };
+        for (song, h) in under("jamH:").filter_map(|(k, h)| Some((k.rsplit_once(':')?.1, h))) {
+            let h: Value = serde_json::from_str(h).unwrap_or_default();
+            if let Some(all) = h["all"].as_str().and_then(size_of) {
+                l.sizes.insert(song.into(), all);
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped, as today's clampHeight
+            let own: BTreeMap<String, u32> = (h["tracks"].as_object().into_iter().flatten())
+                .filter_map(|(id, h)| Some((id.clone(), h.as_f64()?.clamp(56.0, 430.0).round() as u32)))
+                .collect();
+            if !own.is_empty() {
+                l.tracks.insert(song.into(), own);
+            }
+        }
+        (l != Layout::default()).then(|| json_of(&l)).flatten()
+    });
+    if get("msgSoundKind") == Some("custom") {
+        notes.push("Your own message sound isn't brought over: pick its file again.".into());
+    }
+    for pop in ["mixer", "jam", "share"].iter().filter(|p| tray.get(**p).is_some()) {
+        notes.push(format!(
+            "{pop}: its window's place isn't brought over: Next remembers its own windows."
+        ));
+    }
+    for (key, why) in NOT_BROUGHT.iter().filter(|(_, why)| !why.is_empty()) {
+        if get(key).is_some() || key.ends_with(':') && under(key).next().is_some() {
+            notes.push(format!("{key} isn't brought over: {why}."));
+        }
+    }
+    ok
+}
+
+/// A half-typed message, as `drafts.json` keeps it (today's shape).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Draft {
+    t: String,
+    at: u64,
+}
+
+/// A pedal's message id: `n<channel>:<note>` or `c<channel>:<controller>` (`keys::midi_event`).
+fn pedal_id(id: &str) -> bool {
+    let n = |s: &str| s.parse::<u8>().is_ok();
+    (id.strip_prefix(['n', 'c']).and_then(|r| r.split_once(':'))).is_some_and(|(ch, no)| n(ch) && n(no))
 }
 
 /// The files in `dir` by name; nothing when it can't be read.
@@ -528,7 +782,7 @@ mod tests {
 
     fn wait_done(to: &Path) -> Value {
         for _ in 0..500 {
-            if to.join(DONE).exists() {
+            if to.join(DONE).exists() && read(to, DONE)["jam"] != false {
                 return read(to, DONE);
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -636,6 +890,272 @@ mod tests {
         wait_done(&to);
         assert_eq!(fs::read_to_string(to.join("name.txt")).unwrap(), "bob");
         assert!(to.join("rooms.json").exists(), "what's missing is filled");
+    }
+
+    const U: &str = "wss://ping.shittydev.com/room/jam-night";
+
+    fn uuid(n: u8) -> String {
+        format!("0000000{n}-1111-4111-8111-111111111111")
+    }
+
+    /// Every key today's app keeps (`data.md`, checked against `renderer/`), each with a value of its own.
+    fn every_key() -> Vec<(String, String)> {
+        let scene = |n: u8| {
+            format!(
+                r#"{{"id":"{}","name":"S{n}","at":1,"inputs":[{{"id":"mic"}}]}}"#,
+                uuid(n)
+            )
+        };
+        let one = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+        let mut out = vec![
+            one("rooms", r#"[{"address":"jam-night","password":"pw","t":5}]"#),
+            one("name", "Ann"),
+            (format!("adminKey:{U}"), "made-up".into()),
+            one("ownerKey", "o1"),
+            one("ownerKeysOld", r#"["o0"]"#),
+            one("pic", "data:image/jpeg;base64,AAAA"),
+            one("profile", r##"{"color":"#ff0000","font":7,"about":"hi"}"##), // one damaged field
+            one("statusText", "practising"),
+            one("statusEmoji", "🎸"),
+            one("statusUntil", "99999999999999"),
+            one("presence", "idle"),
+            one("presenceUntil", "99999999999998"),
+            one("activity", "on"),
+            one("chatFont", "mono"),
+            one("theme", "midnight"),
+            one("accent", "#14b8a6"),
+            one("zoom", "1.25"),
+            one("overlay", "on"),
+            one("overlayCorner", "bottom-left"),
+            one("signinHinted", "1"),
+            one("audioQuality", "saver"),
+            one("audioMaxAll", "on"),
+            one("voiceBuffer", "smooth"),
+            one("pttKey", "F13"),
+            one(
+                "midi",
+                r#"{"device":"Pedal","binds":{"Pedal":{"mute":"n0:64","ptt":"c0:64","play":"n0:1"},"Old":{"mute":"n0:2"}}}"#,
+            ),
+            one(
+                "saved",
+                r#"[{"channel":"general","id":7,"snippet":"hey"},{"id":"broken"}]"#,
+            ),
+            one("reactUse", r#"{"🔥":4,"👍":"many"}"#),
+            one(
+                "drafts:jam-night",
+                r#"{"general":{"t":"half ty","at":99999999999999},"x":5}"#,
+            ),
+            one("inputs", r#"[{"type":"guitar","native":true,"key":"g1"},"broken"]"#),
+            one("protect", "off"),
+            one("mixerTab", "friends"),
+            (
+                "scenes".into(),
+                format!("[{},{{\"id\":\"broken\"}},{}]", scene(1), scene(2)),
+            ),
+            (
+                "stripPresets".into(),
+                format!(r#"[{{"id":"{}","name":"P","at":1,"strip":{{"trim":2}}}},7]"#, uuid(3)),
+            ),
+            ("presetsGone".into(), format!(r#"["{}",3]"#, uuid(4))),
+            one("jamClick", "on"),
+            one("jamCountIn", "2"),
+            one("jamBtHint", "1"),
+            one("jamOffset:Scarlett", "-12.5"),
+            one("jamOffset:Cable (browser)", "9"),
+            one("jamTrackH", "L"),
+            one("jamH:jam-night:s1", r#"{"all":"XL","tracks":{"3":120,"4":"tall"}}"#),
+        ];
+        // the notifications', under today's keys
+        for k in [
+            "notifyToast",
+            "notifyBadge",
+            "notifyFlash",
+            "msgSound",
+            "soundJoin",
+            "soundMute",
+            "soundBoard",
+        ] {
+            out.push(one(k, "off"));
+        }
+        out.extend([
+            one("notify", "all"),
+            one("songLevel", "mentions"),
+            one("msgSoundKind", "custom"),
+            one("jamVoice", "off"),
+            one("jamSongs", "off"),
+            one("jamTakes", "on"),
+            (format!("notify:{U}"), r#"{"general":"all"}"#.into()),
+            (format!("notifyRoom:{U}"), "none".into()),
+            (format!("mute:{U}"), "0".into()),
+            (format!("mentionsSeen:{U}"), "12".into()),
+        ]);
+        for (k, _) in NOT_BROUGHT {
+            let k = if k.ends_with(':') { format!("{k}x") } else { k.into() };
+            out.push((k, "1".into()));
+        }
+        out
+    }
+
+    fn profile(base: &Path, keys: &[(String, String)]) -> PathBuf {
+        let from = base.join("ping-floyd");
+        let keys: Vec<(&str, &str)> = keys.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        local_storage_dir(&from.join("Local Storage/leveldb"), &keys);
+        fs::write(
+            from.join("tray.json"),
+            r#"{"keys":{"overlay":"Alt+O","clip":null},"mixer":{"x":1},"jam":{"x":1},"share":{"x":1}}"#,
+        )
+        .unwrap();
+        let to = base.join("Ping Floyd Next");
+        fs::create_dir_all(&to).unwrap();
+        to
+    }
+
+    #[test]
+    fn every_key_is_in_next_or_has_a_line_saying_why_not() {
+        let t = Temp::new("every");
+        let all = every_key();
+        let to = profile(&t.0, &all);
+        let before = snapshot(&t.0.join("ping-floyd"));
+        run(&t.0, &to);
+        let notes = wait_done(&to)["notes"].to_string();
+
+        let me = crate::me::MeFile::load(&to).me;
+        let p = me.profile.unwrap();
+        assert_eq!(
+            (p.color.as_deref(), p.font, p.about.as_deref()),
+            (Some("#ff0000"), None, Some("hi"))
+        );
+        let status = me.status;
+        assert_eq!(
+            (status.text.as_str(), status.emoji.as_str(), status.show_daw),
+            ("practising", "🎸", true)
+        );
+        assert_eq!(
+            (status.presence, status.presence_until),
+            (Some(Presence::Idle), Some(99_999_999_999_998))
+        );
+        assert_eq!(status.status_until, Some(99_999_999_999_999));
+        let p = crate::prefs::load(&to);
+        assert_eq!((p.accent.as_deref(), p.zoom), (Some("#14b8a6"), 125));
+        assert_eq!((p.overlay, p.overlay_corner.as_str()), (true, "bottom-left"));
+        assert_eq!((p.audio_quality, p.max_all), (AudioQuality::DataSaver, true));
+        assert_eq!((p.voice_buffer, p.signin_hint_off), (VoiceBuffer::Smoothest, true));
+        let keys = Keys::load(&to);
+        assert_eq!(
+            (keys.ptt.as_deref(), keys.global["overlay"].as_str()),
+            (Some("F13"), "Alt+O")
+        );
+        assert_eq!(keys.midi_device.as_deref(), Some("Pedal"));
+        assert_eq!(
+            (keys.midi.len(), keys.midi["mute"].as_str(), keys.midi["ptt"].as_str()),
+            (2, "n0:64", "c0:64")
+        );
+
+        let own = read(&to, "account.json");
+        assert_eq!(own, serde_json::json!({"ownerKey": "o1", "ownerKeysOld": r#"["o0"]"#}));
+        let saved: Vec<SavedMsg> = serde_json::from_value(read(&to, "saved.json")).unwrap();
+        assert_eq!(
+            (saved.len(), saved[0].snippet.as_str()),
+            (1, "hey"),
+            "the broken one is left out"
+        );
+        assert_eq!(read(&to, "reactions.json"), serde_json::json!({"🔥": 4}));
+        let drafts = fs::read_to_string(to.join("drafts.json")).unwrap();
+        let drafts = pf_core::chat::drafts::Drafts::parse(&drafts, 5);
+        assert_eq!(drafts.get(U, "general", 5), Some("half ty"));
+
+        // as the mixer reads them
+        let mixer = crate::mixer::FileStorage::open(to.join("mixer.json"));
+        let get = |k: &str| pf_core::Storage::get(&mixer, k).unwrap();
+        assert_eq!((get("protect").as_str(), get("mixerView").as_str()), ("off", "friends"));
+        assert!(get("inputs").contains("g1") && !get("inputs").contains("broken"));
+        let ids = |k: &str| -> Vec<String> {
+            let l: Vec<Value> = serde_json::from_str(&get(k)).unwrap();
+            l.iter().map(|x| x["id"].as_str().unwrap().into()).collect()
+        };
+        assert_eq!(ids("scenes"), [uuid(1), uuid(2)]);
+        assert_eq!(ids("stripPresets"), [uuid(3)]);
+        assert_eq!(get("presetsGone"), format!(r#"["{}"]"#, uuid(4)));
+
+        let rec: Kept = serde_json::from_value(read(&to.join("jam"), "rec.json")).unwrap();
+        assert!(rec.click && rec.count_in == 2 && rec.bt_said);
+        assert_eq!(rec.offsets, BTreeMap::from([("Scarlett".to_owned(), -12.5)]));
+        let layout = crate::views::jam::load_layout(&to);
+        assert_eq!((layout.size, layout.sizes["s1"]), (TrackSize::L, TrackSize::Xl));
+        assert_eq!(layout.tracks["s1"], BTreeMap::from([("3".to_owned(), 120)]));
+
+        let notify = read(&to, "notify.json");
+        for (k, v) in all
+            .iter()
+            .filter(|(k, _)| is_notify(k) || k.starts_with("mentionsSeen:"))
+        {
+            assert_eq!(notify[k], *v, "{k}");
+        }
+        for (k, why) in NOT_BROUGHT.iter().filter(|(_, why)| !why.is_empty()) {
+            assert!(
+                notes.contains(&format!("{k} isn't brought over: {why}")),
+                "{k}: {notes}"
+            );
+        }
+        for part in [
+            "pedal's play",
+            "Cable (browser)",
+            "own message sound",
+            "mixer: ",
+            "jam: ",
+            "share: ",
+        ] {
+            assert!(notes.contains(part), "{part}: {notes}");
+        }
+        assert_eq!(
+            snapshot(&t.0.join("ping-floyd")),
+            before,
+            "today's folder is never written"
+        );
+    }
+
+    #[test]
+    fn next_s_own_settings_stay_and_a_half_finished_import_runs_again_safely() {
+        let t = Temp::new("half");
+        let to = profile(&t.0, &every_key());
+        // set in Next before
+        fs::write(to.join("mixer.json"), r#"{"protect":"on"}"#).unwrap();
+        // one that can't be written now: the settings aren't over
+        fs::create_dir_all(to.join("jam")).unwrap();
+        fs::write(to.join("jam/rec.json"), "{}").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = |m| fs::set_permissions(&to, fs::Permissions::from_mode(m)).unwrap();
+            mode(0o500);
+            run(&t.0, &to);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            mode(0o700);
+            assert!(!to.join(DONE).exists() && !to.join("rooms.json").exists());
+        }
+        run(&t.0, &to);
+        wait_done(&to);
+        assert!(to.join("rooms.json").exists());
+        assert_eq!(read(&to, "mixer.json"), serde_json::json!({"protect": "on"}));
+        assert_eq!(read(&to.join("jam"), "rec.json"), serde_json::json!({}));
+
+        // quit while the jam files were copied: only those go on, since what's gone by then was removed in Next
+        let from = t.0.join("ping-floyd");
+        fs::create_dir_all(from.join("jam-cache")).unwrap();
+        fs::write(from.join("jam-cache/b1.flac"), b"fLaC").unwrap();
+        fs::write(to.join(DONE), r#"{"notes":["said"],"jam":false}"#).unwrap();
+        fs::remove_file(to.join("saved.json")).unwrap();
+        run(&t.0, &to);
+        assert_eq!(wait_done(&to)["notes"], serde_json::json!(["said"]));
+        assert!(to.join("jam/cache/b1.flac").exists() && !to.join("saved.json").exists());
+
+        // signed in since: an old value would count as this computer's newest
+        fs::remove_file(to.join(DONE)).unwrap();
+        fs::write(to.join("account.json"), r#"{"account":"t"}"#).unwrap();
+        fs::remove_file(to.join("me.json")).unwrap();
+        run(&t.0, &to);
+        wait_done(&to);
+        assert!(!to.join("me.json").exists());
     }
 
     #[test]

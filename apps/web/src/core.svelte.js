@@ -129,6 +129,7 @@ function onAccount({ t, c }) {
     if (reloading) sessionStorage.notice = c;
     else notice(c);
   } else if (t === 'settingsChanged') settingsCame();
+  else if (t === 'listsChanged') readScenes(); // a sync brought or removed some
   else if (t === 'askAddRooms') signin.ask = 'addRooms';
   else if (t === 'askRemoveSecrets') (signin.ask = 'removeSecrets'), (signin.someStay = !!c?.someStay);
   else if (t === 'recovery') {
@@ -146,7 +147,7 @@ const deviceLabel = () => {
 let deaf = false;
 export async function start() {
   await init();
-  scenes.list = JSON.parse(scenesFrom(localStorage.scenes ?? null));
+  readScenes();
   app = new App(
     (kind, json) => {
       const v = JSON.parse(json);
@@ -332,6 +333,7 @@ const uuid = () => {
   const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 };
+const readScenes = () => (scenes.list = JSON.parse(scenesFrom(localStorage.scenes ?? null)));
 const keepScenes = (list) => {
   const kept = JSON.parse(scenesFrom(JSON.stringify(list)));
   if (kept.length !== list.length) return false;
@@ -355,7 +357,15 @@ export const saveScene = (name) => {
   return keepScenes([...scenes.list, { id: uuid(), name: name.trim() || `Scene ${scenes.list.length + 1}`, at: Date.now(), inputs: [input], protect: mixer.protect }]);
 };
 export const renameScene = (id, name) => !!name.trim() && keepScenes(scenes.list.map((s) => (s.id === id ? { ...s, name: name.trim() } : s)));
-export const deleteScene = (id) => keepScenes(scenes.list.filter((s) => s.id !== id));
+/** Its id is kept with the account's deleted ones (at most 100, as pf-core), so no device's sync brings it back. */
+export function deleteScene(id) {
+  let gone = [];
+  try {
+    gone = JSON.parse(localStorage.presetsGone);
+  } catch {}
+  put('presetsGone', JSON.stringify([id, ...(Array.isArray(gone) ? gone : [])].slice(0, 100)));
+  return keepScenes(scenes.list.filter((s) => s.id !== id));
+}
 export function loadScene(id) {
   const scene = scenes.list.find((s) => s.id === id);
   const i = toCall(scene);
@@ -484,19 +494,11 @@ export const linkStats = () => JSON.parse(app?.linkStats() || '[]');
 export const myCamera = () => app.myCamera();
 export const cameraOf = (id) => app.camera(id);
 
-// who made what (jam songs and takes), per install, as today's connect.ts ownerKey
-const ownerKey = () => {
-  if (localStorage.ownerKey) return localStorage.ownerKey;
-  const k = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_');
-  put('ownerKey', k);
-  return k;
-};
-
 /** A saved room kept live in the background (pf-wasm's lite session): `onUpdate({unread, mentions, refused})` as it changes;
  * the handle's `leave()` ends it. */
 export function openLite(address, name, password, onUpdate) {
   const url = roomUrl(location.origin, address);
-  const body = { url, name, password, key: localStorage[`adminKey:${url}`] ?? null, ownerKey: ownerKey(), retry: true };
+  const body = { url, name, password, key: localStorage[`adminKey:${url}`] ?? null, retry: true };
   return app.openLite((_, json) => onUpdate(JSON.parse(json)), JSON.stringify({ t: 'join', c: body }));
 }
 
@@ -506,7 +508,7 @@ export function join(address, name, password, retry = false) {
   Object.assign(session, { address: address.trim().toLowerCase(), url, password });
   put('name', name);
   put('address', session.address);
-  send('join', { url, name, password, key: localStorage[`adminKey:${url}`] ?? null, ownerKey: ownerKey(), retry });
+  send('join', { url, name, password, key: localStorage[`adminKey:${url}`] ?? null, retry });
 }
 
 // Rooms joined on this device, newest first, with the password that worked (today's localStorage.rooms)
@@ -522,7 +524,33 @@ export const saved = $state({ rooms: stored() });
 const keep = (rooms) => {
   saved.rooms = rooms;
   put('rooms', JSON.stringify(rooms));
+  for (const a of Object.keys(looks)) if (!rooms.some((r) => r.address === a)) delete looks[a];
+  put('roomLooks', JSON.stringify(looks));
 };
+
+// What each saved room last said it looks like (#621, #622), for the rail and the join screen before connecting. Apart from
+// `rooms`, which is synced and keeps today's shape (as the desktop app's room-looks.json). Only checked text and picture
+// data is kept or read back.
+const look = (name, pic) => ({
+  ...(typeof name === 'string' && name && { name: [...name].slice(0, 40).join('') }),
+  ...(typeof pic === 'string' && pic.length <= 65536 && /^data:image\/(png|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(pic) && { pic })
+});
+const storedLooks = () => {
+  try {
+    return Object.fromEntries(Object.entries(JSON.parse(localStorage.roomLooks ?? '{}')).map(([a, l]) => [a, look(l?.name, l?.pic)]));
+  } catch {
+    return {};
+  }
+};
+export const looks = $state(storedLooks()); // address -> { name?, pic? }
+export const titleOf = (address) => looks[address]?.name ?? address;
+export function setLook(address, name, pic) {
+  const next = look(name, pic),
+    was = looks[address] ?? {};
+  if (!saved.rooms.some((r) => r.address === address) || (next.name === was.name && next.pic === was.pic)) return;
+  looks[address] = next;
+  put('roomLooks', JSON.stringify(looks));
+}
 export const saveRoom = (address, password) => keep(joined(saved.rooms, address, password, Date.now()));
 export const forgetRoom = (address) => keep(saved.rooms.filter((r) => r.address !== address));
 

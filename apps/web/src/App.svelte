@@ -1,6 +1,6 @@
 <script>
   // The page: the join card until the room lets us in, then the room. A reload for an update rejoins by itself.
-  import { core, session, signin, join, saveRoom, send, myVoice, closeMic } from './core.svelte.js';
+  import { core, session, signin, join, saveRoom, setLook, titleOf, send, myVoice, closeMic } from './core.svelte.js';
   import { ui, keepAwake, reloadForUpdate, joinVoice } from './page.svelte.js';
   import Join from './Join.svelte';
   import Room from './Room.svelte';
@@ -45,9 +45,11 @@
   });
 
   let wasIn = false;
+  let lookAt = ''; // the room the view is of: `session.address` is already the next one's while a switch is on its way
   $effect(() => {
     if (phase === 'joined' && !wasIn) {
       wasIn = true;
+      lookAt = session.address;
       saveRoom(session.address, session.password);
       restoreMe();
       if (retry?.voice && retry.address === session.address) {
@@ -57,7 +59,17 @@
       }
       retry = false;
     }
-    if (!inRoom) wasIn = false;
+    if (!inRoom) (wasIn = false), (lookAt = '');
+  });
+  // the room's name and picture, kept with the saved room (#621, #622)
+  $effect(() => {
+    const { name, pic } = core.room;
+    if (phase === 'joined' && lookAt === session.address) setLook(lookAt, name, pic);
+  });
+  // the tab: the unread count, then the room by name, as the desktop app's window
+  $effect(() => {
+    const title = core.notifyVm.title;
+    if (title) document.title = inRoom ? title.replace('Ping Floyd', () => `${titleOf(session.address)} - Ping Floyd`) : title;
   });
 
   // the screen stays on during a call
