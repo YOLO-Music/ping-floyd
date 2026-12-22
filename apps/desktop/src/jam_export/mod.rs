@@ -470,13 +470,7 @@ impl Render for ExportPopover {
                 }
             }),
         );
-        let close = focus_ring(div().id("export-close"))
-            .role(Role::Button)
-            .aria_label("Close")
-            .focusable()
-            .tab_stop(true)
-            .px_2()
-            .child(crate::widgets::icon("x", 14., gpui::rgb(pal().muted)))
+        let close = crate::widgets::button::icon_btn("export-close", "x", "Close", None)
             .on_click(cx.listener(|p, _, _, cx| p.dismiss(cx)));
         let status = self.status_line(cx);
         div()
