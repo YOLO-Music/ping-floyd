@@ -1530,6 +1530,21 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn a_tracks_rack_lists_its_inserts_and_one_to_add(cx: &mut TestAppContext) {
+        let h = shell("jam-rack-rows", false, cx);
+        let vm = pf_core::Mixer::load(&pf_core::testing::MemStorage::default()).vm();
+        let key = vm.strips[0].arm.clone();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.jam.update(cx, |j, cx| {
+                    j.player = super::super::play::Player::new(None, None, Some(tokio::sync::watch::channel(vm).1));
+                    assert_eq!(j.rack_items(&key, cx).len(), 1);
+                });
+            })
+            .unwrap();
+    }
+
     /// #1420's review: moved headphones never hide why a take was lost or cut off, whichever file lands first.
     #[gpui::test]
     fn an_error_outlasts_the_moved_headphones_line(cx: &mut TestAppContext) {

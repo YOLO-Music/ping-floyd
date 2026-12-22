@@ -433,6 +433,12 @@ pub(super) fn my_channel(people: &PeopleVm) -> Option<&str> {
     }
 }
 
+/// `None` out of voice, else whether someone else is in our channel.
+pub(super) fn my_company(people: &PeopleVm) -> Option<bool> {
+    let mine = Voice::In(my_channel(people)?.to_owned());
+    Some(people.members.iter().any(|p| !p.is_me && p.voice == mine))
+}
+
 /// Our own `(muted, deafened)`, as the dock shows it.
 pub(super) fn my_mic(people: &PeopleVm, feed: &CallFeed) -> Option<(bool, bool)> {
     me(people).map(|p| mic_of(p, feed))
