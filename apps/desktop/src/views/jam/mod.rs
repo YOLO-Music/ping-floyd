@@ -545,17 +545,13 @@ fn un_at(p: Pixels, scale: f32) -> f32 {
 
 /// The layout the app keeps for the jam room (`JamEvent::Layout`), read back at launch; a bad file is the default.
 pub fn load_layout(settings: &Path) -> Layout {
-    std::fs::read(settings.join("jam-layout.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    crate::rooms::read_json(&settings.join("jam-layout.json"))
 }
 
-/// Keeps the jam room's layout for the next launch (written whole, then renamed).
+/// Keeps the jam room's layout for the next launch.
 pub fn save_layout(settings: &Path, l: &Layout) -> std::io::Result<()> {
-    let tmp = settings.join("jam-layout.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(l).map_err(std::io::Error::other)?)?;
-    std::fs::rename(tmp, settings.join("jam-layout.json"))
+    let bytes = serde_json::to_vec(l).map_err(std::io::Error::other)?;
+    crate::rooms::write_atomic(&settings.join("jam-layout.json"), &bytes)
 }
 
 #[cfg(test)]
@@ -587,6 +583,24 @@ mod tests {
         assert_eq!(load_layout(&dir), l);
         std::fs::write(dir.join("jam-layout.json"), b"{nope").unwrap();
         assert_eq!(load_layout(&dir), Layout::default(), "a bad file is the default");
+        let kept = std::fs::read_dir(&dir).unwrap().flatten();
+        assert!(
+            kept.into_iter()
+                .any(|f| f.file_name().to_string_lossy().contains(".bad-")),
+            "and set aside"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let file = dir.join("jam-layout.json");
+            save_layout(&dir, &l).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert_eq!(load_layout(&dir), Layout::default());
+            let saved = save_layout(&dir, &Layout::default());
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(saved.is_err(), "what couldn't be read isn't written over");
+            assert_eq!(load_layout(&dir), l);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
