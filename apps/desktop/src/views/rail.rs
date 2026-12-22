@@ -3,7 +3,6 @@ use gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role, StatefulInteractiveElement, Styled,
     div, point, prelude::FluentBuilder as _, px, rgb,
 };
-use pf_proto::Voice;
 
 use super::{Confirm, Shell, Then, pal};
 use crate::rooms::{is_room, room_id};
@@ -69,10 +68,7 @@ impl Shell {
 
     /// In a call: leaving or switching asks first (an unsent riff or a take joins this with the jam room).
     fn in_call(&self) -> bool {
-        self.people
-            .members
-            .iter()
-            .any(|p| p.is_me && matches!(p.voice, Voice::In(_)))
+        super::in_voice(&self.people)
     }
 
     /// Opens the "are you sure?" over everything.

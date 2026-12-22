@@ -8,7 +8,7 @@ use pf_rtc::share_bitrate;
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::{JsFuture, spawn_local};
+use wasm_bindgen_futures::{JsFuture, future_to_promise, spawn_local};
 use web_sys::{
     RtcPeerConnectionState, RtcRtpEncodingParameters, RtcRtpReceiver, RtcRtpSender, RtcRtpTransceiver,
     RtcRtpTransceiverDirection,
@@ -16,23 +16,34 @@ use web_sys::{
 
 use super::{Calls, In, Kind, Peer, RING_HOLD_MS, SHARE_SOUND_BPS, SPEAKING, STALE_MS};
 
-/// Changes a sender's first encoding (and the parameters it sits in), when it has one.
-fn adjust(sender: &RtcRtpSender, change: impl FnOnce(&RtcRtpEncodingParameters, &JsValue)) {
-    let params = sender.get_parameters();
-    // a dictionary: no class for dyn_into to check against
-    let Some(encoding) = params
-        .get_encodings()
-        .map(|e| e.get(0))
-        .filter(JsValue::is_object)
-        .map(JsCast::unchecked_into::<RtcRtpEncodingParameters>)
-    else {
-        return;
-    };
-    change(&encoding, &params);
-    let set = sender.set_parameters_with_parameters(&params);
-    spawn_local(async move {
-        let _ = JsFuture::from(set).await; // refused mid-negotiation: the next tune sets it
+/// Changes a sender's first encoding (and the parameters it sits in), when it has one. One change at a time per sender,
+/// in the order asked: the browser refuses a `setParameters` started while another is pending, and a friend's "not
+/// watching" that was refused left us sending them the share for good.
+fn adjust(sender: &RtcRtpSender, change: impl FnOnce(&RtcRtpEncodingParameters, &JsValue) + 'static) {
+    const LAST: &str = "pfLastChange";
+    let before = js_sys::Reflect::get(sender, &LAST.into())
+        .ok()
+        .and_then(|p| p.dyn_into::<js_sys::Promise>().ok());
+    let changed = sender.clone();
+    let done = future_to_promise(async move {
+        if let Some(before) = before {
+            let _ = JsFuture::from(before).await;
+        }
+        let params = changed.get_parameters();
+        // a dictionary: no class for dyn_into to check against
+        if let Some(encoding) = params
+            .get_encodings()
+            .map(|e| e.get(0))
+            .filter(JsValue::is_object)
+            .map(JsCast::unchecked_into::<RtcRtpEncodingParameters>)
+        {
+            change(&encoding, &params);
+            // refused mid-negotiation: the next tune sets it
+            let _ = JsFuture::from(changed.set_parameters_with_parameters(&params)).await;
+        }
+        Ok(JsValue::UNDEFINED)
     });
+    let _ = js_sys::Reflect::set(sender, &LAST.into(), &done);
 }
 
 /// A receiver's newest audio level, 0 to 1 (an unstable web-sys API: read as properties; a browser without it reads 0,
@@ -217,16 +228,17 @@ impl Calls {
     /// very slowly: voice-call.md) and are off for a friend who doesn't watch.
     pub(super) fn tune(&self, peer: &Peer) {
         if let Some(sender) = &peer.voice {
-            adjust(sender, |e, _| {
-                e.set_max_bitrate(voice_bps(self.quality, self.max_all));
-                e.set_active(!self.muted);
+            let (bps, on) = (voice_bps(self.quality, self.max_all), !self.muted);
+            adjust(sender, move |e, _| {
+                e.set_max_bitrate(bps);
+                e.set_active(on);
             });
         }
         let caps = self.media.borrow().share.as_ref().map(|(_, c)| *c);
         let watched = peer.watched != Some(false);
         for sender in &peer.share_out {
             let video = sender.track().is_some_and(|t| t.kind() == "video");
-            adjust(sender, |e, params| {
+            adjust(sender, move |e, params| {
                 e.set_active(watched);
                 if !video {
                     return e.set_max_bitrate(SHARE_SOUND_BPS);

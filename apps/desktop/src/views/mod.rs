@@ -619,12 +619,15 @@ impl Shell {
                     self.board_play(url, cx);
                 }
             }
+            // our account joined voice on another device (today's words)
+            Event::Moved => {
+                let moved = "You joined voice on another device, so you left voice here.";
+                self.announcer.say(moved);
+                self.notice = Some(moved.into());
+                cx.notify();
+            }
             // an invite: `room_event` has it, with its room
-            Event::Moved
-            | Event::InviteLink(_)
-            | Event::InviteRefused(_)
-            | Event::InviteAnswer { .. }
-            | Event::Invited { .. } => {}
+            Event::InviteLink(_) | Event::InviteRefused(_) | Event::InviteAnswer { .. } | Event::Invited { .. } => {}
             Event::Effects(_) if self.notify_ui.hidden => {}
             Event::Effects(e) => {
                 let sounds = self.notify_ui.fx.play(&e);
