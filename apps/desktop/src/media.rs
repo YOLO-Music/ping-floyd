@@ -63,8 +63,10 @@ pub struct CallMedia {
     sound: SoundSlot,
     sending: watch::Sender<Sending>,
     remote: watch::Sender<Remote>,
-    /// Numbers each video that arrives and each camera start.
+    /// Numbers each video that arrives.
     next: Arc<AtomicU64>,
+    /// The newest camera of ours (`camera_started`).
+    newest_camera: Arc<AtomicU64>,
     commands: mpsc::UnboundedSender<Command>,
 }
 
@@ -79,6 +81,7 @@ impl CallMedia {
             sending: watch::channel(Sending::default()).0,
             remote: watch::channel(Remote::default()).0,
             next: Arc::new(AtomicU64::new(1)),
+            newest_camera: Arc::default(),
             commands,
         }
     }
@@ -113,7 +116,7 @@ impl CallMedia {
 
     /// A camera opened: returns its number for `camera_stopped`.
     pub(crate) fn camera_started(&self, caps: (u64, u32)) -> u64 {
-        let n = self.next.fetch_add(1, Ordering::Relaxed);
+        let n = self.newest_camera.fetch_add(1, Ordering::Relaxed) + 1;
         self.sending.send_modify(|s| s.camera = Some(caps));
         n
     }
@@ -122,7 +125,7 @@ impl CallMedia {
     pub(crate) fn camera_stopped(&self, n: u64) {
         let me = self.clone();
         let stop = move || {
-            if me.next.load(Ordering::Relaxed) == n + 1 {
+            if me.newest_camera.load(Ordering::Relaxed) == n {
                 me.sending.send_modify(|s| s.camera = None);
             }
         };
@@ -385,5 +388,20 @@ mod tests {
         assert_eq!(m.remote.borrow().watching.len(), 1);
         m.share_stopped();
         assert!(m.remote.borrow().watching.is_empty());
+    }
+
+    /// Ours goes off while a friend's, which came on after it, is still on (it went on being sent: they kept our last
+    /// picture).
+    #[tokio::test]
+    async fn our_camera_stops_though_a_friends_came_on_after_it() {
+        let (m, _rx) = media();
+        let mut sending = m.sending();
+        let n = m.camera_started((2_000_000, 30));
+        let (_tx, frames) = mpsc::channel(1);
+        let (from, kind) = (MemberId(2), VideoKind::Camera);
+        assert!(m.take(Output::Video { from, kind, frames }).is_none());
+        m.camera_stopped(n);
+        let off = sending.wait_for(|s| s.camera.is_none());
+        tokio::time::timeout(CAMERA_GRACE * 2, off).await.unwrap().unwrap();
     }
 }

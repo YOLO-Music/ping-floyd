@@ -724,7 +724,7 @@ fn the_second_instrument_and_camera_arrive_and_outlast_the_first() {
     let _one = one_at_a_time();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
-    for lower_first in [true, false] {
+    for (lower_first, instruments) in [(true, true), (false, true), (true, false), (false, false)] {
         let stop = Arc::new(AtomicBool::new(false));
         let (tracks, _) = mpsc::channel();
         let (a, a_out) = side(1, 440.0, &stop, tracks.clone());
@@ -747,7 +747,7 @@ fn the_second_instrument_and_camera_arrive_and_outlast_the_first() {
         if !lower_first {
             order.reverse();
         }
-        for (side, there, whose) in order {
+        for (side, there, whose) in order.iter().filter(|_| instruments) {
             let (bus, ring) = RingBuffer::new(FRAME * CHANNELS * 10);
             tone(bus, 660.0, Arc::clone(&stop));
             side.send(Input::Instrument(Box::new(ring))).unwrap();
@@ -772,6 +772,10 @@ fn the_second_instrument_and_camera_arrive_and_outlast_the_first() {
                     break pictures;
                 }
             });
+        }
+        for (n, camera) in cameras.iter_mut().enumerate() {
+            while camera.try_recv().is_ok() {}
+            assert!(picture(camera).is_some(), "camera {n} is on while both are");
         }
         let kind = VideoKind::Camera;
         order[0].0.send(Input::Video { kind, send: None }).unwrap();
