@@ -5,7 +5,8 @@
   // The web has one input (the mic), so its card is the strip, as the computer's phone card (#650): Trim's fader and level, then
   // Adjust (Auto level, Pan, Gate, Solo), Send, Hear and Mute. The header's ⋯ holds To call (Protect) and Scenes (the mix as
   // pf-core keeps it); Friends adds the Output picker. The graph is mic-chain.js.
-  // shortcut: a scene only ever mutes, never un-mutes, and it doesn't sync to an account yet.
+  // Signed in, the scenes follow the account.
+  // shortcut: a scene only ever mutes, never un-mutes; add it if someone asks.
   import { core, send, me, iphone, speaker, micPeak, mixer, setTrim, setAuto, setMix, meterWake, outputDevices, setOutputDevice, scenes, saveScene, renameScene, deleteScene, loadScene, mixUnsaved, put } from './core.svelte.js';
   import { onDestroy, onMount } from 'svelte';
   import Sheet from './Sheet.svelte';

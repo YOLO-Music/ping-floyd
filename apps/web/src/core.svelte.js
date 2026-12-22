@@ -129,6 +129,7 @@ function onAccount({ t, c }) {
     if (reloading) sessionStorage.notice = c;
     else notice(c);
   } else if (t === 'settingsChanged') settingsCame();
+  else if (t === 'listsChanged') readScenes(); // a sync brought or removed some
   else if (t === 'askAddRooms') signin.ask = 'addRooms';
   else if (t === 'askRemoveSecrets') (signin.ask = 'removeSecrets'), (signin.someStay = !!c?.someStay);
   else if (t === 'recovery') {
@@ -146,7 +147,7 @@ const deviceLabel = () => {
 let deaf = false;
 export async function start() {
   await init();
-  scenes.list = JSON.parse(scenesFrom(localStorage.scenes ?? null));
+  readScenes();
   app = new App(
     (kind, json) => {
       const v = JSON.parse(json);
@@ -332,6 +333,7 @@ const uuid = () => {
   const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 };
+const readScenes = () => (scenes.list = JSON.parse(scenesFrom(localStorage.scenes ?? null)));
 const keepScenes = (list) => {
   const kept = JSON.parse(scenesFrom(JSON.stringify(list)));
   if (kept.length !== list.length) return false;
@@ -355,7 +357,15 @@ export const saveScene = (name) => {
   return keepScenes([...scenes.list, { id: uuid(), name: name.trim() || `Scene ${scenes.list.length + 1}`, at: Date.now(), inputs: [input], protect: mixer.protect }]);
 };
 export const renameScene = (id, name) => !!name.trim() && keepScenes(scenes.list.map((s) => (s.id === id ? { ...s, name: name.trim() } : s)));
-export const deleteScene = (id) => keepScenes(scenes.list.filter((s) => s.id !== id));
+/** Its id is kept with the account's deleted ones (at most 100, as pf-core), so no device's sync brings it back. */
+export function deleteScene(id) {
+  let gone = [];
+  try {
+    gone = JSON.parse(localStorage.presetsGone);
+  } catch {}
+  put('presetsGone', JSON.stringify([id, ...(Array.isArray(gone) ? gone : [])].slice(0, 100)));
+  return keepScenes(scenes.list.filter((s) => s.id !== id));
+}
 export function loadScene(id) {
   const scene = scenes.list.find((s) => s.id === id);
   const i = toCall(scene);

@@ -136,9 +136,10 @@ const chromes = [await chrome(CDP), await chrome(CDP2), await chrome(CDP3)]; // 
 
 // A page over the DevTools protocol: evaluate(expr) runs an async body in it and returns its value.
 // phone: true (390 px touch), 'tablet' (834 px touch), false (a computer)
-async function page(phone, { port, browser } = chromes[0]) {
+// ctx: a browser context, so a second device with its own storage
+async function page(phone, { port, browser, ctx } = chromes[0]) {
   // each page in its own window: a background tab is hidden (no reads, no visibility checks) and gets no input
-  const id = (await browser('Target.createTarget', { url: 'about:blank', newWindow: true })).result.targetId;
+  const id = (await browser('Target.createTarget', { url: 'about:blank', newWindow: true, ...(ctx && { browserContextId: ctx }) })).result.targetId;
   const ws = new WebSocket(`ws://127.0.0.1:${port}/devtools/page/${id}`);
   await new Promise((r) => ws.addEventListener('open', r, { once: true }));
   let n = 0;
@@ -860,6 +861,60 @@ async function accountAndDiscord(room) {
   const synced = await (await fetch(`${SITE}/account/settings`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify({ token, enc: 'v1' }) })).text();
   const key = await e.evaluate(`return localStorage.accountKey`);
   check('secrets rule: the account holds the rooms only as ciphertext (enc v1), never the password or the key', /\\"enc\\":\\"v1\\"/.test(synced) && /"rooms":\{"v":"\{\\"enc/.test(synced) && !synced.includes('pf-web-test-pw') && !!key && !synced.includes(key), synced.slice(0, 300));
+  // the scenes follow the account (#1465): a second device signs in with a scene of its own, then one is deleted
+  const ctx = (await chromes[1].browser('Target.createBrowserContext')).result.browserContextId;
+  const e2 = await page(false, { ...chromes[1], ctx });
+  const openScenes = async (p) => {
+    await p.evaluate(`$('.sidebar .voice-chan').click()`);
+    await p.until(`return !!$('.voice-card .join-voice')`);
+    await p.evaluate(`$('.voice-card .join-voice').click()`);
+    await p.until(`return !!$('.mixer-btn')`, 15000);
+    await p.evaluate(`$('.mixer-btn').click()`);
+    await p.until(`return !!$('.mixer .more')`);
+    await p.evaluate(`$('.mixer .more').click()`);
+    await p.until(`return !!$('.mixer [role=menuitem]')`);
+    await p.evaluate(`$$('.mixer [role=menuitem]').find((x) => x.textContent.trim() === 'Scenes').click()`);
+    await p.until(`return !!$('.mixer .chips')`);
+  };
+  const names = `$$('.mixer .chip.play').map((x) => x.textContent).join()`;
+  const shows = async (name, p, want) => check(name, await p.until(`return ${names} === '${want}'`), await p.evaluate(`return ${names}`));
+  const restart = async (p) => {
+    await p.go(SITE);
+    await p.until(`return !!$('.join-card button.primary')`, 15000);
+    await join(p, `${room}acct`, user);
+    await p.until(`return !!$('.sidebar')`, 20000);
+    await openScenes(p);
+  };
+  await openScenes(e);
+  await e.evaluate(`const i = $('.mixer input[aria-label="Scene name"]'); i.value = 'One'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.mixer form').requestSubmit()`);
+  await sleep(6000);
+  await e2.go(SITE);
+  await e2.evaluate(`localStorage.scenes = JSON.stringify([{ id: '00000000-0000-4000-8000-000000000002', name: 'Two', at: 1, inputs: [{ label: 'To call', trim: 3 }] }])`);
+  await e2.go(SITE);
+  await e2.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
+  await click(e2, '#account-open');
+  await fill(e2, '[aria-label=Username]', user);
+  await fill(e2, '[aria-label=Password]', PW);
+  await e2.evaluate(`$('.acct-form').requestSubmit()`);
+  await e2.until(`return !!$('.acct-line strong') && !!localStorage.account`, 30000);
+  await sleep(6000);
+  await join(e2, `${room}acct`, user);
+  await e2.until(`return !!$('.sidebar')`, 20000);
+  await openScenes(e2);
+  await shows("scenes: a device that signs in has the account's and its own", e2, 'One,Two');
+  await restart(e);
+  await shows('scenes: the first device has both after its next start', e, 'One,Two');
+  await e.evaluate(`$('.mixer [aria-label="Delete One"]').click()`);
+  await sleep(6000);
+  await shows('scenes: a deleted one stays deleted', e, 'Two');
+  await restart(e2);
+  await shows('scenes: ...is gone on the other device after its next start', e2, 'Two');
+  await sleep(6000);
+  await restart(e);
+  await shows('scenes: ...and no device brings it back', e, 'Two');
+  await e2.close();
+  await e.key('Escape');
+  await e.until(`return !$('.sheet')`);
   await click(e, '[aria-label="Settings"]');
   await e.until(`return !!$('[data-account]')`);
   check('Settings has an Account row saying who is signed in', await e.evaluate(`return $('[data-account]').textContent.includes('Signed in as ${user}')`));

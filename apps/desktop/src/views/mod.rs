@@ -21,7 +21,7 @@ mod overlay;
 mod rail;
 mod room;
 mod room_admin;
-mod saved;
+pub(crate) mod saved;
 mod settings;
 mod share;
 mod shortcuts;
