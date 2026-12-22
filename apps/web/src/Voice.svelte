@@ -13,7 +13,7 @@
   import { ui, joinVoice, openEars, channelName } from './page.svelte.js';
   import { longpress } from './longpress.js';
   import { copyLink } from './clip.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
 
   const here = $derived(myVoice());
   const inChannel = (c) => core.people.members.filter((m) => m.voice === c);

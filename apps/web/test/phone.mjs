@@ -238,7 +238,8 @@ const LOOPBACK = `const connect = AudioNode.prototype.connect;
   AudioNode.prototype.connect = function (to, ...a) { if (this.context.__loop && to === this.context.destination) connect.call(this, this.context.__loop); return connect.call(this, to, ...a); };
   const on = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'onmessage');
   Object.defineProperty(WebSocket.prototype, 'onmessage', { get: on.get, set(f) { on.set.call(this, f && ((e) => { const now = Date.now(), at = Math.max(window.__held || 0, now + (window.__lag && String(e.data).includes('"muted":true') ? __lag : 0));
-    window.__held = at; if (at <= now && !window.__waiting) return f.call(this, e); window.__waiting = (window.__waiting || 0) + 1; setTimeout(() => (window.__waiting--, f.call(this, e)), at - now); })); } });
+    const q = (window.__queue ||= []); window.__held = at; if (at <= now && !q.length) return f.call(this, e);
+    q.push(() => f.call(this, e)); setTimeout(() => q.shift()(), at - now); })); } }); // in the order they came, whichever timer fires first
   const realGum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia = async (k) => { if (window.__call || k?.audio?.channelCount !== 1 || k.audio.echoCancellation !== false) return realGum(k); window.__gum = k; const c = new AudioContext(); const out = c.createMediaStreamDestination().stream; c.close(); out.__loop = true; window.__take = out; return out; };
   const realSource = AudioContext.prototype.createMediaStreamSource;
@@ -475,7 +476,7 @@ async function recording() {
   const kept = await q.evaluate(`${stored} return { failed: window.__n, why: take?.why, ns: c.map((x) => x.n).join(), stored: c.reduce((n, x) => n + x.pcm.length, 0), frames: take?.frames };`);
   check('record: after a chunk fails to be kept nothing more is stored, and the take counts only what is', kept.failed > 0 && kept.ns === [...Array(kept.failed).keys()].join() && kept.frames === kept.stored, JSON.stringify(kept));
   await clickText(q, '.pending .chip', 'Discard');
-  await clickText(q, '.pending .chip', 'Discard for good?');
+  await clickText(q, '.question button', 'Discard');
   await q.close();
   // a phone: the same R and Record, finger-sized
   const ph = await page(true, chromes[2]);
@@ -885,7 +886,7 @@ async function roomLooks() {
   // the join screen remembers it, apart from the synced rooms
   await r.evaluate(`localStorage.theme = 'light'`);
   await r.go(SITE);
-  await r.until(`return !!$('.join-card .rooms li')`, 15000);
+  await r.until(`return !!$('.join-card .rooms li') && !$('.join-card button.primary').disabled`, 15000); // a saved room tapped while still loading only fills the form
   check('room look: the join screen shows the saved room by name and picture, with its address; `rooms` keeps its shape', await r.evaluate(`const li = $('.rooms li'); return li.querySelector('.row-name').textContent === 'The <b>Band</b>${room}' && li.querySelector('img')?.src === ${JSON.stringify(sun)} && $('.join-pic')?.src === ${JSON.stringify(sun)} && Object.keys(JSON.parse(localStorage.rooms)[0]).sort().join() === 'address,password,t'`), await r.evaluate(`return $('.join-card').textContent + localStorage.rooms`));
   await r.shot('web-621-desktop-join-light');
   await click(r, '.rooms .room-row');
@@ -913,7 +914,7 @@ async function roomLooks() {
   // only checked picture data is read back (on the join screen: no live room to overwrite it)
   await r.evaluate(`localStorage.roomLooks = JSON.stringify({ '${room}': { name: 'x'.repeat(60), pic: 'https://example.invalid/a.png' } })`);
   await r.go(SITE);
-  await r.until(`return !!$('.join-card .rooms li')`, 15000);
+  await r.until(`return !!$('.join-card .rooms li') && !$('.join-card button.primary').disabled`, 15000); // a saved room tapped while still loading only fills the form
   check('room look: a stored look is checked when read (40 characters, image data only)', await r.evaluate(`const li = $$('.rooms li').find((l) => l.querySelector('.row-name').textContent.startsWith('xxx')); return !!li && li.querySelector('.row-name').firstChild.textContent.trim().length === 40 && !li.querySelector('img')`), await r.evaluate(`return $('.rooms')?.innerHTML.slice(0, 400)`));
   await r.close();
   // back to the named room on a phone, at 390 and 320 px
@@ -1110,6 +1111,7 @@ async function accountAndDiscord(room) {
   await restart(e);
   await shows('scenes: the first device has both after its next start', e, 'One,Two');
   await e.evaluate(`$('.mixer [aria-label="Delete One"]').click()`);
+  await clickText(e, '.question button', 'Delete');
   await sleep(6000);
   await shows('scenes: a deleted one stays deleted', e, 'Two');
   await restart(e2);
@@ -1122,7 +1124,7 @@ async function accountAndDiscord(room) {
   await e2.go(SITE);
   check('your rooms: with 50 here and one more on the account, the oldest goes and is named', await e2.until(`return /made-up-1 was dropped/.test(document.body.textContent) && $$('.join-card .rooms li').length === 50`, 20000), await e2.evaluate(`return $$('.join-card .rooms li').length + ' ' + ($('.toast')?.textContent ?? '')`));
   await sleep(6000);
-  await click(e2, '[aria-label="Forget made-up-30"]');
+  await click(e2, '[aria-label="Forget made-up-30"]'); await clickText(e2, '.question button', 'Forget room');
   await sleep(8000);
   const kept = `return $$('.join-card .rooms li').length === 49 && !localStorage.rooms.includes('made-up-30"') && localStorage.rooms.includes('made-up-31"')`;
   check('your rooms: one forgotten while signed in is not brought back by the account', await e2.evaluate(kept), await e2.evaluate(`return $$('.join-card .rooms li').length + ' ' + (localStorage.roomsGone ?? '')`));
@@ -1703,6 +1705,7 @@ try {
   await a.evaluate(`$('.mixer [aria-label="Reset trim"]').click()`);
   await mxMore('Scenes');
   await a.evaluate(`$('.mixer [aria-label="Delete Louder"]').click()`);
+  await clickText(a, '.question button', 'Delete');
   check('Mixer: a deleted scene is gone', await a.until(`return !!$('.mixer .chips .empty') && JSON.parse(localStorage.scenes).length === 0`));
   // a blocked or full storage: the write throws, the page says so once and keeps working
   await a.evaluate(`window.__setItem = Storage.prototype.setItem; Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); }`);
@@ -1943,9 +1946,9 @@ try {
   await a.key('Escape');
   await a.until(`return !$('.sheet')`);
   await a.evaluate(`$('[aria-label="Join another room"]').click()`);
-  check('leaving a room mid-call asks first', await a.until(`return /^Leave .+\\?$/.test($('dialog.sheet h2')?.textContent ?? '') && /leave the call too/.test($('dialog.sheet').textContent)`), await a.evaluate(`return $('dialog.sheet')?.textContent ?? 'no sheet'`));
-  await a.evaluate(`$$('dialog.sheet button').find((x) => x.textContent.trim() === 'Stay').click()`);
-  check('…and Stay keeps you in the room and the call', await a.until(`return !$('.sheet') && !!$('.voice-bar') && !$('.join-card')`));
+  check('leaving a room mid-call asks first', await a.until(`return /^You're in a call\\. Leave it and /.test($('.question .confirm')?.textContent ?? '')`), await a.evaluate(`return $('dialog.sheet')?.textContent ?? 'no sheet'`));
+  await a.evaluate(`$$('.question button').find((x) => x.textContent.trim() === 'Cancel').click()`);
+  check('…and Cancel keeps you in the room and the call', await a.until(`return !$('.sheet') && !!$('.voice-bar') && !$('.join-card')`));
 
   // the mic is unplugged mid-call (CDP has no unplugging: its track is stopped, then the devices "change")
   await a.evaluate(`const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); window.__mics = []; navigator.mediaDevices.getUserMedia = async (c) => { const s = await gum(c); window.__mics.push(s); return s; }; const sel = window.__mics`);
@@ -2209,16 +2212,16 @@ try {
   await click(a, '.marker .chip');
   check('Markers: tapping one moves the playhead to it', await a.until(`return parseFloat($('.playhead').ariaValueNow) > 0`));
   await click(a, '[aria-label="Delete Chorus"]');
-  check('Markers: delete asks first', await a.evaluate(`return /Delete Chorus\?/.test($('.notes .confirm-bar')?.textContent ?? '')`));
-  await clickText(a, '.notes .confirm-bar button', 'Delete');
+  check('Markers: delete asks first', await a.evaluate(`return /Delete Chorus\?/.test($('.question')?.textContent ?? '')`));
+  await clickText(a, '.question button', 'Delete');
   check('Markers: …and it goes', await a.until(`return !$('.marker') && /No markers/.test($('.notes').textContent)`, 10000));
   await click(a, '.note .chips-row button:nth-last-child(1)');
-  await clickText(a, '.notes .confirm-bar button', 'Delete');
+  await clickText(a, '.question button', 'Delete');
   check('Notes: delete asks first, then it goes', await a.until(`return !$('.note') && /No open notes/.test($('.notes').textContent)`, 10000));
   await kim.send({ t: 'jam', do: 'comment', song: fixture.id, at: 0, text: 'kim says louder' });
   check("Notes: an admin can edit and delete someone else's note", await a.until(`return /kim says louder/.test($('.note')?.textContent ?? '') && ['Edit', 'Delete'].every((w) => $$('.note .chips-row button').some((x) => x.textContent.trim() === w))`, 10000), await a.evaluate(`return $('.note')?.textContent ?? 'no note'`));
   await click(a, '.note .chips-row button:nth-last-child(1)');
-  await clickText(a, '.notes .confirm-bar button', 'Delete');
+  await clickText(a, '.question button', 'Delete');
   await a.until(`return !$('.note')`, 10000);
   await click(a, '.song-head button');
   check('Back again: Close, the list is back', await a.until(`return !!$('.songs') && !$('.song')`));
@@ -2281,7 +2284,7 @@ try {
   const ics = await a.until(`const d = __dl[0]; return d && { name: d.name, blob: d.href.startsWith('blob:'), text: await __blob.text() }`);
   check('Add to calendar: pf-core\'s .ics downloads as "<title>.ics" (UTC times, the room and place, CRLF)', ics?.name === 'Friday jam.ics' && ics.blob && ics.text.startsWith('BEGIN:VCALENDAR\r\nVERSION:2.0\r\n') && /SUMMARY:Friday jam\r\n/.test(ics.text) && ics.text.includes(`LOCATION:Ping Floyd: ${room}`) && /DTSTART:\d{8}T\d{6}Z\r\n/.test(ics.text) && ics.text.endsWith('END:VCALENDAR\r\n'), JSON.stringify(ics));
   await clickText(a, '.event .chip', 'Delete');
-  await clickText(a, '.rows button', 'Delete');
+  await clickText(a, '.question button', 'Delete');
   check('Delete a jam: it goes from the list', await a.until(`return /No jams scheduled/.test($('.schedule').textContent)`, 10000));
   check('the Jams tab shows its dot while a song is new to you', await a.evaluate(`return $$('.tabs .tab')[2].classList.contains('dot') === ($$('.songs .new-dot').length > 0)`));
 
@@ -2308,14 +2311,17 @@ try {
   await a.evaluate(`$('[aria-label="New voice channel"]').form.requestSubmit()`);
   check('Channels: add a voice channel', await a.until(`return $$('.rs-list')[1]?.textContent.includes('booth')`, 10000));
   await click(a, '[aria-label="Delete jamchan"]');
-  check('Delete a channel asks first (Cancel keeps it)', await a.until(`return /Delete # jamchan/.test($('.confirm-bar').textContent)`));
-  await clickText(a, '.confirm-bar button', 'Cancel');
-  check('…Cancel keeps it', await a.evaluate(`return !$('.confirm-bar') && /jamchan/.test($('.rs-list').textContent)`));
+  check('Delete a channel asks first (Cancel keeps it)', await a.until(`return /Delete # jamchan/.test($('.question').textContent)`));
+  await clickText(a, '.question button', 'Cancel');
+  check('…Cancel keeps it', await a.evaluate(`return !$('.question') && /jamchan/.test($('.rs-list').textContent)`));
   await click(a, '[aria-label="Delete jamchan"]');
-  await clickText(a, '.confirm-bar button', 'Delete');
+  await a.until(`return !!$('.question')`);
+  check('a question stays on a tap outside it, and Back cancels only it', await a.evaluate(`const d = $('.question').closest('dialog'); for (const t of ['pointerdown', 'click']) d.dispatchEvent(new MouseEvent(t, { bubbles: true, detail: 1 })); await new Promise((r) => setTimeout(r, 200)); const stayed = !!$('.question'); history.back(); await new Promise((r) => setTimeout(r, 500)); return stayed && !$('.question') && !!$('.rs-list')`));
+  await click(a, '[aria-label="Delete jamchan"]');
+  await clickText(a, '.question button', 'Delete');
   check('…Delete removes it', await a.until(`return !/jamchan/.test($('.rs-list').textContent)`, 10000));
   await click(a, '[aria-label="Delete booth"]');
-  await clickText(a, '.confirm-bar button', 'Delete');
+  await clickText(a, '.question button', 'Delete');
   check('…and the voice channel', await a.until(`return !/booth/.test(document.body.textContent)`, 10000));
   await click(a, '[aria-label="Back to room settings"]');
   await click(a, '[data-section=people]');
@@ -2325,10 +2331,10 @@ try {
   await a.evaluate(`const li = $$('.people-list li').find((l) => /kim/.test(l.textContent)); li.querySelector('.chip').click()`);
   check('…off again', await a.until(`const li = $$('.people-list li').find((l) => /kim/.test(l.textContent)); return li.querySelector('.chip').getAttribute('aria-pressed') === 'false'`, 10000));
   await a.evaluate(`const li = $$('.people-list li').find((l) => /bob/.test(l.textContent)); [...li.querySelectorAll('.chip')].find((c) => /Ban/.test(c.textContent)).click()`);
-  check('Ban asks first, in words (Cancel keeps bob)', await a.until(`return /Ban bob\?/.test($('.confirm-bar')?.textContent ?? '')`));
-  await clickText(a, '.confirm-bar button', 'Cancel');
+  check('Ban asks first, in words (Cancel keeps bob)', await a.until(`return /Ban bob\?/.test($('.question')?.textContent ?? '')`));
+  await clickText(a, '.question button', 'Cancel');
   await a.evaluate(`const li = $$('.people-list li').find((l) => /kim/.test(l.textContent)); [...li.querySelectorAll('.chip')].find((c) => /Kick/.test(c.textContent)).click()`);
-  await clickText(a, '.confirm-bar button', 'Kick');
+  await clickText(a, '.question button', 'Kick');
   check('Kick: kim leaves the room', await a.until(`return !/kim/.test($('.people-list').textContent)`, 10000), await a.evaluate(`return JSON.stringify(window.__toasts)`));
   await click(a, '[aria-label="Back to room settings"]');
   await click(a, '[data-section=access]');
@@ -2347,6 +2353,7 @@ try {
   await a.evaluate(`$('.rs-form button[type=submit]').click()`);
   check('Emoji: added to the room (its :name: and picture), and removable', await a.until(`return /:jamup:/.test($('.emoji-list').textContent) && !!$('.emoji-list img')`, 10000), await a.evaluate(`return JSON.stringify(window.__toasts)`));
   await click(a, '[aria-label="Remove :jamup:"]');
+  await clickText(a, '.question button', 'Remove');
   check('…Remove takes it out', await a.until(`return !/:jamup:/.test($('.emoji-list').textContent)`, 10000));
   await click(a, '[aria-label="Back to room settings"]');
   await click(a, '[data-section=effects]');
@@ -2362,12 +2369,13 @@ try {
   await a.evaluate(`$('[aria-label="jamword on"]').click()`);
   check('…switched off', await a.until(`return $('[aria-label="jamword on"]').getAttribute('aria-pressed') === 'false'`, 10000));
   await click(a, '[aria-label="Delete jamword"]');
+  await clickText(a, '.question button', 'Delete');
   check('…and deleted', await a.until(`return !/jamword/.test($('.rs-list').textContent)`, 10000));
   await click(a, '[aria-label="Back to room settings"]');
   await click(a, '[data-section=danger]');
   await click(a, '.rows button.danger');
-  check('Delete room asks first, naming the room (and Cancel keeps it)', await a.until(`return new RegExp('Delete ' + ${JSON.stringify(room)}).test($('.confirm-bar')?.textContent ?? '')`));
-  await clickText(a, '.confirm-bar button', 'Cancel');
+  check('Delete room asks first, naming the room (and Cancel keeps it)', await a.until(`return new RegExp('Delete ' + ${JSON.stringify(room)}).test($('.question')?.textContent ?? '')`));
+  await clickText(a, '.question button', 'Cancel');
   await a.key('Escape');
   await a.key('Escape');
   kim.ws.close();
@@ -2633,7 +2641,7 @@ try {
   );
   await roomSettings();
   await clickText(a, '.sheet button.danger', 'Unlink');
-  await clickText(a, '.confirm-bar button', 'Unlink');
+  await clickText(a, '.question button', 'Unlink');
   check('Drive: Unlink asks first, then the room is unlinked for everyone', await a.until(`return $$('.sheet button.primary').some((x) => x.textContent.trim() === 'Link Google Drive')`, 10000));
   await a.key('Escape');
   await a.until(`return !$('dialog.sheet')`);
@@ -2729,7 +2737,7 @@ try {
   check('phone: a long press on a room opens its menu (Mark as read, Leave, Forget)', await a.until(`return $$('.sheet .rows button').map((b) => b.textContent).join() === 'Mark as read,Leave room,Forget room'`));
   await a.evaluate(`$$('.sheet .rows button').at(-1).click()`);
   check('Forget room asks first', await a.until(`return /^Forget web/.test($('.sheet .confirm')?.textContent ?? '')`));
-  await a.evaluate(`$$('.sheet .rows button').at(-1).click()`); // Cancel
+  await clickText(a, '.question button', 'Cancel');
   await a.until(`return !$('.sheet')`);
   await hold('.room-icon.here');
   await a.until(`return !!$('.sheet .rows button')`);

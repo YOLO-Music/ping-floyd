@@ -1,4 +1,5 @@
 <script>
+  import Question from './ui/Question.svelte';
   // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick, untrack } from 'svelte';
@@ -13,7 +14,7 @@
   import { colorOf } from './tint.js';
   import { onColor } from './appearance.js';
   import People from './People.svelte';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Mixer from './Mixer.svelte';
   import Soundboard from './Soundboard.svelte';
   import Saved from './Saved.svelte';
@@ -197,11 +198,12 @@
     closeDrawer();
   }
   let asking = $state(null); // { name, go }: you're in a call, so leaving this room asks first (today's)
-  const unlessInCall = (go) => (myVoice() ? (asking = { name: titleOf(session.address), go }) : go());
+  // desktop's words
+  const unlessInCall = (text, action, go) => (myVoice() ? (asking = { text: `You're in a call. ${text}`, action, go }) : go());
   function switchRoom(r) {
     closeDrawer();
     if (r.address === session.address) return;
-    unlessInCall(() => open(r));
+    unlessInCall(`Leave it and switch to ${titleOf(r.address)}?`, 'Switch', () => open(r));
   }
   function open(r) {
     dropLite(r.address); // its background session must be gone before we join it ourselves
@@ -213,7 +215,7 @@
   }
   function leaveRoom() {
     closeDrawer();
-    unlessInCall(() => send('leave'));
+    unlessInCall('Leave it and the room?', 'Leave room', () => send('leave'));
   }
   // a room's menu in the rail (a long press or right-click; today's menu.ts roomItems, less what the web can't do yet)
   let roomMenu = $state(null); // { room, forgetting }
@@ -445,29 +447,20 @@
 {/if}
 
 {#if asking}
-  <Sheet label="Leave room" onclose={() => (asking = null)}>
-    <h2 class="sheet-title">Leave {asking.name}?</h2>
-    <p class="confirm">You'll leave the call too.</p>
-    <div class="rows">
-      <button class="danger" onclick={() => { const { go } = asking; asking = null; go(); }}>Leave</button>
-      <button onclick={() => (asking = null)}>Stay</button>
-    </div>
-  </Sheet>
+  <Question text={asking.text} action={asking.action} onaction={() => { const { go } = asking; asking = null; go(); }} oncancel={() => (asking = null)} />
 {/if}
 
-{#if roomMenu}
+{#if roomMenu?.forgetting}
+  {@const r = roomMenu.room}
+  <Question text={`Forget ${titleOf(r.address)}? Its saved password goes too.${r.address === session.address ? ' You leave it.' : ''}`} action="Forget room" onaction={() => forget(r)} oncancel={() => (roomMenu = null)} />
+{/if}
+
+{#if roomMenu && !roomMenu.forgetting}
   {@const r = roomMenu?.room ?? { address: "" }} <!-- null while the sheet closes -->
   {@const current = r.address === session.address}
   <Sheet label={titleOf(r.address)} onclose={() => (roomMenu = null)}>
     <h2 class="sheet-title">{titleOf(r.address)}</h2>
     {#if looks[r.address]?.name}<p class="hint room-address">Address: {r.address}</p>{/if}
-    {#if roomMenu.forgetting}
-      <p class="confirm">Forget {titleOf(r.address)}? This device drops it and its saved password{current ? ', and you leave it.' : '.'}</p>
-      <div class="rows">
-        <button class="danger" onclick={() => forget(r)}>Forget</button>
-        <button onclick={() => (roomMenu = null)}>Cancel</button>
-      </div>
-    {:else}
       <div class="rows">
         {#if current}
           <button onclick={() => ((roomMenu = null), markRoomRead())}>Mark as read</button>
@@ -478,7 +471,6 @@
         {/if}
         <button class="danger" onclick={() => (roomMenu.forgetting = true)}>Forget room</button>
       </div>
-    {/if}
   </Sheet>
 {/if}
 

@@ -78,6 +78,8 @@ pub struct Face {
     pub warn: Option<(String, bool)>,
     /// Why nothing can be changed now.
     pub locked: Option<String>,
+    /// One line, as tall and filled as the small controls and fields of a menu.
+    pub small: bool,
 }
 
 /// The button and its list.
@@ -347,7 +349,13 @@ impl Picker {
             .tab_stop(true)
             .map(focus_ring)
             .px_2()
-            .min_h(px(36.))
+            .map(|d| {
+                if f.small {
+                    d.h(gpui::rems(22. / 16.)).bg(rgb(pal().row))
+                } else {
+                    d.min_h(px(36.))
+                }
+            })
             .flex()
             .flex_col()
             .justify_center()
@@ -402,13 +410,14 @@ impl Picker {
                 .flex()
                 .flex_col()
                 .child(button.aria_disabled(true))
-                .child(
+                // empty: the view says why once, for more than this control
+                .children((!why.is_empty()).then(|| {
                     div()
                         .debug_selector(move || selector)
                         .text_size(gpui::rems(10. / 16.))
                         .text_color(rgb(pal().muted))
-                        .child(why),
-                )
+                        .child(why)
+                }))
                 .into_any_element();
         }
         let open = self.open;
@@ -637,13 +646,13 @@ impl Render for Picker {
         let list = self.open.then(|| {
             let panel = self.panel(window, cx);
             // from the button's foot, over whatever is under it, and in the window
-            div().h_0().child(deferred(
-                anchored()
-                    .anchor(Anchor::TopLeft)
-                    .when_some(at, gpui::Anchored::position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(panel),
-            ))
+            // over a panel that is itself deferred (Song settings)
+            let list = anchored()
+                .anchor(Anchor::TopLeft)
+                .when_some(at, gpui::Anchored::position)
+                .snap_to_window_with_margin(px(8.))
+                .child(panel);
+            div().h_0().child(deferred(list).with_priority(2))
         });
         div().flex().flex_col().children(face).children(list)
     }

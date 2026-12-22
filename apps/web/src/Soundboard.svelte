@@ -1,8 +1,9 @@
 <script>
+  import Question from './ui/Question.svelte';
   // The soundboard (#1060): the room's sounds as chips (a tap plays it for everyone in your voice channel), and Add sounds'
   // search. Names render as text; the player is core.svelte.js's.
   import { core, send, boardSounds, setBoardSounds } from './core.svelte.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
 
   let { onclose } = $props();
@@ -12,6 +13,7 @@
   const found = $derived(core.room.sounds);
   const search = () => send('sounds', { q });
   const on = (b) => b.url.startsWith('https://') && board.some((s) => s.url === b.url);
+  let removing = $state(null); // the sound asked about
 </script>
 
 <Sheet label="Soundboard" {onclose}>
@@ -27,7 +29,7 @@
         {#each board as s (s.url + s.name)}
           <li>
             <button class="chip play" onclick={() => send('playSound', { url: s.url })}>{s.name}</button>
-            <button class="chip icon" aria-label={`Remove ${s.name}`} onclick={() => send('board', { do: 'remove', name: s.name, url: s.url })}><Icon name="x" /></button>
+            <button class="chip icon" aria-label={`Remove ${s.name}`} onclick={() => (removing = s)}><Icon name="x" /></button>
           </li>
         {:else}
           <li class="empty">No sounds yet. Add some.</li>
@@ -49,3 +51,7 @@
     {/if}
   </div>
 </Sheet>
+
+{#if removing}
+  <Question text={`Remove ${removing.name} for everyone?`} action="Remove" onaction={() => (send('board', { do: 'remove', name: removing.name, url: removing.url }), (removing = null))} oncancel={() => (removing = null)} />
+{/if}

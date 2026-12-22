@@ -32,7 +32,10 @@ pub(crate) fn engine_exe() -> std::path::PathBuf {
 }
 
 pub(super) fn harness_dir(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("pf-shell-test-{}-{name}", std::process::id()))
+    // the time too: Windows reuses process ids, and a dir left by an earlier run holds its settings
+    static RUN: std::sync::LazyLock<u128> =
+        std::sync::LazyLock::new(|| std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()));
+    std::env::temp_dir().join(format!("pf-shell-test-{}-{}-{name}", std::process::id(), *RUN))
 }
 
 pub(super) fn shell(name: &str, engine: bool, cx: &mut TestAppContext) -> Harness {

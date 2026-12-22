@@ -1,4 +1,5 @@
 <script>
+  import Question from './ui/Question.svelte';
   // A text channel or a DM: the messages, who's typing, and the message box. Names and text come from other people:
   // they're only ever set as text ({…} in Svelte), never as markup.
   import { tick } from 'svelte';
@@ -6,7 +7,7 @@
   import { ui } from './page.svelte.js';
   import { draftOf, keepDraft } from './drafts.svelte.js';
   import { longpress } from './longpress.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Gifs from './Gifs.svelte';
   import Rich from './Rich.svelte';
   import EmojiPicker from './EmojiPicker.svelte';
@@ -402,6 +403,7 @@
     }
   }
   const timeOf = (ts) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  let deleting = $state(null); // the message asked about
 </script>
 
 <svelte:window {ondragover} {ondrop} />
@@ -596,11 +598,15 @@
         <button onclick={() => act((m) => toggleSaved(channel.name, m))}>{isSaved(channel.name, actions.id) ? 'Remove from Saved' : 'Save for later'}</button>
         {#if actions.mine && !actions.file}<button onclick={() => act(startEdit)}>Edit</button>{/if}
         {#if actions.mine || admin}
-          <button class="danger" onclick={() => act((m) => send('delete', { channel: channel.name, id: m.id }))}>Delete</button>
+          <button class="danger" onclick={() => act((m) => (deleting = { channel: channel.name, id: m.id }))}>Delete</button>
         {/if}
       {/if}
     </div>
   </Sheet>
+{/if}
+
+{#if deleting}
+  <Question text="Delete this message?" action="Delete" onaction={() => (send('delete', deleting), (deleting = null))} oncancel={() => (deleting = null)} />
 {/if}
 
 <style>
