@@ -1,4 +1,5 @@
 //! The jam room's side of the room: `room-core.ts`'s `jam` handler, `jamDone`, and host.ts's tickets and `jamSave`.
+use pf_proto::JAM_VOICE_GAP_MS;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
@@ -43,6 +44,37 @@ pub enum TicketAnswer {
 const LANDED_MAX: usize = 1000;
 
 impl Room {
+    /// A jam event as a small line in the song's chat (`room-core.ts` `jamLine`): its own frame, never a `chat`.
+    fn jam_line(&mut self, from: u32, name: &str, song: &str, kind: &str) {
+        let words = match kind {
+            "voice" => "started jamming",
+            "take" => "added a take",
+            _ => "made this song",
+        };
+        let entry = json!({"channel": format!("jam:{song}"), "from": from, "name": name,
+            "text": format!("{name} {words}"), "ts": now_ms(), "system": kind});
+        if let Value::Object(entry) = entry {
+            let e = self.save_chat(entry);
+            self.all(&json!({"t": "system", "msg": e}));
+        }
+    }
+
+    /// Someone came into a song's jam voice: said once per 10 minutes a song, read from its chat.
+    pub(super) fn jam_voiced(&mut self, id: u32, song: &str) {
+        let now = now_ms();
+        let said = self.hist(&format!("jam:{song}")).iter().any(|m| {
+            str_of(m.get("system")) == "voice"
+                && m.get("ts")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|t| now.saturating_sub(t) < JAM_VOICE_GAP_MS)
+        });
+        if let Some(name) = self.who_of(id).map(|w| w.name)
+            && !said
+        {
+            self.jam_line(id, &name, song, "voice");
+        }
+    }
+
     /// A used ticket's blob; `""` while its upload is under way. Oldest out past `LANDED_MAX`.
     fn mark_landed(&mut self, ticket: &str, blob: &str) {
         if self.landed.insert(ticket.to_string(), blob.to_string()).is_none() {
@@ -91,10 +123,17 @@ impl Room {
                         .filter(|m| m.get("deleted").is_none())
                         .cloned()
                         .collect();
-                    let last = last[last.len().saturating_sub(SEND)..].to_vec();
+                    let (system, last): (Vec<Value>, Vec<Value>) = last[last.len().saturating_sub(SEND)..]
+                        .iter()
+                        .cloned()
+                        .partition(|m| m.get("system").is_some());
                     let (mut history, mine) = history_for(vec![(c.clone(), last)], &me);
                     let msgs = history.pop().map(|(_, m)| m).unwrap_or_default();
-                    self.send(id, &json!({"t": "jamChat", "channel": c, "msgs": msgs, "mine": mine}));
+                    let mut out = json!({"t": "jamChat", "channel": c, "msgs": msgs, "mine": mine});
+                    if !system.is_empty() {
+                        out["system"] = system.into();
+                    }
+                    self.send(id, &out);
                 }
             }
             let body = match &song {
@@ -159,7 +198,7 @@ impl Room {
             return self.push_roster(None);
         }
         if !upload {
-            return self.jam_done(&change, id, d == "new" || d == "dupsong");
+            return self.jam_done(&change, id, &me.name, d == "new" || d == "dupsong");
         }
         // an upload's ticket: its bytes come over HTTP
         self.tickets
@@ -192,7 +231,7 @@ impl Room {
     }
 
     /// A jam change stored, then everyone told: the song (each their own mine) or that it's gone, then the list.
-    fn jam_done(&mut self, change: &Value, from: u32, created: bool) {
+    fn jam_done(&mut self, change: &Value, from: u32, name: &str, created: bool) {
         let song = change.get("song").filter(|s| truthy(s)).cloned();
         let removed = change.get("removed").and_then(Value::as_str).map(str::to_string);
         // stored: the song, or it and its chat gone, and freed audio
@@ -255,6 +294,11 @@ impl Room {
             if any {
                 self.push_roster(None);
             }
+        }
+        if let Some(song) = song.as_ref().map(|s| str_of(s.get("id")))
+            && (created || change.get("take").is_some_and(truthy))
+        {
+            self.jam_line(from, name, song, if created { "song" } else { "take" });
         }
     }
 
@@ -343,7 +387,7 @@ impl Room {
         if let Some(entry) = change.get("entry").and_then(Value::as_object) {
             self.post(entry.clone(), None, None, &[]); // a riff: its chat message
         } else {
-            self.jam_done(&change, id, false);
+            self.jam_done(&change, id, &me.name, false);
         }
         self.dirty = true;
         Ok(())

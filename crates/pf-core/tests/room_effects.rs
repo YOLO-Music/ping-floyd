@@ -2,7 +2,7 @@
 //! welcome's history never does, and baby talk turned on or off live gives its fanfare once, with the seed kept.
 #![allow(clippy::unwrap_used)]
 
-use pf_core::helpers::beth::Effect;
+use pf_core::chat::beth::Effect;
 use pf_core::testing::{FakeSocket, ServerEnd, TestClock};
 use pf_core::{Command, Core, Event, JoinRequest, RoomUrl, spawn};
 use serde_json::json;
@@ -143,4 +143,28 @@ async fn a_renamed_channel_keeps_its_messages_and_a_renamed_voice_channel_keeps_
     while let Ok(sent) = s.from_client.try_recv() {
         assert!(!sent.contains("\"voice\""), "nothing to say about voice: {sent}");
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_songs_system_lines_show_and_are_never_unread_or_yours() {
+    let (mut core, s) = joined().await;
+    let line = |id: u32, from: u32| {
+        json!({"id": id, "channel": "jam:s1", "from": from, "name": "bob", "text": "@everyone added a take",
+            "ts": 2_000_000_000_000_u64 + u64::from(id), "system": "take"})
+    };
+    s.to_client
+        .send(json!({"t": "jamChat", "channel": "jam:s1", "msgs": [], "mine": [], "system": [line(1, 2)]}).to_string())
+        .unwrap();
+    s.to_client
+        .send(json!({"t": "system", "msg": line(2, 1)}).to_string())
+        .unwrap();
+    let chat = core
+        .chat
+        .wait_for(|c| c.songs.iter().any(|s| s.messages.len() == 2))
+        .await
+        .unwrap()
+        .clone();
+    let s = &chat.songs[0];
+    assert!(s.messages.iter().all(|m| m.system && !m.mine && !m.mentions_me));
+    assert_eq!((s.unread, s.mentions), (0, 0));
 }

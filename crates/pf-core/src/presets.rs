@@ -5,7 +5,15 @@
 //! Values are [`Json`], which keeps its keys in insertion order: the stored text and the fingerprints are compared as
 //! strings, so the order the TS builds objects in is part of the format.
 
-use super::js;
+// A port of today's TypeScript, kept close to it so the fixtures match bit for bit.
+#![allow(
+    clippy::match_same_arms,
+    clippy::needless_pass_by_value,
+    clippy::nonminimal_bool,
+    clippy::type_complexity
+)]
+
+use crate::js;
 use serde_json::Value;
 
 pub const SCENES_MAX: usize = 12;
@@ -581,5 +589,143 @@ mod arm_tests {
     fn a_strips_arm_is_no_part_of_how_a_mix_sounds() {
         let strip = |arm: &str| Obj(vec![("arm".into(), Str(arm.into())), ("gain".into(), Num(1.0))]);
         assert_eq!(mix_sig(&[strip("a")], None), mix_sig(&[strip("b")], None));
+    }
+}
+
+#[cfg(test)]
+// Tests may unwrap: a bad fixture should fail loudly.
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use crate::presets::{self, Json};
+    use crate::testing::ts::same;
+    use crate::testing::ts::{cases, load, opt_str};
+    use serde_json::{Value, json};
+
+    fn j(v: &Value) -> Json {
+        Json::from_value(v)
+    }
+
+    fn jv(x: Option<Json>) -> Value {
+        x.map_or(Value::Null, |x| x.to_value())
+    }
+
+    fn list(x: Vec<Json>) -> Value {
+        Value::Array(x.iter().map(Json::to_value).collect())
+    }
+
+    fn keys_of(n: &mut u32) -> impl FnMut() -> String + '_ {
+        move || {
+            *n += 1;
+            format!("k{n}")
+        }
+    }
+
+    fn mics(v: &Value) -> Vec<(String, String)> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                (
+                    m["deviceId"].as_str().unwrap().into(),
+                    m["label"].as_str().unwrap().into(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn presets_match_the_ts() {
+        let f = load(include_str!("../fixtures/presets.json"));
+        same!(
+            f["limits"],
+            json!({"SCENES_MAX": presets::SCENES_MAX, "PRESETS_MAX": presets::PRESETS_MAX, "SCENES_CHARS": presets::SCENES_CHARS, "PRESETS_CHARS": presets::PRESETS_CHARS, "GONE_MAX": presets::GONE_MAX})
+        );
+        for c in f["eqOf"].as_array().unwrap() {
+            same!(jv(presets::eq_of(&j(&c["in"]))), c["out"], "{c}");
+            same!(json!(presets::eq_on(&j(&c["in"]))), c["on"], "{c}");
+        }
+        for (i, o) in cases(&f, "inputOf") {
+            same!(jv(presets::input_of(&j(&i))), o, "{i}");
+        }
+        for (i, o) in cases(&f, "sceneOf") {
+            same!(jv(presets::scene_of(&j(&i))), o, "{i}");
+        }
+        for (i, o) in cases(&f, "presetOf") {
+            same!(jv(presets::preset_of(&j(&i))), o, "{i}");
+        }
+        for (i, o) in cases(&f, "scenesFrom") {
+            same!(list(presets::scenes_from(opt_str(&i))), o, "{i}");
+        }
+        for (i, o) in cases(&f, "presetsFrom") {
+            same!(list(presets::presets_from(opt_str(&i))), o, "{i}");
+        }
+        for (i, o) in cases(&f, "goneFrom") {
+            same!(json!(presets::gone_from(opt_str(&i))), o, "{i}");
+        }
+        for (i, o) in cases(&f, "goneUnion") {
+            same!(json!(presets::gone_union(opt_str(&i[0]), opt_str(&i[1]))), o);
+        }
+        for (i, o) in cases(&f, "listUnion") {
+            let gone: Vec<String> = i[3]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|g| g.as_str().unwrap().into())
+                .collect();
+            // the strings are compared as text: the order of keys and the number format are the format
+            same!(
+                json!(presets::list_union(
+                    opt_str(&i[0]),
+                    opt_str(&i[1]),
+                    i[2].as_str().unwrap(),
+                    &gone
+                )),
+                o
+            );
+        }
+        for c in f["mixSig"].as_array().unwrap() {
+            let ins: Vec<Json> = c["in"][0].as_array().unwrap().iter().map(j).collect();
+            let protect = c["in"][1].as_bool();
+            // `protect` is `1` in some cases: JS `!!1` is true
+            let protect = protect.or_else(|| c["in"][1].as_f64().map(|n| n != 0.0));
+            same!(json!(presets::mix_sig(&ins, protect)), c["out"]);
+            same!(list(presets::scene_inputs(&ins)), c["sceneInputs"]);
+        }
+        for (i, o) in cases(&f, "presetFrom") {
+            same!(
+                presets::preset_from(&j(&i[0]), i[1].as_bool().unwrap()).to_value(),
+                o,
+                "{i}"
+            );
+        }
+        for (i, o) in cases(&f, "recallScene") {
+            let m = mics(&i[1]["mics"]);
+            let with = presets::Recall {
+                mics: &m,
+                low_ok: i[1]["lowOk"].as_bool().unwrap(),
+                apps_ok: i[1]["appsOk"].as_bool().unwrap(),
+            };
+            let mut n = 0;
+            let r = presets::recall_scene(&j(&i[0]), &with, keys_of(&mut n));
+            same!(
+                json!({"inputs": list(r.inputs), "racks": r.racks, "skipped": r.skipped}),
+                o,
+                "{i}"
+            );
+        }
+        for (i, o) in cases(&f, "deviceFor") {
+            same!(json!(presets::device_for(&j(&i[0]), &mics(&i[1]))), o, "{i}");
+        }
+        for (i, o) in cases(&f, "presetOnto") {
+            let mut n = 0;
+            let got = presets::preset_onto(&j(&i[0]), &j(&i[1]), keys_of(&mut n))
+                .map_or(Value::Null, |r| json!({"input": r.input.to_value(), "racks": r.racks}));
+            same!(got, o, "{i}");
+        }
+        for c in f["presetFits"].as_array().unwrap() {
+            let (p, i) = (j(&c["in"][0]), j(&c["in"][1]));
+            same!(json!(presets::preset_fits(&p, &i)), c["out"], "{c}");
+            same!(json!(presets::low_of(&p)), c["low"], "{c}");
+        }
     }
 }

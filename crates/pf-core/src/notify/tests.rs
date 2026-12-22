@@ -29,6 +29,7 @@ fn msg(ts: u64, name: &str, text: &str, mentions_me: bool) -> MessageVm {
         mentions_me,
         file: None,
         riff: None,
+        system: false,
     }
 }
 

@@ -538,6 +538,9 @@ pub enum JamReq {
     },
 }
 
+/// One "started jamming" per song in this long: the room's chat line and the app's alert.
+pub const JAM_VOICE_GAP_MS: u64 = 10 * 60_000;
+
 /// The song chat's messages when a song is opened, or `rationed` (the app keeps what it has).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -550,6 +553,9 @@ pub struct JamChat {
     pub mine: Option<Vec<crate::MsgId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rationed: Option<bool>,
+    /// Its system lines (#637), beside `msgs`: an app from before them shows none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<Vec<crate::ChatMessage>>,
 }
 
 /// The server's answer to a `jam` upload, `riff` or `file`: a ticket, an error, or (a Drive upload) the finished blob.

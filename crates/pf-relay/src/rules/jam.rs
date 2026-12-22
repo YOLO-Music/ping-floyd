@@ -2778,7 +2778,7 @@ pub fn jam_add(songs: &[Value], up: &Value, blob: &Value, me: &Who, now: u64, ca
         let mut s = song.clone();
         set(&mut s, "changed", Value::from(now));
         set(&mut s, "tracks", Value::Array(replace_at(tracks_of(song), ti, t2)));
-        return json!({ "song": with_notes(song, s) });
+        return json!({ "take": true, "song": with_notes(song, s) });
     }
     if track.is_none() && tracks_of(song).len() >= JAM_TRACKS {
         return err(format!("A song holds {JAM_TRACKS} tracks. Delete one first."));
@@ -2833,7 +2833,7 @@ pub fn jam_add(songs: &[Value], up: &Value, blob: &Value, me: &Who, now: u64, ca
     set_f(&mut s, "next", next);
     set(&mut s, "changed", Value::from(now));
     set(&mut s, "tracks", Value::Array(tracks));
-    json!({ "song": s })
+    json!({ "take": true, "song": s }) // room.rs jam_done says so in the song's chat
 }
 
 /// A move's bytes are on the Drive as `file`: `{ song }` with every clip and lane that plays the stored blob swapped to the

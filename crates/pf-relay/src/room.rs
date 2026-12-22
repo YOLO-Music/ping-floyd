@@ -1361,6 +1361,13 @@ impl Room {
             self.send(o, &json!({"t": "moved"}));
         }
         self.push_roster(if voice.is_some() { moved } else { Some(id) });
+        if let Some(song) = voice
+            .as_deref()
+            .filter(|v| is_jam_voice(v) && was.as_deref() != Some(*v))
+            .and_then(|v| v.strip_prefix("jam:"))
+        {
+            self.jam_voiced(id, song);
+        }
     }
 
     fn avatar(&mut self, id: u32, msg: &Value) {

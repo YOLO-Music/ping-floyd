@@ -619,7 +619,7 @@ pub fn search_match(spec: &Value, e: &Value) -> bool {
     spec_match(&s, e)
 }
 fn spec_match(s: &SearchSpec, e: &Value) -> bool {
-    if truthy(e.get("deleted")) {
+    if truthy(e.get("deleted")) || truthy(e.get("system")) {
         return false;
     }
     let Some(text) = e.get("text").and_then(Value::as_str) else {

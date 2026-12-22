@@ -156,6 +156,8 @@ pub struct MessageVm {
     pub file: Option<FileVm>,
     /// A riff: its player's data (the bytes come from `url`).
     pub riff: Option<RiffVm>,
+    /// A jam event the room said (#637): a small grey line, with no actions, never unread.
+    pub system: bool,
 }
 
 /// A riff's player: its length and 100 peaks, and where its audio downloads from.
@@ -384,7 +386,7 @@ pub enum Event {
     /// A friend rings us into their voice channel.
     Ring { from: MemberId, channel: String },
     /// A live message set off room effects (never history): at most 3, layered.
-    Effects(Vec<crate::helpers::beth::Effect>),
+    Effects(Vec<crate::chat::beth::Effect>),
     /// An admin turned baby talk on or off just now (never the welcome): its fanfare.
     Babytalk(bool),
     /// A scheduled jam you're going to (or may) starts in 10 minutes: a chat notice and a notification.

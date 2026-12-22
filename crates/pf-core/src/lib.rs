@@ -12,8 +12,10 @@ mod call;
 pub mod chat;
 mod command;
 mod error;
-pub mod helpers;
 pub mod jam;
+mod js;
+pub(crate) mod jsre;
+pub mod keys;
 mod loss;
 mod mixer;
 #[cfg(not(target_arch = "wasm32"))]
@@ -23,6 +25,7 @@ pub mod notify;
 /// People and status rules the UIs share (#998).
 pub mod people;
 mod platform;
+pub mod presets;
 pub mod saved;
 pub mod schedule;
 mod share;

@@ -1,7 +1,10 @@
 //! Keybinds' pure helpers (`renderer/keys.ts`): a key press as an accelerator, how to show one, global-hotkey
 //! eligibility, the quick switcher's ranking, and a MIDI pedal's message as a binding.
 
-use super::js;
+// A port of today's TypeScript, kept close to it so the fixtures match bit for bit.
+#![allow(clippy::cast_possible_wrap, clippy::doc_markdown, clippy::struct_excessive_bools)]
+
+use crate::js;
 
 const KEY_NAMES: &[(&str, &str)] = &[
     ("Space", "Space"),
@@ -301,4 +304,88 @@ pub fn midi_text(id: Option<&str>) -> String {
         format!(" (channel {})", js::num(chan + 1.0))
     };
     format!("{} {n}{tail}", if kind == Some('n') { "Note" } else { "CC" })
+}
+
+#[cfg(test)]
+// Tests may unwrap: a bad fixture should fail loudly.
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use crate::keys;
+    use crate::testing::ts::same;
+    use crate::testing::ts::{cases, load, opt_str};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn keys_match_the_ts() {
+        let f = load(include_str!("../fixtures/keys.json"));
+        for (i, o) in cases(&f, "comboOf") {
+            let e = &i[0];
+            let press = keys::KeyPress {
+                code: e["code"].as_str().unwrap(),
+                meta: e["metaKey"].as_bool().unwrap(),
+                ctrl: e["ctrlKey"].as_bool().unwrap(),
+                alt: e["altKey"].as_bool().unwrap(),
+                shift: e["shiftKey"].as_bool().unwrap(),
+            };
+            same!(
+                keys::combo_of(press, i[1].as_bool().unwrap()).map_or(Value::Null, Value::String),
+                o,
+                "{i}"
+            );
+        }
+        for (i, o) in cases(&f, "globalOk") {
+            same!(json!(keys::global_ok(i.as_str().unwrap())), o, "{i}");
+        }
+        for (i, o) in cases(&f, "comboText") {
+            same!(
+                json!(keys::combo_text(opt_str(&i[0]), i[1].as_bool().unwrap())),
+                o,
+                "{i}"
+            );
+        }
+        same!(json!(keys::MAC_TAKEN), f["macTaken"]);
+        for (i, o) in cases(&f, "fuzzy") {
+            same!(
+                json!(keys::fuzzy(i[0].as_str().unwrap(), i[1].as_str().unwrap())),
+                o,
+                "{i}"
+            );
+        }
+        for (i, o) in cases(&f, "rank") {
+            let items: Vec<(usize, &str)> = i[1]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(n, s)| (n, s.as_str().unwrap()))
+                .collect();
+            let got: Vec<usize> = keys::rank(i[0].as_str().unwrap(), &items, |x| x.1)
+                .into_iter()
+                .map(|x| x.0)
+                .collect();
+            same!(json!(got), o, "{i}");
+        }
+        let binds: Vec<(String, String)> = f["midiBinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| (b[0].as_str().unwrap().into(), b[1].as_str().unwrap().into()))
+            .collect();
+        for c in f["midi"].as_array().unwrap() {
+            let data: Vec<i32> = c["in"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| n.as_i64().unwrap() as i32)
+                .collect();
+            let ev = keys::midi_event(&data).map_or(Value::Null, |e| json!({"id": e.id, "down": e.down}));
+            same!(ev, c["event"], "{data:?}");
+            let act = keys::midi_action(&data, &binds).map_or(Value::Null, |(a, d)| json!({"action": a, "down": d}));
+            same!(act, c["action"], "{data:?}");
+            assert_eq!(keys::midi_action(&data, &[]), None);
+        }
+        for (i, o) in cases(&f, "midiText") {
+            same!(json!(keys::midi_text(opt_str(&i))), o, "{i}");
+        }
+    }
 }
