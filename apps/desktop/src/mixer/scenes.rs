@@ -18,8 +18,8 @@ pub(crate) struct Scenes {
     renaming: Option<(bool, String)>,
     /// A scene waiting for "Load it" (this mix isn't saved).
     confirm: Option<SavedVm>,
-    /// "Start from my PC's racks" waiting for "Load them".
-    confirm_racks: bool,
+    /// Loading the account's racks, or replacing them, waiting for its answer.
+    confirm_racks: Option<S>,
 }
 
 /// Now, in ms since 1970, as today's `Date.now()`.
@@ -53,7 +53,7 @@ impl MixerWindow {
                 field,
                 renaming: None,
                 confirm: None,
-                confirm_racks: false,
+                confirm_racks: None,
             });
             self.send(C::Scene(S::Look));
         }
@@ -226,40 +226,55 @@ impl MixerWindow {
             .gap_1()
             .items_center()
             .child(small("Racks on your account"));
-        if let (true, Some(from)) = (sc.confirm_racks, &saved.from) {
+        if let (Some(ask), Some(from)) = (&sc.confirm_racks, &saved.from) {
+            let (question, yes, no) = if *ask == S::LoadRacks {
+                (
+                    format!("Replace this mix with the racks from your {from}? Its plug-in settings go."),
+                    "Load them",
+                    "Keep this mix",
+                )
+            } else {
+                (
+                    format!("Replace the racks saved from your {from} with this mix's?"),
+                    "Replace them",
+                    "Keep them",
+                )
+            };
+            let ask = ask.clone();
             return row
-                .child(format!(
-                    "Replace this mix with the racks from your {from}? Its plug-in settings go."
-                ))
+                .child(question)
                 .child(
-                    picked_chip("confirm-racks", "Load them".into(), "Load them".into(), true).on_click(cx.listener(
-                        |m, _, _, cx| {
-                            m.ask_racks(false, cx);
-                            m.send(C::Scene(S::LoadRacks));
+                    picked_chip("confirm-racks", yes.into(), yes.into(), true).on_click(cx.listener(
+                        move |m, _, _, cx| {
+                            m.ask_racks(None, cx);
+                            m.send(C::Scene(ask.clone()));
                         },
                     )),
                 )
                 .child(
-                    chip("cancel-racks", "Keep this mix".into(), "Keep this mix".into())
-                        .on_click(cx.listener(|m, _, _, cx| m.ask_racks(false, cx))),
+                    chip("cancel-racks", no.into(), no.into())
+                        .on_click(cx.listener(|m, _, _, cx| m.ask_racks(None, cx))),
                 );
         }
-        let save = if saved.from.is_some() {
-            "Save these instead"
-        } else {
-            "Save my racks"
-        };
         let this = cx.weak_entity();
-        row.children(saved.from.as_ref().map(|from| {
+        let row = row.children(saved.from.as_ref().map(|from| {
             let text = format!("Start from my {from}'s racks");
-            chip("load-racks", text.clone(), text).on_click(cx.listener(|m, _, _, cx| m.ask_racks(true, cx)))
-        }))
-        .child(chip("save-racks", save.into(), save.into()).on_click(sends(&this, C::Scene(S::SaveRacks))))
+            chip("load-racks", text.clone(), text)
+                .on_click(cx.listener(|m, _, _, cx| m.ask_racks(Some(S::LoadRacks), cx)))
+        }));
+        // the first save has nothing to replace, so it asks nothing
+        row.child(if saved.from.is_some() {
+            chip("save-racks", "Save these instead".into(), "Save these instead".into())
+                .on_click(cx.listener(|m, _, _, cx| m.ask_racks(Some(S::SaveRacks), cx)))
+        } else {
+            chip("save-racks", "Save my racks".into(), "Save my racks".into())
+                .on_click(sends(&this, C::Scene(S::SaveRacks)))
+        })
     }
 
-    fn ask_racks(&mut self, on: bool, cx: &mut Context<Self>) {
+    fn ask_racks(&mut self, ask: Option<S>, cx: &mut Context<Self>) {
         if let Some(sc) = self.scenes.as_mut() {
-            sc.confirm_racks = on;
+            sc.confirm_racks = ask;
         }
         cx.notify();
     }

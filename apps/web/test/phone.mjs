@@ -1,7 +1,7 @@
 // node apps/web/test/phone.mjs: the web app on pf-wasm at phone size, in headless Chrome (muted, fake mic) against local
 // wrangler dev (never a deploy). Tab A is a 390 px touch phone, tab B a computer. Ports: 8987, 8988, 8989 (a fake KLIPY
-// for GIF search), 8992 (a fake Google for Drive), 8990 and 8991 (the Next test site's two Workers, for Sign in with Discord against a fake Discord) and
-// 9581 plus PF_PORT_OFFSET. NO_BUILD=1 reuses apps/web/dist; CHROME: Chrome's path if it isn't in the usual place;
+// for GIF search), 8992 (a fake Google for Drive), 8993 and 8994 (the Next test site's two Workers, for Sign in with Discord against a fake Discord), 9581
+// and 9582 (two Chromes: the account checks run beside the rest), each plus PF_PORT_OFFSET. NO_BUILD=1 reuses apps/web/dist; CHROME: Chrome's path if it isn't in the usual place;
 // SHOTS=<dir> saves phone-size screenshots of the sign-in screens there.
 // Ported checks (parity.md "The web app" and "Phones"): the names are today's web-e2e ones where there is one.
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
@@ -17,15 +17,17 @@ import { rules } from './rules.mjs';
 const ROOT = path.resolve(import.meta.dirname, '../../..');
 const DIST = path.join(ROOT, 'apps/web/dist');
 const OFF = Number(process.env.PF_PORT_OFFSET ?? 0);
-const [WR, INSP, CDP, KLIPY, NWR, NINSP, GOOG] = [8987, 8988, 9581, 8989, 8990, 8991, 8992].map((p) => p + OFF);
+const [WR, INSP, CDP, KLIPY, NWR, NINSP, GOOG, CDP2] = [8987, 8988, 9581, 8989, 8993, 8994, 8992, 9582].map((p) => p + OFF);
 const SITE = `http://127.0.0.1:${WR}`;
 const CHROME = process.env.CHROME ?? { darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe' }[process.platform] ?? 'google-chrome';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
+let last = Date.now();
 const errors = [];
 const check = (name, ok, detail = '') => {
   if (!ok) failed++;
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
+  if (process.env.TIMES) console.log(`TIME ${((Date.now() - last) / 1000).toFixed(1)} ${name}`), (last = Date.now());
 };
 
 if (!process.env.NO_BUILD) execFileSync(process.execPath, [path.join(ROOT, 'apps/web/build.mjs')], { stdio: 'inherit', env: { ...process.env, PF_BUILD: 'one' } });
@@ -111,30 +113,33 @@ const goog = http
 process.on('exit', () => goog.close());
 let wr = wrangler();
 if (!(await up(SITE))) throw new Error('wrangler dev did not start');
-start(CHROME, [
-  '--headless=new', `--remote-debugging-port=${CDP}`, `--user-data-dir=${path.join(tmp, 'chrome')}`, '--mute-audio',
-  '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--no-first-run', '--no-default-browser-check', 'about:blank'
-]);
-if (!(await up(`http://127.0.0.1:${CDP}/json/version`))) throw new Error('Chrome did not start');
-
-// Chrome itself over the DevTools protocol (to open windows)
-const bws = new WebSocket((await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).webSocketDebuggerUrl);
-await new Promise((r) => bws.addEventListener('open', r, { once: true }));
-let bn = 0;
-const browser = (method, params) =>
-  new Promise((r) => {
-    const k = ++bn;
-    const on = (e) => JSON.parse(e.data).id === k && (bws.removeEventListener('message', on), r(JSON.parse(e.data)));
-    bws.addEventListener('message', on);
-    bws.send(JSON.stringify({ id: k, method, params }));
-  });
+// A headless Chrome of its own (port, profile), over the DevTools protocol: `browser` opens its windows
+async function chrome(port) {
+  start(CHROME, [
+    '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(tmp, `chrome-${port}`)}`, '--mute-audio',
+    '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--no-first-run', '--no-default-browser-check', 'about:blank'
+  ]);
+  if (!(await up(`http://127.0.0.1:${port}/json/version`))) throw new Error('Chrome did not start');
+  const bws = new WebSocket((await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()).webSocketDebuggerUrl);
+  await new Promise((r) => bws.addEventListener('open', r, { once: true }));
+  let bn = 0;
+  const browser = (method, params) =>
+    new Promise((r) => {
+      const k = ++bn;
+      const on = (e) => JSON.parse(e.data).id === k && (bws.removeEventListener('message', on), r(JSON.parse(e.data)));
+      bws.addEventListener('message', on);
+      bws.send(JSON.stringify({ id: k, method, params }));
+    });
+  return { port, browser };
+}
+const chromes = [await chrome(CDP), await chrome(CDP2)];
 
 // A page over the DevTools protocol: evaluate(expr) runs an async body in it and returns its value.
 // phone: true (390 px touch), 'tablet' (834 px touch), false (a computer)
-async function page(phone) {
+async function page(phone, { port, browser } = chromes[0]) {
   // each page in its own window: a background tab is hidden (no reads, no visibility checks) and gets no input
   const id = (await browser('Target.createTarget', { url: 'about:blank', newWindow: true })).result.targetId;
-  const ws = new WebSocket(`ws://127.0.0.1:${CDP}/devtools/page/${id}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/devtools/page/${id}`);
   await new Promise((r) => ws.addEventListener('open', r, { once: true }));
   let n = 0;
   const waiting = new Map();
@@ -217,6 +222,198 @@ const join = (p, room, name) =>
     const [room, name, pw] = $$('.join-card input'); set(room, ${JSON.stringify(room)}); set(name, ${JSON.stringify(name)}); set(pw, 'pf-web-test-pw');
     $('.join-card button.primary').click()`);
 
+const click = (p, sel) => p.evaluate(`$(${JSON.stringify(sel)}).click()`);
+const clickText = (p, sel, text) => p.evaluate(`const el = $$(${JSON.stringify(sel)}).find((e) => e.textContent.includes(${JSON.stringify(text)})); if (!el) throw new Error('no ' + ${JSON.stringify(text)}); el.click()`);
+const fill = (p, sel, v) => p.evaluate(`const el = $(${JSON.stringify(sel)}); el.value = ${JSON.stringify(v)}; el.dispatchEvent(new Event('input', { bubbles: true }))`);
+// Accounts and Sign in with Discord: they need the room server up and nothing from the two main pages
+async function accountAndDiscord(room) {
+  // --- The account on the web (accounts.md): username and password, the recovery code, Manage, sign out, sign in again.
+  // The main test server is open (no private list), so a password account can be made. Secrets stay encrypted on the device. ---
+  const e = await page(false, chromes[1]);
+  const user = `web${Date.now().toString(36)}`;
+  const PW = 'a long enough pw 1';
+  await e.go(SITE);
+  await e.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
+  await e.shot('web-account-join');
+  await click(e, '#account-open');
+  check('the join card offers Sign in or create an account to a guest; the dialog has Sign in / Create account and Forgot your password?', await e.until(`return $$('.acct-form').length === 1 && $$('.sheet .segment button').map((x) => x.textContent).join() === 'Sign in,Create account' && /Forgot your password\\?/.test($('.acct-form').textContent)`));
+  await e.shot('web-account-in');
+  await clickText(e, '.sheet .segment button', 'Create account');
+  await fill(e, '[aria-label=Username]', user);
+  await fill(e, '[aria-label=Password]', 'short');
+  check('Create account waits for a password of 10 or more', await e.evaluate(`return $('.acct-form button.primary').disabled`));
+  await e.evaluate(`window.__clip = null; navigator.clipboard.writeText = async (t) => void (__clip = t)`);
+  await fill(e, '[aria-label=Password]', PW);
+  await e.evaluate(`$('.acct-form').requestSubmit()`);
+  check('sign-up: the recovery code is shown once (monospace) with Copy and I saved it', await e.until(`return /^\\S{20,}$/.test($('[data-recovery]')?.textContent.trim() ?? '')`, 20000), await e.evaluate(`return $('.sheet')?.textContent.slice(0, 120)`));
+  await e.shot('web-account-recovery');
+  await e.key('Escape');
+  await e.key('Escape');
+  await sleep(500);
+  check('the recovery code has nothing over it and Escape does not close it', await e.evaluate(`const open = $$('dialog[open]'); return open.length === 1 && !!open[0].querySelector('[data-recovery]')`), await e.evaluate(`return $$('dialog[open]').map((d) => d.getAttribute('aria-label')).join()`));
+  const code = await e.evaluate(`return $('[data-recovery]').textContent.trim()`);
+  await e.evaluate(`Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })`); // only a seen tab checks; headless on a Mac keeps this window hidden
+  await e.evaluate(`window.__mark = 1; window.__f = window.fetch; window.fetch = (u, ...x) => (u === '/' ? Promise.resolve(new Response('<meta name="build" content="newer">')) : __f.call(window, u, ...x)); document.dispatchEvent(new Event('visibilitychange'))`);
+  check('a new deploy while the recovery code shows offers the button, not a reload', await e.until(`return !!$('.web-update') && window.__mark === 1 && !!$('[data-recovery]')`, 10000), await e.evaluate(`return JSON.stringify([document.visibilityState, $('meta[name=build]')?.content, window.__mark, !!$('[data-recovery]'), $('.web-update')?.textContent])`));
+  await e.evaluate(`window.fetch = __f`);
+  await e.evaluate(`window.__mark = 2; history.back()`);
+  await sleep(500);
+  await e.evaluate(`history.back()`);
+  await sleep(800);
+  check('Back twice on the recovery code stays on it, and a pull down does not reload', await e.evaluate(`return window.__mark === 2 && !!$('dialog[open] [data-recovery]') && getComputedStyle(document.documentElement).overscrollBehaviorY === 'none'`));
+  await clickText(e, '.sheet .chip', 'Copy');
+  check('Copy puts the code on the clipboard', await e.until(`return __clip === ${JSON.stringify(code)} && $('.toast')?.textContent === 'Recovery code copied.'`));
+  await clickText(e, '.sheet button', 'I saved it');
+  check('Manage opens signed in: the name, this device in the devices list, what syncs', await e.until(`const t = $('.sheet')?.textContent ?? ''; return t.includes(${JSON.stringify(user)}) && /\\(this one\\)/.test(t) && /encrypted on this device first/.test(t)`, 15000), await e.evaluate(`return $('.sheet')?.textContent.slice(0, 200)`));
+  await e.shot('web-account-manage');
+  await e.key('Escape');
+  await e.until(`return !$('.sheet')`);
+  check('the join card says Signed in as the account, with Manage and Sign out', await e.evaluate(`return $('.acct-line strong')?.textContent === ${JSON.stringify(user)} && $$('.acct-line .text-link').map((x) => x.textContent).join() === 'Manage,Sign out' && !!localStorage.account`));
+  await e.evaluate(`window.__acct = 0; const f = window.fetch; window.fetch = (u, ...x) => (String(u.url ?? u).includes('/account/') && __acct++, f.call(window, u, ...x))`);
+  await clickText(e, '.acct-line .text-link', 'Manage');
+  await sleep(3000);
+  check('Manage asks for the device list once, not over and over', await e.evaluate(`return __acct >= 1 && __acct <= 2`), await e.evaluate(`return String(__acct)`));
+  await e.key('Escape');
+  await e.until(`return !$('.sheet')`);
+  await join(e, `${room}acct`, user);
+  check('the signed-in guest joins a room', await e.until(`return !!$('.sidebar')`, 20000));
+  await sleep(6000); // a scan every 2 s, the send 1.5 s later
+  const token = await e.evaluate(`return localStorage.account`);
+  const synced = await (await fetch(`${SITE}/account/settings`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify({ token, enc: 'v1' }) })).text();
+  const key = await e.evaluate(`return localStorage.accountKey`);
+  check('secrets rule: the account holds the rooms only as ciphertext (enc v1), never the password or the key', /\\"enc\\":\\"v1\\"/.test(synced) && /"rooms":\{"v":"\{\\"enc/.test(synced) && !synced.includes('pf-web-test-pw') && !!key && !synced.includes(key), synced.slice(0, 300));
+  await click(e, '[aria-label="Settings"]');
+  await e.until(`return !!$('[data-account]')`);
+  check('Settings has an Account row saying who is signed in', await e.evaluate(`return $('[data-account]').textContent.includes('Signed in as ${user}')`));
+  await click(e, '[data-account]');
+  await e.until(`return /\\(this one\\)/.test(document.body.textContent)`);
+  await clickText(e, '.rows button', 'Sign out');
+  check('Sign out asks about the rooms, admin keys and jam key on this device', await e.until(`return /Also remove your rooms, admin keys and jam key from this device\\?/.test(document.body.textContent)`, 15000), await e.evaluate(`return document.body.textContent.slice(-200)`));
+  await clickText(e, '.sheet button', 'Keep them');
+  check('...Keep them: signed out, the session gone, this device\'s rooms kept', await e.until(`return !localStorage.account && !!localStorage.rooms`, 15000), await e.evaluate(`return Object.keys(localStorage).join()`));
+  await e.go(SITE);
+  await e.until(`return !!$('#account-open')`, 15000);
+  await click(e, '#account-open');
+  await fill(e, '[aria-label=Username]', user);
+  await fill(e, '[aria-label=Password]', 'wrong password!!');
+  await e.evaluate(`$('.acct-form').requestSubmit()`);
+  check('a wrong password says so, in the account\'s words', await e.until(`return /Wrong username or password/.test($('.acct-form [role=alert]')?.textContent ?? '')`, 15000), await e.evaluate(`return $('.sheet')?.textContent.slice(0, 200)`));
+  await fill(e, '[aria-label=Password]', PW);
+  await e.evaluate(`$('.acct-form').requestSubmit()`);
+  check('signing in again: signed in (the account\'s settings come down and the page reloads), the key derived on this device', await e.until(`return $('.acct-line strong')?.textContent === ${JSON.stringify(user)} && !!localStorage.account && !!localStorage.accountKey`, 30000), await e.evaluate(`return document.body.textContent.slice(0, 200)`));
+
+  // Forgot your password? on a fresh device: the account's settings come down, and the page reloads once the code is saved
+  await e.evaluate(`localStorage.clear(); sessionStorage.clear()`);
+  await e.go(SITE);
+  await e.until(`return !!$('#account-open')`, 15000);
+  await click(e, '#account-open');
+  await clickText(e, '.sheet .text-link', 'Forgot your password?');
+  await fill(e, '[aria-label=Username]', user);
+  await fill(e, '[aria-label="Recovery code"]', code);
+  await fill(e, '[aria-label="New password"]', `${PW} again`);
+  await e.evaluate(`$('.acct-form').requestSubmit()`);
+  await e.until(`return !!$('[data-recovery]')`, 30000);
+  await sleep(2000);
+  await e.evaluate(`window.__mark = 3`);
+  check('the new recovery code stays up while the settings come down', await e.evaluate(`return window.__mark === 3 && !!$('[data-recovery]')`), await e.evaluate(`return document.body.textContent.slice(-200)`));
+  await clickText(e, '.sheet button', 'I saved it');
+  check('...and after I saved it the page reloads with the account settings', await e.until(`return window.__mark !== 3 && !!localStorage.account`, 20000), await e.evaluate(`return JSON.stringify([window.__mark, Object.keys(localStorage), $('.sheet')?.textContent.slice(0, 120)])`));
+
+  // --- Sign in with Discord (#1094): the Next test site's Worker (wrangler.next.toml: private, the accounts in another
+  // Worker) beside a stand-in for the real one, as server/next-test.test.js, with a fake Discord; only dev.one is listed ---
+  const dc = await createRequire(import.meta.url)(path.join(ROOT, 'scripts/fake-discord.js'))();
+  process.on('exit', () => dc.server.close());
+  const NSITE = `http://127.0.0.1:${NWR}`;
+  const srv = path.join(ROOT, 'server'),
+    slash = (p) => p.replace(/\\/g, '/'),
+    main = `main = "${slash(path.join(srv, 'worker.ts'))}"`;
+  const nextToml = fs
+    .readFileSync(path.join(srv, 'wrangler.next.toml'), 'utf8')
+    .replace('main = "worker.ts"', main)
+    .replace('directory = "../apps/web/dist"', `directory = "${slash(DIST)}"`)
+    .replace(/^routes = .*$/m, '') // the page's own origin, which signed identities name
+    .replace('https://next.shittydev.com/auth/discord', `${NSITE}/auth/discord`)
+    .replaceAll('"ping-floyd"', '"pf-next-accounts"');
+  const vars = { DISCORD_CLIENT_ID: 'dcid', DISCORD_CLIENT_SECRET: 'dsecret', DISCORD_AUTH: `${dc.url}/oauth2/authorize`, DISCORD_API: `${dc.url}/api`, ALLOWED_DISCORD: 'dev.one' };
+  const realToml = `${fs
+    .readFileSync(path.join(srv, 'wrangler.toml'), 'utf8')
+    .replace('name = "ping-floyd"', 'name = "pf-next-accounts"')
+    .replace('main = "worker.ts"', main)
+    .replace(/^directory = .*$/m, `directory = "${slash(path.join(ROOT, 'out/renderer'))}"`)
+    .replace(/^routes = .*$/m, '')}\n[vars]\n${Object.entries(vars)
+    .map(([k, v]) => `${k} = ${JSON.stringify(v)}`)
+    .join('\n')}\n`;
+  fs.writeFileSync(path.join(tmp, 'next.toml'), nextToml);
+  fs.writeFileSync(path.join(tmp, 'real.toml'), realToml);
+  start('npx', ['wrangler', 'dev', '-c', path.join(tmp, 'next.toml'), '-c', path.join(tmp, 'real.toml'), '--ip', '127.0.0.1', '--port', `${NWR}`, '--inspector-port', `${NINSP}`, '--persist-to', path.join(tmp, 'next-state')], { cwd: srv });
+  if (!(await up(`${NSITE}/account/discord`))) throw new Error('the test site did not start');
+  const nroom = `next${Date.now().toString(36)}`;
+  const d = await page(true, chromes[1]);
+  await d.go(NSITE);
+  check(
+    'a private server, signed out: Sign in with Discord (blurple) leads, the room fields folded under "Join a room another way"',
+    await d.until(`const b = $('.discord-btn'); return b && getComputedStyle(b).backgroundColor === 'rgb(88, 101, 242)' && !$('.join-card input') && $$('.join-card button').map((x) => x.textContent.trim()).join() === 'Sign in with Discord,Join a room another way,Sign in with a username'`, 15000)
+  );
+  await d.shot('web-signin');
+  await d.tap('.who .text-link');
+  await d.until(`return $$('.join-card input').length === 3`);
+  await d.evaluate(`const [room, , pw] = $$('.join-card input'); for (const [el, v] of [[room, ${JSON.stringify(nroom)}], [pw, 'pf-web-test-pw']]) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }`);
+  dc.user = { id: '7000000000000001', username: 'Dev.One' };
+  await d.tap('.discord-btn');
+  check(
+    "Sign in with Discord from the join card with a room filled in lands in that room (a newcomer under the account's name): the signed identity lets a listed name in",
+    await d.until(`return !!$('.tabs')`, 20000),
+    await d.evaluate(`return $('.join-status')?.textContent ?? ''`)
+  );
+  check(
+    'back from Discord: the session kept (localStorage.account, as today\'s web app), the address bar clean, the toast says who',
+    await d.evaluate(`return !!localStorage.account && location.search === '' && !sessionStorage.discordFlow && localStorage.name === 'dev.one' && $('.toast')?.textContent === 'Signed in with Discord as dev.one'`)
+  );
+  // GIFs on a server without a KLIPY key (the test site): the picker says so, and a search ends with it too
+  await d.evaluate(`$('.gif-btn').click()`);
+  check('GIFs without a key: the picker says GIF search isn\'t set up', await d.until(`return /isn't set up/.test($('dialog.sheet')?.textContent ?? '') && !/Searching/.test($('dialog.sheet').textContent)`, 10000));
+  await d.evaluate(`const i = $('.sheet input'); i.value = 'Test'; i.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await sleep(1500);
+  check(
+    'GIFs without a key: a search ("Test") ends with the same message, never "Searching…" for ever (#1124)',
+    await d.until(`return /isn't set up/.test($('dialog.sheet').textContent) && !/Searching/.test($('dialog.sheet').textContent)`, 5000),
+    await d.evaluate(`return $('dialog.sheet').textContent.trim().slice(0, 120)`)
+  );
+  await d.shot('web-gifs-off');
+  await d.key('Escape');
+  await d.until(`return !$('dialog.sheet')`);
+  await d.go(NSITE);
+  check(
+    'signed in: the join card says "Signed in as" the account with Sign out; no Discord choice',
+    await d.until(`return $('.acct-line strong')?.textContent === 'dev.one' && $$('.acct-line .text-link').map((x) => x.textContent).join() === 'Manage,Sign out' && !$('.discord-btn')`, 15000)
+  );
+  await sleep(5000); // the account's sync sends the name the join saved (a scan every 2 s, sent at the next)
+  await d.evaluate(`$$('.acct-line .text-link').at(-1).click()`);
+  check('Sign out: the join card again, the session gone, nothing joined', await d.until(`return !!$('.discord-btn') && !localStorage.account && !$('.tabs')`, 10000));
+  await d.evaluate(`$('.join-card button.primary').click()`);
+  check("a guest is refused on a private server, in the server's words (Host is in the desktop app)", await d.until(`return /^This server is private.*desktop app.$/.test($('.join-status').textContent)`, 10000), await d.evaluate(`return $('.join-status').textContent`));
+  dc.user = { id: '7000000000000002', username: 'Out.Sider' };
+  await d.evaluate(`$('.discord-btn').click()`); // a click: after a while idle, headless Chrome stops acking this window's touches
+  check(
+    'a private server: a Discord user not on the list gets the "not on this server\'s list" card naming them; no session kept',
+    await d.until(`return $('.not-listed strong')?.textContent === 'Out.Sider' && /^You're not on this server's list\. Ask an admin to add Out.Sider, or host your own room\.$/.test($('.not-listed').textContent.trim())`, 20000),
+    await d.evaluate(`return ($('.not-listed')?.textContent ?? '') + ' | ' + $('.join-status').textContent`)
+  );
+  check('…nothing stored for them', await d.evaluate(`return !localStorage.account && !$('.tabs')`));
+  await d.shot('web-not-listed');
+  const small2 = await d.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10))`);
+  check('the sign-in card: every tap target 44 px or more', small2.length === 0, small2.join('; '));
+  // a returning account on a device with another name: the account's settings win, the page reloads and joins the room
+  await d.evaluate(`const [room, name] = $$('.join-card input'); for (const [el, v] of [[room, ${JSON.stringify(nroom)}], [name, 'other']]) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); } localStorage.name = 'other';`);
+  dc.user = { id: '7000000000000001', username: 'Dev.One' };
+  await d.evaluate(`$('.discord-btn').click()`);
+  check(
+    "Discord sign-in, an existing account: its settings come down (a reload), then it lands in the room under the account's name, the toast kept across the reload",
+    await d.until(`return !!$('.tabs') && localStorage.name === 'dev.one' && $('.toast')?.textContent === 'Signed in with Discord as dev.one'`, 25000),
+    await d.evaluate(`return [localStorage.name, $('.join-status')?.textContent, $('.toast')?.textContent].join(' | ')`)
+  );
+}
+
 try {
   rules(check);
   const room = `web${Date.now().toString(36)}`;
@@ -246,6 +443,8 @@ try {
   await b.go(SITE);
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
+  const aside = accountAndDiscord(room);
+  aside.catch(() => {}); // awaited below: a failure shows there
 
   // --- Phones ---
   check('#649 phone shell: four tabs, a computer has none', (await a.evaluate(`return $$('.tabs .tab').map((t) => t.textContent).join()`)) === 'Chat,Voice,Jams,People' && !(await b.evaluate(`return !!$('.tabs') || !!$('.menu-btn')`)));
@@ -906,9 +1105,6 @@ try {
 
   // --- Jams (#1125): songs, scheduled jams, a song's mix; Room settings for an admin ---
   const { client } = createRequire(import.meta.url)('../../../server/test-client.js');
-  const click = (p, sel) => p.evaluate(`$(${JSON.stringify(sel)}).click()`);
-  const clickText = (p, sel, text) => p.evaluate(`const el = $$(${JSON.stringify(sel)}).find((e) => e.textContent.includes(${JSON.stringify(text)})); if (!el) throw new Error('no ' + ${JSON.stringify(text)}); el.click()`);
-  const fill = (p, sel, v) => p.evaluate(`const el = $(${JSON.stringify(sel)}); el.value = ${JSON.stringify(v)}; el.dispatchEvent(new Event('input', { bubbles: true }))`);
   await a.evaluate(`window.__toasts = []; new MutationObserver(() => { const t = $('.toast')?.textContent; if (t && window.__toasts.at(-1) !== t) window.__toasts.push(t); }).observe(document.body, { childList: true, subtree: true, characterData: true })`);
   await a.tap('.tabs .tab:nth-child(3)');
   check('Jams tab (phone): Scheduled jams, Songs; an empty room says so', await a.until(`return !!$('.jams .schedule') && /No songs yet/.test($('.jams').textContent) && /No jams scheduled/.test($('.jams').textContent)`));
@@ -1071,13 +1267,30 @@ try {
     await t.go(SITE);
     await join(t, room, 'tess');
     await t.until(`return !!$('.top')`, 15000);
+    // messages: no column of ⋯; a long press opens the sheet; the button is still there for keys and screen readers.
+    // First, while the window is fresh: headless Chrome stops answering a long-idle window's touches.
+    await t.until(`return !!$('.msg')`, 10000);
+    check('tablet: no ⋯ row under the messages; each button is still there for a keyboard and a screen reader', await t.evaluate(`const b = $$('.tools-toggle'); return b.length > 0 && b.every((x) => x.getBoundingClientRect().height <= 1 && getComputedStyle(x).display !== 'none' && getComputedStyle(x).visibility === 'visible' && x.tabIndex === 0 && x.ariaLabel === 'Message actions')`));
+    const [x, y] = await t.evaluate(`const m = $$('.msg').at(-1); m.scrollIntoView(); const r = m.querySelector('.msg-head').getBoundingClientRect(); return [r.x + 8, r.y + r.height / 2]`);
+    await t.touch('touchStart', x, y);
+    await sleep(600);
+    await t.touch('touchEnd', x, y);
+    await sleep(400);
+    check('tablet: a long press on a message opens its actions, 44 px rows', await t.evaluate(`const r = $$('dialog .rows button'); return r.length >= 3 && r.every((b) => b.getBoundingClientRect().height >= 44)`), await t.evaluate(`return $('dialog')?.textContent ?? 'no sheet'`));
+    await t.key('Escape');
+    await t.until(`return !$('dialog[open]')`);
+    await t.evaluate(`$$('.tools-toggle').at(-1).focus({ focusVisible: true })`);
+    check('tablet: focused from a keyboard the ⋯ shows, finger-sized, and opens the actions', await t.evaluate(`const b = $$('.tools-toggle').at(-1), r = b.getBoundingClientRect(); b.click(); await new Promise((r) => setTimeout(r, 300)); return r.width >= 44 && r.height >= 44 && !!$('dialog .rows button')`));
+    await t.key('Escape');
+    await t.until(`return !$('dialog[open]')`);
     await clickText(t, '.sidebar .chan', 'Jam room');
     await t.until(`return !!$('dialog .song-row')`, 10000);
     await t.shot('web-tablet-jams');
     await clickText(t, 'dialog .song-row', 'Fixture');
     await t.until(`return !!$('.song .marker') && !!$('.song .note') && !!$('.lane .region svg')`, 15000);
     await t.shot('web-tablet-song');
-    const small = `const seen = $$('dialog :is(button, input, textarea, select, [role=slider], a[href])').filter((e) => e.getClientRects().length);
+    check('tablet: an open song takes the main column (no sheet, no member list), wider than a sheet', await t.evaluate(`return !$('dialog[open]') && !$('.members') && !!$('.sidebar') && $('.main .song').getBoundingClientRect().width > 450 && $('.main .song').getBoundingClientRect().right <= innerWidth && $('.top .title').textContent.trim() === 'Fixture'`), await t.evaluate(`return String($('.main .song')?.getBoundingClientRect().width)`));
+    const small = `const seen = $$('.main .song :is(button, input, textarea, select, [role=slider], a[href])').filter((e) => e.getClientRects().length);
       return seen.map((e) => { const r = e.getBoundingClientRect(), f = parseFloat(getComputedStyle(e).fontSize), field = e.matches('input, textarea, select');
         return r.width < 43.5 || r.height < 43.5 || (field && f < 16) ? (e.getAttribute('aria-label') ?? e.textContent.trim().slice(0, 20)) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + (field ? ' ' + f + 'px' : '') : ''; }).filter(Boolean)`;
     const read = await t.evaluate(small);
@@ -1086,7 +1299,18 @@ try {
     const editing = await t.evaluate(small);
     await t.evaluate(`$('.notes').scrollIntoView()`);
     await t.shot('web-tablet-song-notes');
-    check('tablet (834×1112): with a song open every target is at least 44 px and every text field 16 px', read.length + editing.length === 0 && (await t.evaluate(`return $$('dialog :is(input, textarea)').length >= 3`)), [...new Set([...read, ...editing])].join(', '));
+    check('tablet (834×1112): with a song open every target is at least 44 px and every text field 16 px', read.length + editing.length === 0 && (await t.evaluate(`return $$('.main .song :is(input, textarea)').length >= 3`)), [...new Set([...read, ...editing])].join(', '));
+    // light, for the pictures
+    const look = async (name) => (await click(t, '.me-row [aria-label="Settings"]'), await t.until(`return !!$('dialog .sheet-body')`), await clickText(t, 'dialog button', name), await t.key('Escape'), await t.until(`return !$('dialog[open]')`));
+    await click(t, '.lyrics .chips-row button:last-child');
+    await t.evaluate(`$('.main .jams').scrollTo(0, 0)`);
+    await look('Light');
+    await t.shot('web-tablet-song-light');
+    await clickText(t, '.sidebar .chan', 'Back to chat');
+    await t.until(`return !!$('.composer textarea')`);
+    await t.shot('web-tablet-chat-light');
+    await look('Ping Floyd Dark');
+    await t.shot('web-tablet-chat');
     await t.close();
   };
   // song notes and markers (#1168): added at the playhead, replied to, resolved, shared; markers jump, rename, delete
@@ -1170,8 +1394,28 @@ try {
   check('RSVP: Maybe is the answer shown on this device', await b.until(`return $('dialog .event .segment [aria-pressed=true]')?.textContent === 'Maybe'`, 10000));
   await b.evaluate(`$$('dialog .song-li').find((l) => l.textContent.includes('Fixture')).querySelector('.song-row').click()`);
   check('jam (web): a browser on a computer has no Record, import, Export, pop-out, Punch or Mix', await b.until(`return !!$('.song .transport') && !$$('.song button, .song input[type=file]').some((x) => x.type === 'file' || /^(Record|Import|Export|Punch|Pop|Mix)/.test(x.getAttribute('aria-label') ?? x.textContent.trim()))`, 10000), await b.evaluate(`return $$('.song button').map((x) => x.getAttribute('aria-label') ?? x.textContent.trim()).join()`));
+  await b.shot('web-computer-song');
+  await clickText(b, '.sidebar .chan', 'Back to chat');
+  await b.send('Emulation.setDeviceMetricsOverride', { width: 701, height: 800, deviceScaleFactor: 1, mobile: false });
+  await sleep(300);
+  check('computer: at 701 px, the narrowest, the message box keeps 160 px or more to type in (#587)', await b.evaluate(`return $('.composer textarea').getBoundingClientRect().width >= 160`), await b.evaluate(`return String($('.composer textarea').getBoundingClientRect().width)`));
+  await b.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await clickText(b, '.sidebar .chan', 'Jam room');
+  await b.until(`return !!$('.main .song .transport')`);
+  check('computer: a song opened from the sheet takes the main column, the sheet gone, the member list hidden', await b.evaluate(`return !$('dialog[open]') && !!$('.main .song') && !$('.members') && !$('.composer') && $('.main .song').getBoundingClientRect().right <= innerWidth && $('.top .title').textContent.trim() === 'Fixture'`));
+  await clickText(b, '.sidebar .chan', 'Back to chat');
+  check('computer: Back to chat brings the conversation and the member list back', await b.until(`return !!$('.composer') && !!$('.members') && !$('.song')`));
+  await clickText(b, '.sidebar .chan', 'Jam room');
+  check('computer: Jam room goes straight back to the open song', await b.until(`return !!$('.main .song .transport') && !$('dialog[open]')`));
+  await b.evaluate(`$('.sidebar .chan').click()`);
+  check('computer: picking a channel leaves the song', await b.until(`return !!$('.composer') && !$('.song')`));
+  await b.until(`return $$('.msg .chip').some((c) => c.textContent.trim() === 'Open at bar 2')`, 10000);
+  await clickText(b, '.msg .chip', 'Open at bar 2');
+  check('computer: a jam link opens the song in the main column at its bar', await b.until(`return !!$('.main .song') && Math.abs(parseFloat($('.playhead').ariaValueNow) - 2.4) < 0.1`, 15000), await b.evaluate(`return $('.playhead')?.ariaValueNow ?? 'no song'`));
   await b.evaluate(`$('.song-head button').click()`);
+  check("computer: the song's Back closes it and shows the list again", await b.until(`return !!$('dialog .song-row') && !$('.song') && !!$('.composer')`, 10000));
   await b.key('Escape');
+  await b.until(`return !$('dialog[open]')`);
   await a.evaluate(`const mk = URL.createObjectURL; URL.createObjectURL = (b) => ((window.__blob = b), mk.call(URL, b))`);
   await a.evaluate(`window.__dl = []; const c = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.download) return void __dl.push({ name: this.download, href: this.href }); return c.call(this); }`);
   await clickText(a, '.event .chip', 'Add to calendar');
@@ -1667,7 +1911,7 @@ try {
   await a.until(`return !$('.drawer.open')`);
 
   // finger-sized controls
-  const small = await a.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && getComputedStyle(b).visibility !== 'hidden' && !b.closest('[inert]') && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10))`);
+  const small = await a.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && !b.matches('.tools-toggle:not(:focus-visible)') && getComputedStyle(b).visibility !== 'hidden' && !b.closest('[inert]') && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10))`);
   check('phone targets (#633): every tap target 44 px or more', small.length === 0, small.join('; '));
   const tiny = await a.evaluate(`return [...new Set($$('body *').filter((e) => e.childNodes.length && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()) && parseFloat(getComputedStyle(e).fontSize) < 12).map((e) => e.className))]`);
   check('the smallest text is 12 px', tiny.length === 0, tiny.join('; '));
@@ -1700,7 +1944,7 @@ try {
     check(`${size}: the message box is wide, one line, no scrollbar`, box[0] >= 180 && box[1] <= 48 && box[2] <= 0, JSON.stringify(box));
     if (size === 'side') {
       const n = await a.evaluate(`document.body.classList.add('typing-open'); const t = document.createElement('p'); t.className = 'toast'; t.textContent = 'A notice'; $('.top').append(t); const got = [t.getBoundingClientRect().height, $('.top .title').getBoundingClientRect().height]; t.remove(); document.body.classList.remove('typing-open'); return got`);
-      check('a phone on its side has no column of ⋯ under the messages (a long press opens them)', await a.evaluate(`return $$('.tools-toggle').length > 0 && $$('.tools-toggle').every((b) => !b.getBoundingClientRect().height)`));
+      check('a phone on its side has no column of ⋯ under the messages (a long press opens them)', await a.evaluate(`return $$('.tools-toggle').length > 0 && $$('.tools-toggle').every((b) => b.getBoundingClientRect().height <= 1)`));
       check('a notice still shows while you type on a phone on its side; the rest of the top bar goes', n[0] > 0 && n[1] === 0, JSON.stringify(n));
     }
     for (const [name, open] of [['drawer', '.menu-btn'], ['more', '.top [aria-label="More"]'], ['search', '.top [aria-label="Search"]']]) {
@@ -1814,6 +2058,7 @@ try {
   check('other rooms: opening it joins it (the pill is gone, the second room is now the live one)', await c.until(`return $('.room-icon.here')?.getAttribute('aria-label') === ${JSON.stringify(room)} && !$('.room-unread')`, 20000), await c.evaluate(`return $$('.room-icon').map((x) => x.getAttribute('aria-label') + (x.classList.contains('here') ? '*' : '') + '|' + x.textContent).join(' ; ') + ' || ' + ($('.toast')?.textContent ?? '') + ' || ' + ($('.pill')?.textContent ?? '')`));
   await c.key('Escape');
 
+  await aside; // before anything below rewrites the built page or restarts the room server
   // staying on the deployed version: A is in a call (the green button), B isn't (reloads and rejoins)
   fs.writeFileSync(path.join(DIST, 'index.html'), fs.readFileSync(path.join(DIST, 'index.html'), 'utf8').replace('content="one"', 'content="two"'));
   await a.evaluate(`document.dispatchEvent(new Event('visibilitychange'))`);
@@ -1846,198 +2091,13 @@ try {
   await sleep(4000);
   check('…and the mixer is still open (a reconnect is not a leave)', await a.evaluate(`return !!$('dialog.sheet[aria-label=Mixer]') && !!$('.voice-bar')`));
 
-  // --- The account on the web (accounts.md): username and password, the recovery code, Manage, sign out, sign in again.
-  // The main test server is open (no private list), so a password account can be made. Secrets stay encrypted on the device. ---
-  const e = await page(false);
-  const user = `web${Date.now().toString(36)}`;
-  const PW = 'a long enough pw 1';
-  await e.go(SITE);
-  await e.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
-  await e.shot('web-account-join');
-  await click(e, '#account-open');
-  check('the join card offers Sign in or create an account to a guest; the dialog has Sign in / Create account and Forgot your password?', await e.until(`return $$('.acct-form').length === 1 && $$('.sheet .segment button').map((x) => x.textContent).join() === 'Sign in,Create account' && /Forgot your password\\?/.test($('.acct-form').textContent)`));
-  await e.shot('web-account-in');
-  await clickText(e, '.sheet .segment button', 'Create account');
-  await fill(e, '[aria-label=Username]', user);
-  await fill(e, '[aria-label=Password]', 'short');
-  check('Create account waits for a password of 10 or more', await e.evaluate(`return $('.acct-form button.primary').disabled`));
-  await e.evaluate(`window.__clip = null; navigator.clipboard.writeText = async (t) => void (__clip = t)`);
-  await fill(e, '[aria-label=Password]', PW);
-  await e.evaluate(`$('.acct-form').requestSubmit()`);
-  check('sign-up: the recovery code is shown once (monospace) with Copy and I saved it', await e.until(`return /^\\S{20,}$/.test($('[data-recovery]')?.textContent.trim() ?? '')`, 20000), await e.evaluate(`return $('.sheet')?.textContent.slice(0, 120)`));
-  await e.shot('web-account-recovery');
-  await e.key('Escape');
-  await e.key('Escape');
-  await sleep(500);
-  check('the recovery code has nothing over it and Escape does not close it', await e.evaluate(`const open = $$('dialog[open]'); return open.length === 1 && !!open[0].querySelector('[data-recovery]')`), await e.evaluate(`return $$('dialog[open]').map((d) => d.getAttribute('aria-label')).join()`));
-  const code = await e.evaluate(`return $('[data-recovery]').textContent.trim()`);
-  await e.evaluate(`Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })`); // only a seen tab checks; headless on a Mac keeps this window hidden
-  await e.evaluate(`window.__mark = 1; window.__f = window.fetch; window.fetch = (u, ...x) => (u === '/' ? Promise.resolve(new Response('<meta name="build" content="newer">')) : __f.call(window, u, ...x)); document.dispatchEvent(new Event('visibilitychange'))`);
-  check('a new deploy while the recovery code shows offers the button, not a reload', await e.until(`return !!$('.web-update') && window.__mark === 1 && !!$('[data-recovery]')`, 10000), await e.evaluate(`return JSON.stringify([document.visibilityState, $('meta[name=build]')?.content, window.__mark, !!$('[data-recovery]'), $('.web-update')?.textContent])`));
-  await e.evaluate(`window.fetch = __f`);
-  await e.evaluate(`window.__mark = 2; history.back()`);
-  await sleep(500);
-  await e.evaluate(`history.back()`);
-  await sleep(800);
-  check('Back twice on the recovery code stays on it, and a pull down does not reload', await e.evaluate(`return window.__mark === 2 && !!$('dialog[open] [data-recovery]') && getComputedStyle(document.documentElement).overscrollBehaviorY === 'none'`));
-  await clickText(e, '.sheet .chip', 'Copy');
-  check('Copy puts the code on the clipboard', await e.until(`return __clip === ${JSON.stringify(code)} && $('.toast')?.textContent === 'Recovery code copied.'`));
-  await clickText(e, '.sheet button', 'I saved it');
-  check('Manage opens signed in: the name, this device in the devices list, what syncs', await e.until(`const t = $('.sheet')?.textContent ?? ''; return t.includes(${JSON.stringify(user)}) && /\\(this one\\)/.test(t) && /encrypted on this device first/.test(t)`, 15000), await e.evaluate(`return $('.sheet')?.textContent.slice(0, 200)`));
-  await e.shot('web-account-manage');
-  await e.key('Escape');
-  await e.until(`return !$('.sheet')`);
-  check('the join card says Signed in as the account, with Manage and Sign out', await e.evaluate(`return $('.acct-line strong')?.textContent === ${JSON.stringify(user)} && $$('.acct-line .text-link').map((x) => x.textContent).join() === 'Manage,Sign out' && !!localStorage.account`));
-  await e.evaluate(`window.__acct = 0; const f = window.fetch; window.fetch = (u, ...x) => (String(u.url ?? u).includes('/account/') && __acct++, f.call(window, u, ...x))`);
-  await clickText(e, '.acct-line .text-link', 'Manage');
-  await sleep(3000);
-  check('Manage asks for the device list once, not over and over', await e.evaluate(`return __acct >= 1 && __acct <= 2`), await e.evaluate(`return String(__acct)`));
-  await e.key('Escape');
-  await e.until(`return !$('.sheet')`);
-  await join(e, `${room}acct`, user);
-  check('the signed-in guest joins a room', await e.until(`return !!$('.sidebar')`, 20000));
-  await sleep(6000); // a scan every 2 s, the send 1.5 s later
-  const token = await e.evaluate(`return localStorage.account`);
-  const synced = await (await fetch(`${SITE}/account/settings`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify({ token, enc: 'v1' }) })).text();
-  const key = await e.evaluate(`return localStorage.accountKey`);
-  check('secrets rule: the account holds the rooms only as ciphertext (enc v1), never the password or the key', /\\"enc\\":\\"v1\\"/.test(synced) && /"rooms":\{"v":"\{\\"enc/.test(synced) && !synced.includes('pf-web-test-pw') && !!key && !synced.includes(key), synced.slice(0, 300));
-  await click(e, '[aria-label="Settings"]');
-  await e.until(`return !!$('[data-account]')`);
-  check('Settings has an Account row saying who is signed in', await e.evaluate(`return $('[data-account]').textContent.includes('Signed in as ${user}')`));
-  await click(e, '[data-account]');
-  await e.until(`return /\\(this one\\)/.test(document.body.textContent)`);
-  await clickText(e, '.rows button', 'Sign out');
-  check('Sign out asks about the rooms, admin keys and jam key on this device', await e.until(`return /Also remove your rooms, admin keys and jam key from this device\\?/.test(document.body.textContent)`, 15000), await e.evaluate(`return document.body.textContent.slice(-200)`));
-  await clickText(e, '.sheet button', 'Keep them');
-  check('...Keep them: signed out, the session gone, this device\'s rooms kept', await e.until(`return !localStorage.account && !!localStorage.rooms`, 15000), await e.evaluate(`return Object.keys(localStorage).join()`));
-  await e.go(SITE);
-  await e.until(`return !!$('#account-open')`, 15000);
-  await click(e, '#account-open');
-  await fill(e, '[aria-label=Username]', user);
-  await fill(e, '[aria-label=Password]', 'wrong password!!');
-  await e.evaluate(`$('.acct-form').requestSubmit()`);
-  check('a wrong password says so, in the account\'s words', await e.until(`return /Wrong username or password/.test($('.acct-form [role=alert]')?.textContent ?? '')`, 15000), await e.evaluate(`return $('.sheet')?.textContent.slice(0, 200)`));
-  await fill(e, '[aria-label=Password]', PW);
-  await e.evaluate(`$('.acct-form').requestSubmit()`);
-  check('signing in again: signed in (the account\'s settings come down and the page reloads), the key derived on this device', await e.until(`return $('.acct-line strong')?.textContent === ${JSON.stringify(user)} && !!localStorage.account && !!localStorage.accountKey`, 30000), await e.evaluate(`return document.body.textContent.slice(0, 200)`));
-
-  // Forgot your password? on a fresh device: the account's settings come down, and the page reloads once the code is saved
-  await e.evaluate(`localStorage.clear(); sessionStorage.clear()`);
-  await e.go(SITE);
-  await e.until(`return !!$('#account-open')`, 15000);
-  await click(e, '#account-open');
-  await clickText(e, '.sheet .text-link', 'Forgot your password?');
-  await fill(e, '[aria-label=Username]', user);
-  await fill(e, '[aria-label="Recovery code"]', code);
-  await fill(e, '[aria-label="New password"]', `${PW} again`);
-  await e.evaluate(`$('.acct-form').requestSubmit()`);
-  await e.until(`return !!$('[data-recovery]')`, 30000);
-  await sleep(2000);
-  await e.evaluate(`window.__mark = 3`);
-  check('the new recovery code stays up while the settings come down', await e.evaluate(`return window.__mark === 3 && !!$('[data-recovery]')`), await e.evaluate(`return document.body.textContent.slice(-200)`));
-  await clickText(e, '.sheet button', 'I saved it');
-  check('...and after I saved it the page reloads with the account settings', await e.until(`return window.__mark !== 3 && !!localStorage.account`, 20000), await e.evaluate(`return JSON.stringify([window.__mark, Object.keys(localStorage), $('.sheet')?.textContent.slice(0, 120)])`));
-
-  // --- Sign in with Discord (#1094): the Next test site's Worker (wrangler.next.toml: private, the accounts in another
-  // Worker) beside a stand-in for the real one, as server/next-test.test.js, with a fake Discord; only dev.one is listed ---
-  const dc = await createRequire(import.meta.url)(path.join(ROOT, 'scripts/fake-discord.js'))();
-  process.on('exit', () => dc.server.close());
-  const NSITE = `http://127.0.0.1:${NWR}`;
-  const srv = path.join(ROOT, 'server'),
-    slash = (p) => p.replace(/\\/g, '/'),
-    main = `main = "${slash(path.join(srv, 'worker.ts'))}"`;
-  const nextToml = fs
-    .readFileSync(path.join(srv, 'wrangler.next.toml'), 'utf8')
-    .replace('main = "worker.ts"', main)
-    .replace('directory = "../apps/web/dist"', `directory = "${slash(DIST)}"`)
-    .replace(/^routes = .*$/m, '') // the page's own origin, which signed identities name
-    .replace('https://next.shittydev.com/auth/discord', `${NSITE}/auth/discord`)
-    .replaceAll('"ping-floyd"', '"pf-next-accounts"');
-  const vars = { DISCORD_CLIENT_ID: 'dcid', DISCORD_CLIENT_SECRET: 'dsecret', DISCORD_AUTH: `${dc.url}/oauth2/authorize`, DISCORD_API: `${dc.url}/api`, ALLOWED_DISCORD: 'dev.one' };
-  const realToml = `${fs
-    .readFileSync(path.join(srv, 'wrangler.toml'), 'utf8')
-    .replace('name = "ping-floyd"', 'name = "pf-next-accounts"')
-    .replace('main = "worker.ts"', main)
-    .replace(/^directory = .*$/m, `directory = "${slash(path.join(ROOT, 'out/renderer'))}"`)
-    .replace(/^routes = .*$/m, '')}\n[vars]\n${Object.entries(vars)
-    .map(([k, v]) => `${k} = ${JSON.stringify(v)}`)
-    .join('\n')}\n`;
-  fs.writeFileSync(path.join(tmp, 'next.toml'), nextToml);
-  fs.writeFileSync(path.join(tmp, 'real.toml'), realToml);
-  start('npx', ['wrangler', 'dev', '-c', path.join(tmp, 'next.toml'), '-c', path.join(tmp, 'real.toml'), '--ip', '127.0.0.1', '--port', `${NWR}`, '--inspector-port', `${NINSP}`, '--persist-to', path.join(tmp, 'next-state')], { cwd: srv });
-  if (!(await up(`${NSITE}/account/discord`))) throw new Error('the test site did not start');
-  const nroom = `next${Date.now().toString(36)}`;
-  const d = await page(true);
-  await d.go(NSITE);
-  check(
-    'a private server, signed out: Sign in with Discord (blurple) leads, the room fields folded under "Join a room another way"',
-    await d.until(`const b = $('.discord-btn'); return b && getComputedStyle(b).backgroundColor === 'rgb(88, 101, 242)' && !$('.join-card input') && $$('.join-card button').map((x) => x.textContent.trim()).join() === 'Sign in with Discord,Join a room another way,Sign in with a username'`, 15000)
-  );
-  await d.shot('web-signin');
-  await d.tap('.who .text-link');
-  await d.until(`return $$('.join-card input').length === 3`);
-  await d.evaluate(`const [room, , pw] = $$('.join-card input'); for (const [el, v] of [[room, ${JSON.stringify(nroom)}], [pw, 'pf-web-test-pw']]) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }`);
-  dc.user = { id: '7000000000000001', username: 'Dev.One' };
-  await d.tap('.discord-btn');
-  check(
-    "Sign in with Discord from the join card with a room filled in lands in that room (a newcomer under the account's name): the signed identity lets a listed name in",
-    await d.until(`return !!$('.tabs')`, 20000),
-    await d.evaluate(`return $('.join-status')?.textContent ?? ''`)
-  );
-  check(
-    'back from Discord: the session kept (localStorage.account, as today\'s web app), the address bar clean, the toast says who',
-    await d.evaluate(`return !!localStorage.account && location.search === '' && !sessionStorage.discordFlow && localStorage.name === 'dev.one' && $('.toast')?.textContent === 'Signed in with Discord as dev.one'`)
-  );
-  // GIFs on a server without a KLIPY key (the test site): the picker says so, and a search ends with it too
-  await d.evaluate(`$('.gif-btn').click()`);
-  check('GIFs without a key: the picker says GIF search isn\'t set up', await d.until(`return /isn't set up/.test($('dialog.sheet')?.textContent ?? '') && !/Searching/.test($('dialog.sheet').textContent)`, 10000));
-  await d.evaluate(`const i = $('.sheet input'); i.value = 'Test'; i.dispatchEvent(new Event('input', { bubbles: true }))`);
-  await sleep(1500);
-  check(
-    'GIFs without a key: a search ("Test") ends with the same message, never "Searching…" for ever (#1124)',
-    await d.until(`return /isn't set up/.test($('dialog.sheet').textContent) && !/Searching/.test($('dialog.sheet').textContent)`, 5000),
-    await d.evaluate(`return $('dialog.sheet').textContent.trim().slice(0, 120)`)
-  );
-  await d.shot('web-gifs-off');
-  await d.key('Escape');
-  await d.until(`return !$('dialog.sheet')`);
-  await d.go(NSITE);
-  check(
-    'signed in: the join card says "Signed in as" the account with Sign out; no Discord choice',
-    await d.until(`return $('.acct-line strong')?.textContent === 'dev.one' && $$('.acct-line .text-link').map((x) => x.textContent).join() === 'Manage,Sign out' && !$('.discord-btn')`, 15000)
-  );
-  await sleep(5000); // the account's sync sends the name the join saved (a scan every 2 s, sent at the next)
-  await d.evaluate(`$$('.acct-line .text-link').at(-1).click()`);
-  check('Sign out: the join card again, the session gone, nothing joined', await d.until(`return !!$('.discord-btn') && !localStorage.account && !$('.tabs')`, 10000));
-  await d.evaluate(`$('.join-card button.primary').click()`);
-  check("a guest is refused on a private server, in the server's words (Host is in the desktop app)", await d.until(`return /^This server is private.*desktop app.$/.test($('.join-status').textContent)`, 10000), await d.evaluate(`return $('.join-status').textContent`));
-  dc.user = { id: '7000000000000002', username: 'Out.Sider' };
-  await d.evaluate(`$('.discord-btn').click()`); // a click: after a while idle, headless Chrome stops acking this window's touches
-  check(
-    'a private server: a Discord user not on the list gets the "not on this server\'s list" card naming them; no session kept',
-    await d.until(`return $('.not-listed strong')?.textContent === 'Out.Sider' && /^You're not on this server's list\. Ask an admin to add Out.Sider, or host your own room\.$/.test($('.not-listed').textContent.trim())`, 20000),
-    await d.evaluate(`return ($('.not-listed')?.textContent ?? '') + ' | ' + $('.join-status').textContent`)
-  );
-  check('…nothing stored for them', await d.evaluate(`return !localStorage.account && !$('.tabs')`));
-  await d.shot('web-not-listed');
-  const small2 = await d.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10))`);
-  check('the sign-in card: every tap target 44 px or more', small2.length === 0, small2.join('; '));
-  // a returning account on a device with another name: the account's settings win, the page reloads and joins the room
-  await d.evaluate(`const [room, name] = $$('.join-card input'); for (const [el, v] of [[room, ${JSON.stringify(nroom)}], [name, 'other']]) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); } localStorage.name = 'other';`);
-  dc.user = { id: '7000000000000001', username: 'Dev.One' };
-  await d.evaluate(`$('.discord-btn').click()`);
-  check(
-    "Discord sign-in, an existing account: its settings come down (a reload), then it lands in the room under the account's name, the toast kept across the reload",
-    await d.until(`return !!$('.tabs') && localStorage.name === 'dev.one' && $('.toast')?.textContent === 'Signed in with Discord as dev.one'`, 25000),
-    await d.evaluate(`return [localStorage.name, $('.join-status')?.textContent, $('.toast')?.textContent].join(' | ')`)
-  );
   check('no page errors', errors.length === 0, errors.join(' | '));
 } catch (e) {
   failed++;
   console.log(`FAIL  ${e.stack}`, errors.join(' | '));
 } finally {
   // Windows: Chrome's launcher hands over to another process, so only Chrome itself can take its tree down
-  await Promise.race([browser('Browser.close'), sleep(5000)]);
+  await Promise.race([Promise.all(chromes.map((c) => c.browser('Browser.close'))), sleep(5000)]);
   cleanup();
   await sleep(1000);
   fs.rmSync(tmp, { recursive: true, force: true });
