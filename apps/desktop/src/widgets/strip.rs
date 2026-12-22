@@ -133,8 +133,8 @@ pub fn plate(name: String, color: u32) -> gpui::Div {
         .text_color(rgb(pal().text))
         .overflow_hidden()
         .whitespace_nowrap()
-        .text_ellipsis()
-        .child(name)
+        // a long name ends in …, not cut on both sides
+        .child(div().min_w_0().truncate().child(name))
 }
 
 /// The peak readout's colour.

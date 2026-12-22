@@ -9,7 +9,7 @@ use super::super::heads::db_value;
 use super::super::mix::rack_key;
 use super::super::model::{RULER_H, Song, volume_db};
 use super::super::track::Naming;
-use super::super::{JamView, u};
+use super::super::{JamView, fx_chip, u};
 use super::{HEAD_H, TrackGroup};
 use crate::mixer::look::{LED_AMBER, shadow};
 use crate::palette::pal;
@@ -202,16 +202,12 @@ impl JamView {
             let id = gid.clone();
             let key = rack_key(&gid);
             let on = (self.mix.racks.iter()).any(|r| r.track == key && r.slots.iter().any(|s| s.name.is_some()));
-            chip(
+            fx_chip(
                 SharedString::from(format!("jam-group-fx-{key}")),
                 format!("Effects on group {}: volume and mute act before them", g.name),
+                "FX",
                 on,
-                pal().accent,
-                18.,
             )
-            .text_size(u(10.))
-            .text_color(rgb(if on { pal().accent } else { pal().muted }))
-            .child("FX")
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| s.group_fx(&id, e.position(), w, cx)))
         };
         let line = || div().flex().flex_none().items_center().gap(u(3.));
@@ -224,6 +220,7 @@ impl JamView {
             .child(m)
             .child(so)
             .child(r)
+            .child(fx)
             .child(fader)
             .child(db_value(db));
         let body = div()
@@ -231,7 +228,7 @@ impl JamView {
             .flex_col()
             .justify_center()
             .gap(u(2.))
-            .child(title.child(fx).children(chain).children(more))
+            .child(title.children(chain).children(more))
             .child(controls);
         let id = gid.clone();
         div()

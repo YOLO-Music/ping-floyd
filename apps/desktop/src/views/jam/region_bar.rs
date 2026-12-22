@@ -122,11 +122,16 @@ impl JamView {
             .py(u(4.))
             .when(stacked, |d| d.flex_wrap().w_full())
             .when(!stacked, |d| {
-                d.child(div().text_color(rgb(pal().muted)).child(if picked.len() == 1 {
-                    format!("{} · {}", first_t.name, first.by)
-                } else {
-                    format!("{} takes", picked.len())
-                }))
+                d.child(
+                    div()
+                        .text_size(u(11.))
+                        .text_color(rgb(pal().muted))
+                        .child(if picked.len() == 1 {
+                            format!("{} · {}", first_t.name, first.by)
+                        } else {
+                            format!("{} takes", picked.len())
+                        }),
+                )
             })
             .child(value(lcd::Field::Gain, "GAIN"))
             .child(step(

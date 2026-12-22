@@ -220,6 +220,7 @@ impl JamView {
                 .role(Role::Status)
                 .aria_label(line.clone())
                 .px_2()
+                .text_size(u(11.))
                 .text_color(rgb(pal().muted))
                 .child(line)
         })
