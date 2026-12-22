@@ -1030,6 +1030,8 @@ async function accountAndDiscord(room) {
   await e.shot('web-account-manage');
   await e.key('Escape');
   await e.until(`return !$('.sheet')`);
+  check('the join card: its status line is there before it has words, for a screen reader', await e.evaluate(`const x = $('.join-status'); return !!x && x.getAttribute('role') === 'status' && getComputedStyle(x).display !== 'none'`));
+  await e.shot('web-account-signed-in');
   check('the join card says Signed in as the account, with Manage and Sign out', await e.evaluate(`return $('.acct-line strong')?.textContent === ${JSON.stringify(user)} && $$('.acct-line .text-link').map((x) => x.textContent).join() === 'Manage,Sign out' && !!localStorage.account`));
   await e.evaluate(`window.__acct = 0; const f = window.fetch; window.fetch = (u, ...x) => (String(u.url ?? u).includes('/account/') && __acct++, f.call(window, u, ...x))`);
   await clickText(e, '.acct-line .text-link', 'Manage');

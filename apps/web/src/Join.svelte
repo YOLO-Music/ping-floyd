@@ -178,7 +178,7 @@
   .row-name { min-width: 0; overflow-wrap: anywhere; }
   .row-name small { display: block; color: var(--muted); font-size: 12px; }
   .join-card button.primary, .quiet { min-height: var(--tap); }
-  .join-status:empty { display: none; }
+  .join-status:empty { min-height: 0; margin-top: -12px; } /* no gap, but still there for a screen reader to watch */
   /* Discord's blurple, the card's one main button on a private server (today's .discord-btn) */
   .discord-btn { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 52px; background: #5865f2; color: #fff; font-weight: 600; font-size: 16px; }
   .discord-btn .mark { width: 24px; height: 24px; color: #fff; }
