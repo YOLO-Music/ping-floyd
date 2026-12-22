@@ -102,25 +102,53 @@ impl Shell {
     /// `--smoke file.json`: `[{"at": ms, "do": "chat"|"file"|"react"|"voice"|"mixer"|"settings"|"join"|"click"|"stopclick"|
     /// "playall"|"stopplay"|"deafen"|"chatpane"|"select"|"probe"|"jam-open"|"plays-for"|"play"|"notes"|"note"|"quality"|"max-all"|
     /// "buffer", ...}]`, each step `at` ms after the room accepted us (the steps in order). Test copies only.
+    ///
+    /// Input steps (`views/drive.rs`, a `--features smoke` build): `tap`, `drag`, `scroll`, `type`, `key`, `wait`,
+    /// `shot`, `quit`. They need no room, and a script that starts with one counts `at` from the launch. A step that
+    /// fails ends the run with exit code 1; `quit` ends it with 0.
+    #[allow(clippy::too_many_lines)] // one script loop: the room steps and their gate
     fn start_script(file: &std::path::Path, cx: &mut Context<Self>) {
         let steps: Vec<serde_json::Value> = std::fs::read_to_string(file)
             .map_err(|e| e.to_string())
             .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
-            .unwrap_or_else(|e| {
-                tracing::error!("smoke: {}: {e}", file.display());
-                Vec::new()
-            });
+            .unwrap_or_else(|e| failed(&format!("{}: {e}", file.display())));
+        // the whole script, before any of it runs: a misspelt step must not pass as one that did nothing
+        if let Some((n, st)) = steps.iter().enumerate().find(|(_, st)| !is_input(st) && !is_room(st)) {
+            failed(&format!("step {} {st} failed: unknown step", n + 1));
+        }
         cx.spawn(async move |this, cx| {
-            let mut joined_at = None;
+            let mut joined_at = steps
+                .first()
+                .filter(|st| is_input(st))
+                .map(|_| std::time::Instant::now());
             let mut next = 0;
+            let mut waiting = None; // since when a room step has had no room
             while next < steps.len() {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
+                let st = &steps[next];
+                if is_input(st) {
+                    if joined_at.is_some_and(|t| due(st, t)) {
+                        next += 1;
+                        take_input(next, st, cx).await;
+                    }
+                    continue;
+                }
+                let Ok(phase) = this.read_with(cx, |s, _| s.room.phase.clone()) else {
+                    break;
+                };
+                if phase == Phase::Joined {
+                    waiting = None;
+                } else {
+                    let limit = Duration::from_millis(st["for"].as_u64().unwrap_or(JOIN_PATIENCE));
+                    if waiting.get_or_insert_with(std::time::Instant::now).elapsed() >= limit {
+                        failed(&format!("step {} {st} failed: not in the room ({phase:?})", next + 1));
+                    }
+                }
                 let done = this.update(cx, |s, cx| {
                     if s.room.phase != Phase::Joined {
                         return;
                     }
                     let t0 = *joined_at.get_or_insert_with(std::time::Instant::now);
-                    let st = &steps[next];
                     if t0.elapsed().as_millis() < u128::from(st["at"].as_u64().unwrap_or(0)) {
                         return;
                     }
@@ -235,4 +263,57 @@ impl Shell {
             }
         }
     }
+}
+
+/// How long a room step waits for the room, unless it says (`for`, ms).
+const JOIN_PATIENCE: u64 = 30_000;
+
+fn is_input(st: &serde_json::Value) -> bool {
+    matches!(
+        st["do"].as_str(),
+        Some("tap" | "drag" | "scroll" | "type" | "key" | "wait" | "shot" | "quit")
+    )
+}
+
+/// The steps the loop above runs once the room is joined.
+fn is_room(st: &serde_json::Value) -> bool {
+    const STEPS: &str = "chat file react voice mixer settings join click stopclick playall stopplay deafen chatpane \
+        select probe quality max-all buffer jam-open plays-for play notes note jam-at jam-loop jam-punch jam-count \
+        jam-arm jam-rec jam-undo jam-dump";
+    st["do"]
+        .as_str()
+        .is_some_and(|d| STEPS.split_whitespace().any(|s| s == d))
+}
+
+#[cfg(feature = "smoke")]
+async fn input_step(st: &serde_json::Value, cx: &mut gpui::AsyncApp) -> Result<(), String> {
+    super::drive::run(st, cx).await
+}
+
+#[cfg(not(feature = "smoke"))]
+#[allow(clippy::unused_async)] // the signature of the one above
+async fn input_step(_: &serde_json::Value, _: &mut gpui::AsyncApp) -> Result<(), String> {
+    Err("this build takes no input: cargo build -p pf-desktop --features smoke".into())
+}
+
+fn due(st: &serde_json::Value, since: std::time::Instant) -> bool {
+    since.elapsed().as_millis() >= u128::from(st["at"].as_u64().unwrap_or(0))
+}
+
+/// The `n`th step, an input one: `quit` passes the run, a failure ends it.
+async fn take_input(n: usize, st: &serde_json::Value, cx: &mut gpui::AsyncApp) {
+    if st["do"] == "quit" {
+        eprintln!("smoke: PASS, {n} steps");
+        std::process::exit(0);
+    }
+    if let Err(why) = input_step(st, cx).await {
+        failed(&format!("step {n} {st} failed: {why}"));
+    }
+}
+
+/// The run's clear result when it can't go on.
+fn failed(why: &str) -> ! {
+    tracing::error!("smoke: {why}");
+    eprintln!("smoke: FAIL: {why}");
+    std::process::exit(1)
 }

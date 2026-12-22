@@ -822,6 +822,34 @@ enum End {
     Hung,
 }
 
+/// The engine's main thread as the watchdog follows it.
+struct Pulse {
+    beat: u64,
+    at: Instant,
+    /// It has beaten since it started: its start-up is over.
+    beating: bool,
+}
+
+impl Pulse {
+    fn new(shared: &Shared) -> Self {
+        Self {
+            beat: shared.beat.load(Acquire),
+            at: Instant::now(),
+            beating: false,
+        }
+    }
+
+    fn hung(&mut self, shared: &Shared, now: Instant) -> bool {
+        // the marks before the beat: [`Shared::unmark`] beats first, so a mark seen gone comes with its beat
+        let marked = shared.loading.load(Acquire) != 0 || shared.slow.load(Acquire) != 0;
+        let beat = shared.beat.load(Acquire);
+        if beat != self.beat {
+            (self.beat, self.at, self.beating) = (beat, now, true);
+        }
+        now - self.at > if marked || !self.beating { SLOW_HANG } else { HANG }
+    }
+}
+
 struct Supervisor {
     config: Config,
     shm: String,
@@ -986,8 +1014,7 @@ impl Supervisor {
     fn watch(&self, child: &mut Child) -> End {
         let shared = &self.shared;
         let mut quit_at = None;
-        let start_beat = shared.beat.load(Acquire);
-        let (mut beat, mut beat_at, mut beating) = (start_beat, Instant::now(), false);
+        let mut pulse = Pulse::new(shared);
         let (mut blocks, mut blocks_at) = (shared.blocks.load(Acquire), Instant::now());
         loop {
             if let Ok(Some(_)) | Err(_) = child.try_wait() {
@@ -1005,16 +1032,11 @@ impl Supervisor {
                 return End::Quit;
             }
             let now = Instant::now();
-            let b = shared.beat.load(Acquire);
-            if b != beat {
-                (beat, beat_at, beating) = (b, now, true);
-            }
+            let main_hung = pulse.hung(shared, now);
             let n = shared.blocks.load(Acquire);
             if n != blocks {
                 (blocks, blocks_at) = (n, now);
             }
-            let busy = !beating || shared.loading.load(Acquire) != 0 || shared.slow.load(Acquire) != 0;
-            let main_hung = now - beat_at > if busy { SLOW_HANG } else { HANG };
             let audio_hung = shared.running.load(Acquire) != 0 && now - blocks_at > HANG;
             if quit_at.is_none() && (broken || main_hung || audio_hung) {
                 kill(child);
@@ -1340,6 +1362,25 @@ mod tests {
         std::fs::write(dir.join(super::LIVE_PLUGINS), b"not json").unwrap();
         shared.loading.store(3, Relaxed);
         assert!(sup.culprit(Some(7)).is_none());
+    }
+
+    /// A plug-in that took longer than `HANG` to load got its healthy engine killed when the watchdog looked between
+    /// the load's end and the next beat: about one such load in 20.
+    #[test]
+    fn a_long_load_that_just_ended_is_no_hang() {
+        let (_name, shared) = crate::os::create_fresh().unwrap();
+        for mark in [&shared.loading, &shared.slow] {
+            let mut pulse = super::Pulse::new(&shared);
+            shared.beat.fetch_add(1, Relaxed);
+            let start = std::time::Instant::now();
+            assert!(!pulse.hung(&shared, start));
+            mark.store(1, Relaxed);
+            let end = start + super::HANG + std::time::Duration::from_millis(500);
+            assert!(!pulse.hung(&shared, end), "it's loading");
+            shared.unmark(mark);
+            assert!(!pulse.hung(&shared, end), "it just ended");
+            assert!(pulse.hung(&shared, end + super::HANG * 2), "no beat since: hung");
+        }
     }
 
     #[test]

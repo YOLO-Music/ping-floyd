@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    ClickEvent, Context, Entity, EventEmitter, Focusable, IntoElement, Role, StatefulInteractiveElement, Styled,
-    Window, div, prelude::*, rgb,
+    ClickEvent, Context, Entity, EventEmitter, Focusable, IntoElement, Length, Role, StatefulInteractiveElement,
+    Styled, Window, div, prelude::*, rgb,
 };
 use pf_core::jam::files::{dry_file, take_file};
 use pf_core::jam::pass::Span;
@@ -86,6 +86,9 @@ struct Kept {
     offsets: BTreeMap<String, f64>,
     #[serde(default)]
     bt_said: bool,
+    /// Follow the playhead is off (it starts on).
+    #[serde(default)]
+    follow_off: bool,
 }
 
 /// Today's offset field's range, in ms.
@@ -354,6 +357,7 @@ impl JamView {
         self.rec.offsets = k.offsets;
         self.rec.offset_shown.take(); // the field shows what was kept
         self.rec.bt_said = k.bt_said;
+        self.follow = !k.follow_off;
     }
 
     /// Keeps Click, Count-in and this song's arms for the next launch (written whole, then renamed).
@@ -366,6 +370,7 @@ impl JamView {
         k.count_in = self.rec.count_in;
         k.offsets.clone_from(&self.rec.offsets);
         k.bt_said = self.rec.bt_said;
+        k.follow_off = !self.follow;
         if self.rec.arms.is_empty() {
             k.songs.remove(song);
         } else {
@@ -599,7 +604,7 @@ impl JamView {
         let takes = self.rec_arm(&song.id, &dir, start, st.cut, &[]);
         // the engine ends a punch by itself, its strips' latency past the punch-out (#1120)
         let until = record::punch_out(t.punch, t.cycle);
-        self.player.record(true, until);
+        self.player.record(true, until, st.cut.map(|c| c.start));
         if st.restart {
             self.player.cycle(self.loop_span());
             self.transport.pos = st.from;
@@ -771,6 +776,11 @@ impl JamView {
                     if let Some(e) = &d.error {
                         let what = if t.dry { "A take's dry copy" } else { "A take" };
                         self.status = Some(format!("{what} couldn't be saved: {e}"));
+                    } else if d.moved >= 48.0 {
+                        self.status = Some(format!(
+                            "Your headphones changed while recording: from there on, this take is up to {:.0} ms out of time.",
+                            d.moved / 48.0
+                        ));
                     }
                     if t.dry {
                         continue;
@@ -826,7 +836,7 @@ impl JamView {
                         #[allow(clippy::cast_possible_truncation)] // samples
                         let start = self.now().round() as i64;
                         let takes = self.rec_arm(&song.id, &dir, start, until.and(cut), &after);
-                        self.player.record(true, until);
+                        self.player.record(true, until, until.and(cut).map(|c| c.start));
                         Phase::Recording { takes, until, cut }
                     }
                     (Next::Over, ..) => {
@@ -859,6 +869,43 @@ impl JamView {
         self.rec.phase = phase;
         cx.notify();
         going
+    }
+
+    pub(super) fn toggle_follow(&mut self, cx: &mut Context<Self>) {
+        self.follow = !self.follow;
+        self.rec_save();
+        cx.notify();
+    }
+
+    fn set_count_in(&mut self, bars: u32, cx: &mut Context<Self>) {
+        self.rec.count_in = bars;
+        self.rec_save();
+        cx.notify();
+    }
+
+    /// Count-in as Song settings shows it: none, one or two bars.
+    pub(super) fn count_in_choice(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut row = div().flex().items_center().gap_1().child("Count-in");
+        for (n, label, tip) in [
+            (0, "Off", "No count-in"),
+            (1, "1 bar", "One bar counted in"),
+            (2, "2 bars", "Two bars counted in"),
+        ] {
+            row = row.child(
+                crate::widgets::lamp::lamp(
+                    ("jam-set-count", n as usize),
+                    tip.to_owned(),
+                    label,
+                    self.rec.count_in == n,
+                    REC,
+                )
+                .flex_none()
+                .h(gpui::rems(22. / 16.))
+                .px_2()
+                .on_click(cx.listener(move |s, _, _, cx| s.set_count_in(n, cx))),
+            );
+        }
+        row
     }
 
     pub(super) fn toggle_metronome(&mut self, cx: &mut Context<Self>) {
@@ -940,11 +987,7 @@ impl JamView {
                         .child(n.to_string()),
                 )
             })
-            .on_click(cx.listener(|s, _, _, cx| {
-                s.rec.count_in = (s.rec.count_in + 1) % 3;
-                s.rec_save();
-                cx.notify();
-            }))
+            .on_click(cx.listener(|s, _, _, cx| s.set_count_in((s.rec.count_in + 1) % 3, cx)))
             .into_any_element(),
         );
         out.push(
@@ -1094,7 +1137,7 @@ impl JamView {
     /// A track's R (#1102, today's menu): "Record <strip> here" for each of the mixer's strips, ticked on the one
     /// armed here, and Don't record here. Not on an instrument track.
     #[allow(clippy::too_many_lines)] // one R: its menu, its warnings
-    pub(super) fn track_arm(&self, t: &Track, i: usize, cx: &mut Context<Self>) -> Option<Arm> {
+    pub(super) fn track_arm(&self, t: &Track, i: usize, h: Length, cx: &mut Context<Self>) -> Option<Arm> {
         if t.instrument || self.read_only() {
             return None;
         }
@@ -1120,7 +1163,7 @@ impl JamView {
         )
         .flex_none()
         .w(u(24.))
-        .h(u(22.))
+        .h(h) // as tall as the M and S beside it
         .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
             if s.rec.busy() {
                 s.status = Some("The arms wait for the take.".into());

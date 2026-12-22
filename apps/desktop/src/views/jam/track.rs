@@ -132,6 +132,23 @@ impl JamView {
         cx.notify();
     }
 
+    /// Song settings' name box, on Enter, on leaving it and as the menu closes: sent only when you changed it.
+    pub(super) fn name_apply(&mut self, cx: &mut Context<Self>) {
+        let Some(b) = &self.bars else { return };
+        let text = b.name.read(cx).text().trim().to_owned();
+        let (seen, sent) = b.name_seen.borrow().clone();
+        if text == seen.trim() || text == sent || self.read_only() {
+            return;
+        }
+        match name_op(&Naming::Song, &text) {
+            Some(op) => {
+                b.name_seen.borrow_mut().1 = text;
+                self.send(JamCmd::Op(op));
+            }
+            None => b.name.update(cx, |t, cx| t.set_text(&seen, cx)), // a song keeps a name
+        }
+    }
+
     fn name_submit(&mut self, text: &str, cx: &mut Context<Self>) {
         if let Some(op) = self.naming.take().and_then(|w| name_op(&w, text)) {
             self.send(JamCmd::Op(op));

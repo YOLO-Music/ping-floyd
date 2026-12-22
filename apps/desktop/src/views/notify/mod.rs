@@ -106,6 +106,11 @@ impl NotifyUi {
         self.core.view.away
     }
 
+    /// The main window itself is in the background, whatever the song's window does.
+    pub(super) fn main_away(&self) -> bool {
+        self.main_away
+    }
+
     /// Shows a desktop notification whose click opens `target` (a reminder: shown even with the switch off, as today).
     pub fn remind(&self, title: &str, body: &str, target: Target) {
         os::show(title, body, &self.clicks, target);
@@ -127,7 +132,7 @@ fn until(t: u64) -> String {
 }
 
 impl Shell {
-    fn here_url(&self) -> Option<String> {
+    pub(super) fn here_url(&self) -> Option<String> {
         self.current_url.clone().filter(|_| self.entered)
     }
 
@@ -240,6 +245,8 @@ impl Shell {
     /// A ring while the window is away: the Dock bounce or taskbar flash, and a notification whose click opens the
     /// caller's DM. Not with Do Not Disturb or a silenced ring (`tone` is false then).
     pub(super) fn ring_attention(&mut self, title: &str, from: pf_proto::MemberId, cx: &mut Context<Self>) {
+        // worked out now: you may have left from the song's window since the last message
+        self.notify_view(cx);
         if !self.notify_ui.away() {
             return;
         }
@@ -680,6 +687,10 @@ impl Shell {
     /// The song's bell (the jam room's chat and notes panels): its level and mute, as a channel's (#1194).
     pub(super) fn song_bell(&mut self, cx: &mut Context<Self>) {
         let Some(h) = self.notify_ui.window else { return };
+        // asked from the song's own window: the dialog is the main window's
+        if self.jam_window.is_some() {
+            self.show_main(cx);
+        }
         let this = cx.weak_entity();
         cx.defer(move |cx| {
             drop(h.update(cx, |_, w, cx| {

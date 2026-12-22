@@ -45,6 +45,28 @@ You are a builder on the Rust rewrite. The lead gave you one feature area: one o
 6. Open the PR into `rewrite`: `gh pr create --base rewrite`. The body says what changed and why, lists the checks with their results, names the issues, and ends with the attribution lines from your brief. Leave merging to the lead.
 7. Stop your test processes. Keep the worktree until the lead says it's merged.
 
+## Driving a test copy (`--smoke`)
+`--smoke steps.json` scripts a `--mute-audio` copy: a JSON list, run in order. `apps/desktop/smoke-self-check.sh` is a working example. The input steps need a build with `--features pf-desktop/smoke` (never a release build) and run on macOS only. They go through GPUI's own event dispatch in our own windows, so they need no permission and can't reach the mouse or another app. The older room steps (chat, voice, jam-*, views/demo.rs) still wait for the room to be joined.
+
+| `do` | fields |
+|---|---|
+| `tap` | `label`; `button: "right"`, `count: 2`, `mods: "cmd-shift"` |
+| `drag` | `label`; `to: {label, offset}` or `by: [x, y]`; `mods` |
+| `scroll` | `label`, `by: [x, y]` (negative `y` scrolls down) |
+| `type` | `text`, into whatever has focus (tap it first) |
+| `key` | `key`: `"enter"`, `"cmd-z"`, ...; fails when nothing takes it, unless `ignored: true` |
+| `wait` | `label`; `value`, `on: true`, `disabled: true` or `gone: true` |
+| `shot` | `path` (a PNG of the window) |
+| `quit` | ends the run, exit code 0 |
+
+- **A target** is an accessible label. A wrong one fails and lists every label in the window. Several with the same one: `nth`, from 0, in drawing order. `offset: [x, y]` from its top left, for canvases and the timeline.
+- **`window`:** `main` (default), `song` (a popped-out song, whatever it's called), else a word in the title: `mixer`, a sharer's name.
+- **Waiting:** every step waits up to 3 s for its target (`for`, ms). `at` (ms) delays a step.
+- **A room step** (`chat`, `voice`, `jam-*`, ...) fails the run after 30 s out of the room (`for`, ms).
+- **A new scrolling element** goes through `widgets::scroll`, or has `.accessibility_id(widgets::SCROLLS)` and a role: that's how a script knows what's out of sight.
+- **Not reachable:** the OS's own parts (traffic lights, native file dialogs, the tray, the key window's ⌘W). Don't tap what opens a file dialog or a permission prompt.
+- **Failing:** an unknown step (checked before the run starts), typing with no field focused, a `gone` for something never seen, or a target that's missing, disabled, covered, scrolled out of sight or outside the window (a drag's end too) stops the run with `smoke: FAIL: step N ...` and exit code 1.
+
 ## 4. Report back (your final message, exactly these headings)
 ```
 Issue: #N <title>

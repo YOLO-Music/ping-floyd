@@ -563,3 +563,25 @@ fn during_a_take_the_mixers_inputs_are_off(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(got, []);
 }
+
+#[gpui::test]
+fn enter_in_the_scene_name_saves_the_mix(cx: &mut TestAppContext) {
+    let h = shell("mixer-scene-enter", false, cx);
+    cx.update(crate::widgets::bind_text_field_keys);
+    let (commands, mut sent) = mpsc::unbounded_channel();
+    h.window
+        .update(cx, |s, _, cx| {
+            s.mixer.commands = commands;
+            s.toggle_mixer(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    click(&mut v, "Scenes");
+    v.simulate_input("Gig");
+    v.simulate_keystrokes("enter");
+    let saved = std::iter::from_fn(|| sent.try_recv().ok())
+        .any(|c| matches!(c, C::Scene(pf_core::SceneCommand::Save { name, .. }) if name == "Gig"));
+    assert!(saved);
+}

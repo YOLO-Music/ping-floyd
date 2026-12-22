@@ -381,11 +381,19 @@ fn plays_for_sends_the_track_only_into_the_call_and_a_play_for_everyone_holds_it
     m.apply(C::Together(false), &st);
     m.apply(C::PlaysFor(PlaysFor::Me), &st);
     assert_eq!(m.vm().plays_for, PlaysFor::Me);
-    // leaving the call goes back to Just me
+    // the last friend goes and a cue plays in the channel: the call's hold on the device comes and goes, the pick stays
     m.apply(C::PlaysFor(PlaysFor::Call), &st);
-    assert!(m.apply(C::InCall(false), &st).contains(&track(false)));
+    for pick in [PlaysFor::Everyone, PlaysFor::Call] {
+        m.apply(C::PlaysFor(pick), &st);
+        for on in [false, true, false] {
+            m.apply(C::InCall(on), &st);
+            assert_eq!(m.vm().plays_for, pick);
+        }
+    }
+    // leaving (or changing) the voice channel goes back to Just me
+    m.apply(C::InCall(true), &st);
+    assert!(m.apply(C::LeftChannel, &st).contains(&track(false)));
     assert_eq!(m.vm().plays_for, PlaysFor::Me);
-    assert!(m.apply(C::InCall(true), &st).is_empty() || m.vm().can_play_all);
     assert!(m.vm().can_play_all);
     // a new launch is Just me, and an engine restart hears it
     let again = Mixer::load(&st);
@@ -3150,7 +3158,7 @@ fn a_strip_preset_never_turns_a_mic_into_a_daw_or_back() {
 }
 
 /// #1393's review: during a take friends' output moves only when the one in use is gone, not when the system's default
-/// changes, one comes back or another is picked; that waits for the take's end.
+/// changes or one comes back; that waits for the take's end. Another can't be picked (the chips are off).
 #[test]
 fn friends_output_stays_during_a_take_while_its_device_is_there() {
     let st = MemStorage::default();
@@ -3183,6 +3191,7 @@ fn friends_output_stays_during_a_take_while_its_device_is_there() {
     assert_eq!(m.apply(list(&["spk", "hp"]), &st), [], "back: not again");
     m.apply(C::Taking(true), &st);
     assert_eq!(m.apply(C::Taking(false), &st), to("spk"), "the take is over");
+    m.apply(C::OutputDevice(Some("tv".into())), &st);
     assert_eq!(m.apply(list(&["spk", "tv"]), &st), to("tv"), "the one picked");
 }
 
@@ -3326,4 +3335,53 @@ fn a_daw_strip_stays_on_a_cable_when_another_cable_is_picked_on_it() {
         &st,
     );
     assert!(!m.vm().strips[1].cable);
+}
+
+#[test]
+fn an_output_chip_never_moves_the_output_pair_you_hear_on() {
+    let st = MemStorage::default();
+    st.set("inputs", &json!([{ "id": "own" }]).to_string());
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::Devices(vec![
+            device("own", 2, 2, None),
+            device("big", 2, 8, None),
+            device("other", 0, 2, None),
+        ]),
+        &st,
+    );
+    m.apply(C::Shown, &st);
+    m.apply(C::OutputDevice(Some("big".into())), &st);
+    m.apply(C::Output(2), &st);
+    let pair = |m: &Mixer| m.vm().outputs.iter().find(|o| o.picked).and_then(|o| o.channel);
+    assert_eq!(pair(&m), Some(2));
+    // the chip already picked
+    m.apply(C::OutputDevice(Some("big".into())), &st);
+    assert_eq!(pair(&m), Some(2));
+    // another one, during a take
+    m.apply(C::Taking(true), &st);
+    m.apply(C::OutputDevice(Some("other".into())), &st);
+    assert_eq!(pair(&m), Some(2));
+}
+
+#[test]
+fn the_device_already_heard_keeps_its_pair_when_picked_and_its_pair_waits_for_a_take() {
+    let st = MemStorage::default();
+    st.set("inputs", &json!([{ "id": "mic" }]).to_string());
+    let mut m = Mixer::load(&st);
+    // a mic with no output of its own: friends play on the system's default
+    let big = pf_core::AudioDevice {
+        default_output: true,
+        ..device("big", 0, 8, None)
+    };
+    m.apply(C::Devices(vec![device("mic", 2, 0, None), big]), &st);
+    m.apply(C::Shown, &st);
+    let pair = |m: &Mixer| m.vm().outputs.iter().find(|o| o.picked).and_then(|o| o.channel);
+    m.apply(C::Output(2), &st);
+    assert_eq!(pair(&m), Some(2));
+    m.apply(C::OutputDevice(Some("big".into())), &st);
+    assert_eq!(pair(&m), Some(2), "the default standing in, now picked");
+    m.apply(C::Taking(true), &st);
+    m.apply(C::Output(4), &st);
+    assert_eq!(pair(&m), Some(2), "another device's stream would restart");
 }

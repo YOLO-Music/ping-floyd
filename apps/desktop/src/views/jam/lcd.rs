@@ -318,9 +318,13 @@ fn bar_end(range: (f64, f64), end: bool, v: f64, inclusive: bool, step: f64, bar
 /// The ⚙ row while open: Loop from and through, Punch in and out, and the numbers last written into them.
 pub(super) struct Bars {
     pub(super) inputs: [Entity<TextInput>; 4],
+    pub(super) name: Entity<TextInput>,
+    /// The song's name as the box last heard it, and what was last sent from the box.
+    pub(super) name_seen: std::cell::RefCell<(String, String)>,
     shown: std::cell::Cell<[f64; 4]>,
     /// Leaving a field applies it, as Enter does.
     _left: [Subscription; 4],
+    _name_left: Subscription,
 }
 
 impl JamView {
@@ -333,7 +337,9 @@ impl JamView {
 
     pub(super) fn toggle_bars(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        if self.bars.take().is_some() {
+        if self.bars.is_some() {
+            self.name_apply(cx);
+            self.bars = None;
             return;
         }
         let me = cx.weak_entity();
@@ -359,10 +365,25 @@ impl JamView {
             let f = i.read(cx).focus_handle(cx);
             cx.on_blur(&f, window, |s, _, cx| s.bars_apply(cx))
         });
+        let me = cx.weak_entity();
+        let name = cx.new(|cx| {
+            TextInput::new("Song name", "", cx).on_submit(move |_, _, cx| {
+                let me = me.clone();
+                // after the key press, as the bar fields
+                cx.defer(move |cx| {
+                    me.update(cx, Self::name_apply).ok();
+                });
+            })
+        });
+        let f = name.read(cx).focus_handle(cx);
+        let name_left = cx.on_blur(&f, window, |s, _, cx| s.name_apply(cx));
         self.bars = Some(Bars {
+            name,
+            name_seen: std::cell::RefCell::default(),
             inputs,
             shown: std::cell::Cell::new([0.0; 4]),
             _left: left,
+            _name_left: name_left,
         });
     }
 

@@ -21,7 +21,7 @@ pub struct PopOut;
 
 impl EventEmitter<PopOut> for JamView {}
 
-/// A song was opened (or another one in its place): the shell shows it in its window, as Settings says.
+/// You opened a song (or asked for the open one): the shell shows it in its window, as Settings says.
 pub struct Opened;
 
 impl EventEmitter<Opened> for JamView {}
@@ -36,6 +36,8 @@ pub struct JamWindow {
     ask: Ask,
     /// The window's own: the app's shortcuts are handled on it, around the jam room's.
     focus: FocusHandle,
+    /// The window's title as last set.
+    title: String,
     _left: Subscription,
     _away: Subscription,
 }
@@ -93,6 +95,7 @@ pub fn open(
         window.focus(&jam.focus_handle(cx), cx);
         cx.new(|cx| JamWindow {
             focus: cx.focus_handle(),
+            title: String::new(),
             // a held push-to-talk key lets go when this window loses the focus (its key-up would never come)
             _away: cx.observe_window_activation(window, |_, w, cx| {
                 if !w.is_window_active() {
@@ -119,6 +122,12 @@ impl Render for JamWindow {
         if window.focused(cx).is_none() {
             window.focus(&self.jam.focus_handle(cx), cx);
         }
+        let song = self.jam.read(cx).song.as_ref().map(|s| s.name.clone());
+        let title = song.filter(|n| !n.is_empty()).unwrap_or_else(|| "Song".into());
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title.clone_from(&title);
+        }
         div()
             .track_focus(&self.focus)
             // Tab and Shift+Tab move here, the app's other shortcuts act on the main window (as the mixer's does)
@@ -143,7 +152,7 @@ impl Render for JamWindow {
             .relative()
             .flex()
             .flex_col()
-            .child(crate::widgets::title_bar::title_bar("Song", window))
+            .child(crate::widgets::title_bar::title_bar(title, window))
             .child(div().flex_1().min_h(px(0.)).child(self.jam.clone()))
             .children(ask)
     }
@@ -167,7 +176,10 @@ mod tests {
         let h = shell("song-own-window", false, cx);
         let jam = h.window.update(cx, |s, _, _| s.jam.clone()).unwrap();
         let open = |cx: &mut TestAppContext, song: &str| {
-            jam.update(cx, |j, cx| j.set_vm(vm(song), cx));
+            jam.update(cx, |j, cx| {
+                j.show(Some(song), cx);
+                j.set_vm(vm(song), cx);
+            });
             cx.run_until_parked();
         };
         let windows = |cx: &mut TestAppContext| cx.update(|cx| cx.windows().len());
@@ -206,5 +218,181 @@ mod tests {
         window.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" });
         window.run_until_parked();
         assert!(h.window.read_with(&window, |s, _| s.switcher.is_some()).unwrap());
+    }
+
+    type Harness = crate::views::harness::Harness;
+
+    /// The shell with Settings' own window on, its main window drawn and in use.
+    fn own_window(name: &str, cx: &mut TestAppContext) -> Harness {
+        let h = shell(name, false, cx);
+        h.window.update(cx, |s, _, _| s.prefs.jam_own_window = true).unwrap();
+        h.window.update(cx, |_, w, _| w.activate_window()).unwrap();
+        cx.run_until_parked();
+        h
+    }
+
+    /// Song s1 opened by the room's word, as a click or a friend's Play would have it.
+    fn arrives(h: &Harness, cx: &mut TestAppContext) {
+        let jam = h.window.update(cx, |s, _, _| s.jam.clone()).unwrap();
+        jam.update(cx, |j, cx| j.set_vm(vm("s1"), cx));
+        cx.run_until_parked();
+    }
+
+    fn song_window(h: &Harness, cx: &mut TestAppContext) -> VisualTestContext {
+        let w = h
+            .window
+            .update(cx, |s, _, _| s.jam_window)
+            .unwrap()
+            .expect("a song window");
+        VisualTestContext::from_window(w.into(), cx)
+    }
+
+    /// The song opened by you, out in its window.
+    fn popped(h: &Harness, cx: &mut TestAppContext) -> VisualTestContext {
+        let jam = h.window.update(cx, |s, _, _| s.jam.clone()).unwrap();
+        h.window.update(cx, |s, _, cx| s.open_song("s1", cx)).unwrap();
+        cx.run_until_parked();
+        jam.update(cx, |j, cx| j.set_vm(vm("s1"), cx));
+        cx.run_until_parked();
+        song_window(h, cx)
+    }
+
+    #[gpui::test]
+    fn a_friends_play_opens_the_song_without_a_window(cx: &mut TestAppContext) {
+        let h = own_window("song-quiet", cx);
+        let jam = h.window.update(cx, |s, _, _| s.jam.clone()).unwrap();
+        jam.update(cx, |j, cx| {
+            let mut list = pf_core::jam::vm::JamVm::default();
+            list.songs.push(pf_core::jam::vm::SongRowVm {
+                id: "s1".into(),
+                name: "Blue".into(),
+                by: "Bo".into(),
+                changed: 0.0,
+                tracks: 0,
+                news: false,
+                kept: false,
+            });
+            j.set_vm(list, cx);
+            j.played("s1", "Bo", false);
+        });
+        arrives(&h, cx);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "no window of its own");
+        // your click on the song shows it where Settings says
+        h.window.update(cx, |s, _, cx| s.open_song("s1", cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    }
+
+    #[gpui::test]
+    fn a_channel_is_not_read_from_behind_the_songs_window(cx: &mut TestAppContext) {
+        let mut h = own_window("song-read", cx);
+        let mut song = popped(&h, cx);
+        song.update(|w, _| w.activate_window());
+        song.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.chat = std::rc::Rc::new(pf_core::ChatVm {
+                    channels: vec![pf_core::ChannelVm {
+                        name: "general".into(),
+                        unread: 1,
+                        topic: String::new(),
+                        messages: Vec::new(),
+                        read: pf_proto::Ms(0),
+                        mentions: 0,
+                        typing: Vec::new(),
+                        pins: Vec::new(),
+                    }],
+                    ..pf_core::ChatVm::default()
+                });
+                s.channel = 0;
+                s.notify_view(cx);
+                while h.commands.try_recv().is_ok() {}
+                s.mark_read();
+            })
+            .unwrap();
+        let read =
+            std::iter::from_fn(|| h.commands.try_recv().ok()).any(|c| matches!(c, pf_core::Command::MarkRead { .. }));
+        assert!(!read);
+    }
+
+    #[gpui::test]
+    fn a_call_rings_for_attention_after_leaving_the_songs_window(cx: &mut TestAppContext) {
+        crate::platform::TEST_COPY.store(true, std::sync::atomic::Ordering::Relaxed);
+        let h = own_window("song-away", cx);
+        let mut song = popped(&h, cx);
+        song.update(|w, _| w.activate_window());
+        song.run_until_parked();
+        h.window.update(&mut song, |s, _, cx| s.notify_view(cx)).unwrap();
+        assert!(!h.window.read_with(&song, |s, _| s.notify_ui.away()).unwrap());
+        song.deactivate_window();
+        song.run_until_parked();
+        h.window
+            .update(&mut song, |s, _, cx| s.ring_attention("Bo", pf_proto::MemberId(2), cx))
+            .unwrap();
+        assert!(h.window.read_with(&song, |s, _| s.notify_ui.away()).unwrap());
+    }
+
+    #[gpui::test]
+    fn the_close_button_quits_with_the_songs_window_out(cx: &mut TestAppContext) {
+        let h = own_window("song-quit", cx);
+        let mut song = popped(&h, cx);
+        assert_eq!(song.window_title().as_deref(), Some("Blue"));
+        h.window
+            .update(cx, |s, _, cx| {
+                s.prefs.close_quits = true;
+                assert!(s.close_main(cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        // only the closing main window is left: main.rs quits once it's gone
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+    }
+
+    #[gpui::test]
+    fn shortcuts_work_in_the_main_window_after_the_song_moved_out(cx: &mut TestAppContext) {
+        let h = own_window("song-focus", cx);
+        cx.update(crate::views::bind_keys);
+        cx.update(crate::views::bind_shortcut_keys);
+        let jam = h.window.update(cx, |s, _, _| s.jam.clone()).unwrap();
+        h.window.update(cx, |s, _, _| s.prefs.jam_own_window = false).unwrap();
+        h.room.send_modify(|r| r.phase = pf_core::Phase::Joined);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                (s.pane, s.entered) = (crate::views::Pane::Jam, true);
+                cx.notify();
+            })
+            .unwrap();
+        arrives(&h, cx);
+        let mut main = VisualTestContext::from_window(h.window.into(), cx);
+        main.update(|w, cx| w.focus(&jam.focus_handle(cx), cx));
+        main.run_until_parked();
+        let keys = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
+        main.simulate_keystrokes(keys);
+        main.run_until_parked();
+        assert!(
+            h.window.read_with(&main, |s, _| s.switcher.is_some()).unwrap(),
+            "before the move"
+        );
+        main.simulate_keystrokes("escape");
+        main.run_until_parked();
+        main.update(|w, cx| w.focus(&jam.focus_handle(cx), cx));
+        main.run_until_parked();
+        h.window
+            .update(&mut main, |s, _, cx| {
+                s.prefs.jam_own_window = true;
+                s.open_song("s1", cx);
+            })
+            .unwrap();
+        main.run_until_parked();
+        assert_eq!(main.update(|_, cx| cx.windows().len()), 2);
+        main.update(|w, _| w.activate_window());
+        main.run_until_parked();
+        main.simulate_keystrokes(keys);
+        main.run_until_parked();
+        assert!(
+            h.window.read_with(&main, |s, _| s.switcher.is_some()).unwrap(),
+            "after it"
+        );
     }
 }

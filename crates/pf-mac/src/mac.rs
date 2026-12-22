@@ -282,6 +282,18 @@ impl Drop for MenuBarItem {
     }
 }
 
+/// Turns our own windows' accessibility tree on, as an assistive app's first question would: each window's content
+/// view is asked for its children. Our own objects only: no permission, nothing outside the process. For test copies.
+pub fn activate_accessibility() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    for window in NSApplication::sharedApplication(mtm).windows() {
+        if let Some(view) = window.contentView() {
+            // SAFETY: an NSView answers `accessibilityChildren` with an array or nil.
+            let _: Option<Retained<AnyObject>> = unsafe { msg_send![&view, accessibilityChildren] };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
