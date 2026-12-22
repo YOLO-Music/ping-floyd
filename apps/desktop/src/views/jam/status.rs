@@ -86,6 +86,7 @@ impl JamView {
                                 MenuItem::new(name.clone(), move |_, cx| {
                                     me.update(cx, |s, cx| {
                                         s.sel = BTreeSet::from([key.clone()]);
+                                        s.link_sel();
                                         s.geo.x0 = (at - s.geo.width / s.geo.pps * RATE / 4.).max(0.);
                                         cx.notify();
                                     })

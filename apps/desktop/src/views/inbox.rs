@@ -4,16 +4,16 @@ use std::collections::BTreeMap;
 
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, div, img, prelude::*, px, rgb,
+    StatefulInteractiveElement, Styled, div, prelude::*, px, rgb,
 };
 use pf_core::chat::look::GROUP_MS;
 use pf_core::inbox::{Inbox, Line, Target, key_of};
 use pf_core::people::presence_of;
-use pf_core::{Command, DmVm, PeopleVm, PersonVm, Phase};
+use pf_core::{Command, Delivery, DmVm, MessageVm, PeopleVm, PersonVm, Phase};
 use pf_proto::{MemberId, Ms};
 
 use super::Shell;
-use super::people::{avatar, now_ms, pic_image, styled_name};
+use super::people::{avatar, now_ms, styled_name};
 use super::time;
 use crate::mixer::FileStorage;
 use crate::palette::pal;
@@ -220,11 +220,19 @@ impl Shell {
     pub(super) fn submit_dm(&mut self, cx: &mut Context<Self>) {
         let Some(open) = self.inbox.open.clone() else { return };
         let text = self.people_ui.dm_box.read(cx).text().to_string();
-        if self.inbox.core.queue(&open, &text, now_ms()) {
+        if self.send_dm(&open, &text, cx) {
             self.people_ui.dm_box.update(cx, |t, cx| t.set_text("", cx));
+        }
+    }
+
+    /// Into the conversation `k`: it waits there while no room can pass it on.
+    pub(super) fn send_dm(&mut self, k: &str, text: &str, cx: &mut Context<Self>) -> bool {
+        let queued = self.inbox.core.queue(k, text, now_ms());
+        if queued {
             self.dms_changed();
             self.inbox_flush(cx);
         }
+        queued
     }
 
     pub(super) fn set_dms_off(&mut self, off: bool, cx: &mut Context<Self>) {
@@ -287,7 +295,7 @@ impl Shell {
     }
 
     /// The conversations beside the open one.
-    pub(super) fn render_inbox(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn render_inbox(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let p = pal();
         let mut list = div()
             .id("inbox-list")
@@ -338,14 +346,14 @@ impl Shell {
             );
         }
         let main = match self.inbox.open.as_ref().filter(|k| !self.inbox.core.hidden(k)) {
-            Some(k) => self.conversation(k),
+            Some(k) => self.conversation(&k.to_owned(), window, cx),
             None => div().flex_1(),
         };
         div().id("dm").size_full().min_w(px(0.)).flex().child(list).child(main)
     }
 
     /// Who has this conversation's key and is in this room.
-    fn inbox_person(&self, k: &str) -> Option<&PersonVm> {
+    pub(super) fn inbox_person(&self, k: &str) -> Option<&PersonVm> {
         let session = self.session_here();
         (self.people.members.iter()).find(|p| !p.is_me && self.inbox_key(&session, p) == k)
     }
@@ -421,20 +429,24 @@ impl Shell {
             .into_any_element()
     }
 
-    fn conversation(&self, k: &str) -> gpui::Div {
+    fn conversation(&mut self, k: &str, window: &gpui::Window, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal();
         let Some(c) = self.inbox.core.conv(k) else {
             return div().flex_1();
         };
         let here = self.inbox_person(k);
         let last = c.lines.last().map(|l| l.id);
-        let rows = c.lines.iter().enumerate().map(|(i, l)| {
-            let above = i.checked_sub(1).map(|i| &c.lines[i]);
-            let cont = above.is_some_and(|a| a.mine == l.mine && l.ts.saturating_sub(a.ts) < GROUP_MS);
-            self.inbox_line(&c.name, here, l, cont)
-                // what waits is always the end: said once, under it
-                .when(l.waiting && last == Some(l.id), |d| d.child(waiting_note(l.id)))
-        });
+        let rows: Vec<_> = (c.lines.iter().enumerate())
+            .map(|(i, l)| {
+                let above = i.checked_sub(1).map(|i| &c.lines[i]);
+                let cont = above.is_some_and(|a| a.mine == l.mine && l.ts.saturating_sub(a.ts) < GROUP_MS);
+                self.inbox_line(&c.name, here, l, cont, cx)
+                    // what waits is always the end: said once, under it
+                    .when(l.waiting && last == Some(l.id), |d| d.child(waiting_note(l.id)))
+            })
+            .collect();
+        let name = c.name.clone();
+        let header = avatar(&c.name, here.and_then(|h| h.pic.as_deref()), None, 24.);
         div()
             .flex_1()
             .min_w(px(0.))
@@ -450,8 +462,8 @@ impl Shell {
                     .min_h(gpui::rems(48. / 16.))
                     .border_b_1()
                     .border_color(rgb(p.deep))
-                    .child(avatar(&c.name, here.and_then(|h| h.pic.as_deref()), None, 24.))
-                    .child(div().font_weight(gpui::FontWeight::BOLD).child(format!("@{}", c.name))),
+                    .child(header)
+                    .child(div().font_weight(gpui::FontWeight::BOLD).child(format!("@{name}"))),
             )
             .child(
                 div()
@@ -466,7 +478,7 @@ impl Shell {
                             .id("dm-messages")
                             .track_scroll(&self.people_ui.dm_scroll)
                             .role(Role::List)
-                            .aria_label(format!("Conversation with {}", c.name))
+                            .aria_label(format!("Conversation with {name}"))
                             .flex_1()
                             .min_h(px(0.))
                             .overflow_y_scroll()
@@ -484,10 +496,10 @@ impl Shell {
                             .children(rows),
                     )),
             )
-            .child(div().px_4().pb_4().child(self.people_ui.dm_box.clone()))
+            .child(div().px_4().pb_4().child(self.render_dm_composer(&name, window, cx)))
     }
 
-    fn inbox_line(&self, name: &str, here: Option<&PersonVm>, l: &Line, cont: bool) -> gpui::Div {
+    fn inbox_line(&self, name: &str, here: Option<&PersonVm>, l: &Line, cont: bool, cx: &mut gpui::App) -> gpui::Div {
         let who = if l.mine { self.me_person() } else { here };
         let name = who.map_or(if l.mine { "You" } else { name }, |p| p.name.as_str());
         let pic = who.and_then(|p| p.pic.as_deref());
@@ -517,15 +529,19 @@ impl Shell {
                     ),
             );
         }
-        if !l.text.is_empty() {
-            body = body.child(l.text.clone());
-        }
-        match l.image.as_ref().and_then(|i| pic_image(&i.src)) {
-            Some(i) => body = body.child(img(i).max_w(gpui::rems(240. / 16.)).max_h(gpui::rems(240. / 16.))),
-            None if l.pictured => {
-                body = body.child(div().text_color(rgb(pal().muted)).child("Picture (not kept)"));
-            }
-            None => {}
+        // the words as a channel's message has them: markdown, links, a GIF's picture
+        let names = [name];
+        let bc = super::rich::BodyCtx {
+            chat: &self.chat,
+            names: pf_core::chat::Names {
+                me: "",
+                members: &names,
+            },
+        };
+        let m = dm_message(name, l);
+        body = body.child(super::rich::message_body(&m, &bc, &self.compose.rich, cx));
+        if l.pictured && l.image.is_none() {
+            body = body.child(div().text_color(rgb(pal().muted)).child("Picture (not kept)"));
         }
         let pic = if cont {
             div().w(gpui::rems(40. / 16.)).flex_none().into_any_element()
@@ -533,6 +549,31 @@ impl Shell {
             avatar(name, pic, None, 40.).into_any_element()
         };
         (div().when(!cont, Styled::mt_4)).child(div().flex().gap_4().child(pic).child(body))
+    }
+}
+
+/// A direct message as the chat's body renderer takes it.
+fn dm_message(name: &str, l: &Line) -> MessageVm {
+    MessageVm {
+        key: format!("dm-{}", l.id),
+        id: None,
+        from: None,
+        name: name.to_owned(),
+        text: l.text.clone(),
+        ts: Ms(l.ts),
+        mine: l.mine,
+        edited: false,
+        delivery: Delivery::Sent,
+        pinned: false,
+        reply: None,
+        image: l.image.clone(),
+        poll: None,
+        reactions: Vec::new(),
+        fwd: None,
+        mentions_me: false,
+        file: None,
+        riff: None,
+        system: false,
     }
 }
 
@@ -634,6 +675,23 @@ mod window_tests {
                 let mut dms = chat.dms;
                 s.inbox_take("a", &here, &mut dms, cx);
                 assert!(dms.is_empty(), "nothing else in the app sees a blocked person's DMs");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn an_emoji_picked_over_a_conversation_goes_into_its_box(cx: &mut TestAppContext) {
+        let h = shell("inbox-emoji", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, window, cx| {
+                s.current = Some("a".into());
+                s.people = Rc::new(bob_in("a"));
+                s.open_dm(&MemberId(2), cx);
+                s.open_picker(None, window, cx);
+                s.pick_emoji("🎸", window, cx);
+                assert_eq!(s.people_ui.dm_box.read(cx).text(), "🎸");
+                assert_eq!(s.message.read(cx).text(), "");
             })
             .unwrap();
     }

@@ -153,6 +153,7 @@ impl JamView {
                             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                                 if !s.sel.contains(&key) {
                                     s.sel = BTreeSet::from([key.clone()]);
+                                    s.link_sel();
                                 }
                                 let items = s.take_items(None, cx);
                                 s.open_menu("Take", e.position(), items, w, cx);
@@ -253,8 +254,7 @@ impl JamView {
                                     .hover(|d| d.text_color(rgb(pal().error)))
                                     .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
                                     .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.ask = Some(Ask::Lane(s.asked(op.clone()), take.clone()));
-                                        cx.notify();
+                                        s.ask(Ask::Lane(s.asked(op.clone()), take.clone()), cx);
                                     }))
                                     .child("×")
                                     .into_any_element(),

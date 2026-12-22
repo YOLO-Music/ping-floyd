@@ -7,13 +7,14 @@ use std::sync::Arc;
 use vst3::ComPtr;
 use vst3::ComWrapper;
 use vst3::Steinberg::Vst::{
-    AudioBusBuffers, AudioBusBuffers__type0, IAudioProcessor, IAudioProcessorTrait, IParameterChanges, ProcessContext,
-    ProcessData, SymbolicSampleSizes_,
+    AudioBusBuffers, AudioBusBuffers__type0, IAudioProcessor, IAudioProcessorTrait, IEventList, IParameterChanges,
+    ProcessContext, ProcessData, SymbolicSampleSizes_,
 };
 use vst3::Steinberg::kResultOk;
 
 use crate::alloc_check;
 use crate::error::{Error, check};
+use crate::events::Events;
 use crate::host::{Changes, Edit, raw};
 
 /// Parameters changed in one block, each direction.
@@ -29,6 +30,8 @@ pub struct Processor {
     in_changes: ComWrapper<Changes>,
     // Never null: DPF asserts on every block without it (spike M0f).
     out_changes: ComWrapper<Changes>,
+    /// An instrument's notes; an effect gets none.
+    events: Option<ComWrapper<Events>>,
     edits: rtrb::Consumer<Edit>,
     context: ProcessContext,
     max_frames: usize,
@@ -40,8 +43,9 @@ pub struct Processor {
 }
 
 // SAFETY: the VST3 SDK lets `process` run on a thread other than the one that made the plug-in, one thread at a
-// time. The raw pointers point into this struct's own buffers, and the parameter changes objects are touched only
-// by `process` (and the plug-in within that call), so moving the whole to the audio thread is sound.
+// time. The raw pointers point into this struct's own buffers, and the parameter changes and events objects are
+// touched only through `&mut self` (and by the plug-in within `process`), so moving the whole to the audio thread is
+// sound.
 unsafe impl Send for Processor {}
 
 impl Processor {
@@ -70,6 +74,7 @@ impl Processor {
             out_ptrs,
             in_changes: ComWrapper::new(Changes::new(QUEUES)),
             out_changes: ComWrapper::new(Changes::new(QUEUES)),
+            events: None,
             edits,
             context,
             max_frames,
@@ -77,6 +82,27 @@ impl Processor {
             plugin_allocations: 0,
             silenced_blocks: 0,
             _out: out,
+        }
+    }
+
+    /// An instrument's: it gets the notes of [`Self::note`].
+    pub(crate) fn with_notes(mut self) -> Self {
+        self.events = Some(ComWrapper::new(Events::new()));
+        self
+    }
+
+    /// A note-on (`velocity` 1 to 127) or, at 0, a note-off, `offset` frames into the next block; in order. Too many in
+    /// a block: note-ons are left out, never a note-off.
+    pub fn note(&mut self, offset: usize, key: u8, velocity: u8) {
+        if let Some(events) = &self.events {
+            events.note(offset, key, velocity);
+        }
+    }
+
+    /// Lets go of every key that's down, at the next block's start.
+    pub fn all_notes_off(&mut self) {
+        if let Some(events) = &self.events {
+            events.all_off();
         }
     }
 
@@ -126,18 +152,21 @@ impl Processor {
             outputs: &raw mut out_bus,
             inputParameterChanges: raw::<IParameterChanges, _>(&self.in_changes),
             outputParameterChanges: raw::<IParameterChanges, _>(&self.out_changes),
-            inputEvents: ptr::null_mut(),
+            inputEvents: self.events.as_ref().map_or(ptr::null_mut(), raw::<IEventList, _>),
             outputEvents: ptr::null_mut(),
             processContext: &raw mut self.context,
         };
         let plugin = &self.plugin;
-        // SAFETY: `data` points at buffers of `max_frames` >= frames, bus structs, the context and the changes, all
-        // alive through the call; process() runs on one thread only, after activate().
+        // SAFETY: `data` points at buffers of `max_frames` >= frames, bus structs, the context, the changes and the events,
+        // all alive through the call; process() runs on one thread only, after activate().
         let (code, allocations) = alloc_check::count(|| unsafe { plugin.process(&raw mut data) });
         self.plugin_allocations += allocations;
         self.in_changes.clear();
         // shortcut: output parameter changes (meters) aren't forwarded to the controller yet.
         self.out_changes.clear();
+        if let Some(events) = &self.events {
+            events.clear();
+        }
         self.context.projectTimeSamples += frames as i64;
         self.context.continousTimeSamples += frames as i64;
         // Silence when it failed or put out a NaN or Inf, so the next insert never gets one (it would latch).

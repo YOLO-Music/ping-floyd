@@ -17,6 +17,7 @@ mod midi;
 pub(super) mod mix;
 mod model;
 mod notes;
+mod others;
 pub mod play;
 pub mod popout;
 pub mod rec;
@@ -194,6 +195,10 @@ pub fn bind_keys(cx: &mut App) {
 /// A question the jam room asks before it acts (deleting is for everyone).
 #[derive(Debug, Clone)]
 enum Ask {
+    /// A message of yours in the song's chat: channel and id.
+    Msg(String, pf_proto::MsgId),
+    /// The `marker` op that deletes it.
+    Marker(Value),
     Takes(Vec<Value>),
     Song(String),
     Note(Value),
@@ -240,6 +245,8 @@ pub struct JamView {
     /// Where the drag's pointer last was (and Alt), and what keeps scrolling while it's held at an edge.
     drag_at: (f64, f32, bool),
     drag_tick: Option<gpui::Task<()>>,
+    /// The outline of our drag last sent to the others, and when (`others.rs`).
+    shared_drag: Option<(Vec<pf_proto::JamDragAt>, std::time::Instant)>,
     free: bool,
     moved: bool,
     /// A track header lifted for reordering: its id, the pointer's y in the tracks, and where on the header it was grabbed.
@@ -287,9 +294,13 @@ pub struct JamView {
     /// The groups you folded (`song:group`).
     // shortcut: kept while the app runs only; save it with the layout if people miss it
     folded_groups: BTreeSet<String>,
+    /// The groups you edit region by region (`song:group`); the others are linked.
+    unlinked_groups: BTreeSet<String>,
     group_lift: Option<groups::GroupLift>,
     /// What Copy took: (track id, the region as the song has it).
     copied: Vec<(Value, Value)>,
+    /// The plug-in list, while open.
+    plugin_pick: Option<gpui::Entity<crate::widgets::picker::Picker>>,
     menu: Option<OpenMenu>,
     export: Option<Entity<ExportPopover>>,
     drag_out: Option<Entity<DragOut>>,
@@ -411,6 +422,7 @@ impl JamView {
             drag: None,
             drag_at: (0.0, 0.0, false),
             drag_tick: None,
+            shared_drag: None,
             free: false,
             moved: false,
             reorder: None,
@@ -445,9 +457,11 @@ impl JamView {
             solo: BTreeSet::new(),
             heads: BTreeSet::new(),
             folded_groups: BTreeSet::new(),
+            unlinked_groups: BTreeSet::new(),
             group_lift: None,
             copied: Vec::new(),
             menu: None,
+            plugin_pick: None,
             export: None,
             drag_out,
             click_held: false,

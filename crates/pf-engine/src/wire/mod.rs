@@ -12,7 +12,7 @@ mod plugins;
 mod request;
 mod spec;
 pub use event::EngineEvent;
-pub use jam::{JamArmTake, JamPiece, JamRender, JamTakeDone, JamTrack};
+pub use jam::{JamArmTake, JamNote, JamPiece, JamRender, JamTakeDone, JamTrack};
 pub(crate) use plugins::{LIVE_PLUGINS, LivePlugin, LivePlugins};
 pub use request::Request;
 pub use spec::{
@@ -165,6 +165,7 @@ mod tests {
                     mono: true,
                     mute: false,
                     stem: None,
+                    notes: Vec::new(),
                     pieces: vec![super::JamPiece {
                         path: "jam/cache/b1.wav".into(),
                         start: 960.0,
@@ -333,9 +334,40 @@ mod tests {
                 class: "0".repeat(32),
                 component,
                 controller: vec![1, 2],
+                instrument: false,
             },
             bypass: false,
         }
+    }
+
+    #[test]
+    fn notes_and_live_keys_round_trip_and_a_message_without_them_reads_as_before() {
+        let track = r#"{"gain":1.0,"pan":0.0,"mono":false,"mute":false,"pieces":[]}"#;
+        let mut track: super::JamTrack = serde_json::from_str(track).unwrap();
+        assert_eq!(track.notes, []);
+        track.notes.push(super::JamNote {
+            start: 480.0,
+            len: 240.0,
+            key: 60,
+            velocity: 100,
+        });
+        for m in [
+            Request::JamSong {
+                tracks: vec![track],
+                private: false,
+            },
+            Request::JamKey {
+                stem: 2,
+                key: 60,
+                velocity: 0,
+            },
+            Request::JamKeysUp,
+        ] {
+            let json = serde_json::to_string(&m).unwrap();
+            assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), m, "{json}");
+        }
+        let insert = r#"{"kind":"vst3","bundle":"x.vst3","class":"0"}"#;
+        assert!(!serde_json::from_str::<InsertSpec>(insert).unwrap().is_instrument());
     }
 
     #[test]

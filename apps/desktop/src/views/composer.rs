@@ -28,8 +28,8 @@ const TYPING_EVERY: Duration = Duration::from_secs(3);
 /// What a pick in the emoji picker does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PickFor {
-    /// Into the message box at the caret.
-    Insert,
+    /// Into a message box at the caret: the channel's or the direct message's.
+    Insert(Which),
     /// A reaction to the message with this key.
     React(String),
 }
@@ -95,11 +95,29 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// Which of the two boxes a callback is for.
-#[derive(Clone, Copy)]
+/// Which of the boxes a callback is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Which {
     Message,
     Edit,
+    Dm,
+}
+
+/// The direct message box: the message box's editor, sending to the open conversation.
+pub(super) fn dm_box(this: &WeakEntity<Shell>, cx: &mut Context<Shell>) -> Entity<Editor> {
+    cx.new(|cx| {
+        let paste = this.clone();
+        Editor::new("Message", "Message", cx)
+            .on_paste_files(move |item, window, cx| {
+                let (this, item) = (paste.clone(), item.clone());
+                window.defer(cx, move |_, cx| {
+                    this.update(cx, |s, cx| s.paste_files(&item, cx)).ok();
+                });
+            })
+            .on_submit(later(this, |s, _, cx| s.submit_dm(cx)))
+            .on_menu(on_menu(this, Which::Dm))
+            .on_link(on_link(this, Which::Dm))
+    })
 }
 
 /// An editor callback that runs `f` on the shell once the editor is done (it is mid-update while its keys run).
@@ -175,6 +193,7 @@ impl Shell {
         match which {
             Which::Message => self.message.clone(),
             Which::Edit => self.edit.clone(),
+            Which::Dm => self.people_ui.dm_box.clone(),
         }
     }
 
@@ -437,6 +456,11 @@ impl Shell {
 
     /// The emoji picker: into the box, or a reaction to `key`.
     pub(super) fn open_picker(&mut self, react: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let into = if self.dm_open().is_some() {
+            Which::Dm
+        } else {
+            Which::Message
+        };
         let this = cx.weak_entity();
         let search = cx.new(|cx| {
             let (t1, t2) = (this.clone(), this.clone());
@@ -458,7 +482,7 @@ impl Shell {
         });
         window.focus(&search.focus_handle(cx), cx);
         self.compose.picker = Some(Picker {
-            to: react.map_or(PickFor::Insert, PickFor::React),
+            to: react.map_or(PickFor::Insert(into), PickFor::React),
             search,
             tab: 0,
         });
@@ -466,19 +490,29 @@ impl Shell {
     }
 
     fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.compose.picker.take().is_some() {
-            window.focus(&self.message.focus_handle(cx), cx);
+        if let Some(p) = self.compose.picker.take() {
+            let into = match p.to {
+                PickFor::Insert(into) => into,
+                PickFor::React(_) => Which::Message,
+            };
+            window.focus(&self.editor(into).focus_handle(cx), cx);
             cx.notify();
         }
     }
 
-    fn pick_emoji(&mut self, e: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pick_emoji(&mut self, e: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.compose.picker.take() else { return };
-        match p.to {
-            PickFor::Insert => self.message.update(cx, |ed, cx| ed.insert(e, window, cx)),
-            PickFor::React(key) => self.react(&key, e),
-        }
-        window.focus(&self.message.focus_handle(cx), cx);
+        let into = match p.to {
+            PickFor::Insert(into) => {
+                self.editor(into).update(cx, |ed, cx| ed.insert(e, window, cx));
+                into
+            }
+            PickFor::React(key) => {
+                self.react(&key, e);
+                Which::Message
+            }
+        };
+        window.focus(&self.editor(into).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -558,17 +592,10 @@ impl Shell {
         )
     }
 
-    /// The message box with its Aa and emoji buttons and, while open, the formatting bar over it.
+    /// The message box with its buttons and, while open, the formatting bar over it.
     pub(super) fn render_composer(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut col = div().flex().flex_col().children(self.riff_bar(cx));
-        if self.compose.bar {
-            let active = self.message.read(cx).active();
-            col = col.child(format_bar("format-bar", &self.message, active));
-        }
         let p = super::pal();
-        let clip = box_btn("file-btn", "Send a file", false)
-            .child(crate::widgets::icon("paperclip", 20., rgb(p.muted)))
-            .on_click(cx.listener(|_, _, _, cx| Shell::pick_files(cx)));
         let recording = self.riff_recording();
         let mic = box_btn("riff-btn", "Record a riff", recording)
             .child(crate::widgets::icon(
@@ -577,27 +604,6 @@ impl Shell {
                 rgb(if recording { p.text } else { p.muted }),
             ))
             .on_click(cx.listener(|s, _, _, cx| s.riff_button(cx)));
-        let gif = box_btn("gif-btn", "GIF", false)
-            .font_weight(gpui::FontWeight::BOLD)
-            .child("GIF")
-            .on_click(cx.listener(|s, _, w, cx| s.gif_dialog(false, w, cx)));
-        let aa = box_btn("aa", "Formatting", self.compose.bar)
-            .font_weight(gpui::FontWeight::BOLD)
-            .child("Aa")
-            .on_click(cx.listener(|s, _, w, cx| {
-                s.compose.bar = !s.compose.bar;
-                w.focus(&s.message.focus_handle(cx), cx);
-                cx.notify();
-            }));
-        let smiley = box_btn("emoji-btn", "Emoji", self.compose.picker.is_some())
-            .child(crate::widgets::icon("smile", 20., rgb(p.muted)))
-            .on_click(cx.listener(|s, _, w, cx| {
-                if s.compose.picker.is_some() {
-                    s.close_picker(w, cx);
-                } else {
-                    s.open_picker(None, w, cx);
-                }
-            }));
         // today: shown while you have commands of your own to run (an admin, or the room has none)
         let cmds = (self.am_admin() || !self.people.members.iter().any(|p| p.admin)).then(|| {
             box_btn("cmd-btn", "Commands", false)
@@ -610,40 +616,106 @@ impl Shell {
                     cx.notify();
                 }))
         });
-        let picker = self.render_emoji_picker(cx);
         let hint =
             (self.chat.channels.get(self.channel)).map_or_else(|| "Message".into(), |c| format!("Message #{}", c.name));
         self.message.update(cx, |e, _| e.set_placeholder(hint));
         let boxed = Self::box_keys(div().flex_1().min_w(gpui::rems(10.)).relative(), cx)
             .child(self.message.clone())
             .children(self.render_pop(cx));
-        // today's .composer: one rounded field the width of the column, its buttons inside on the right
-        col.child(
-            Self::drop_target(div(), cx)
-                .relative()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_end()
-                .gap(gpui::rems(2. / 16.))
-                .pr(gpui::rems(6. / 16.))
-                .rounded(gpui::rems(8. / 16.))
-                .border_2()
-                .border_color(if self.message.focus_handle(cx).contains_focused(window, cx) {
-                    rgb(p.focus).into()
+        let mut buttons = self.box_buttons(Which::Message, cx);
+        buttons.push(mic.into_any_element());
+        buttons.extend(cmds.map(IntoElement::into_any_element));
+        col.extend(self.boxed(Which::Message, boxed, buttons, window, cx));
+        col
+    }
+
+    /// The direct message box: the channel box's buttons that a direct message takes (words, links and pictures; a
+    /// riff or a file needs a channel).
+    pub(super) fn render_dm_composer(&mut self, name: &str, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let hint = format!("Message @{name}");
+        self.people_ui.dm_box.update(cx, |e, _| e.set_placeholder(hint));
+        let boxed = div()
+            .flex_1()
+            .min_w(gpui::rems(10.))
+            .child(self.people_ui.dm_box.clone());
+        let buttons = self.box_buttons(Which::Dm, cx);
+        let mut col = div().flex().flex_col();
+        col.extend(self.boxed(Which::Dm, boxed, buttons, window, cx));
+        col
+    }
+
+    /// Aa, emoji, GIF and the paperclip.
+    fn box_buttons(&mut self, which: Which, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let p = super::pal();
+        let clip = box_btn("file-btn", "Send a file", false)
+            .child(crate::widgets::icon("paperclip", 20., rgb(p.muted)))
+            .on_click(cx.listener(|s, _, _, cx| s.pick_files(cx)));
+        let gif = box_btn("gif-btn", "GIF", false)
+            .font_weight(gpui::FontWeight::BOLD)
+            .child("GIF")
+            .on_click(cx.listener(|s, _, w, cx| s.gif_dialog(false, w, cx)));
+        let aa = box_btn("aa", "Formatting", self.compose.bar)
+            .font_weight(gpui::FontWeight::BOLD)
+            .child("Aa")
+            .on_click(cx.listener(move |s, _, w, cx| {
+                s.compose.bar = !s.compose.bar;
+                w.focus(&s.editor(which).focus_handle(cx), cx);
+                cx.notify();
+            }));
+        let smiley = box_btn("emoji-btn", "Emoji", self.compose.picker.is_some())
+            .child(crate::widgets::icon("smile", 20., rgb(p.muted)))
+            .on_click(cx.listener(|s, _, w, cx| {
+                if s.compose.picker.is_some() {
+                    s.close_picker(w, cx);
                 } else {
-                    gpui::transparent_black()
-                })
-                .bg(rgb(p.input))
-                .child(boxed)
-                .child(aa)
-                .child(smiley)
-                .child(gif)
-                .child(clip)
-                .child(mic)
-                .children(cmds)
-                .children(picker),
-        )
+                    s.open_picker(None, w, cx);
+                }
+            }));
+        vec![
+            aa.into_any_element(),
+            smiley.into_any_element(),
+            gif.into_any_element(),
+            clip.into_any_element(),
+        ]
+    }
+
+    /// The formatting bar, while open, and under it one rounded field: the box, its buttons inside on the right.
+    fn boxed(
+        &mut self,
+        which: Which,
+        boxed: gpui::Div,
+        buttons: Vec<gpui::AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let p = super::pal();
+        let ed = self.editor(which);
+        let bar = self.compose.bar.then(|| {
+            let active = ed.read(cx).active();
+            format_bar("format-bar", &ed, active).into_any_element()
+        });
+        let picker = self.render_emoji_picker(cx);
+        // today's .composer: the width of the column
+        let field = Self::drop_target(div(), cx)
+            .relative()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_end()
+            .gap(gpui::rems(2. / 16.))
+            .pr(gpui::rems(6. / 16.))
+            .rounded(gpui::rems(8. / 16.))
+            .border_2()
+            .border_color(if ed.focus_handle(cx).contains_focused(window, cx) {
+                rgb(p.focus).into()
+            } else {
+                gpui::transparent_black()
+            })
+            .bg(rgb(p.input))
+            .child(boxed)
+            .children(buttons)
+            .children(picker);
+        bar.into_iter().chain([field.into_any_element()]).collect()
     }
 }
 

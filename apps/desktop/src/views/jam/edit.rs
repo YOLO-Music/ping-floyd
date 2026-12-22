@@ -123,8 +123,8 @@ impl JamView {
         let Some(s) = self.song.clone() else { return };
         let ops = delete_ops(&s, &self.sel);
         if !ops.is_empty() && !self.read_only() {
-            self.ask = Some(Ask::Takes(ops.into_iter().map(|o| self.asked(o)).collect()));
-            cx.notify();
+            let ops = ops.into_iter().map(|o| self.asked(o)).collect();
+            self.ask(Ask::Takes(ops), cx);
         }
     }
 
@@ -169,6 +169,7 @@ impl JamView {
         self.news_at += 1;
         self.seek(ch.at);
         self.sel = BTreeSet::from([ch.clip.to_string()]);
+        self.link_sel();
         self.track = Some(ch.track.to_string());
         self.geo.follow(None, ch.at);
         self.send(JamCmd::Seen { clip: ch.clip });

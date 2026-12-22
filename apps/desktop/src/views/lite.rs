@@ -27,6 +27,7 @@ struct Session {
     address: String,
     commands: mpsc::UnboundedSender<Command>,
     people: watch::Receiver<pf_core::PeopleVm>,
+    room: watch::Receiver<pf_core::RoomVm>,
     /// What the Store hands to the platform's calls and files: nothing reads them here, and they must stay open.
     _hold: Box<dyn std::any::Any>,
     /// (channel, unread, mentions) as the room's chat last said.
@@ -125,6 +126,12 @@ impl Shell {
             .collect()
     }
 
+    /// Whether a background room makes invite links.
+    pub(super) fn lite_links(&self, session: &str) -> bool {
+        let s = self.lite.sessions.get(session).map(|s| s.room.borrow());
+        s.is_some_and(|r| r.phase == Phase::Joined && r.links)
+    }
+
     pub(super) fn lite_send(&self, session: &str, c: Command) {
         if let Some(s) = self.lite.sessions.get(session) {
             // gone with the app closing
@@ -159,7 +166,7 @@ impl Shell {
             key,
             r.address,
             commands,
-            people,
+            (people, room.clone()),
             chat,
             Box::new((calls, files, jam)),
             cx,
@@ -190,11 +197,14 @@ impl Shell {
         let mut events = events;
         cx.spawn(async move |this, cx| {
             while let Some(e) = events.recv().await {
-                if let Event::Ring { from, .. } = e {
-                    let alive = this.update(cx, |s, cx| s.lite_ring(&k3, epoch, &from, cx));
-                    if alive.is_err() {
-                        break;
-                    }
+                let alive = match e {
+                    Event::Ring { from, .. } => this.update(cx, |s, cx| s.lite_ring(&k3, epoch, &from, cx)),
+                    Event::InviteLink(link) => this.update(cx, |s, cx| s.invite_made(&k3, Ok(link), cx)),
+                    Event::InviteRefused(why) => this.update(cx, |s, cx| s.invite_made(&k3, Err(why), cx)),
+                    _ => Ok(()),
+                };
+                if alive.is_err() {
+                    break;
                 }
             }
         })
@@ -208,7 +218,7 @@ impl Shell {
         key: &str,
         address: String,
         commands: mpsc::UnboundedSender<Command>,
-        people: watch::Receiver<pf_core::PeopleVm>,
+        (people, room): (watch::Receiver<pf_core::PeopleVm>, watch::Receiver<pf_core::RoomVm>),
         mut chat: watch::Receiver<ChatVm>,
         hold: Box<dyn std::any::Any>,
         cx: &mut Context<Self>,
@@ -222,6 +232,7 @@ impl Shell {
                 address,
                 commands,
                 people: people.clone(),
+                room,
                 _hold: hold,
                 channels: Vec::new(),
                 primed: false,
@@ -258,8 +269,8 @@ impl Shell {
     pub(super) fn lite_adopt(&mut self, key: &str, address: &str, a: &pf_core::Apart, cx: &mut Context<Self>) {
         let mut chat = a.chat.clone();
         let seen = chat.borrow_and_update().clone();
-        let (commands, people) = (a.commands.clone(), a.people.clone());
-        let epoch = self.lite_add(key, address.to_string(), commands, people, chat, Box::new(()), cx);
+        let (commands, vms) = (a.commands.clone(), (a.people.clone(), a.room.clone()));
+        let epoch = self.lite_add(key, address.to_string(), commands, vms, chat, Box::new(()), cx);
         self.lite_chat(key, epoch, &seen, cx);
     }
 

@@ -25,12 +25,20 @@ use pf_engine::{Kind, Sound};
 use pf_rtc::transfer::FILE_MAX;
 use pf_rtc::{Data, Dest, FileInput, Shared};
 
+use super::stickers::SendInto;
 use super::{Shell, pal};
 use crate::files::{FilesView, Status, safe_name};
 use crate::widgets::button::icon_btn;
 
 #[path = "clip.rs"]
 mod clip;
+
+/// Where a file goes: chosen when it's asked for.
+#[derive(Clone)]
+struct To {
+    room: Option<String>,
+    place: SendInto,
+}
 
 /// A friend's audio file is fetched into memory for the player up to this (today's `PLAY_MAX`).
 const PLAY_MAX: u64 = 200_000_000;
@@ -261,8 +269,36 @@ impl Shell {
         cx.notify();
     }
 
+    /// Where a file asked for now goes. The wait for the file window, a PNG or a preview never changes it.
+    fn file_to(&self) -> Option<To> {
+        let place = match self.dm_open() {
+            Some(k) => SendInto::Dm(k.to_owned()),
+            None => SendInto::Channel(self.chat.channels.get(self.channel)?.name.clone()),
+        };
+        Some(To {
+            room: self.current_url.clone(),
+            place,
+        })
+    }
+
+    /// Why `to` can't take `name` any more.
+    fn refusal(&self, name: &str, to: &To) -> Option<String> {
+        let why = match &to.place {
+            _ if to.room != self.current_url => "you left its room".to_owned(),
+            SendInto::Dm(k) if self.inbox_person(k).is_none_or(|p| p.ghost) || self.inbox.core.hidden(k) => {
+                "a file in a direct message goes only while you're both in this room".to_owned()
+            }
+            SendInto::Channel(c) if !self.chat.channels.iter().any(|x| x.name == *c) => {
+                format!("#{c} isn't there any more")
+            }
+            _ => return None,
+        };
+        Some(format!("{name} wasn't sent: {why}."))
+    }
+
     /// The paperclip: pick files to send.
-    pub(super) fn pick_files(cx: &mut Context<Self>) {
+    pub(super) fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let Some(to) = self.file_to() else { return };
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -271,7 +307,7 @@ impl Shell {
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = paths.await {
-                this.update(cx, |s, cx| s.share_paths(&paths, cx)).ok();
+                this.update(cx, |s, cx| s.share_paths_to(&paths, &to, cx)).ok();
             }
         })
         .detach();
@@ -280,6 +316,12 @@ impl Shell {
     /// Files dropped on the chat or pasted: each sent (not while a dialog is open: a picture dropped on the profile
     /// is never posted).
     pub(super) fn share_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if let Some(to) = self.file_to() {
+            self.share_paths_to(paths, &to, cx);
+        }
+    }
+
+    fn share_paths_to(&mut self, paths: &[PathBuf], to: &To, cx: &mut Context<Self>) {
         if self.modal.is_some() {
             return;
         }
@@ -291,12 +333,13 @@ impl Shell {
             let name = p
                 .file_name()
                 .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
-            self.share(&name, meta.len(), Data::Path(p.clone()), cx);
+            self.share(&name, meta.len(), Data::Path(p.clone()), to.clone(), cx);
         }
     }
 
     /// A paste with no text into the message box: a screenshot or copied picture, or copied files.
     pub(super) fn paste_files(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) {
+        let Some(to) = self.file_to() else { return };
         // Windows puts a copied picture file's path and its picture together: the file, once
         let paths = item
             .entries()
@@ -309,9 +352,10 @@ impl Shell {
                 ClipboardEntry::Image(img) if img.format == gpui::ImageFormat::BMP => {
                     let bmp = img.bytes.clone();
                     let png = cx.background_spawn(async move { as_png(&bmp).unwrap_or(bmp) });
+                    let to = to.clone();
                     cx.spawn(async move |this, cx| {
                         let b: Arc<[u8]> = png.await.into();
-                        this.update(cx, |s, cx| s.share("image.png", b.len() as u64, Data::Bytes(b), cx))
+                        this.update(cx, |s, cx| s.share("image.png", b.len() as u64, Data::Bytes(b), to, cx))
                             .ok();
                     })
                     .detach();
@@ -325,28 +369,32 @@ impl Shell {
                         .unwrap_or("png")
                         .replace("svg+xml", "svg");
                     let bytes: Arc<[u8]> = img.bytes.clone().into();
-                    self.share(&format!("image.{ext}"), bytes.len() as u64, Data::Bytes(bytes), cx);
+                    self.share(
+                        &format!("image.{ext}"),
+                        bytes.len() as u64,
+                        Data::Bytes(bytes),
+                        to.clone(),
+                        cx,
+                    );
                 }
-                ClipboardEntry::ExternalPaths(p) => self.share_paths(p.paths(), cx),
+                ClipboardEntry::ExternalPaths(p) => self.share_paths_to(p.paths(), &to, cx),
                 ClipboardEntry::String(_) => {}
             }
         }
     }
 
-    /// Shares a file in the open channel: its preview first, off the UI thread, then the message.
+    /// Shares a file in `to`: its preview first, off the UI thread, then the message.
     #[allow(clippy::too_many_lines)] // one story: preview, then stored or direct
-    fn share(&mut self, name: &str, size: u64, data: Data, cx: &mut Context<Self>) {
+    fn share(&mut self, name: &str, size: u64, data: Data, to: To, cx: &mut Context<Self>) {
         let name = pf_proto::un_bidi(name);
-        let dm = self.dm_here();
-        if dm.is_none() && self.dm_open().is_some() {
-            self.notice = Some("A file in a direct message goes only while you're both in this room.".into());
+        if let Some(why) = self.refusal(&name, &to) {
+            self.notice = Some(why);
             return cx.notify();
         }
-        if dm.is_none() && size > FILE_MAX {
+        if matches!(to.place, SendInto::Channel(_)) && size > FILE_MAX {
             self.notice = Some(format!("{name} is over 1 GB, too big to send here."));
             return cx.notify();
         }
-        let channel = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         let picture = is_picture(&name) && size <= PREVIEW_READ_MAX;
         let read = data.clone();
         let preview = cx.background_spawn(async move {
@@ -362,7 +410,17 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let preview = preview.await;
             this.update(cx, |s, cx| {
-                if let Some(to) = dm {
+                // the preview took a moment too
+                if let Some(why) = s.refusal(&name, &to) {
+                    s.notice = Some(why);
+                    return cx.notify();
+                }
+                let channel = match to.place {
+                    SendInto::Channel(c) => c,
+                    SendInto::Dm(k) => {
+                        let Some(to) = s.inbox_person(&k).map(|p| p.id.clone()) else {
+                            return;
+                        };
                     // a DM is never stored and has no file to download: only a GIF small enough to go whole
                     if let Some((src, w, h)) = preview.filter(|(src, ..)| src.starts_with("data:image/gif")) {
                         s.send_command(Command::SendDm {
@@ -379,8 +437,8 @@ impl Shell {
                         cx.notify();
                     }
                     return;
-                }
-                let Some(channel) = channel else { return };
+                    }
+                };
                 let id = rules::new_id();
                 let shared = Shared {
                     name: name.clone(),
@@ -852,6 +910,8 @@ mod shell_tests {
     use std::time::Duration;
 
     use gpui::TestAppContext;
+    use pf_core::{ChannelVm, ChatVm, PeopleVm, PersonVm};
+    use pf_proto::{MemberId, Ms};
 
     use super::super::harness::shell;
     use super::*;
@@ -930,5 +990,132 @@ mod shell_tests {
                 );
             })
             .unwrap();
+    }
+
+    /// #general and #random in room "a", with bob there.
+    fn two_places(s: &mut Shell) {
+        let channel = |name: &str| ChannelVm {
+            name: name.into(),
+            unread: 0,
+            was: None,
+            topic: String::new(),
+            messages: Vec::new(),
+            read: Ms(0),
+            mentions: 0,
+            typing: Vec::new(),
+            pins: Vec::new(),
+        };
+        s.current = Some("a".into());
+        s.current_url = Some("ws://127.0.0.1:1/room/a".into());
+        s.chat = Rc::new(ChatVm {
+            channels: vec![channel("general"), channel("random")],
+            ..ChatVm::default()
+        });
+        s.people = Rc::new(PeopleVm {
+            members: vec![PersonVm {
+                id: MemberId(2),
+                name: "bob".into(),
+                is_me: false,
+                admin: false,
+                voice: pf_proto::Voice::Out,
+                muted: false,
+                deafened: false,
+                status: None,
+                emoji: None,
+                presence: None,
+                activity: None,
+                ghost: false,
+                pic: None,
+                profile: None,
+                guest: false,
+                ears: pf_core::Ears::default(),
+                devices: Vec::new(),
+                who: Some("a:bob".into()),
+                lite: false,
+            }],
+            room: Some(crate::rooms::room_url("ws://127.0.0.1:1", "a")),
+            ..PeopleVm::default()
+        });
+        (s.channel, s.inbox.shown) = (0, false);
+    }
+
+    type Step<'a> = &'a dyn Fn(&mut Shell, &mut Context<Shell>);
+
+    /// A file asked for in one place never lands in another: each case asks, moves, then the file arrives.
+    #[gpui::test]
+    fn a_file_goes_where_it_was_asked_for_or_nowhere(cx: &mut TestAppContext) {
+        let mut h = shell("file-to", false, cx);
+        cx.run_until_parked();
+        let dir = std::env::temp_dir().join(format!("pf-file-to-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gif = dir.join("a.gif");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 10, 10, 255]))
+            .save(&gif)
+            .unwrap();
+        let paths = [gif];
+        let mut bmp = Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 200, 10, 255]))
+            .write_to(&mut bmp, image::ImageFormat::Bmp)
+            .unwrap();
+        let bmp = ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::BMP, bmp.into_inner()));
+
+        let dm: Step = &|s, cx| s.open_dm(&MemberId(2), cx);
+        let general: Step = &|_, _| {};
+        let random: Step = &|s, _| (s.channel, s.inbox.shown) = (1, false);
+        let elsewhere: Step = &|s, _| s.current_url = Some("ws://127.0.0.1:1/room/b".into());
+        let offline: Step = &|s, _| s.people = Rc::default();
+        let pick: &dyn Fn(&mut Shell, &mut Context<Shell>, &To) = &|s, cx, to| s.share_paths_to(&paths, to, cx);
+        let mut run = |from: Step, then: Step, arrive: Step| -> (Vec<String>, Option<String>) {
+            h.window
+                .update(cx, |s, _, cx| {
+                    two_places(s);
+                    s.notice = None;
+                    from(s, cx);
+                    arrive(s, cx);
+                    then(s, cx);
+                })
+                .unwrap();
+            for _ in 0..5 {
+                cx.run_until_parked();
+            }
+            let sent = std::iter::from_fn(|| h.commands.try_recv().ok())
+                .filter_map(|c| match c {
+                    Command::SendDm { .. } => Some("dm".into()),
+                    Command::SendImage { channel, .. } | Command::SendChat { channel, .. } => Some(channel),
+                    _ => None,
+                })
+                .collect();
+            (sent, h.window.update(cx, |s, _, _| s.notice.clone()).unwrap())
+        };
+        // the paperclip: asked in `from`, the window closes after moving
+        let mut picked = |from: Step, then: Step| {
+            let asked = std::cell::RefCell::new(None);
+            run(
+                from,
+                &|s, cx| {
+                    then(s, cx);
+                    pick(s, cx, asked.borrow().as_ref().unwrap());
+                },
+                &|s, _| *asked.borrow_mut() = s.file_to(),
+            )
+        };
+        assert_eq!(picked(dm, random).0, ["dm"]);
+        assert_eq!(picked(general, dm).0, ["general"]);
+        assert_eq!(picked(general, random).0, ["general"]);
+        for (from, then, why) in [
+            (general, elsewhere, "you left its room"),
+            (dm, elsewhere, "you left its room"),
+            (dm, offline, "both in this room"),
+        ] {
+            let (sent, notice) = picked(from, then);
+            assert_eq!(sent, Vec::<String>::new());
+            assert!(notice.unwrap().contains(why));
+        }
+        // a pasted bitmap turns into a PNG after the paste
+        let paste: Step = &|s, cx| s.paste_files(&bmp, cx);
+        assert_eq!(run(general, random, paste).0, ["general"]);
+        let (sent, notice) = run(dm, random, paste);
+        assert_eq!(sent, Vec::<String>::new(), "a private picture stays out of the channel");
+        assert!(notice.unwrap().contains("Only a GIF"));
     }
 }

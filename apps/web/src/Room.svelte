@@ -37,6 +37,7 @@
   import ShareStage from './ShareStage.svelte';
   import Icon from './Icon.svelte';
   import { longpress } from './longpress.js';
+  import { invite, copyInvite } from './invite.svelte.js';
 
   const self = $derived(me());
   const here = $derived(myVoice());
@@ -207,6 +208,12 @@
       forgetRoom(r.address, false); // saved by an older app and not joinable from a browser
     }
   }
+  $effect(() => {
+    if (!invite.go) return; // an invite link opened while in a room (App.svelte has the rest)
+    invite.go = false;
+    const { room, password } = invite.now;
+    untrack(() => switchRoom({ address: room, password: password || saved.rooms.find((r) => r.address === room)?.password }));
+  });
   function leaveRoom() {
     closeDrawer();
     unlessInCall('Leave it and the room?', 'Leave room', () => send('leave'));
@@ -314,7 +321,7 @@
       <button class="room-icon add" aria-label="Join another room" onclick={leaveRoom}>+</button>
     </nav>
     <aside class="sidebar">
-      <h2 class="room-name">{#if looks[session.address]?.pic}<img class="room-pic" src={looks[session.address].pic} alt="" />{/if}<span class="room-title">{titleOf(session.address)}</span>{#if ui.phone}<button class="icon" aria-label="Settings" onclick={() => (closeDrawer(), (more = 'settings'))}><Icon name="settings" /></button>{/if}</h2>
+      <h2 class="room-name">{#if looks[session.address]?.pic}<img class="room-pic" src={looks[session.address].pic} alt="" />{/if}<span class="room-title">{titleOf(session.address)}</span><button class="icon" aria-label="Copy invite link" title="Copy invite link" onclick={copyInvite}><Icon name="link" /></button>{#if ui.phone}<button class="icon" aria-label="Settings" onclick={() => (closeDrawer(), (more = 'settings'))}><Icon name="settings" /></button>{/if}</h2>
       <WhatsNew />
       <h3>Text channels</h3>
       <ul>
@@ -456,6 +463,7 @@
       <div class="rows">
         {#if current}
           <button onclick={() => ((roomMenu = null), markRoomRead())}>Mark as read</button>
+          <button onclick={() => ((roomMenu = null), copyInvite())}>Copy invite link</button>
           <button class="danger" onclick={() => ((roomMenu = null), leaveRoom())}>Leave room</button>
         {:else}
           <button onclick={() => ((roomMenu = null), switchRoom(r))}>Open</button>

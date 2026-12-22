@@ -73,6 +73,8 @@ pub struct Plugin {
     active: bool,
     /// Realtime or offline (`ProcessModes_`).
     mode: i32,
+    /// An instrument: its next processors get notes.
+    notes: bool,
     /// Cloned into each `Processor`: more than one count means one is still out.
     out: Arc<()>,
 }
@@ -146,6 +148,7 @@ impl Plugin {
             separate,
             active: false,
             mode: ProcessModes_::kRealtime as i32,
+            notes: false,
             out: Arc::new(()),
         };
         let state = p.component_state()?;
@@ -242,6 +245,20 @@ impl Plugin {
         self.mode = ProcessModes_::kOffline as i32;
     }
 
+    /// From the next [`Self::activate`] it's an instrument: its processor gets notes. An error if it takes none.
+    pub fn play_notes(&mut self) -> Result<(), Error> {
+        // SAFETY: a live component on the UI thread.
+        let inputs = unsafe {
+            self.component
+                .getBusCount(MediaTypes_::kEvent as i32, BusDirections_::kInput as i32)
+        };
+        if inputs < 1 {
+            return Err(Error::Missing("note input"));
+        }
+        self.notes = true;
+        Ok(())
+    }
+
     /// The plug-in's processing delay.
     pub fn latency_frames(&self) -> u32 {
         // SAFETY: a live processor.
@@ -283,7 +300,7 @@ impl Plugin {
             let value = self.param(ParamId(id));
             self.handler.push(Edit { id, value });
         }
-        Ok(Processor::new(
+        let processor = Processor::new(
             self.processor.clone(),
             ins,
             outs,
@@ -292,7 +309,8 @@ impl Plugin {
             self.mode,
             from_ui,
             self.out.clone(),
-        ))
+        );
+        Ok(if self.notes { processor.with_notes() } else { processor })
     }
 
     /// Main buses only, stereo if it takes it; returns the channels on the main input (0: none) and output.
@@ -311,6 +329,9 @@ impl Plugin {
                 for i in 0..n {
                     self.component.activateBus(audio, dir, i, u8::from(i == 0));
                 }
+            }
+            if self.notes {
+                self.component.activateBus(MediaTypes_::kEvent as i32, dir_in, 0, 1);
             }
             let (mut i_arr, mut o_arr) = ([SpeakerArr::kStereo], [SpeakerArr::kStereo]);
             // A plug-in may refuse stereo (a mono amp): then it keeps its own, read back below.

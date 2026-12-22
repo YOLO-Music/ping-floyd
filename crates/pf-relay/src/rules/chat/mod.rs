@@ -19,9 +19,9 @@ pub use events::{EventOpts, event_change, events_for, events_now};
 pub use history::{fit_history, history_for, lite_of, newer_reads, reads_of};
 use limits::lim;
 pub use limits::{
-    LIM_AVATAR, LIM_BABYTALK, LIM_BOARD, LIM_CHANGE, LIM_EE, LIM_EMOJI, LIM_EVENT, LIM_JAM_UPLOAD, LIM_JOIN, LIM_LOOK,
-    LIM_MAGIC, LIM_MESSAGE, LIM_OPEN, LIM_PROFILE, LIM_RENAME, LIM_RING, LIM_RINGS, LIM_SEARCH, LIM_SIGNAL, LIM_SOUND,
-    LIM_SOUNDS, LIM_STATE, LIM_STICKER_GET, LIM_TIME, LIM_TOGETHER, LIM_TYPING, Limit, limited, lockout_key,
+    LIM_AVATAR, LIM_BABYTALK, LIM_BOARD, LIM_CHANGE, LIM_DRAG, LIM_EE, LIM_EMOJI, LIM_EVENT, LIM_JAM_UPLOAD, LIM_JOIN,
+    LIM_LOOK, LIM_MAGIC, LIM_MESSAGE, LIM_OPEN, LIM_PROFILE, LIM_RENAME, LIM_RING, LIM_RINGS, LIM_SEARCH, LIM_SIGNAL,
+    LIM_SOUND, LIM_SOUNDS, LIM_STATE, LIM_STICKER_GET, LIM_TIME, LIM_TOGETHER, LIM_TYPING, Limit, limited, lockout_key,
 };
 pub use messages::{
     Baby, Changed, To, chat_entry, dm_entry, forward_entry, is_message_change, message_change, own_message,

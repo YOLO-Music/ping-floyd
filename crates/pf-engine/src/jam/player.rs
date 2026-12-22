@@ -3,7 +3,8 @@
 #[cfg(test)]
 use super::Piece;
 use super::{
-    CLICK_LEN, Click, Ends, GARBAGE, MESSAGES, Msg, Player, Recording, STEM_FRAMES, STEMS, Song, Track, sample,
+    CLICK_LEN, Click, Ends, GARBAGE, Lanes, MESSAGES, Msg, Notes, Player, Recording, STEM_FRAMES, STEMS, Song, Track,
+    sample,
 };
 use crate::stream::CHUNK;
 #[cfg(test)]
@@ -16,7 +17,7 @@ use std::sync::atomic::{Ordering::Relaxed, Ordering::Release};
 /// A player and its main-thread ends (tests; the host's comes from [`Control::player`]).
 #[cfg(test)]
 pub(crate) fn player() -> (Ends, Player) {
-    player_with(Arc::default())
+    player_with(Arc::default(), Arc::default())
 }
 
 /// A player with ten seconds of `level` on one track, playing (tests), its metronome on with `click`.
@@ -38,6 +39,7 @@ pub(crate) fn song_player(level: f32, click: bool) -> (Ends, Player) {
         mono: false,
         pieces: vec![piece],
         stem: None,
+        notes: Arc::default(),
     };
     let song = Song {
         tracks: vec![track],
@@ -54,7 +56,7 @@ pub(crate) fn song_player(level: f32, click: bool) -> (Ends, Player) {
     (ends, player)
 }
 
-pub(super) fn player_with(rec: Arc<Recording>) -> (Ends, Player) {
+pub(super) fn player_with(rec: Arc<Recording>, lanes: Arc<Lanes>) -> (Ends, Player) {
     let (tx, rx) = RingBuffer::new(MESSAGES);
     let (garbage, old) = RingBuffer::new(GARBAGE);
     let (taps_back, taps) = RingBuffer::new(GARBAGE);
@@ -81,6 +83,7 @@ pub(super) fn player_with(rec: Arc<Recording>) -> (Ends, Player) {
         tapping: false,
         rec,
         ahead: [0; STEMS],
+        notes: Notes::new(lanes),
         clicks: Box::default(),
     };
     (Ends { tx, garbage: old, taps }, player)
@@ -231,6 +234,9 @@ impl Player {
         }
         if let Some(s) = stems.as_deref_mut() {
             s.fill(0.0);
+            if !self.playing || self.lead > 0 {
+                self.notes.rest_all();
+            }
         }
         if self.tapping {
             self.rec.frames.fetch_add(frames as u64, Relaxed);
@@ -283,11 +289,12 @@ impl Player {
             if let Some((_, b)) = wrap {
                 n = n.min(b - self.pos);
             }
-            if let Some(song) = &self.song {
-                mix(song, self.pos, n as usize, done, &mut l, &mut r, stems.is_some());
+            if let Some(song) = self.song.take() {
+                mix(&song, self.pos, n as usize, done, &mut l, &mut r, stems.is_some());
                 if let Some(s) = stems.as_deref_mut() {
-                    self.mix_stems(song, n as usize, done, frames, s);
+                    self.mix_stems(&song, n as usize, done, frames, s);
                 }
+                self.song = Some(song);
             }
             let (kl, kr) = click_out!();
             self.click_into(self.pos.cast_signed(), n as usize, done, kl, kr, false);
@@ -307,8 +314,8 @@ impl Player {
     }
 
     /// The stem tracks' `n` frames from the playhead into `stems` from `offset` (blocks of `frames`), each read its
-    /// `ahead` further on, wrapping at the cycle's end as the playhead will.
-    fn mix_stems(&self, song: &Song, count: usize, offset: usize, frames: usize, stems: &mut [f32]) {
+    /// `ahead` further on, wrapping at the cycle's end as the playhead will; and their notes to their instruments.
+    fn mix_stems(&mut self, song: &Song, count: usize, offset: usize, frames: usize, stems: &mut [f32]) {
         let wrap = self.cycle.filter(|&(a, b)| b > a && self.pos < b);
         for track in &song.tracks {
             let Some(stem) = track.stem else { continue };
@@ -328,6 +335,10 @@ impl Player {
                     m = m.min((b - at) as usize);
                 }
                 mix_track(track, at, m, offset + done, &mut left, &mut right, true);
+                if !track.notes.is_empty() {
+                    let heard = self.pos + done as u64;
+                    self.notes.play(stem, &track.notes, heard, at, m, offset + done);
+                }
                 done += m;
             }
         }
@@ -365,6 +376,7 @@ impl Player {
     }
 
     pub(super) fn take_messages(&mut self) {
+        self.notes.begin();
         while let Ok(m) = self.rx.peek() {
             // a song swaps in only when the old one has a way back to the main thread: never freed here
             if matches!(m, Msg::Song(_)) && self.song.is_some() && self.garbage.slots() == 0 {
@@ -373,6 +385,17 @@ impl Player {
             let Ok(m) = self.rx.pop() else { return };
             match m {
                 Msg::Song(s) => {
+                    // an instrument whose notes changed (or that is gone) lets go of the old ones
+                    for stem in 0..STEMS {
+                        let old = self.song.as_ref().and_then(|s| s.notes(stem));
+                        let same = match (old, s.notes(stem)) {
+                            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+                            (old, new) => old.is_none() && new.is_none(),
+                        };
+                        if !same {
+                            self.notes.rest(stem, 0);
+                        }
+                    }
                     if let Some(old) = self.song.replace(s) {
                         let _ = self.garbage.push(old); // room was checked above
                     }
@@ -413,6 +436,8 @@ impl Player {
                     self.rec.acked.store(seq, Release);
                 }
                 Msg::Ahead(ahead) => self.ahead = ahead,
+                Msg::Key(stem, key, velocity) => self.notes.live(stem, key, velocity),
+                Msg::KeysUp => self.notes.live_up(),
             }
         }
     }

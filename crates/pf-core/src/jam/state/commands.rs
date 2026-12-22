@@ -37,6 +37,8 @@ pub enum JamCmd {
         bpm: Option<f64>,
         beats: Option<u32>,
     },
+    /// Where the regions we're dragging in the open song would land, for the others in it (#697); none: let go.
+    Drag(Vec<pf_proto::JamDragAt>),
     Dup(String),
     /// A copy of a track of the open song (#667), made by the room: not undoable, delete it instead.
     DupTrack(Value),
@@ -174,6 +176,11 @@ impl JamState {
             }
             JamCmd::Open(id) => self.open_song(&id, &mut fx),
             JamCmd::Close => self.close(now),
+            JamCmd::Drag(at) => {
+                if let Some(o) = self.open.as_ref().filter(|_| self.online) {
+                    fx.send.push(json!({ "t": "jamDrag", "song": o.id, "at": at }));
+                }
+            }
             JamCmd::New { name, bpm, beats } => {
                 let m = json!({ "t": "jam", "do": "new", "name": name, "bpm": bpm, "beats": beats });
                 self.direct(m, now, &mut fx);
@@ -341,6 +348,7 @@ impl JamState {
         if let Some(o) = self.open.take() {
             self.keep_seen(&o, 0);
         }
+        self.drags.clear();
         // this device's copy shows at once (offline: the only one, read-only); the room's replaces it
         let row = self.db.0.as_ref().map(|d| d.song(&self.room, id));
         let row = self.db_ok(row).flatten();

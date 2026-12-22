@@ -342,7 +342,15 @@ impl JamView {
         let _ = self.commands.send(Command::Jam(c));
     }
 
-    pub(super) fn ops(&self, mut ops: Vec<Value>) {
+    /// Sends region edits: all of them, or none when one is on a track being recorded on (linked edits stay together).
+    pub(super) fn ops(&mut self, mut ops: Vec<Value>) {
+        if let Some(why) = (self.song.as_deref())
+            .filter(|_| ops.iter().any(|o| o.get("clip").is_some()))
+            .and_then(|s| self.held(s, &ops))
+        {
+            self.status = Some(why);
+            return;
+        }
         match ops.len() {
             0 => {}
             1 => self.send(JamCmd::Op(ops.remove(0))),

@@ -75,6 +75,7 @@ fn key_list(key: &str, off: bool) -> Content {
         ],
         note: None,
         empty: String::new(),
+        foot: Vec::new(),
     }
 }
 
@@ -372,9 +373,11 @@ impl JamView {
             "Only whoever made the song (or an admin) can delete it."
         };
         let delete = cx.listener(move |s, _: &ClickEvent, _, cx| {
-            s.ask = id.clone().map(Ask::Song);
             s.name_apply(cx);
             s.bars = None;
+            if let Some(id) = id.clone() {
+                s.ask(Ask::Song(id), cx);
+            }
             cx.notify();
         });
         div()

@@ -473,6 +473,7 @@ mod tests {
                         class: "echo".into(),
                         component: Vec::new(),
                         controller: Vec::new(),
+                        instrument: false,
                     },
                     bypass: false,
                 })],

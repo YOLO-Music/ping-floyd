@@ -43,7 +43,43 @@ impl VoiceRoom {
     }
 }
 
+/// The rail's mark on the room your call is in: the corner above the mentions' one.
+pub(super) fn call_mark() -> gpui::Div {
+    let p = pal();
+    div()
+        .absolute()
+        .right(gpui::rems(-4. / 16.))
+        .top(gpui::rems(-4. / 16.))
+        .size(gpui::rems(20. / 16.))
+        .rounded_full()
+        .border_2()
+        .border_color(rgb(p.deep))
+        .bg(rgb(p.positive))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon("volume-2", 12., rgb(p.bg)))
+}
+
+/// A room's label in the rail, saying so when your call is there.
+pub(super) fn with_call(call: bool, label: String) -> String {
+    if call {
+        format!("{label}, your call is here")
+    } else {
+        label
+    }
+}
+
 impl Shell {
+    /// Whether your call is in this saved room, on screen or not.
+    pub(super) fn call_in(&self, address: &str) -> bool {
+        let at = self.apart_key().or_else(|| {
+            let here = self.current.as_deref().filter(|_| in_voice(&self.people));
+            here.map(room_id)
+        });
+        at.is_some_and(|k| k == room_id(address))
+    }
+
     pub(super) fn start_voice_room(cx: &mut Context<Self>, mut now: watch::Receiver<Option<Apart>>) {
         cx.spawn(async move |this, cx| {
             while now.changed().await.is_ok() {
@@ -213,6 +249,12 @@ impl Shell {
     /// One room's event, never handled as another's.
     pub(super) fn room_event(&mut self, room: Option<&RoomUrl>, e: Event, cx: &mut Context<Self>) {
         self.apart_sync(cx);
+        // to the clipboard, named by the room that answered: it may be off screen by now
+        let e = match e {
+            Event::InviteLink(link) => return self.invite_made(&self.event_address(room), Ok(link), cx),
+            Event::InviteRefused(why) => return self.invite_made(&self.event_address(room), Err(why), cx),
+            e => e,
+        };
         // a transfer's answer names its transfer, and the click is the call's: whichever room says it
         let anywhere = matches!(
             &e,
@@ -248,6 +290,12 @@ impl Shell {
             _ => {}
         }
         cx.notify();
+    }
+
+    fn event_address(&self, room: Option<&RoomUrl>) -> String {
+        let here = || self.current.clone().unwrap_or_default();
+        room.filter(|r| self.other_room(Some(r)))
+            .map_or_else(here, |r| self.address_of(r))
     }
 
     /// The address a room was saved under, else its name in the URL.

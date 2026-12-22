@@ -223,6 +223,23 @@ pub fn also_in<'a, K>(
         .collect()
 }
 
+/// A name for someone with access (#546): who is here or was seen here, else the account's name. A guest who isn't here
+/// has none, so the start of their id tells them apart.
+#[must_use]
+pub fn access_name(people: &PeopleVm, who: &str) -> String {
+    let guest = who.strip_prefix("g:");
+    if let Some(m) = people.members.iter().find(|m| m.who.as_deref() == Some(who)) {
+        return format!("{}{}", m.name, if guest.is_some() { " (guest)" } else { "" });
+    }
+    if let Some(o) = people.offline.iter().find(|o| o.who == who) {
+        return o.name.clone();
+    }
+    match guest {
+        Some(g) => format!("Guest {}", g.chars().take(4).collect::<String>()),
+        None => who.strip_prefix("a:").unwrap_or(who).to_owned(),
+    }
+}
+
 /// The member list's groups (people.ts `renderMembers`): Online (signed in), Guests, and Offline (invisible people here,
 /// then accounts seen before).
 #[derive(Debug, Default)]
@@ -546,6 +563,25 @@ mod tests {
             who: None,
             lite: false,
         }
+    }
+
+    #[test]
+    fn access_is_listed_by_name() {
+        let mut p = PeopleVm::default();
+        let of = |name: &str, who: &str| PersonVm {
+            who: Some(who.into()),
+            ..person(name)
+        };
+        p.members = vec![of("Ann", "a:ann1"), of("Bea", "g:12ab34cd12ab34cd")];
+        p.offline = vec![OfflineVm {
+            who: "a:cal7".into(),
+            name: "Cal".into(),
+            pic: None,
+            seen: Ms(1),
+        }];
+        let names =
+            ["a:ann1", "g:12ab34cd12ab34cd", "a:cal7", "a:dee", "g:99ff00aa99ff00aa"].map(|w| access_name(&p, w));
+        assert_eq!(names, ["Ann", "Bea (guest)", "Cal", "dee", "Guest 99ff"]);
     }
 
     #[test]

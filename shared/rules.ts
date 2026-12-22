@@ -749,6 +749,16 @@ const MB = (n) => `${Math.round(n / 2 ** 20)} MB`;
 const GB = (n) => `${Math.round(n / 2 ** 30)} GB`;
 const jamNum = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : undefined);
 const jamInt = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : undefined);
+// Regions being dragged (#697): { t: 'jamDrag', song, at: [{ track, start, length }] } is relayed to the others who have
+// that song open as { t: 'jamDrag', id, song, at }, never stored; no `at` or [] ends it. Anything else in it: dropped.
+LIMITS.jamDrag = { n: 10, ms: 1000, error: 'too many' }; // per member, dropped without a word
+function dragOf(msg) {
+  const at = msg.at ?? [];
+  if (typeof msg.song !== 'string' || msg.song.length > 40 || !Array.isArray(at) || at.length > 16) return null;
+  const out = at.map((r) => ({ track: jamInt(r?.track, 1, 2 ** 31), start: jamInt(r?.start, 0, HOUR), length: jamInt(r?.length, 1, HOUR) }));
+  return out.every((r) => Object.values(r).every((v) => v !== undefined)) ? { song: msg.song, at: out } : null;
+}
+export { dragOf };
 const bpmOf = (v) => (typeof v === 'number' && v >= 30 && v <= 300 ? Math.round(v) : undefined);
 const clipsOf = (song) => song.tracks.flatMap((t) => t.clips);
 // ---------- instrument tracks: a track with `sound` ({kind: keys|bass|pad|drums}, or a VST3 instrument {kind: 'plugin',
