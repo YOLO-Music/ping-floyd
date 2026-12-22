@@ -9,6 +9,7 @@ use gpui::{
 use pf_core::notice::{Tone, tone};
 
 use super::{Shell, pal};
+use crate::widgets::title_bar::HEIGHT;
 
 const FADE: Duration = Duration::from_secs(5);
 
@@ -64,13 +65,15 @@ impl Shell {
             .border_color(rgb(crate::mixer::look::line()))
             .shadow_lg()
             .bg(rgb(p.panel))
-            .child(crate::widgets::notice::line("notice", text))
+            .child(crate::widgets::notice::line("notice", text).min_w_0()) // a long one wraps
             .child(close);
         Some(
             gpui::deferred(
                 div()
                     .absolute()
-                    .top(gpui::rems(40. / 16.))
+                    // under the window's title bar and the 48 px header: it hides nothing you click
+                    .top(gpui::px(HEIGHT))
+                    .pt(gpui::rems(56. / 16.))
                     .left_0()
                     .right_0()
                     .flex()

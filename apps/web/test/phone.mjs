@@ -116,6 +116,10 @@ if (!(await up(SITE))) throw new Error('wrangler dev did not start');
 // A headless Chrome of its own (port, profile), over the DevTools protocol: `browser` opens its windows
 async function chrome(port) {
   start(CHROME, [
+    // a headless Chrome on Linux has no pointer at all; a computer has a mouse (touch pages override this)
+    '--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2',
+    // a window behind newer ones counts as hidden on macOS: no frames, so no ResizeObserver
+    '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
     '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(tmp, `chrome-${port}`)}`, '--mute-audio',
     '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--no-first-run', '--no-default-browser-check', 'about:blank'
   ]);
@@ -383,7 +387,7 @@ async function recording() {
     await join(q, room, 'max');
     await q.until(`return !!$('.composer textarea')`, 15000);
     await q.evaluate(`const f = fetch; window.__post = 1; window.fetch = async (u, o) => {
-      if (String(u).includes('/jam/blob/')) { if (${JSON.stringify(blobs)} === 'once' && !window.__once) return (window.__once = 1), new Response('', { status: 500 }); window.__once && window.__once++; if (${JSON.stringify(blobs)} === 'fail') return new Response('', { status: 500 }); if (${JSON.stringify(blobs)} === 'slow') { window.__slow = (window.__slow || 0) + 1; await new Promise((r) => setTimeout(r, 4000)); window.__slow--; } }
+      if (String(u).includes('/jam/blob/')) { if (${JSON.stringify(blobs)} === 'once' && !window.__once) return (window.__once = String(u)), new Response('', { status: 500 }); if (window.__once === String(u)) window.__again = 1; if (${JSON.stringify(blobs)} === 'fail') return new Response('', { status: 500 }); if (${JSON.stringify(blobs)} === 'slow') { window.__slow = (window.__slow || 0) + 1; await new Promise((r) => setTimeout(r, 4000)); window.__slow--; } }
       if (o?.method === 'POST' && String(u).includes('/jam/') && !window.__post) throw new TypeError('offline');
       return f(u, o); }`);
     await q.evaluate(`window.__call = 1`); // the call's mic is Chrome's fake device
@@ -404,9 +408,9 @@ async function recording() {
   await fresh('fail');
   await q.evaluate(`window.__lag = 1500`);
   await clickText(q, '.recorder .chip', 'Record');
-  await q.until(`return /didn't download/.test($('.recorder')?.textContent)`, 10000);
-  await sleep(3000);
-  check('record: a start that fails leaves your mic in the call as it was', await q.until(`return !$('.me-row [aria-label="Unmute"]')`, 8000), await q.evaluate(`return $('.recorder')?.textContent`));
+  await q.until(`return !!window.__gum && !$('.rec-button')?.disabled && /didn't download/.test($('.recorder')?.textContent)`, 30000);
+  await sleep(3000); // the mute's late echo arrives
+  check('record: a start that fails leaves your mic in the call as it was', await q.until(`return !$('.me-row [aria-label="Unmute"]')`, 30000), await q.evaluate(`return document.visibilityState + ' ' + $('.rec-button')?.textContent + ' ' + $('.recorder')?.textContent`));
   await fresh('');
   await q.evaluate(`window.__lag = 1500`);
   await clickText(q, '.recorder .chip', 'Record');
@@ -414,7 +418,7 @@ async function recording() {
   check('record: a take mutes you in the call', await q.until(`return !!$('.me-row [aria-label="Unmute"]')`, 5000));
   await sleep(3500);
   await clickText(q, '.recorder .chip', 'Stop');
-  check('…and its end unmutes you', await q.until(`return !!$('.me-row [aria-label="Mute"]')`, 5000));
+  check('…and its end unmutes you', await q.until(`return !!$('.me-row [aria-label="Mute"]')`, 30000), await q.evaluate(`return $('.rec-button')?.textContent + ' | ' + $('.recorder')?.textContent`)); // the take's last chunks are kept first
   await q.until(`return !$('.pending') && !$('.rec-button')?.disabled`, 10000);
   await clickText(q, '.recorder .chip', 'Record');
   await recording_();
@@ -428,8 +432,9 @@ async function recording() {
   check('record: unmuted and muted again by hand mid-take, you stay muted after it', await muted());
   await q.evaluate(`$('.me-row [aria-label="Unmute"]').click()`);
   // one 500 for a take is tried again
+  await q.until(`return !$('.pending') && !$('.rec-button')?.disabled`, 30000); // the last take is in the room before the reload
   await fresh('once');
-  check('record: a take that answers 500 once still downloads', await q.until(`return window.__once === 2 && !!$('.lane .region svg path') && !/didn't download/.test($('.song')?.textContent)`, 10000), await q.evaluate(`return window.__once + ' ' + $('.song')?.textContent.slice(0, 200)`));
+  check('record: a take that answers 500 once still downloads', await q.until(`return window.__again === 1 && !!$('.lane .region svg path') && !/didn't download/.test($('.song')?.textContent)`, 30000), await q.evaluate(`return window.__again + ' ' + $('.song')?.textContent.slice(0, 200)`));
   // out of the call mid-take, and back in
   await q.until(`return !$('.pending') && !$('.rec-button')?.disabled`, 10000);
   await clickText(q, '.recorder .chip', 'Record');
@@ -458,14 +463,17 @@ async function recording() {
   check('record: a take stopped while it starts leaves the song stopped and the transport working', loop && (await q.evaluate(`return !!$('.transport [aria-label="Play"]') && /mic went away/.test($('.recorder').textContent)`)), `loop toggles: ${loop}, ${await q.evaluate(`return $('.recorder').textContent`)}, ${await q.evaluate(`return $('.transport .primary').getAttribute('aria-label') + ' at ' + $('.clock').textContent`)}`);
   // one chunk the browser won't keep: what is kept ends there, with no hole
   await fresh('');
-  await q.evaluate(`window.__post = 0; window.__failed = 0; const put = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function (v, ...a) { if (this.name === 'chunks' && v.n === 12 && !__failed++) throw new DOMException('full', 'QuotaExceededError'); return put.call(this, v, ...a); }`);
+  await q.evaluate(`window.__post = 0; window.__failed = 0; const put = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function (v, ...a) { if (this.name === 'chunks' && window.__fail && !__failed++) { window.__id = v.id; window.__n = v.n; throw new DOMException('full', 'QuotaExceededError'); } return put.call(this, v, ...a); }`);
   await clickText(q, '.recorder .chip', 'Record');
-  await q.until(`return __failed && /Couldn't reach the room/.test($('.pending')?.textContent ?? '')`, 15000);
-  const kept = await q.evaluate(`const db = await new Promise((r) => { const o = indexedDB.open('pf-takes'); o.onsuccess = () => r(o.result); });
+  await recording_();
+  await sleep(4000); // past the one-bar count-in: a take with nothing after it is dropped, rightly
+  await q.evaluate(`window.__fail = 1`);
+  const stored = `const db = await new Promise((r) => { const o = indexedDB.open('pf-takes'); o.onsuccess = () => r(o.result); });
     const all = (s) => new Promise((r) => { const q = db.transaction(s).objectStore(s).getAll(); q.onsuccess = () => r(q.result); });
-    const take = (await all('takes')).sort((a, b) => a.ts - b.ts).at(-1), c = (await all('chunks')).filter((x) => x.id === take.id);
-    return { ns: c.map((x) => x.n).join(), stored: c.reduce((n, x) => n + x.pcm.length, 0), frames: take.frames };`);
-  check('record: after a chunk fails to be kept nothing more is stored, and the take counts only what is', kept.ns === [...Array(12).keys()].join() && kept.frames === kept.stored, JSON.stringify(kept));
+    const take = (await all('takes')).find((t) => t.id === window.__id), c = (await all('chunks')).filter((x) => x.id === window.__id);`;
+  await q.until(`${stored} return !!take?.why`, 30000);
+  const kept = await q.evaluate(`${stored} return { failed: window.__n, why: take?.why, ns: c.map((x) => x.n).join(), stored: c.reduce((n, x) => n + x.pcm.length, 0), frames: take?.frames };`);
+  check('record: after a chunk fails to be kept nothing more is stored, and the take counts only what is', kept.failed > 0 && kept.ns === [...Array(kept.failed).keys()].join() && kept.frames === kept.stored, JSON.stringify(kept));
   await clickText(q, '.pending .chip', 'Discard');
   await clickText(q, '.question button', 'Discard');
   await q.close();
@@ -773,8 +781,10 @@ async function songWide() {
   check('wide 1280×800: all 4 tracks, the ruler, the transport and the notes panel are on screen', at.tracks === 4 && at.seen === 4 && at.top < 130 && at.side?.[0] === 320 && at.side[2] === 'beside' && at.side[3] === true && (await r.evaluate(`return !!$('.side .note') && !!$('.transport .lcd')`)), JSON.stringify(at));
   for (const [w, h, where] of [[1440, 900, 'beside'], [1024, 768, 'beside']]) {
     await size(r, w, h);
+    await r.until(`const t = $('.timeline'); return t.scrollWidth <= t.clientWidth + 1`, 15000);
     const m = await read(r);
-    check(`wide ${w}×${h}: at most two header rows, the panel ${where} the timeline, no page scroll`, m.names === 1 && m.rows <= 2 && !m.scrolls && m.side?.[2] === where && m.side[3] === true && m.seen === 4 && m.side[0] === (w < 1200 ? 280 : 320) && !m.over.length && m.wide <= 0, JSON.stringify(m));
+    const seen = await r.evaluate(`return document.visibilityState`);
+    check(`wide ${w}×${h}: at most two header rows, the panel ${where} the timeline, no page scroll`, m.names === 1 && m.rows <= 2 && !m.scrolls && m.side?.[2] === where && m.side[3] === true && m.seen === 4 && m.side[0] === (w < 1200 ? 280 : 320) && !m.over.length && m.wide <= 0, `${seen} ${JSON.stringify(m)}`);
   }
   await pictures(r, '4tracks', 'dark');
   await size(r, 1280, 800);
@@ -837,6 +847,7 @@ async function roomLooks() {
   await sam.join('sam', 'pf-web-test-pw');
   await sam.next('welcome');
   const settings = async (p) => {
+    await p.until(`return !!$('[aria-label="More"]')`, 20000);
     await click(p, '[aria-label="More"]');
     await p.until(`return $$('.sheet .rows button').some((b) => b.textContent.includes('Room settings'))`, 10000);
     await clickText(p, '.sheet .rows button', 'Room settings');
@@ -1109,6 +1120,19 @@ async function accountAndDiscord(room) {
   await sleep(6000);
   await restart(e);
   await shows('scenes: ...and no device brings it back', e, 'Two');
+  // Your rooms (#1457): 50 are kept, the oldest one past that is named, and a forgotten one stays forgotten
+  await e2.evaluate(`localStorage.rooms = JSON.stringify(Array.from({ length: 50 }, (_, i) => ({ address: 'made-up-' + (50 - i), password: 'pw', t: 50 - i })))`);
+  await e2.go(SITE);
+  check('your rooms: with 50 here and one more on the account, the oldest goes and is named', await e2.until(`return /made-up-1 was dropped/.test(document.body.textContent) && $$('.join-card .rooms li').length === 50`, 20000), await e2.evaluate(`return $$('.join-card .rooms li').length + ' ' + ($('.toast')?.textContent ?? '')`));
+  await sleep(6000);
+  await click(e2, '[aria-label="Forget made-up-30"]');
+  await sleep(8000);
+  const kept = `return $$('.join-card .rooms li').length === 49 && !localStorage.rooms.includes('made-up-30"') && localStorage.rooms.includes('made-up-31"')`;
+  check('your rooms: one forgotten while signed in is not brought back by the account', await e2.evaluate(kept), await e2.evaluate(`return $$('.join-card .rooms li').length + ' ' + (localStorage.roomsGone ?? '')`));
+  await e2.go(SITE);
+  await e2.until(`return !!$('.join-card button.primary') && !$('.join-card button.primary').disabled`, 15000);
+  await sleep(4000);
+  check('your rooms: ...nor at the next start', await e2.evaluate(kept), await e2.evaluate(`return $$('.join-card .rooms li').length + ''`));
   await e2.close();
   await e.key('Escape');
   await e.until(`return !$('.sheet')`);
@@ -1822,7 +1846,7 @@ try {
   check('a reminder chip sets it (shown, saved with remindAt)', await a.until(`return /^Reminder /.test($('.saved .hint')?.textContent ?? '') && !!JSON.parse(localStorage.saved)[0].remindAt`));
   // a due reminder fires: its toast names the message (the page checks every 30 s), and the list says it was sent
   await a.evaluate(`const l = JSON.parse(localStorage.saved); l[0].remindAt = Date.now() - 1000; localStorage.saved = JSON.stringify(l)`);
-  check('a due reminder fires as a toast "Reminder: <name>" and the list says Reminder sent', (await a.until(`return /^Reminder: /.test($('.toast-card')?.textContent ?? '')`, 40000)) && (await a.until(`return $('.saved .hint')?.textContent === 'Reminder sent'`, 10000)), await a.evaluate(`return $('.toasts')?.textContent + ' | ' + $('.saved .hint')?.textContent`));
+  check('a due reminder fires as a toast "Reminder: <name>" and the list says Reminder sent', (await a.until(`return /^Reminder: /.test($('.toast-card')?.textContent ?? '')`, 40000)) && (await a.until(`return $('.saved .hint')?.textContent === 'Reminder sent'`, 10000)), await a.evaluate(`return document.visibilityState + ' ' + JSON.stringify(__notes.map((n) => n.title)) + ' ' + $('.toasts')?.textContent + ' | ' + $('.saved .hint')?.textContent`));
   await a.evaluate(`$('.saved .chip.icon').click()`);
   check('the x chip empties the list', await a.until(`return /Nothing saved/.test($('.saved').textContent) && localStorage.saved === '[]'`));
   await a.key('Escape');
