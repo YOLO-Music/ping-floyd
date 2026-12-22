@@ -353,6 +353,7 @@ impl Shell {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -473,5 +474,38 @@ mod tests {
             (false, true),
             "no menu bar icon: the Dock icon stays"
         );
+    }
+
+    /// The whole way from a toast's click (Windows calls back on its own thread) to the window.
+    #[gpui::test]
+    fn a_clicked_notification_brings_the_window_back(cx: &mut gpui::TestAppContext) {
+        let h = crate::views::harness::shell("toast-click", false, cx);
+        let window = h.window.into();
+        let clicks = h
+            .window
+            .update(cx, |s, _, _| {
+                // no real tray icon in a test
+                s.tray_ui = Some(TrayUi {
+                    window,
+                    tray: None,
+                    picks: mpsc::unbounded_channel().0,
+                    shown: None,
+                    dock_icon: true,
+                    login_item: false,
+                    _follow: Subscription::new(|| {}),
+                });
+                s.notify_ui.clicks.clone()
+            })
+            .unwrap();
+        let other = cx.add_window(|_, _| gpui::Empty);
+        other.update(cx, |_, w, _| w.activate_window()).unwrap();
+        cx.run_until_parked();
+        let front = |cx: &mut gpui::TestAppContext| h.window.update(cx, |_, w, _| w.is_window_active()).unwrap();
+        assert!(!front(cx));
+        std::thread::spawn(move || clicks.send(pf_core::notify::Target::Schedule).unwrap())
+            .join()
+            .unwrap();
+        cx.run_until_parked();
+        assert!(front(cx));
     }
 }

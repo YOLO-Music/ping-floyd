@@ -39,7 +39,7 @@ pub(crate) struct NotifyUi {
     visibility: Option<Subscription>,
     /// Why the last picked file was refused.
     pub sound_error: Option<String>,
-    clicks: mpsc::UnboundedSender<Target>,
+    pub(super) clicks: mpsc::UnboundedSender<Target>,
     window: Option<AnyWindowHandle>,
     activation: Option<Subscription>,
     title: String,
