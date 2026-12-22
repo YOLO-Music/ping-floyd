@@ -944,9 +944,8 @@ impl WebFriend {
             "rollback" => drop(self.pc.set_remote_description(rollback()).await),
             "answer" => {
                 let remote = Sdp::parse(sdp, SdpType::Answer).unwrap();
-                if let Err(e) = self.pc.set_remote_description(remote).await {
-                    println!("their end refused our answer: {e}");
-                }
+                // refused when they took their offer back meanwhile: theirs goes again after ours
+                drop(self.pc.set_remote_description(remote).await);
             }
             _ => {
                 if self.pc.signaling_state() != SignalingState::Stable {
@@ -1299,7 +1298,6 @@ fn todays_app_turning_its_camera_off_leaves_ours() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
     for (me, camera) in [(1, true), (3, true), (1, false), (3, false)] {
-        println!("we are {me}, camera {camera}");
         let stop = Arc::new(AtomicBool::new(false));
         let mut web = WebFriend::new(me, &stop);
         let ours = VideoFeed::default();
@@ -1342,7 +1340,8 @@ fn todays_app_turning_its_camera_off_leaves_ours() {
             shared.unwrap().stop().unwrap();
             web.offer().await;
             moment(&mut web, 3000).await;
-            web.until(10, "ours still at theirs", |w| w.hears(kind) == want).await;
+            let case = format!("ours still at theirs (we are {me}, camera {camera})");
+            web.until(10, &case, |w| w.hears(kind) == want).await;
             stop.store(true, Ordering::Relaxed);
             web.pc.close();
             web.calls.close().await;
