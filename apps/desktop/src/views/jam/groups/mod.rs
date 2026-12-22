@@ -3,6 +3,8 @@
 
 mod head;
 mod paint;
+#[cfg(test)]
+mod window_tests;
 
 use std::collections::BTreeSet;
 
