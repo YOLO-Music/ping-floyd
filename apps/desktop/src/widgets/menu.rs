@@ -225,8 +225,10 @@ impl Render for Menu {
             let lit = self.at == Some(i);
             let (label, danger, check) = (it.label.clone(), it.danger, it.checked);
             let hint: Option<SharedString> = if it.sub.is_some() { None } else { it.hint.clone() };
+            let name = label.clone();
             let mut r = div()
                 .id(("menu-row", i))
+                .debug_selector(move || format!("menu-row-{name}"))
                 .role(if check.is_some() {
                     Role::MenuItemRadio
                 } else {
