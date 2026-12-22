@@ -1,6 +1,6 @@
 // What the page itself shows (not the room's state): the tab, the open conversation, the drawer, and the browser's
 // own jobs: the phone layout, keeping the screen on in a call, and staying on the deployed version.
-import { core, session, send, me, myVoice, openMic, closeMic, notice } from './core.svelte.js';
+import { core, signin, session, send, me, myVoice, openMic, closeMic, notice } from './core.svelte.js';
 
 // web.md: phones are ≤700 px wide, or a touch screen ≤500 px tall (on its side)
 const PHONE = '(max-width: 700px), (pointer: coarse) and (max-height: 500px)';
@@ -60,7 +60,8 @@ export async function checkBuild() {
     return;
   }
   if (!live || live === mine) return;
-  if (myVoice() || typedPassword()) ui.update = true;
+  // the recovery code is shown once, and an account request may be about to show it
+  if (myVoice() || typedPassword() || signin.recovery || core.account.busy) ui.update = true;
   else reloadForUpdate();
 }
 
