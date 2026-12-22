@@ -23,8 +23,9 @@ const freePort = () =>
     });
   });
 
-// the two Workers on one wrangler dev; allowed: the real Worker's ALLOWED_DISCORD (undefined: none)
-async function start(dc, allowed) {
+// the two Workers on one wrangler dev; allowed: the real Worker's ALLOWED_DISCORD (undefined: none); older: its Accounts
+// object is from before invites that wait (#548), as the live one is until its next deploy
+async function start(dc, allowed, older) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-next-'));
   const main = slash(path.join(__dirname, 'worker.ts')),
     assets = slash(path.join(__dirname, '../out/renderer')); // in git (.assetsignore): no web build needed
@@ -36,10 +37,11 @@ async function start(dc, allowed) {
   const real = fs
     .readFileSync(path.join(__dirname, 'wrangler.toml'), 'utf8')
     .replace('name = "ping-floyd"', 'name = "pf-next-accounts"')
-    .replace('main = "worker.ts"', `main = "${main}"`)
+    .replace('main = "worker.ts"', `main = "${older ? slash(path.join(dir, 'older.ts')) : main}"`)
     .replace(/^directory = .*$/m, `directory = "${assets}"`)
     .replace(/^routes = .*$/m, '');
   const vars = { DISCORD_CLIENT_ID: 'dcid', DISCORD_CLIENT_SECRET: 'dsecret', DISCORD_AUTH: `${dc.url}/oauth2/authorize`, DISCORD_API: `${dc.url}/api`, ...(allowed && { ALLOWED_DISCORD: allowed }) };
+  if (older) fs.writeFileSync(path.join(dir, 'older.ts'), `import { Accounts } from '${main}';\ndelete Accounts.prototype.leaveInvite;\nexport * from '${main}';\nexport { default } from '${main}';\n`);
   fs.writeFileSync(path.join(dir, 'next.toml'), next);
   fs.writeFileSync(
     path.join(dir, 'real.toml'),
@@ -164,6 +166,21 @@ test("an invite waiting for someone away (#548) goes through the shared Accounts
     // the site is the Worker's to say, whatever the app sends
     const got = await s.call('invites', { token: two.token, site: 'ping.shittydev.com' }, '10.7.2.2');
     assert.deepStrictEqual(got.invites.map((i) => i.room), ['next-band'], JSON.stringify(got));
+  } finally {
+    await s.stop();
+  }
+});
+
+test("with an account server from before #548, an invite says it couldn't be left, and the access stands", async () => {
+  const s = await start(dc, 'dev.one', true);
+  try {
+    const one = await s.signIn('7000000000000011', 'dev.one', '10.7.4.1');
+    assert.equal((await s.join('next-old', one.token, '10.7.4.1')).t, 'welcome');
+    const c = s.last();
+    await c.send({ t: 'grant', who: 'a:someone-away', later: true });
+    assert.match((await c.next('grant', 10000)).error, /have access now, but your invite couldn't be left/);
+    await c.send({ t: 'admin', do: 'access' });
+    assert.ok((await c.next('access', 10000)).grants.some((g) => g.who === 'a:someone-away'));
   } finally {
     await s.stop();
   }
