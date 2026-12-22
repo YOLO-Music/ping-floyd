@@ -290,7 +290,7 @@ const LIMITS: Record<string, any> = {
 LIMITS.signup = { n: 5, all: 200, ms: 864e5, error: 'Too many new accounts from here today. Try again tomorrow.' };
 // Both servers: a socket message's most (bigger closes the socket), how long a socket may wait before joining, the newest
 // resume secrets kept, wrong passwords before a lockout and its length
-const MESSAGE_MAX = 384 * 1024; // a room sticker's data: URL is up to ~350k characters (#623)
+const MESSAGE_MAX = 256 * 1024;
 const JOIN_WAIT_MS = 10000;
 const RESUMES = 500;
 const LOCKOUT = { tries: 5, ms: 60000 };

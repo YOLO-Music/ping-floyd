@@ -18,7 +18,6 @@ import {
   nonceOf,
   limited,
   shown,
-  MESSAGE_MAX,
   JOIN_WAIT_MS,
   RESUMES,
   LOCKOUT,
@@ -56,6 +55,7 @@ import {
 import { createRoom } from '../shared/room-core.ts'; // the room logic shared with desktop/host.ts (#504)
 import { searchGifs, previewTarget, fetchPreview, PREVIEW_PER_MINUTE, PREVIEW_CACHE_MS, GIF_PAGES_ROOM } from './previews.js'; // GIF search and link previews
 import { stickerMessage, stickerNames } from './stickers.js';
+import { STICKER_MESSAGE_MAX } from '../shared/stickers.ts';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const OFFLINE_MAX = 100; // signed-in accounts listed as Offline (#610; OFFLINE_MAX var: tests); one not seen for IDLE_MS is forgotten
 const TRASH_EACH = 40; // Drive files trashed per event (driveTrash)
@@ -534,7 +534,7 @@ export class Room extends DurableObject {
   }
 
   async webSocketMessage(ws, raw) {
-    if (typeof raw !== 'string' || raw.length > MESSAGE_MAX) return ws.close(1009, 'too big');
+    if (typeof raw !== 'string' || raw.length > STICKER_MESSAGE_MAX) return ws.close(1009, 'too big');
     let msg: Untrusted;
     try {
       msg = JSON.parse(raw);

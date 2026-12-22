@@ -3,6 +3,9 @@
 import { plain } from './rules.ts';
 
 export const STICKER_MAX = 30; // per room
+// A room server's socket message at most: a sticker's data: URL is up to ~350k characters (today's host, which has no
+// stickers, keeps rules.ts MESSAGE_MAX).
+export const STICKER_MESSAGE_MAX = 384 * 1024;
 export const STICKER_BYTES = 256 * 1024;
 const SIDE = 320;
 const PIC = /^data:image\/(png|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/;

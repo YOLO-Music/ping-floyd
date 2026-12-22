@@ -183,7 +183,8 @@ const cases = {
       'emoji',
       ...(D.adminKeys ? ['key'] : []),
       ...(D.fileMax ? ['fileMax'] : []),
-      ...(D.offline ? ['offline'] : [])
+      ...(D.offline ? ['offline'] : []),
+      ...(D.stickers ? ['stickers'] : [])
     ];
     assert.deepEqual(Object.keys(a.welcome).sort(), keys.sort());
     assert.equal(a.welcome.fileMax, D.fileMax); // self-hosted rooms stay peer to peer for chat files

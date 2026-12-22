@@ -1014,7 +1014,7 @@ test('chat search: per address, and at most LIMITS.roomSearch an hour per room',
 
 test('oversized and junk messages are dropped without taking the room down', async () => {
   const c = client('junk');
-  await c.send('x'.repeat(300 * 1024));
+  await c.send('x'.repeat(400 * 1024));
   await c.closed;
   const d = client('junk');
   await d.send('not json');

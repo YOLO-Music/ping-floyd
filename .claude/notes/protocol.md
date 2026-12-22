@@ -25,7 +25,7 @@ Conventions:
 
 ### Frames
 - Text frames of JSON objects, one message each, `{t: <type>, ...fields}`.
-- At most `MESSAGE_MAX` (384 KiB: a room sticker is the biggest, #623). **Worker:** a longer frame, or a binary one, closes the socket (1009 "too big"). **Host:** `ws`'s `maxPayload` closes it; binary frames are parsed as text.
+- At most `MESSAGE_MAX` (256 KiB on the host; 384 KiB on the room server and pf-relay, for a room sticker, #623). **Worker:** a longer frame, or a binary one, closes the socket (1009 "too big"). **Host:** `ws`'s `maxPayload` closes it; binary frames are parsed as text.
 - Not JSON, or not an object: dropped silently.
 - Keepalive: the client sends the bare text `ping` every 30 s; the server answers `pong` (not JSON). **Worker:** answered by Cloudflare without waking the room (`setWebSocketAutoResponse`). **Host:** a socket silent 75 s (`IDLE_MS` in host.ts) is terminated.
 - **Host only:** the upgrade must carry no `Origin` header or `Origin: file://` (the desktop page). A website in the host's browser could otherwise reach `ws://127.0.0.1`, where loopback is admin. A native client must send no `Origin`.
