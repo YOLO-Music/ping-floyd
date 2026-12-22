@@ -332,7 +332,7 @@ impl Shell {
             .flex_col()
             .bg(rgb(p.panel))
             .child(header)
-            .child(scroll)
+            .child(crate::widgets::scroll("sidebar-bar", scroll))
             .children(update_wanted.then(|| div().px_2().child(update)))
             .child(me_panel)
     }

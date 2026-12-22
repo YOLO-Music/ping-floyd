@@ -1,0 +1,342 @@
+//! A slim scrollbar over a scrolling element, so a list that goes on says so. It takes no room: it is drawn over the
+//! element's right (and, for a sideways one, bottom) edge, can be dragged, and hides while the pointer is elsewhere
+//! when the system says to (Windows' "Always show scrollbars", the Mac's "Show scroll bars").
+use gpui::{
+    AnyElement, App, Axis, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
+    InspectorElementId, IntoElement, LayoutId, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ScrollHandle, StatefulInteractiveElement, Window, fill, point, px, rgba, size,
+};
+
+/// The strip that takes the mouse, the thumb drawn in it, and the shortest a thumb gets.
+const STRIP: f32 = 10.;
+const THUMB: f32 = 6.;
+const MIN_THUMB: f32 = 28.;
+
+/// `el` with scrollbars. `el` scrolls itself (`overflow_*_scroll`) and has no `track_scroll` of its own.
+pub fn scroll<E>(key: impl Into<ElementId>, el: E) -> Scrollbar
+where
+    E: StatefulInteractiveElement + IntoElement + 'static,
+{
+    Scrollbar::new(key, Box::new(move |h| el.track_scroll(&h).into_any_element()), None)
+}
+
+/// [`scroll`] for an element that already tracks `handle`.
+pub fn scroll_tracked(key: impl Into<ElementId>, handle: &ScrollHandle, el: impl IntoElement + 'static) -> Scrollbar {
+    let el = el.into_any_element();
+    Scrollbar::new(key, Box::new(move |_| el), Some(Scrolled::Handle(handle.clone())))
+}
+
+/// [`scroll`] for a `list` element and its state.
+pub fn scroll_list(key: impl Into<ElementId>, list: &ListState, el: impl IntoElement + 'static) -> Scrollbar {
+    let el = el.into_any_element();
+    Scrollbar::new(key, Box::new(move |_| el), Some(Scrolled::List(list.clone())))
+}
+
+#[derive(Clone)]
+enum Scrolled {
+    Handle(ScrollHandle),
+    List(ListState),
+}
+
+impl Scrolled {
+    fn viewport(&self) -> Bounds<Pixels> {
+        match self {
+            Self::Handle(h) => h.bounds(),
+            Self::List(l) => l.viewport_bounds(),
+        }
+    }
+
+    /// How far it can scroll, and how far it has.
+    fn extent(&self, axis: Axis) -> (Pixels, Pixels) {
+        let (max, at): (Point<Pixels>, Point<Pixels>) = match self {
+            Self::Handle(h) => (h.max_offset(), h.offset()),
+            Self::List(l) => (l.max_offset_for_scrollbar(), l.scroll_px_offset_for_scrollbar()),
+        };
+        match axis {
+            Axis::Vertical => (max.y, -at.y),
+            Axis::Horizontal => (max.x, -at.x),
+        }
+    }
+
+    fn scroll_to(&self, axis: Axis, to: Pixels) {
+        match self {
+            Self::Handle(h) => {
+                let mut at = h.offset();
+                match axis {
+                    Axis::Vertical => at.y = -to,
+                    Axis::Horizontal => at.x = -to,
+                }
+                h.set_offset(at);
+            }
+            Self::List(l) => l.set_offset_from_scrollbar(point(px(0.), -to)),
+        }
+    }
+
+    fn dragging(&self, on: bool) {
+        if let Self::List(l) = self {
+            if on {
+                l.scrollbar_drag_started();
+            } else {
+                l.scrollbar_drag_ended();
+            }
+        }
+    }
+}
+
+/// The thumb's start and length along a track `view` long, when `max` more than that can be scrolled to.
+fn thumb(view: f32, max: f32, at: f32) -> Option<(f32, f32)> {
+    if max < 1. || view <= MIN_THUMB {
+        return None;
+    }
+    let len = (view * view / (view + max)).max(MIN_THUMB);
+    Some(((view - len) * (at / max).clamp(0., 1.), len))
+}
+
+/// How far to scroll for the thumb to start at `start` along the track.
+fn scrolled_for(view: f32, max: f32, start: f32) -> f32 {
+    let Some((_, len)) = thumb(view, max, 0.) else {
+        return 0.;
+    };
+    (start / (view - len).max(1.)).clamp(0., 1.) * max
+}
+
+#[derive(Default)]
+struct State {
+    handle: ScrollHandle,
+    /// The dragged bar, and where in its thumb the pointer holds it.
+    drag: Option<(Axis, f32)>,
+    over: bool,
+}
+
+type Build = Box<dyn FnOnce(ScrollHandle) -> AnyElement>;
+
+/// See [`scroll`].
+pub struct Scrollbar {
+    key: ElementId,
+    build: Option<Build>,
+    child: Option<AnyElement>,
+    of: Option<Scrolled>,
+}
+
+impl Scrollbar {
+    fn new(key: impl Into<ElementId>, build: Build, of: Option<Scrolled>) -> Self {
+        Self {
+            key: key.into(),
+            build: Some(build),
+            child: None,
+            of,
+        }
+    }
+}
+
+pub struct Bar {
+    axis: Axis,
+    strip: Hitbox,
+    /// Thumb start and length along the strip.
+    thumb: (f32, f32),
+}
+
+fn along(axis: Axis, p: Point<Pixels>, origin: Point<Pixels>) -> f32 {
+    match axis {
+        Axis::Vertical => f32::from(p.y - origin.y),
+        Axis::Horizontal => f32::from(p.x - origin.x),
+    }
+}
+
+impl Element for Scrollbar {
+    type RequestLayoutState = ();
+    type PrepaintState = Vec<Bar>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let state = window.use_keyed_state(self.key.clone(), cx, |_, _| State::default());
+        let handle = state.read(cx).handle.clone();
+        if let Some(build) = self.build.take() {
+            self.child = Some(build(handle.clone()));
+        }
+        self.of.get_or_insert(Scrolled::Handle(handle));
+        let id = match &mut self.child {
+            Some(c) => c.request_layout(window, cx),
+            None => window.request_layout(gpui::Style::default(), [], cx),
+        };
+        (id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<Bar> {
+        if let Some(c) = &mut self.child {
+            c.prepaint(window, cx);
+        }
+        let Some(of) = &self.of else { return Vec::new() };
+        let view = of.viewport();
+        [Axis::Vertical, Axis::Horizontal]
+            .into_iter()
+            .filter_map(|axis| {
+                let (max, at) = of.extent(axis);
+                let (strip, long) = match axis {
+                    Axis::Vertical => (
+                        Bounds::new(
+                            point(view.right() - px(STRIP), view.top()),
+                            size(px(STRIP), view.size.height),
+                        ),
+                        view.size.height,
+                    ),
+                    Axis::Horizontal => (
+                        Bounds::new(
+                            point(view.left(), view.bottom() - px(STRIP)),
+                            size(view.size.width, px(STRIP)),
+                        ),
+                        view.size.width,
+                    ),
+                };
+                let thumb = thumb(long.into(), max.into(), at.into())?;
+                // the wheel still reaches the list under the strip
+                let strip = window.insert_hitbox(strip, HitboxBehavior::BlockMouseExceptScroll);
+                Some(Bar { axis, strip, thumb })
+            })
+            .collect()
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        bars: &mut Vec<Bar>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(c) = &mut self.child {
+            c.paint(window, cx);
+        }
+        let Some(of) = self.of.clone() else { return };
+        if bars.is_empty() {
+            return;
+        }
+        let state = window.use_keyed_state(self.key.clone(), cx, |_, _| State::default());
+        let view = of.viewport();
+        let over = view.contains(&window.mouse_position());
+        let drag = state.read(cx).drag;
+        state.update(cx, |s, _| s.over = over);
+        // shortcut: scrolled from the keyboard with the pointer elsewhere, an auto-hiding bar stays hidden
+        let shown = !cx.should_auto_hide_scrollbars() || over || drag.is_some();
+        for bar in bars.drain(..) {
+            let (axis, hit, (start, len)) = (bar.axis, bar.strip, bar.thumb);
+            if shown {
+                let inset = px((STRIP - THUMB) / 2.);
+                let b = hit.bounds;
+                let shape = match axis {
+                    Axis::Vertical => {
+                        Bounds::new(point(b.left() + inset, b.top() + px(start)), size(px(THUMB), px(len)))
+                    }
+                    Axis::Horizontal => {
+                        Bounds::new(point(b.left() + px(start), b.top() + inset), size(px(len), px(THUMB)))
+                    }
+                };
+                let held = drag.is_some_and(|(a, _)| a == axis) || hit.is_hovered(window);
+                let color = (crate::palette::pal().muted << 8) | if held { 0xe0 } else { 0x90 };
+                window.paint_quad(fill(shape, rgba(color)).corner_radii(px(THUMB / 2.)));
+            }
+            let (s, h, o) = (state.clone(), hit.clone(), of.clone());
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || e.button != MouseButton::Left || !h.is_hovered(window) {
+                    return;
+                }
+                let at = along(axis, e.position, h.bounds.origin);
+                // a press beside the thumb brings the thumb's middle to it
+                let grab = if at >= start && at <= start + len {
+                    at - start
+                } else {
+                    len / 2.
+                };
+                let long = along(axis, h.bounds.bottom_right(), h.bounds.origin);
+                o.dragging(true);
+                o.scroll_to(axis, px(scrolled_for(long, o.extent(axis).0.into(), at - grab)));
+                s.update(cx, |s, cx| {
+                    s.drag = Some((axis, grab));
+                    cx.notify();
+                });
+                window.prevent_default();
+                cx.stop_propagation();
+            });
+            let (s, o) = (state.clone(), of.clone());
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                let Some((a, grab)) = s.read(cx).drag else { return };
+                if a != axis {
+                    return;
+                }
+                if e.pressed_button != Some(MouseButton::Left) {
+                    o.dragging(false);
+                    s.update(cx, |s, cx| {
+                        s.drag = None;
+                        cx.notify();
+                    });
+                    return;
+                }
+                let long = along(axis, hit.bounds.bottom_right(), hit.bounds.origin);
+                let start = along(axis, e.position, hit.bounds.origin) - grab;
+                o.scroll_to(axis, px(scrolled_for(long, o.extent(axis).0.into(), start)));
+                s.update(cx, |_, cx| cx.notify());
+            });
+        }
+        let (s, o) = (state.clone(), of.clone());
+        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble && s.read(cx).drag.is_some() {
+                o.dragging(false);
+                s.update(cx, |s, cx| {
+                    s.drag = None;
+                    cx.notify();
+                });
+            }
+        });
+        // the pointer arriving or leaving repaints, to show or hide the bar
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture && view.contains(&e.position) != state.read(cx).over {
+                state.update(cx, |s, cx| {
+                    s.over = !s.over;
+                    cx.notify();
+                });
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MIN_THUMB, scrolled_for, thumb};
+
+    #[test]
+    fn the_thumb_is_the_share_on_screen_and_dragging_it_is_the_inverse() {
+        assert_eq!(thumb(100., 0., 0.), None); // nothing more: no bar
+        assert_eq!(thumb(100., 100., 0.), Some((0., 50.)));
+        assert_eq!(thumb(100., 100., 100.), Some((50., 50.)));
+        assert_eq!(thumb(100., 100_000., 0.), Some((0., MIN_THUMB)));
+        assert_eq!(scrolled_for(100., 100., 25.), 50.);
+        assert_eq!(scrolled_for(100., 100., -9.), 0.);
+        assert_eq!(scrolled_for(100., 100., 999.), 100.);
+    }
+}

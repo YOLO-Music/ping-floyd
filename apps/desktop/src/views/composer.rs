@@ -551,7 +551,7 @@ impl Shell {
                         .child("No emoji found")
                         .into_any_element()
                 } else {
-                    grid.into_any_element()
+                    crate::widgets::scroll("emoji-bar", grid).into_any_element()
                 })
                 .into_any_element(),
         )

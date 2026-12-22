@@ -95,6 +95,7 @@ pub struct Menu {
     at: Option<usize>,
     focus: FocusHandle,
     on_close: Action,
+    scroll: gpui::ScrollHandle,
     /// Chips on top (someone in voice's connection), and the breakdown behind their ⓘ.
     chips: Option<(Vec<SharedString>, SharedString, Tooltip)>,
 }
@@ -139,6 +140,7 @@ impl Menu {
             at: None,
             focus: cx.focus_handle(),
             on_close: Rc::new(on_close),
+            scroll: gpui::ScrollHandle::new(),
             chips: None,
         }
     }
@@ -199,7 +201,8 @@ impl Focusable for Menu {
 }
 
 impl Render for Menu {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    #[allow(clippy::too_many_lines)] // one menu, top to bottom
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let back = self.stack.len() > 1;
         let items = self.items();
         let count = self.count();
@@ -222,6 +225,7 @@ impl Render for Menu {
                 .aria_position_in_set(i + 1)
                 .aria_size_of_set(count)
                 .h(gpui::rems(32. / 16.))
+                .flex_none()
                 .px_2()
                 .flex()
                 .items_center()
@@ -251,7 +255,7 @@ impl Render for Menu {
         for (j, it) in items.iter().enumerate() {
             rows.push(row(j + usize::from(back), it));
         }
-        div()
+        let menu = div()
             .id("menu")
             .role(Role::Menu)
             .aria_label(self.label.clone())
@@ -261,6 +265,7 @@ impl Render for Menu {
                 match key_of(e.keystroke.key.as_str(), m.at, m.count()) {
                     Key::Move(i) => {
                         m.at = Some(i);
+                        m.scroll.scroll_to_item(i + usize::from(m.chips.is_some()));
                         cx.notify();
                     }
                     Key::Pick(i) => m.pick(i, w, cx),
@@ -274,6 +279,7 @@ impl Render for Menu {
                         match crate::widgets::a11y::typeahead(e.keystroke.key_char.as_deref(), labels, m.at) {
                             Some(i) => {
                                 m.at = Some(i);
+                                m.scroll.scroll_to_item(i + usize::from(m.chips.is_some()));
                                 cx.notify();
                             }
                             None => return,
@@ -295,6 +301,10 @@ impl Render for Menu {
             .flex_col()
             .children(self.chips.clone().map(chips_row))
             .children(rows)
+            .max_h(window.viewport_size().height * 0.8)
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll);
+        super::scroll_tracked("menu-bar", &self.scroll, menu)
     }
 }
 

@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 
 use super::effects::RoomFx;
 use super::people::now_ms;
+use super::settings::switch;
 use super::{Shell, pal};
 use crate::mixer::FileStorage;
 use crate::platform;
@@ -820,21 +821,16 @@ impl Shell {
     pub(super) fn notify_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let n = &self.notify_ui.core;
         let dnd = self.people_ui.me.me.status.dnd();
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                toggle("dnd-btn", "Do Not Disturb", dnd).on_click(cx.listener(move |s, _, _, cx| {
-                    s.set_presence((!dnd).then_some(pf_proto::Presence::Dnd), None);
-                    cx.notify();
-                })),
-            )
-            .child(
-                div()
-                    .text_color(rgb(pal().muted))
-                    .child("No notifications, sounds or flashes; the badge stays."),
-            );
+        let mut col = div().flex().flex_col().gap_2().child(switch(
+            "dnd-btn",
+            "Do Not Disturb",
+            "No notifications, sounds or flashes; the badge stays.",
+            dnd,
+            Box::new(cx.listener(move |s, _, _, cx| {
+                s.set_presence((!dnd).then_some(pf_proto::Presence::Dnd), None);
+                cx.notify();
+            })),
+        ));
         // the OS has notifications off for the app: a quiet line saying how to allow them (read only, never asked)
         if n.switch(Switch::Toast) && self.notifications_blocked(cx) {
             col = col.child(
@@ -871,14 +867,18 @@ impl Shell {
             if let Some(h) = head {
                 col = col.child(div().pt_2().font_weight(gpui::FontWeight::BOLD).child(h));
             }
-            col = col.child(
-                toggle(("notify-switch", i), sw.label(), n.switch(sw)).on_click(cx.listener(move |s, _, _, cx| {
+            col = col.child(switch(
+                ("notify-switch", i),
+                sw.label(),
+                "",
+                n.switch(sw),
+                Box::new(cx.listener(move |s, _, _, cx| {
                     let on = s.notify_ui.core.switch(sw);
                     s.notify_ui.core.set_switch(sw, !on);
                     s.paint_unread(false, cx);
                     cx.notify();
                 })),
-            );
+            ));
             if sw == Switch::MessageSound {
                 col = col.child(self.msg_sound_row(cx));
             }

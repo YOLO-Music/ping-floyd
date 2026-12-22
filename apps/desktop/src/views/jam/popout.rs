@@ -137,3 +137,28 @@ impl Render for JamWindow {
             .children(ask)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Focusable as _, TestAppContext, VisualTestContext};
+
+    use crate::views::harness::shell;
+
+    #[gpui::test]
+    fn ctrl_k_in_the_songs_window_opens_the_switcher_in_the_main_one(cx: &mut TestAppContext) {
+        let h = shell("song-keys", false, cx);
+        cx.update(crate::views::bind_keys);
+        cx.update(crate::views::bind_shortcut_keys);
+        cx.run_until_parked();
+        let jam = h.window.update(cx, |s, _, _| s.jam.clone()).unwrap();
+        let opening = cx.update(|cx| super::open(jam.clone(), |_| {}, |_, _| None, cx));
+        cx.run_until_parked();
+        let song = cx.foreground_executor().block_test(opening).unwrap();
+        let mut window = VisualTestContext::from_window(song.into(), cx);
+        window.update(|w, cx| w.focus(&jam.focus_handle(cx), cx));
+        window.run_until_parked();
+        window.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" });
+        window.run_until_parked();
+        assert!(h.window.read_with(&window, |s, _| s.switcher.is_some()).unwrap());
+    }
+}

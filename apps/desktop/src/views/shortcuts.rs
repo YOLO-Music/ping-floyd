@@ -970,7 +970,7 @@ impl Shell {
                     .child(status),
             );
         }
-        Some(body.into_any_element())
+        Some(crate::widgets::scroll("shortcuts-bar", body).into_any_element())
     }
 }
 

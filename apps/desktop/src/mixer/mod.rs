@@ -1100,7 +1100,7 @@ impl Render for MixerWindow {
             mixer.child(console(
                 self.open.is_some(),
                 compact,
-                lane,
+                crate::widgets::scroll_tracked("lane-bar", &self.lane, lane),
                 self.render_master(compact, cx),
             ))
         };
@@ -1500,10 +1500,10 @@ fn lane(compact: bool) -> gpui::Stateful<gpui::Div> {
 fn console(
     open: bool,
     compact: bool,
-    lane: gpui::Stateful<gpui::Div>,
+    lane: crate::widgets::Scrollbar,
     pinned: gpui::Stateful<gpui::Div>,
-) -> gpui::Stateful<gpui::Div> {
-    div()
+) -> crate::widgets::Scrollbar {
+    let rows = div()
         .id("rows")
         .flex_1()
         .min_h(px(0.))
@@ -1518,7 +1518,8 @@ fn console(
                 .flex()
                 .child(lane)
                 .child(pinned),
-        )
+        );
+    crate::widgets::scroll("rows-bar", rows)
 }
 
 fn track_chip(name: &'static str, strips: usize) -> impl IntoElement {

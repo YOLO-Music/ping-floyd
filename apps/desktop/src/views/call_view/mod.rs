@@ -406,7 +406,7 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, on: &OnActi
         }
         return area
             .child(div().w_full().flex_1().min_h(px(0.)).flex().child(stage))
-            .child(strip)
+            .child(crate::widgets::scroll("call-strip-bar", strip))
             .child(dock);
     }
     let (width, height) = measured.get();

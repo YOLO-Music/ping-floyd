@@ -954,7 +954,7 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let area = div()
             .id(ElementId::NamedChild(
                 std::sync::Arc::new("editor".into()),
                 self.label.clone(),
@@ -1022,7 +1022,8 @@ impl Render for Editor {
             .track_scroll(&self.scroll)
             .px_4()
             .py(gpui::rems(11. / 16.))
-            .child(EditorElement { editor: cx.entity() })
+            .child(EditorElement { editor: cx.entity() });
+        crate::widgets::scroll_tracked("editor-bar", &self.scroll, area)
     }
 }
 
