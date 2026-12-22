@@ -15,11 +15,10 @@ use pf_core::jam::vm::{JamVm, SongRowVm, SongVm, TransferVm};
 use pf_core::{Command, JamStripVm, Phase, StripId};
 use serde_json::{Value, json};
 
-use super::questions::Gone;
 use super::rec::ArmNext;
 use super::side::{Compose, Side};
 use super::track::Naming;
-use super::{JamView, RULER_H, rows};
+use super::{Ask, JamView, RULER_H, rows};
 use crate::views::Pane;
 use crate::views::harness::{Harness, shell};
 
@@ -1697,12 +1696,12 @@ fn a_click_elsewhere_keeps_the_songs_new_name(cx: &mut TestAppContext) {
 #[gpui::test]
 fn deleting_a_chat_message_or_a_marker_asks_and_escape_drops_a_reply(cx: &mut TestAppContext) {
     let (mut h, mut v) = jam_window("jam-asks", &json!([track(1, "")]), cx);
-    for gone in [
-        Gone::Msg("jam:s1".into(), pf_proto::MsgId(7)),
-        Gone::Marker(json!({ "del": true })),
+    for what in [
+        Ask::Msg("jam:s1".into(), pf_proto::MsgId(7)),
+        Ask::Marker(json!({ "del": true })),
     ] {
         sent(&mut h);
-        jam(&h, &mut v, |_, _, cx| cx.emit(gone.clone()));
+        jam(&h, &mut v, |j, _, cx| j.ask(what.clone(), cx));
         draw(&mut v);
         assert!(sent(&mut h).is_empty(), "not before you say so");
         let yes = v.debug_bounds("confirm-yes").expect("the question").center();
@@ -1729,4 +1728,33 @@ fn deleting_a_chat_message_or_a_marker_asks_and_escape_drops_a_reply(cx: &mut Te
     draw(&mut v);
     v.simulate_keystrokes("escape");
     assert!(jam(&h, &mut v, |j, _, _| matches!(j.sc.compose, Compose::New)));
+}
+
+/// #1452: a track someone records on offers no Delete, and a question about another song goes with it.
+#[gpui::test]
+fn the_shared_question_keeps_the_jams_words_up_to_date(cx: &mut TestAppContext) {
+    let (h, mut v) = jam_window("jam-asks-live", &json!([track(1, "")]), cx);
+    let set_vm = |v: &mut VisualTestContext, vm: JamVm| {
+        h.window
+            .update(v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(vm, cx)))
+            .unwrap();
+        draw(v);
+    };
+    jam(&h, &mut v, |j, _, cx| {
+        j.ask(Ask::Track(json!({ "track": 1 }), std::collections::BTreeSet::new()), cx);
+    });
+    draw(&mut v);
+    assert!(v.debug_bounds("confirm-yes").is_some());
+    let mut locked = open(&json!([track(1, "")]));
+    locked.open.as_mut().unwrap().locks = vec![pf_core::jam::vm::LockVm {
+        name: "Robin".into(),
+        tracks: None,
+        mine: false,
+    }];
+    set_vm(&mut v, locked);
+    assert!(v.debug_bounds("confirm-no").is_some() && v.debug_bounds("confirm-yes").is_none());
+    let mut other = open(&json!([track(1, "")]));
+    other.open.as_mut().unwrap().id = "s2".into();
+    set_vm(&mut v, other);
+    assert!(v.debug_bounds("confirm-no").is_none(), "gone with its song");
 }

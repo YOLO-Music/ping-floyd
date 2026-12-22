@@ -94,7 +94,7 @@ pub fn modal(
 pub fn question(
     text: SharedString,
     no: &'static str,
-    yes: &'static str,
+    yes: impl Into<Option<&'static str>>,
     focus: &FocusHandle,
     answer: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -125,11 +125,12 @@ pub fn question(
                                 .debug_selector(|| "confirm-no".into())
                                 .on_click(move |_, w, cx| cancel(false, w, cx)),
                         )
-                        .child(
+                        // none when it can't be done just now (only Cancel)
+                        .children(yes.into().map(|yes| {
                             danger("confirm-yes", yes)
                                 .debug_selector(|| "confirm-yes".into())
-                                .on_click(move |_, w, cx| answer(true, w, cx)),
-                        ),
+                                .on_click(move |_, w, cx| answer(true, w, cx))
+                        })),
                 ),
         )
         .into_any_element()
