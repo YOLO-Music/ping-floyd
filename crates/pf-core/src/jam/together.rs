@@ -128,6 +128,11 @@ pub(crate) struct Together {
     note: Option<String>,
 }
 
+/// Samples and milliseconds go out as whole numbers: pf-proto reads them so, and pf-relay drops a `1.0`.
+fn whole(x: f64) -> u64 {
+    x.round() as u64 // saturates: never below 0
+}
+
 fn num(v: &Value, k: &str) -> Option<f64> {
     v.get(k)?.as_f64().filter(|x| x.is_finite())
 }
@@ -261,7 +266,7 @@ impl Together {
             self.note = Some("Tempo 20 to 300, 1 to 12 beats a bar.".into());
             return None;
         }
-        Some(json!({ "t": "click", "bpm": bpm, "beats": beats, "at": (self.room_now(now) + CLICK_AHEAD_MS).round() }))
+        Some(json!({ "t": "click", "bpm": bpm, "beats": beats, "at": whole(self.room_now(now) + CLICK_AHEAD_MS) }))
     }
 
     // ---- play for everyone ----
@@ -308,7 +313,7 @@ impl Together {
     /// The transport's Play while Plays for is Everyone.
     pub fn send_play(&mut self, song: &str, from: f64, loop_: Option<(f64, f64)>, now: u64) -> Value {
         let mut m = json!({
-            "t": "play", "song": song, "from": from.round(), "at": (self.room_now(now) + PLAY_AHEAD_MS).round()
+            "t": "play", "song": song, "from": whole(from), "at": whole(self.room_now(now) + PLAY_AHEAD_MS)
         });
         if let Some((a, b)) = loop_ {
             m["loop"] = json!({ "from": a, "to": b });
@@ -402,7 +407,7 @@ mod tests {
         assert!(t.send_click(10.0, 4, 0).is_none());
         assert_eq!(t.note().as_deref(), Some("Tempo 20 to 300, 1 to 12 beats a bar."));
         let m = t.send_click(120.0, 4, 1_000).unwrap();
-        assert_eq!(m["at"], json!(1_400.0));
+        assert_eq!(m["at"], json!(1_400));
         t.got_play(&json!({ "t": "play", "id": 1, "song": "s1", "from": 0, "at": 5000 }));
         assert!(t.send_click(120.0, 4, 1_000).is_none());
         assert_eq!(t.note().as_deref(), Some(PLAYING));

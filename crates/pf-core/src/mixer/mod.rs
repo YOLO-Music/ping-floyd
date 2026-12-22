@@ -738,6 +738,7 @@ impl Strip {
 }
 
 /// The mixer's state. [`Mixer::apply`] changes it and says what the engine must hear; [`Mixer::vm`] draws it.
+#[allow(clippy::struct_excessive_bools)] // unrelated flags, not one state
 pub struct Mixer {
     strips: Vec<Strip>,
     deafened: bool,

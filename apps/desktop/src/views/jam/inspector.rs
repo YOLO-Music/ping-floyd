@@ -47,7 +47,7 @@ impl JamView {
         self.track = Some(id.to_owned());
         if let Some(s) = self.song.clone() {
             self.sel
-                .retain(|k| s.find(k).is_some_and(|(t, _)| s.tracks[t].id.to_string() == id));
+                .retain(|k| s.find(k).is_some_and(|(t, _)| s.tracks[t].id == id));
         }
     }
 
