@@ -1,0 +1,513 @@
+//! What the room says: each frame and welcome, and the channels and history they carry.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use pf_proto::{
+    ChatMessage, ClientMsg, DriveReq, ErrorCode, FullWelcome, MemberId, Resume, ServerMsg, Signal, StoredMessage,
+    Welcome,
+};
+
+use crate::call::CallEvent;
+use crate::chat::files::FileEvent;
+use crate::command::Command;
+
+use super::{GHOST, Link, NO_PROFILE, Store, TYPING, blank_channel};
+use crate::platform::{Clock, Identity, ReadStore, Socket};
+use crate::vm::{
+    ChatVm, Delivery, DriveVm, Event, MessageVm, OfflineVm, PeopleVm, Phase, PreviewVm, Problem, RoomVm, SearchVm,
+    SoundsVm,
+};
+
+impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
+    // ---- messages from the room ----
+
+    pub(super) fn frame(&mut self, text: &str) {
+        if text == "pong" {
+            return;
+        }
+        if self.file_ticket(text) {
+            return;
+        }
+        // the jam room reads its own frames as today's JSON (a song keeps fields the typed protocol doesn't know)
+        self.jam_alerts(text);
+        let fx = self.jam.frame(text, self.clock.now_ms());
+        self.jam_effects(fx);
+        // a frame we can't read is dropped: a newer server may say more than we know (protocol.md)
+        if let Ok(Some(msg)) = pf_proto::parse_server(text) {
+            self.handle(msg);
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // the one switch over the room's messages
+    fn handle(&mut self, msg: ServerMsg) {
+        match msg {
+            ServerMsg::Welcome(w) => self.welcome(w),
+            // a file transfer's signal: anyone in the room, in voice or not (not the calls')
+            ServerMsg::Signal {
+                from,
+                data: Signal::File { file },
+            } => drop(self.out.files.send(FileEvent::Signal { from, file })),
+            ServerMsg::Signal { from, data } => self.call(CallEvent::Signal { from, data }),
+            ServerMsg::Ring { from, channel } => self.event(Event::Ring { from, channel }),
+            ServerMsg::Members { members, gone } => self.members(members, gone.as_ref()),
+            ServerMsg::Error { msg, code } => self.refused(Problem { message: msg, code }),
+            ServerMsg::Notice { text, nonce } => {
+                if let Some(n) = nonce {
+                    self.deadlines.retain(|(d, _)| *d != n);
+                    self.mark(&n, Delivery::Failed);
+                }
+                self.event(Event::Notice(text));
+            }
+            ServerMsg::Key { key } => {
+                self.room.key = Some(key.clone());
+                self.event(Event::Key(key));
+            }
+            ServerMsg::Offline { who, name, pic, seen } => {
+                self.offline.insert(who.clone(), OfflineVm { who, name, pic, seen });
+                self.paint_people();
+            }
+            ServerMsg::Avatar { id, pic } => {
+                match pic {
+                    Some(p) => self.pics.insert(id, p),
+                    None => self.pics.remove(&id),
+                };
+                self.paint_people();
+            }
+            ServerMsg::Profile { id, profile } => {
+                self.profiles.insert(id, profile);
+                self.paint_people();
+            }
+            // our account joined voice on another device, or an admin disconnected us: out of voice here, still in the room
+            ServerMsg::Moved { by } => {
+                self.voice = None;
+                self.send_voice(None);
+                // an admin's disconnect (#667) is told by the room's notice, not as a move to another device
+                if by.is_none() {
+                    self.event(Event::Moved);
+                }
+            }
+            ServerMsg::Open { open } => self.room.open = open,
+            ServerMsg::RoomLook { name, pic } => self.set_look(name, pic),
+            ServerMsg::ChannelRenamed { from, to, voice } => self.channel_renamed(&from, &to, voice),
+            ServerMsg::Babytalk { on, seed } => {
+                if on != self.room.babytalk {
+                    self.event(Event::Babytalk(on));
+                }
+                self.room.babytalk = on;
+                self.room.baby_seed = seed.filter(|_| on);
+            }
+            ServerMsg::Ee { ee } => self.ee = ee,
+            ServerMsg::Access { grants, invites } => {
+                self.room.grants = grants;
+                self.room.invites = Some(invites);
+            }
+            ServerMsg::Channels { channels, topics } => self.set_channels(&channels, &topics),
+            ServerMsg::VoiceChannels { voice_channels } => self.room.voice_channels = voice_channels,
+            ServerMsg::Chat {
+                msg: ChatMessage::Stored(m),
+                nonce,
+                fx,
+            } => {
+                // someone who sent a message is no longer typing (an update to it says nothing of that)
+                self.typing.retain(|((i, c), _)| !(*i == m.from && *c == m.channel));
+                self.paint_typing();
+                self.put(&m, nonce.as_deref(), false);
+                // a live message's room effects; the room's magic markers go on as their JSON
+                let fx: Vec<String> = fx
+                    .iter()
+                    .flatten()
+                    .filter_map(|f| serde_json::to_string(f).ok())
+                    .collect();
+                let effects = crate::chat::beth::chat_effects(&m.text, &self.ee, &fx);
+                if !effects.is_empty() {
+                    self.event(Event::Effects(effects));
+                }
+            }
+            ServerMsg::System {
+                msg: ChatMessage::Stored(m),
+            } => self.put(&m, None, false),
+            ServerMsg::Update { msg } => match msg {
+                // a change to a message we don't hold (older than our history) is ignored, as `messageUpdate` does
+                ChatMessage::Stored(m) => self.put(&m, None, true),
+                ChatMessage::Deleted(t) => {
+                    if let Some(c) = self.chan_mut(&t.channel) {
+                        c.messages.retain(|m| m.id.as_ref() != Some(&t.id));
+                        c.pins.retain(|m| m.id.as_ref() != Some(&t.id));
+                    }
+                    self.recount(&t.channel);
+                }
+            },
+            ServerMsg::Dm { msg, nonce } => self.dm(&msg, nonce.as_deref()),
+            ServerMsg::Pins { channel, msgs } => {
+                let pins: Vec<MessageVm> = msgs
+                    .iter()
+                    .filter_map(|m| match m {
+                        ChatMessage::Stored(m) => Some(self.stored_vm(m)),
+                        ChatMessage::Deleted(_) => None,
+                    })
+                    .collect();
+                if let Some(c) = self.chan_mut(&channel) {
+                    c.pins = pins;
+                    self.pins_known.insert(channel);
+                }
+            }
+            ServerMsg::Typing { id, channel } => {
+                if Some(&id) != self.room.me.as_ref() {
+                    let key = (id, channel);
+                    self.typing.retain(|(k, _)| *k != key);
+                    self.typing.push((key, Box::pin(self.clock.sleep(TYPING))));
+                    self.paint_typing();
+                }
+            }
+            ServerMsg::Read { reads } => {
+                for (channel, t) in reads {
+                    // only forward, as the room does; but it replaces our guess
+                    let guess = self.guessed.remove(&channel);
+                    if guess || self.reads.get(&channel).is_none_or(|r| r.0 < t.0) {
+                        self.reads.insert(channel.clone(), t);
+                        self.save_reads();
+                        self.recount(&channel);
+                    }
+                }
+            }
+            ServerMsg::Search(a) => {
+                if self.chat.search.as_ref().is_some_and(|s| s.q == a.q) {
+                    self.chat.search = Some(SearchVm {
+                        q: a.q,
+                        loading: false,
+                        hits: a.results.unwrap_or_default(),
+                        error: a.error,
+                    });
+                }
+            }
+            ServerMsg::Gifs(a) => {
+                if let Some(g) = self.chat.gifs.as_mut().filter(|g| g.q == a.q) {
+                    g.loading = false;
+                    g.results.extend(a.results.unwrap_or_default());
+                    g.next = a.next;
+                    g.error = a.error;
+                }
+            }
+            ServerMsg::Preview(a) => {
+                let v = a.preview.flatten().map_or(PreviewVm::Unavailable, PreviewVm::Card);
+                self.chat.previews.insert(a.url, v);
+            }
+            ServerMsg::JamChat(c) => self.song_chat(&c),
+            ServerMsg::Jams { jams } => {
+                // a deleted song takes its chat with it
+                self.chat.songs.retain(|c| {
+                    jams.iter()
+                        .any(|j| c.name.strip_prefix("jam:") == Some(j.id.0.as_str()))
+                });
+                self.jam_watch.list(&jams);
+                self.jam_voice_kept(&jams);
+                self.jam.list(jams);
+            }
+            ServerMsg::Emoji { emoji } => self.chat.emoji = emoji,
+            ServerMsg::Events { events, mine } => {
+                self.schedule.set(events, mine);
+                self.paint_schedule();
+            }
+            ServerMsg::Board { sounds } => self.room.board = sounds,
+            ServerMsg::Drive(a) => self.drive_answer(a),
+            ServerMsg::Magic { magic } => self.room.magic = Some(magic),
+            ServerMsg::Sounds(a) => {
+                if let Some(v) = self.room.sounds.as_mut().filter(|v| v.q == a.q) {
+                    v.loading = false;
+                    v.results = a.results.unwrap_or_default();
+                    v.error = a.error;
+                }
+            }
+            ServerMsg::Sound { from, name, url } => self.sound(from, name, url),
+            // shortcut: calls and the rest are later issues' messages; dropped here (jamSong: the jam room's, above)
+            _ => {}
+        }
+    }
+
+    pub(super) fn soundboard(&mut self, c: Command) {
+        match c {
+            Command::PlaySound { url } => self.send(&ClientMsg::Sound { url }),
+            Command::Sounds { q } => {
+                // the servers answer with the query as they read it (rules.ts plain, 50, lowercased); under 2 characters is
+                // the top list
+                let q = crate::jam::js::plain(Some(&serde_json::Value::String(q)), 50).to_lowercase();
+                let q = if q.chars().count() >= 2 { q } else { String::new() };
+                self.room.sounds = Some(SoundsVm {
+                    q: q.clone(),
+                    loading: true,
+                    results: Vec::new(),
+                    error: None,
+                });
+                self.send(&ClientMsg::Sounds { q });
+            }
+            Command::Board(b) => self.send(&ClientMsg::Board(b)),
+            _ => {}
+        }
+    }
+
+    /// A board sound: played only in voice, not deafened, and not from someone muted for us (Mute for me covers their
+    /// sounds too, as soundboard.ts `gotSound`).
+    fn sound(&self, from: MemberId, name: String, url: String) {
+        let muted = (self.people.members.iter()).any(|p| p.id == from && p.ears.muted);
+        if self.voice.is_some() && !self.room.call.deafened && !muted {
+            self.event(Event::Sound { from, name, url });
+        }
+    }
+
+    pub(super) fn refused(&mut self, p: Problem) {
+        // a private server: the identity may have been missing (the account's fetch was slow) or old, so once more with
+        // a fresh one before failing (as today's connect.ts)
+        if !self.joined && self.private.is_none() && p.code == Some(ErrorCode::PrivateServer) {
+            self.private = Some(p);
+            self.connect();
+            return;
+        }
+        let removed = self.joined;
+        self.link = Link::Down;
+        self.reconnecting = 0;
+        self.room.phase = if removed { Phase::Removed(p) } else { Phase::Failed(p) };
+        // nothing rejoins: a deleted room would be made again (#772)
+        self.req = None;
+        self.joined = false;
+    }
+
+    fn welcome(&mut self, w: Welcome) {
+        let (id, resumed, lite) = match &w {
+            Welcome::Lite(l) => (l.id.clone(), false, true),
+            Welcome::Full(f) => (f.id.clone(), f.resumed == Some(true), false),
+        };
+        let back = self.joined;
+        let same = resumed && self.room.me.as_ref() == Some(&id);
+        // a lite session carries on across a reconnect (it never resumes, and its history is only the newest)
+        if self.joined && !same && !lite {
+            // a new id (an older server, a secret the room forgot): nothing carries over
+            let (key, lite) = (self.room.key.clone(), self.room.lite);
+            self.raw.clear();
+            self.mine.clear();
+            self.pics.clear();
+            self.profiles.clear();
+            self.chat = ChatVm::default();
+            self.people = PeopleVm::default();
+            self.outgoing.clear();
+            self.dm_outgoing.clear();
+            // read times are per channel, not per member: they survive a new id
+            self.read_out.clear();
+            self.pins_known.clear();
+            self.typing.clear();
+            self.deadlines.clear();
+            self.room = RoomVm {
+                lite,
+                key,
+                call: self.room.call.settings(),
+                ..RoomVm::default()
+            };
+            self.event(Event::SessionReset);
+        }
+        if same {
+            self.ghosts.clone_from(&self.raw);
+            self.ghost_timer = Some(Box::pin(self.clock.sleep(GHOST)));
+        }
+        self.reconnecting = 0;
+        self.joined = true;
+        self.room.phase = Phase::Joined;
+        self.room.me = Some(id.clone());
+        match w {
+            Welcome::Lite(l) => {
+                self.resume = None;
+                self.room.lite = true;
+                self.room.open = l.open == Some(true);
+                self.set_look(l.room_name, l.room_pic);
+                self.room.voice_channels = l.voice_channels;
+                self.take_key(l.key);
+                self.mine.extend(l.mine);
+                self.set_channels(&l.channels, &BTreeMap::new());
+                self.history(l.history, false);
+            }
+            Welcome::Full(f) => self.full_welcome(*f, id),
+        }
+        self.guess_reads();
+        // what was pinned or deleted while we were away: ask for each list we hold again
+        for channel in self.pins_known.clone() {
+            self.send(&ClientMsg::Pins { channel });
+        }
+        self.paint_polls();
+        self.send_reads();
+        // the room forgot (or never had) our voice, mute and status: say them again
+        if back && !lite {
+            let click = (self.voice.is_some())
+                .then(|| self.jam.click_back(self.clock.now_ms()))
+                .flatten();
+            self.send_voice(click);
+            if let (Some((muted, deafened)), true) = (self.mic, self.voice.is_some()) {
+                self.send(&ClientMsg::Mic { muted, deafened });
+            }
+        }
+        if lite {
+            return;
+        }
+        // the room forgets our picture, status and profile with us: say them after every welcome, as today
+        if let Some(pic) = self.my_pic.clone() {
+            self.send(&ClientMsg::Avatar { pic: Some(pic) });
+        }
+        if let Some(s) = self.status.clone() {
+            self.send(&s);
+        }
+        self.sent_profile = NO_PROFILE.into();
+        self.send_profile();
+    }
+
+    /// The room's Drive: its status (every member), or the sign-in page an admin asked for (`Command::Drive`).
+    fn drive_answer(&mut self, a: pf_proto::DriveAnswer) {
+        if let Some(url) = a.url {
+            // a room we don't run can't send the app anywhere but Google's own sign-in
+            let google = url.starts_with("https://accounts.google.com/");
+            if std::mem::take(&mut self.room.drive.linking) && google {
+                self.event(Event::DriveSignIn(url));
+            }
+            return;
+        }
+        let linked = a.linked == Some(true);
+        let space = crate::RoomSpace::of(&a);
+        let error = a.error;
+        self.room.drive_linked = linked;
+        self.jam.set_drive_linked(linked);
+        self.room.drive = DriveVm {
+            linked,
+            email: a.email,
+            error: error.clone(),
+            linking: self.room.drive.linking && !linked && error.is_none(),
+            space,
+        };
+    }
+
+    fn full_welcome(&mut self, f: FullWelcome, id: MemberId) {
+        self.ice_servers = f.ice_servers.clone().unwrap_or_default();
+        let _ = self.out.files.send(FileEvent::Ice(self.ice_servers.clone()));
+        let name = self.req.as_ref().map_or_else(String::new, |r| r.name.clone());
+        let room = self.req.as_ref().map_or_else(String::new, |r| r.url.0.clone());
+        self.jam.set_key(f.jam_key.clone());
+        self.room.file_max = f.file_max;
+        if f.file_max.is_some() {
+            // only a room server has a Drive; it says whether one is linked
+            self.send(&ClientMsg::Drive(DriveReq::Status));
+        }
+        let fx = self
+            .jam
+            .welcome(id.clone(), &name, &room, f.jams.clone(), self.clock.now_ms());
+        self.jam_effects(fx);
+        self.jam_voice_kept(&f.jams);
+        self.resume = f.resume.map(|secret| Resume { id, secret });
+        self.room.lite = false;
+        self.room.open = f.open == Some(true);
+        self.set_look(f.room_name, f.room_pic);
+        self.room.voice_channels = f.voice_channels.unwrap_or_default();
+        self.take_key(f.key);
+        self.room.babytalk = f.babytalk == Some(true);
+        self.room.baby_seed = f.baby_seed.filter(|_| self.room.babytalk);
+        self.ee = f.ee.unwrap_or_default();
+        self.room.board = f.board;
+        self.mine.extend(f.mine.unwrap_or_default());
+        self.set_channels(&f.channels, &f.topics);
+        self.history(f.history, true);
+        self.chat.emoji = f.emoji;
+        // ids are the welcome's keys; one that isn't a number is no member of ours
+        let by_id = |k: String| k.parse().ok().map(MemberId);
+        self.pics
+            .extend(f.pics.into_iter().filter_map(|(k, v)| Some((by_id(k)?, v))));
+        self.profiles
+            .extend(f.profiles.into_iter().filter_map(|(k, v)| Some((by_id(k)?, v))));
+        self.accounts = f.offline.is_some();
+        self.offline = f
+            .offline
+            .unwrap_or_default()
+            .into_iter()
+            .map(|o| {
+                let vm = OfflineVm {
+                    who: o.who,
+                    name: o.name,
+                    pic: o.pic,
+                    seen: o.seen,
+                };
+                (vm.who.clone(), vm)
+            })
+            .collect();
+        self.paint_people();
+    }
+
+    fn take_key(&mut self, key: Option<String>) {
+        if let Some(k) = key {
+            self.room.key = Some(k.clone());
+            self.event(Event::Key(k));
+        }
+    }
+
+    fn set_channels(&mut self, names: &[String], topics: &BTreeMap<String, String>) {
+        let mut old = std::mem::take(&mut self.chat.channels);
+        self.chat.channels = names
+            .iter()
+            .map(|n| {
+                let mut ch = old
+                    .iter()
+                    .position(|c| &c.name == n)
+                    .map_or_else(|| blank_channel(n), |i| old.swap_remove(i));
+                ch.topic = topics.get(n).cloned().unwrap_or_default();
+                ch
+            })
+            .collect();
+        self.typing.retain(|((_, c), _)| names.contains(c));
+        for n in names {
+            self.recount(n);
+        }
+        self.paint_typing();
+    }
+
+    /// A welcome's history. A full one is the whole truth (what was deleted while we were away is gone), so `replace`
+    /// rebuilds each channel from it; a lite one is only the newest, so it is merged. Our own messages not yet the
+    /// room's are checked against it: one it has is dropped (it was stored, the echo was lost), the rest are "Not
+    /// sent", since nothing can echo them now.
+    fn history(&mut self, mut history: BTreeMap<String, Vec<ChatMessage>>, replace: bool) {
+        let names: Vec<String> = self.chat.channels.iter().map(|c| c.name.clone()).collect();
+        for name in names {
+            let stored: Vec<StoredMessage> = history
+                .remove(&name)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|m| match m {
+                    ChatMessage::Stored(m) => Some(*m),
+                    ChatMessage::Deleted(_) => None,
+                })
+                .collect();
+            let Some(ch) = self.chat.channels.iter_mut().find(|c| c.name == name) else {
+                continue;
+            };
+            let (local, kept): (Vec<MessageVm>, Vec<MessageVm>) = std::mem::take(&mut ch.messages)
+                .into_iter()
+                .partition(|m| m.id.is_none());
+            if !replace {
+                ch.messages = kept;
+            }
+            for m in &stored {
+                self.put(m, None, false);
+            }
+            let mut taken = BTreeSet::new();
+            for mut row in local {
+                let hit = self.outgoing.get(&row.key).and_then(|o| {
+                    stored.iter().position(|m| {
+                        let ours = Some(&m.from) == self.room.me.as_ref() || self.mine.contains(&m.id);
+                        !taken.contains(&m.id.0) && ours && m.text == o.chat.text && m.ts.0 >= o.sent_ms
+                    })
+                });
+                self.deadlines.retain(|(n, _)| *n != row.key);
+                if let Some(i) = hit {
+                    taken.insert(stored[i].id.0);
+                    self.outgoing.remove(&row.key);
+                    continue;
+                }
+                row.delivery = Delivery::Failed;
+                if let Some(ch) = self.chat.channels.iter_mut().find(|c| c.name == name) {
+                    ch.messages.push(row);
+                }
+            }
+        }
+    }
+}
