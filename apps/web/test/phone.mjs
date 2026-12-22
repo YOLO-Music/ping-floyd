@@ -959,7 +959,17 @@ async function channelAdmin() {
   await r.until(`return !!${field('Channel name')}`);
   await type('Channel name', 'ideas', 'Enter');
   check('rename: the open channel, its draft and its mute follow the new name', await r.until(`return $('.top .title').textContent.includes('ideas') && $('.composer textarea').value === 'half a thought' && Object.keys(localStorage).some((k) => k.startsWith('mute:') && k.endsWith(':ideas')) && !Object.keys(localStorage).some((k) => k.startsWith('mute:') && k.endsWith(':random')) && !!$('.sidebar .chan.here.muted')`, 10000), await r.evaluate(`return $('.top .title').textContent + ' | ' + $('.composer textarea').value + ' | ' + localStorage.drafts + ' | ' + Object.keys(localStorage).join()`));
-  // two quick renames by somebody else: the view still follows
+  // two renames in a row by another admin: the view, draft and mute still follow
+  await click(r, '[aria-label="More"]');
+  await clickText(r, '.sheet .rows button', 'Room settings');
+  await click(r, '[data-section=people]');
+  await r.evaluate(`$$('.people-list li').find((l) => l.textContent.startsWith('sam')).querySelector('.chip').click()`);
+  await r.until(`return $$('.people-list li').find((l) => l.textContent.startsWith('sam')).querySelector('.chip').getAttribute('aria-pressed') === 'true'`, 10000);
+  await r.key('Escape');
+  await r.until(`return !$('dialog')`);
+  await sam.send({ t: 'admin', do: 'renamechannel', name: 'ideas', to: 'plans' });
+  await sam.send({ t: 'admin', do: 'renamechannel', name: 'plans', to: 'riffs' });
+  check('rename: two in a row by someone else: the view, draft and mute follow', await r.until(`return $('.top .title').textContent.includes('riffs') && $('.composer textarea').value === 'half a thought' && Object.keys(localStorage).some((k) => k.startsWith('mute:') && k.endsWith(':riffs')) && !!$('.sidebar .chan.here.muted')`, 10000), await r.evaluate(`return $('.top .title').textContent + ' | ' + $('.composer textarea').value + ' | ' + Object.keys(localStorage).filter((k) => k.startsWith('mute:'))`));
   await r.evaluate(`document.activeElement.blur()`);
   await menu('.sidebar .chan', 'lounge');
   await r.until(`return !!$('dialog .rows button')`);

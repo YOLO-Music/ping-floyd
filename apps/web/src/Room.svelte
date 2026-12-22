@@ -97,11 +97,13 @@
   $effect.pre(() => {
     const now = channels.map((c) => c.name);
     for (const { name, was } of channels) {
-      if (!was || !names.includes(was) || names.includes(name)) continue;
+      // `was`: every earlier name, oldest first, one per line: the latest we still hold (as the desktop's `moves`)
+      const from = !names.includes(name) && was?.split('\n').findLast((n) => names.includes(n));
+      if (!from) continue;
       untrack(() => {
-        renameDraft(was, name);
-        notifyChange('rename', { url: session.url, from: was, to: name });
-        if (ui.view.kind === 'channel' && ui.view.name === was) ui.view = { kind: 'channel', name };
+        renameDraft(from, name);
+        notifyChange('rename', { url: session.url, from, to: name });
+        if (ui.view.kind === 'channel' && ui.view.name === from) ui.view = { kind: 'channel', name };
       });
     }
     names = now;
