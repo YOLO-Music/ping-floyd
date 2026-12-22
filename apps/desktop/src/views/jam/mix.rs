@@ -24,6 +24,10 @@ use crate::widgets::lamp::lamp;
 use crate::widgets::strip::{fader_value, fader_zone, foot, frame, head_name, pan_row, peak_readout, plate};
 use crate::widgets::{MenuItem, icon};
 
+/// A rack shows one insert and the empty slot under it whole.
+const RACK_MIN: f32 = 56.;
+/// Sets the inspector's strip ids apart from the Console's.
+const INSPECTOR_IDS: usize = 1_000_000;
 const LOOKING: &str = "Looking for plug-ins: they show here once found.";
 
 /// "Rescan plug-ins" picked in the song: the shell runs it.
@@ -645,8 +649,7 @@ impl JamView {
             let id: Value = serde_json::from_str(&r.track).unwrap_or_default();
             let found = (self.song.as_ref()).and_then(|s| s.tracks.iter().position(|t| t.id == id));
             if let Some(i) = found {
-                // the fader gets what its strip's other rows leave of the Console
-                row = row.child(self.console_strip(i, console_h(window) - 240., window, cx));
+                row = row.child(self.console_strip(i, false, window, cx));
             }
         }
         Some(crate::widgets::scroll("jam-console-bar", row))
@@ -658,7 +661,7 @@ impl JamView {
     pub(super) fn console_strip(
         &self,
         i: usize,
-        fader_h: f32,
+        insp: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -670,13 +673,15 @@ impl JamView {
         // by track, not rack place: a drag stays on it when a friend deletes one above
         #[allow(clippy::cast_possible_truncation)] // ids count from 1
         let n = track.id.as_u64().map_or(i, |id| id as usize);
+        // the inspector's strip and the Console's are drawn at once: a fader's drag and bounds go by this id
+        let n = if insp { n + INSPECTOR_IDS } else { n };
         let mut rack = look::well()
             .p(px(2.))
             .id(("jam-rack", n))
             .flex()
             .flex_col()
             .flex_1()
-            .min_h(px(44.))
+            .min_h(px(RACK_MIN))
             .overflow_y_scroll()
             .gap(px(2.));
         if self.mix.over.contains(&key) {
@@ -714,8 +719,17 @@ impl JamView {
             .w(px(124.))
             .h_full()
             .child(div().flex().child(head_name(div()).child(name.clone())))
-            .children(self.reamp_lamp(n, &id, cx))
-            .child(rack);
+            // Re-amp and the rack share the room over the pan, so the inspector's two faders line up
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap_1()
+                    .when(insp, |d| d.min_h(px(super::inspector::TOP_MIN)))
+                    .children(self.reamp_lamp(n, &id, cx))
+                    .child(rack),
+            );
         let vol = volume_db(&track).max(-60.0);
         let text = crate::views::ears::db_text(vol as f32);
         let rack_at = found.map(|f| f.0);
@@ -764,6 +778,7 @@ impl JamView {
                 cx,
             )
         };
+        let level = level.debug_selector(move || if insp { "jam-level-insp" } else { "jam-level" }.into());
         let bar = look::meter(
             ("jam-meter", n),
             format!("{name} level"),
@@ -799,7 +814,8 @@ impl JamView {
             .child(
                 fader_zone(look::FADER_YIELDS, FADER_H)
                     .child(level)
-                    .child(scale_at(TOP_DB, fader_h))
+                    // the Console's fader gets what its strip's other rows leave of it
+                    .child(scale_at(TOP_DB, if insp { FADER_H } else { console_h(window) - 264. }))
                     .children(rack_at.map(|_| bar)),
             )
             .child(

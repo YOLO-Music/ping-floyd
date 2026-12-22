@@ -76,7 +76,8 @@ pub(super) fn shell(name: &str, engine: bool, cx: &mut TestAppContext) -> Harnes
         )
     });
     let (capture, previews) = crate::capture::desktop_capture(true, media);
-    let (share, _) = pf_core::spawn_share(capture);
+    let (share, sharing) = pf_core::spawn_share(capture);
+    rt.spawn(sharing);
     let (mixer_commands, _) = mpsc::unbounded_channel();
     let (_, mixer_vm) = watch::channel(pf_core::MixerVm::default());
     let wiring = Wiring {

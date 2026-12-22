@@ -17,12 +17,14 @@ use pf_rtc::VideoKind;
 use tokio::sync::mpsc;
 
 use super::call_view::Extras;
+use super::shortcuts::CloseDialog;
 use super::{Shell, button, pal};
 use crate::capture::{Preview, Previews};
 use crate::media::{CallMedia, Remote};
 use crate::palette::RED;
 use crate::platform::Permission;
-use crate::widgets::button::{icon_btn, pick, quiet};
+use crate::widgets::a11y::FocusRule;
+use crate::widgets::button::{danger, icon_btn, pick, quiet};
 use crate::widgets::modal::{card, scrim};
 use crate::widgets::switch::switch;
 use crate::widgets::{Slider, slider};
@@ -43,6 +45,8 @@ pub(super) struct ShareView {
     /// Friends' shares and cameras, and who watches ours.
     media: CallMedia,
     remote: Remote,
+    /// Set while the picker or the camera dialog is up: the focus it takes, and gives back.
+    dialog: Option<FocusRule>,
 }
 
 impl ShareView {
@@ -90,6 +94,7 @@ impl ShareView {
             opening: false,
             media: previews.media,
             remote: Remote::default(),
+            dialog: None,
         }
     }
 }
@@ -527,13 +532,13 @@ impl Shell {
         let mut stage = if fill {
             stage.size_full()
         } else {
-            stage.w_full().h(gpui::rems(260. / 16.))
+            stage.w_full().h(gpui::rems(260. / 16.)).px_4()
         };
         if let Some(s) = &vm.screen {
             let pop = if s.popped {
-                button("put-back", "Put back").on_click(sends(cx, ShareCommand::PopOut(false)))
+                quiet("put-back", "Put back").on_click(sends(cx, ShareCommand::PopOut(false)))
             } else {
-                button("pop-out", "Pop out").on_click(sends(cx, ShareCommand::PopOut(true)))
+                quiet("pop-out", "Pop out").on_click(sends(cx, ShareCommand::PopOut(true)))
             };
             let picture = if s.popped {
                 video(&None, "Your share is in its own window.")
@@ -569,7 +574,7 @@ impl Shell {
                             .items_center()
                             .child(div().flex_1().text_color(rgb(pal().error)).child(caption))
                             .child(pop)
-                            .child(button("stop-sharing", "Stop sharing").on_click(sends(cx, ShareCommand::StopShare))),
+                            .child(danger("stop-sharing", "Stop sharing").on_click(sends(cx, ShareCommand::StopShare))),
                     )
                     .child(div().flex_1().min_h(px(0.)).bg(rgb(0x0011_111b)).child(picture))
                     .child(
@@ -637,12 +642,12 @@ impl Shell {
             )
             .children(self.share_sound(id, window, cx))
             .child(if windowed {
-                button("friend-put-back", "Put back").on_click(cx.listener(|s, _, _, cx| s.close_friend_win(cx)))
+                quiet("friend-put-back", "Put back").on_click(cx.listener(|s, _, _, cx| s.close_friend_win(cx)))
             } else {
-                button("friend-pop-out", "Pop out").on_click(open_friend(id, VideoKind::Screen, false, cx))
+                quiet("friend-pop-out", "Pop out").on_click(open_friend(id, VideoKind::Screen, false, cx))
             })
-            .child(button("friend-full-screen", "Full screen").on_click(open_friend(id, VideoKind::Screen, true, cx)))
-            .child(button("stop-watching", "Stop watching").on_click(watch));
+            .child(quiet("friend-full-screen", "Full screen").on_click(open_friend(id, VideoKind::Screen, true, cx)))
+            .child(danger("stop-watching", "Stop watching").on_click(watch));
         let shown = if windowed {
             video(&None, "This share is in its own window.")
         } else {
@@ -708,14 +713,35 @@ impl Shell {
         )
     }
 
-    /// The share picker or the camera dialog, over the room.
-    pub(super) fn render_share_dialogs(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let card = if self.share.vm.picker.is_some() {
-            self.render_picker(cx)?
+    /// The share picker or the camera dialog, over the room. Escape closes it.
+    pub(super) fn render_share_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // it comes and goes with the core's state, so the focus follows it from here
+        let picker = self.share.vm.picker.is_some();
+        let open = picker || self.share.vm.camera_dialog.is_some();
+        if open {
+            let rule = self.share.dialog.get_or_insert_with(|| {
+                let mut r = FocusRule::new(cx);
+                r.opening(window, cx);
+                r
+            });
+            rule.settle(window, cx, true, None);
+        } else if let Some(mut rule) = self.share.dialog.take() {
+            rule.closing();
+            rule.settle(window, cx, false, None);
+        }
+        let (card, close) = if picker {
+            (self.render_picker(cx)?, ShareCommand::ClosePicker)
         } else {
-            self.render_camera_dialog(cx)?
+            (self.render_camera_dialog(cx)?, ShareCommand::CloseCamera)
         };
-        Some(scrim().id("share-overlay").child(card))
+        Some(
+            scrim()
+                .id("share-overlay")
+                .key_context("Dialog")
+                .on_action(cx.listener(move |s, _: &CloseDialog, _, _| s.share_cmd(close.clone())))
+                .child(card)
+                .into_any_element(),
+        )
     }
 
     fn render_picker(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
@@ -767,6 +793,7 @@ impl Shell {
                     "Share your screen",
                     "close-share",
                     ShareCommand::ClosePicker,
+                    self.share.dialog.as_ref().map(|r| &r.first),
                     cx,
                 ))
                 .child(list)
@@ -856,6 +883,7 @@ impl Shell {
                     "Turn on your camera",
                     "close-camera",
                     ShareCommand::CloseCamera,
+                    self.share.dialog.as_ref().map(|r| &r.first),
                     cx,
                 ))
                 .child(div().h(gpui::rems(300. / 16.)).bg(rgb(0x0011_111b)).child(preview))
@@ -879,6 +907,7 @@ impl Shell {
         title: &'static str,
         close_id: &'static str,
         close: ShareCommand,
+        focus: Option<&gpui::FocusHandle>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
@@ -888,6 +917,7 @@ impl Shell {
             .child(
                 icon_btn(close_id, "x", "Close", None)
                     .aria_label(format!("Close {}", title.to_lowercase()))
+                    .when_some(focus, gpui::InteractiveElement::track_focus)
                     .on_click(sends(cx, close)),
             )
     }
@@ -1006,6 +1036,40 @@ mod shell_tests {
 
     use super::super::harness::shell;
     use super::*;
+
+    #[gpui::test]
+    fn escape_closes_the_share_picker_and_the_camera_dialog(cx: &mut TestAppContext) {
+        let h = shell("share-escape", false, cx);
+        cx.update(super::super::shortcuts::bind_keys);
+        // the dialogs are drawn in a room only
+        h.room.send_modify(|r| r.phase = pf_core::Phase::Joined);
+        h.window.update(cx, |s, _, _| s.entered = true).unwrap();
+        cx.run_until_parked();
+        // the capture task is a real thread: wait for what it says
+        let settle = |cx: &mut TestAppContext, want: bool| {
+            for _ in 0..400 {
+                cx.run_until_parked();
+                let open = h
+                    .window
+                    .update(cx, |s, _, _| {
+                        s.share.vm.picker.is_some() || s.share.vm.camera_dialog.is_some()
+                    })
+                    .unwrap();
+                if open == want {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            false
+        };
+        for open in [ShareCommand::OpenPicker, ShareCommand::OpenCamera] {
+            let what = format!("{open:?}");
+            h.window.update(cx, |s, _, _| s.share_cmd(open.clone())).unwrap();
+            assert!(settle(cx, true), "{what} opens");
+            cx.simulate_keystrokes(h.window.into(), "escape");
+            assert!(settle(cx, false), "Escape closes after {what}");
+        }
+    }
 
     #[gpui::test]
     fn a_friends_camera_opens_full_screen_from_their_card_and_closes_when_it_goes(cx: &mut TestAppContext) {

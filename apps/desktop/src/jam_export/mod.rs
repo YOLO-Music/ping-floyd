@@ -18,9 +18,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use gpui::{
-    App, Context, DismissEvent, ElementId, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Toggled, Window, div, rgb,
+    App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, Window,
+    div, rgb,
 };
 use pf_core::jam::export::{Format, cycle, file_name, jobs, song_end};
 use serde_json::Value;
@@ -369,26 +369,16 @@ impl ExportPopover {
         id: &'static str,
         label: &'static str,
         on: bool,
-        pick: impl Fn(&mut Self) + 'static,
+        set: impl Fn(&mut Self) + 'static,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let busy = self.busy();
-        focus_ring(div().id(ElementId::Name(id.into())))
+        crate::widgets::button::pick(id, label, on)
             .role(Role::RadioButton)
-            .aria_label(label)
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .aria_disabled(busy)
-            .focusable()
-            .tab_stop(true)
-            .px_3()
-            .py_1()
-            .rounded_md()
-            .bg(rgb(if on { pal().accent } else { pal().row }))
-            .text_color(rgb(if on { pal().on_accent } else { pal().text }))
-            .child(label)
+            .aria_disabled(self.busy())
             .on_click(cx.listener(move |p, _, _, cx| {
                 if !p.busy() {
-                    pick(p);
+                    set(p);
                     cx.notify();
                 }
             }))
@@ -468,36 +458,19 @@ impl Render for ExportPopover {
             .iter()
             .map(|&(f, label)| self.choice(label, label, self.format == f, move |p| p.format = f, cx))
             .collect();
-        let norm = focus_ring(div().id("export-normalize"))
-            .role(Role::Switch)
-            .aria_label("Normalize to −1 dBFS")
-            .aria_toggled(if self.normalize { Toggled::True } else { Toggled::False })
-            .focusable()
-            .tab_stop(true)
-            .flex()
-            .gap_2()
-            .items_center()
-            .child(
-                div()
-                    .w(gpui::rems(28. / 16.))
-                    .h(gpui::rems(1.))
-                    .rounded_full()
-                    .bg(rgb(if self.normalize { pal().accent } else { pal().row })),
-            )
-            .child("Normalize to −1 dBFS")
-            .on_click(cx.listener(|p, _, _, cx| {
+        let norm = crate::widgets::switch::switch(
+            "export-normalize",
+            "Normalize to −1 dBFS",
+            "",
+            self.normalize,
+            cx.listener(|p, _, _, cx| {
                 if !p.busy() {
                     p.normalize = !p.normalize;
                     cx.notify();
                 }
-            }));
-        let close = focus_ring(div().id("export-close"))
-            .role(Role::Button)
-            .aria_label("Close")
-            .focusable()
-            .tab_stop(true)
-            .px_2()
-            .child(crate::widgets::icon("x", 14., gpui::rgb(pal().muted)))
+            }),
+        );
+        let close = crate::widgets::button::icon_btn("export-close", "x", "Close", None)
             .on_click(cx.listener(|p, _, _, cx| p.dismiss(cx)));
         let status = self.status_line(cx);
         div()

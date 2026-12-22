@@ -52,10 +52,11 @@ pub struct PlayRun {
 }
 
 /// What a `play` frame was.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Got {
     Stop,
-    New,
+    /// Another play, and what that does to the one before it (`Replaced` or `Gone`), if there was one.
+    New(Option<TogetherEvent>),
     Same,
 }
 
@@ -68,7 +69,7 @@ pub enum TogetherEvent {
     /// song open, or nothing busy), else offers Join.
     Played { song: String, by: String, mine: bool },
     /// Join: play `song` from sample `from` plus `late_ms` of what's gone by, heard at `at` (this computer's clock),
-    /// wrapped into `loop_` (bars) as everyone's was.
+    /// wrapped into `loop_` (bars from 0, `to` not in it) as everyone's was.
     Start {
         song: String,
         from: f64,
@@ -78,6 +79,10 @@ pub enum TogetherEvent {
     },
     /// The play ended (stopped, or we left voice): stop what we joined.
     Stopped,
+    /// A play we hadn't joined ended, or another took its place: its Join offer is off.
+    Gone,
+    /// Another play took the place of the one we'd joined, which we haven't joined: the old one is over.
+    Replaced,
 }
 
 /// What the jam bar shows.
@@ -126,6 +131,11 @@ pub(crate) struct Together {
     /// The call is deafened: the click is silent.
     deafened: bool,
     note: Option<String>,
+}
+
+/// Samples and milliseconds go out as whole numbers: pf-proto reads them so, and pf-relay drops a `1.0`.
+fn whole(x: f64) -> u64 {
+    x.round() as u64 // saturates: never below 0
 }
 
 fn num(v: &Value, k: &str) -> Option<f64> {
@@ -261,7 +271,7 @@ impl Together {
             self.note = Some("Tempo 20 to 300, 1 to 12 beats a bar.".into());
             return None;
         }
-        Some(json!({ "t": "click", "bpm": bpm, "beats": beats, "at": (self.room_now(now) + CLICK_AHEAD_MS).round() }))
+        Some(json!({ "t": "click", "bpm": bpm, "beats": beats, "at": whole(self.room_now(now) + CLICK_AHEAD_MS) }))
     }
 
     // ---- play for everyone ----
@@ -287,7 +297,10 @@ impl Together {
             song: song.to_owned(),
             at,
             from: num(v, "from").unwrap_or(0.0),
-            loop_: v.get("loop").and_then(|l| Some((num(l, "from")?, num(l, "to")?))),
+            // the wire counts bars from 1 (`to` the first one after the loop), the app from 0
+            loop_: v
+                .get("loop")
+                .and_then(|l| Some((num(l, "from")? - 1.0, num(l, "to")? - 1.0))),
         };
         // the same one again (a jam voice's kept play, after a reconnect): it plays on
         if let Some(was) = &self.play
@@ -295,23 +308,32 @@ impl Together {
         {
             return Got::Same;
         }
+        // having joined the last one says nothing about this one
+        let over = self.end().map(|e| match e {
+            TogetherEvent::Stopped => TogetherEvent::Replaced,
+            e => e,
+        });
         self.play = Some(run);
-        Got::New
+        Got::New(over)
     }
 
     /// The play ended, or we left voice: what we joined stops.
     pub fn end(&mut self) -> Option<TogetherEvent> {
         self.play.take()?;
-        std::mem::take(&mut self.joined).then_some(TogetherEvent::Stopped)
+        Some(if std::mem::take(&mut self.joined) {
+            TogetherEvent::Stopped
+        } else {
+            TogetherEvent::Gone
+        })
     }
 
     /// The transport's Play while Plays for is Everyone.
     pub fn send_play(&mut self, song: &str, from: f64, loop_: Option<(f64, f64)>, now: u64) -> Value {
         let mut m = json!({
-            "t": "play", "song": song, "from": from.round(), "at": (self.room_now(now) + PLAY_AHEAD_MS).round()
+            "t": "play", "song": song, "from": whole(from), "at": whole(self.room_now(now) + PLAY_AHEAD_MS)
         });
         if let Some((a, b)) = loop_ {
-            m["loop"] = json!({ "from": a, "to": b });
+            m["loop"] = json!({ "from": a + 1.0, "to": b + 1.0 });
         }
         m
     }
@@ -402,7 +424,7 @@ mod tests {
         assert!(t.send_click(10.0, 4, 0).is_none());
         assert_eq!(t.note().as_deref(), Some("Tempo 20 to 300, 1 to 12 beats a bar."));
         let m = t.send_click(120.0, 4, 1_000).unwrap();
-        assert_eq!(m["at"], json!(1_400.0));
+        assert_eq!(m["at"], json!(1_400));
         t.got_play(&json!({ "t": "play", "id": 1, "song": "s1", "from": 0, "at": 5000 }));
         assert!(t.send_click(120.0, 4, 1_000).is_none());
         assert_eq!(t.note().as_deref(), Some(PLAYING));

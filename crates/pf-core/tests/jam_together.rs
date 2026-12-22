@@ -69,7 +69,7 @@ fn the_click_goes_out_400_ms_ahead_on_the_room_clock_and_plays_on_the_engines_gr
     // room time = local + 500 (the server runs 500 ahead; the quickest trip had 4 ms, so the offset reads 500)
     assert_eq!(
         fx.send,
-        vec![json!({ "t": "click", "bpm": 120.0, "beats": 4, "at": 5_900.0 })]
+        vec![json!({ "t": "click", "bpm": 120.0, "beats": 4, "at": 5_900 })]
     );
     // the room relays it to everyone, us too
     let fx = jam.frame(
@@ -94,7 +94,7 @@ fn a_play_for_everyone_is_joined_and_stops_the_click_grid_and_ends_when_it_stops
         2_100,
     );
     let fx = jam.frame(
-        &json!({ "t": "play", "id": 2, "song": "s1", "from": 96000, "at": 8_000, "loop": { "from": 1, "to": 3 } })
+        &json!({ "t": "play", "id": 2, "song": "s1", "from": 96000, "at": 8_000, "loop": { "from": 2, "to": 4 } })
             .to_string(),
         7_000,
     );
@@ -174,7 +174,7 @@ fn what_the_room_hands_over_on_joining_voice_is_kept() {
     assert!(jam.vm().together.click.is_some() && jam.vm().together.play.is_some());
     // into another channel: the old one's end at once, before the room's answer
     let fx = jam.voice_asked(Some("lounge".into()), 3_000);
-    assert_eq!(together(&fx), vec![TogetherEvent::Click(None)]);
+    assert_eq!(together(&fx), vec![TogetherEvent::Click(None), TogetherEvent::Gone]);
     assert!(jam.vm().together.click.is_none() && jam.vm().together.play.is_none());
 }
 
@@ -193,7 +193,7 @@ fn a_play_for_everyone_asks_the_room_500_ms_ahead() {
     let play = fx.send.iter().find(|m| m["t"] == "play").expect("a play");
     assert_eq!(
         *play,
-        json!({ "t": "play", "song": "s1", "from": 48_000.0, "at": 11_000.0 })
+        json!({ "t": "play", "song": "s1", "from": 48_000, "at": 11_000 })
     );
 }
 
@@ -295,4 +295,36 @@ fn our_click_in_a_songs_jam_voice_follows_the_songs_tempo() {
     );
     let fx = jam.frame(&json!({ "t": "jamSong", "song": song(100) }).to_string(), 2_600);
     assert!(fx.send.iter().all(|m| m["t"] != "click"));
+}
+
+fn played(jam: &mut JamState, song: &str, at: u64) -> pf_core::jam::state::Effects {
+    jam.frame(
+        &json!({ "t": "play", "id": 2, "song": song, "from": 0, "at": at + 500 }).to_string(),
+        at,
+    )
+}
+
+/// #1409's review: being joined to one play says nothing about the next.
+#[test]
+fn a_new_play_is_not_joined_because_the_last_one_was() {
+    let mut jam = synced();
+    roster(&mut jam, &json!("lounge"), 2_000);
+    played(&mut jam, "s1", 3_000);
+    jam.command(JamCmd::JoinPlay, 3_000);
+    for (song, at) in [("s1", 5_000), ("s2", 7_000)] {
+        let ev = together(&played(&mut jam, song, at));
+        assert_eq!(
+            ev.first(),
+            Some(&if at == 5_000 {
+                TogetherEvent::Replaced
+            } else {
+                TogetherEvent::Gone
+            })
+        );
+        assert!(!jam.vm().together.play.as_ref().unwrap().joined);
+    }
+    // its end stops nothing of ours, and takes its Join offer with it
+    let ev = together(&jam.frame(&json!({ "t": "play" }).to_string(), 9_000));
+    assert_eq!(ev.first(), Some(&TogetherEvent::Gone));
+    assert!(!ev.contains(&TogetherEvent::Stopped));
 }
