@@ -1,5 +1,5 @@
-// Writes fixtures/*.json: today's TypeScript helpers run on generated and edge-case inputs. The Rust ports in this folder
-// must give the same answers (fixtures.rs). Run it against a checkout of `main`, from that checkout's root, then commit:
+// Writes the *.json beside it: today's TypeScript helpers run on generated and edge-case inputs. The Rust ports in src/
+// must give the same answers (the fixture tests beside each port). Run it against a checkout of `main`, from that checkout's root, then commit:
 //   node <this file> [path to its renderer/]      (Node 22.6+, which runs the .ts as is)
 // A TS change on main means regenerating; the diff shows what has to be ported.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const src = resolve(process.argv[2] ?? 'renderer');
-const out = fileURLToPath(new URL('./fixtures/', import.meta.url));
+const out = fileURLToPath(new URL('./', import.meta.url));
 mkdirSync(out, { recursive: true });
 const load = (f) => import(pathToFileURL(resolve(src, f)).href);
 const save = (name, data) => writeFileSync(out + name + '.json', JSON.stringify(data) + '\n');

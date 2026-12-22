@@ -5,9 +5,9 @@ use std::sync::LazyLock;
 
 use fancy_regex::Regex;
 
-pub use crate::helpers::emoji::Suggestion;
-use crate::helpers::emoji::{self, Emoji};
-use crate::helpers::jsre;
+pub use crate::chat::emoji::Suggestion;
+use crate::chat::emoji::{self, Emoji};
+use crate::jsre;
 
 static AT: LazyLock<Regex> =
     LazyLock::new(|| jsre::compile(r"(?:^|\s)@([^\s@]*)$", "").unwrap_or_else(|e| unreachable!("{e}")));

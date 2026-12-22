@@ -1745,7 +1745,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                     .flatten()
                     .filter_map(|f| serde_json::to_string(f).ok())
                     .collect();
-                let effects = crate::helpers::beth::chat_effects(&m.text, &self.ee, &fx);
+                let effects = crate::chat::beth::chat_effects(&m.text, &self.ee, &fx);
                 if !effects.is_empty() {
                     self.event(Event::Effects(effects));
                 }

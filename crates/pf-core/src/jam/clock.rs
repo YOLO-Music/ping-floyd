@@ -1,5 +1,8 @@
 //! The room clock for playing together (`renderer/clock.ts`).
 
+// A port of today's TypeScript, kept close to it so the fixtures match bit for bit.
+#![allow(clippy::manual_midpoint)]
+
 /// One `{t:'time'}` round trip: `c` sent (our clock), `s` the room server's `Date.now()`, `r` answered (our clock).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
@@ -45,5 +48,34 @@ pub fn beat_from(at: f64, bpm: f64, t: f64) -> Beat {
         n,
         time: at + n * period,
         period,
+    }
+}
+
+#[cfg(test)]
+// Tests may unwrap: a bad fixture should fail loudly.
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use crate::jam::clock;
+    use crate::testing::ts::same;
+    use crate::testing::ts::{cases, load};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn clock_matches_the_ts() {
+        let f = load(include_str!("../../fixtures/clock.json"));
+        for (i, o) in cases(&f, "clockOf") {
+            let samples = i.as_array().unwrap().iter().map(|s| clock::Sample {
+                c: s["c"].as_f64().unwrap(),
+                s: s["s"].as_f64().unwrap(),
+                r: s["r"].as_f64().unwrap(),
+            });
+            let got = clock::clock_of(samples).map_or(Value::Null, |c| json!({"offset": c.offset, "rtt": c.rtt}));
+            same!(got, o, "{i}");
+        }
+        for (i, o) in cases(&f, "beatFrom") {
+            let [at, bpm, t] = [0, 1, 2].map(|k| i[k].as_f64().unwrap());
+            let b = clock::beat_from(at, bpm, t);
+            same!(json!({"n": b.n, "time": b.time, "period": b.period}), o, "{i}");
+        }
     }
 }
