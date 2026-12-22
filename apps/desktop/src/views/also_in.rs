@@ -29,7 +29,8 @@ fn also_in<'a>(
     let Some(who) = person.who.as_deref().filter(|w| w.starts_with("a:")) else {
         return Vec::new();
     };
-    if person.is_me || invisible(person) || !trusted(here.0, here.1) {
+    // a lite one here reads as invisible (we can't tell); where they are, their own status decides
+    if person.is_me || !person.lite && invisible(person) || !trusted(here.0, here.1) {
         return Vec::new();
     }
     (others.iter())
@@ -172,6 +173,12 @@ mod tests {
         };
         assert_eq!(names(&bob, "a", &there(hidden.clone())), [], "invisible there");
         assert_eq!(names(&hidden, "a", &there(bob.clone())), [], "invisible here");
+        // only their app is in this room (read as Offline): where they are still shows
+        let away = PersonVm {
+            lite: true,
+            ..hidden.clone()
+        };
+        assert_eq!(names(&away, "a", &there(bob.clone())).len(), 1);
         let lite = PersonVm {
             lite: true,
             ..bob.clone()

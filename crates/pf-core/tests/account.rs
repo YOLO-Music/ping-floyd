@@ -1948,3 +1948,43 @@ async fn a_room_dropped_from_a_full_list_is_named_once() {
     assert_eq!(said(&mut core), [""; 0]);
     assert!(!opened(&doc, &k, "rooms").unwrap().contains(r#""r1""#));
 }
+
+/// #550: the app tells only the room on screen its status, so a background (lite) connection carries none: someone
+/// invisible would look online through it. Only their app is there: they are listed as not here (Offline).
+#[tokio::test(start_paused = true)]
+async fn someone_only_watching_in_the_background_is_never_shown_online() {
+    let (socket, mut net) = FakeSocket::new();
+    let (mut core, task) = spawn_with(socket, TestClock::default(), pf_core::NoIdentity);
+    tokio::spawn(task);
+    let req = JoinRequest {
+        url: RoomUrl("ws://x/room/jam".into()),
+        name: "me".into(),
+        ..JoinRequest::default()
+    };
+    core.commands.send(Command::Join(Box::new(req))).unwrap();
+    let s = net.accept().await.unwrap();
+    let welcome = json!({"t":"welcome","v":2,"id":1,"resume":"s","channels":["general"],"topics":{},"voiceChannels":[],"history":{},
+        "mine":[],"pics":{},"profiles":{},"board":[],"emoji":[],"jams":[]});
+    s.to_client.send(welcome.to_string()).unwrap();
+    // as the server lists them: bob's lite connection has no presence, whatever bob set where bob is looking; ann is
+    // idle on one device while the other only watches
+    let members = json!({"t":"members","members":[
+        {"id":1,"name":"me","who":"a:me","voice":false,"admin":false},
+        {"id":2,"name":"bob","who":"a:bob","voice":false,"admin":false,"lite":true},
+        {"id":3,"name":"ann","who":"a:ann","voice":false,"admin":false,"presence":"idle"},
+        {"id":4,"name":"ann","who":"a:ann","voice":false,"admin":false,"lite":true}]});
+    s.to_client.send(members.to_string()).unwrap();
+    let p = tokio::time::timeout(Duration::from_secs(5), core.people.wait_for(|p| !p.members.is_empty()))
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+    let shown: Vec<_> = (p.members.iter())
+        .map(|m| (m.name.as_str(), pf_core::people::presence_of(m.presence.as_ref())))
+        .collect();
+    use pf_core::people::Shown;
+    assert_eq!(
+        shown,
+        [("me", Shown::Online), ("bob", Shown::Offline), ("ann", Shown::Idle)]
+    );
+}
