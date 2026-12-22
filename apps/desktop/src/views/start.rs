@@ -128,11 +128,10 @@ impl Shell {
         cx.subscribe(&jam, |s, jam, _: &jam::questions::Asked, cx| {
             let then = move |_: &mut Self, cx: &mut Context<Self>| jam.update(cx, jam::JamView::answer_yes);
             s.ask(String::new(), "Delete", then, cx);
-            // the words are the jam's, read as they're drawn (`render_confirm`); asked in the window you're in
-            let song = s.jam_window.map(Into::into);
+            // the words are the jam's, read as they're drawn (`render_confirm`); the jam shows only in one window
             if let Some(c) = s.confirm.as_mut() {
                 c.jam = true;
-                c.in_song = song.is_some() && cx.active_window() == song;
+                c.in_song = s.jam_window.is_some();
             }
         })
         .detach();
