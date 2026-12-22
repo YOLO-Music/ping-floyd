@@ -385,3 +385,28 @@ fn leaving_the_room_on_screen_goes_back_to_the_call(cx: &mut TestAppContext) {
     assert!(sent.contains(&Command::Leave) && !sent.contains(&Command::SetVoice(None)));
     assert_eq!(joins(&sent), [url("room-a")]);
 }
+
+#[gpui::test]
+fn the_rail_marks_the_room_the_call_is_in(cx: &mut TestAppContext) {
+    let (h, a) = apart("rail-call", cx);
+    let marks = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |s, _, _| (s.call_in("room-a"), s.call_in("room-b")))
+            .unwrap()
+    };
+    assert_eq!(marks(cx), (true, false), "room-b is on screen, the call is in room-a");
+    h.window.update(cx, |s, _, cx| s.switch_to("room-a", cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(marks(cx), (true, false), "and with its room on screen");
+    h.window
+        .update(cx, |s, _, cx| {
+            s.set_people(roster("room-a", vec![person(1, "ann", true, Voice::Out)]), cx);
+        })
+        .unwrap();
+    assert_eq!(marks(cx), (false, false), "no call, no mark");
+    assert_eq!(
+        with_call(true, "Room, this room".into()),
+        "Room, this room, your call is here"
+    );
+    drop(a);
+}

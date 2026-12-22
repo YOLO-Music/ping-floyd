@@ -319,6 +319,7 @@ impl Shell {
             // today's rail: the room's colour and letter, a rounded square with a pill on the edge while it's this room
             let color = pf_core::people::color_of(&room_id(addr));
             let (unread, mentions) = if current { (false, 0) } else { self.lite_pill(addr) };
+            let call = self.call_in(addr);
             let pill = div()
                 .absolute()
                 .left(gpui::rems(-12. / 16.))
@@ -342,16 +343,20 @@ impl Shell {
                     .when(current, |d| d.child(pill))
                     .when(unread, |d| d.child(unread_pill))
                     .when(mentions > 0, |d| d.child(mention_badge(mentions)))
+                    .when(call, |d| d.child(super::voice_room::call_mark()))
                     .role(Role::Button)
-                    .aria_label(if current {
-                        format!("{title}, this room")
-                    } else if mentions > 0 {
-                        format!("{title}, {mentions} mentions")
-                    } else if unread {
-                        format!("{title}, new messages")
-                    } else {
-                        title.clone()
-                    })
+                    .aria_label(super::voice_room::with_call(
+                        call,
+                        if current {
+                            format!("{title}, this room")
+                        } else if mentions > 0 {
+                            format!("{title}, {mentions} mentions")
+                        } else if unread {
+                            format!("{title}, new messages")
+                        } else {
+                            title.clone()
+                        },
+                    ))
                     .tooltip(crate::widgets::tooltip::tip(title.clone()))
                     .focusable()
                     .tab_stop(true)
