@@ -138,7 +138,8 @@ impl Mixer {
                 st.set("monitorOutput", &first.to_string());
                 vec![self.monitor_change()]
             }
-            MixerCommand::OutputDevice(id) => {
+            // the one already picked keeps its output pair
+            MixerCommand::OutputDevice(id) if id != self.output_pick => {
                 st.set("monitorDevice", id.as_deref().unwrap_or_default());
                 self.other_output = 0;
                 st.set("monitorDeviceOutput", "0");

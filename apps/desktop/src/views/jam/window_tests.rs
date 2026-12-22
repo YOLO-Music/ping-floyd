@@ -646,10 +646,10 @@ fn a_play_for_everyone_of_another_song_waits_while_you_record(cx: &mut TestAppCo
         .update(&mut v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(vm, cx)))
         .unwrap();
     while h.commands.try_recv().is_ok() {}
-    jam(&h, &mut v, |j, _, _| {
+    jam(&h, &mut v, |j, _, cx| {
         j.wait_for_lock();
         j.played("s1", "Bob", false);
-        j.join("s2".into());
+        j.join("s2".into(), cx);
     });
     while let Ok(c) = h.commands.try_recv() {
         assert!(!matches!(c, Command::Jam(JamCmd::Open(_) | JamCmd::JoinPlay)), "{c:?}");

@@ -41,7 +41,7 @@
   const talking = $derived(core.jam.voices?.[open?.id] ?? []);
   const inVoice = $derived(myVoice() === `jam:${open?.id}`);
   async function talk() {
-    if (inVoice) return send('setVoice', null);
+    if (inVoice) return send('leaveJamVoice');
     await joinVoice(`jam:${open.id}`);
     ui.call = false; // stay on the song, not the call view
   }
@@ -134,6 +134,7 @@
   .warn { color: #f0b232; }
   .song-chat { padding-bottom: 8px; }
   .song-chat h3 { display: flex; align-items: center; gap: 6px; }
+  .song-chat :is(h3, li, .search) { padding-inline: 12px; }
   /* tablets and touch screens: a finger-sized transport */
   @media (pointer: coarse) { .round { width: 56px; height: 56px; } }
 </style>

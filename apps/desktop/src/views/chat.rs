@@ -119,7 +119,7 @@ impl Shell {
     pub(super) fn mark_read(&self) {
         if let Some(c) = self.chat.channels.get(self.channel)
             && c.unread > 0
-            && !self.notify_ui.away()
+            && !self.notify_ui.main_away()
             && self.channel_shown()
             && self.list.is_following_tail()
         {

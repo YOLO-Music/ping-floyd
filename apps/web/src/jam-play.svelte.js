@@ -144,6 +144,7 @@ function context() {
   if (localStorage.outId) c.setSinkId?.(localStorage.outId).catch(() => {});
   c.onerror = () => {
     if (ctx !== c) return;
+    press++; // a Play still starting is taken back
     stop(false);
     ctx = null;
     c.close().catch(() => {});

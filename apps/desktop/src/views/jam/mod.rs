@@ -357,6 +357,8 @@ pub struct JamView {
     /// The click for everyone runs (it holds the device open), and the starter has sent the end of a song it played.
     click_held: bool,
     end_sent: bool,
+    /// The next song to arrive is one you asked for (see `show`).
+    asked: bool,
     /// A song someone is playing for everyone that we open before joining.
     join_wait: Option<String>,
     /// Busy in another song: who is playing which song, with a Join button.
@@ -502,6 +504,7 @@ impl JamView {
             click_held: false,
             end_sent: false,
             join_wait: None,
+            asked: false,
             join_offer: None,
             sc: side::SongChat::new(cx),
             muted_songs: BTreeSet::new(),
@@ -712,6 +715,15 @@ impl JamView {
         })
     }
 
+    /// You asked for song `id` (`None`: one still to be made). The open one shows at once, another when it arrives;
+    /// a song you didn't ask for (a friend's Play) opens quietly: no window opens, rises or takes the focus.
+    pub(super) fn show(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        self.asked = id.is_none() || self.song_id.as_deref() != id;
+        if !self.asked {
+            cx.emit(popout::Opened);
+        }
+    }
+
     fn set_vm(&mut self, v: JamVm, cx: &mut Context<Self>) {
         let id = v.open.as_ref().map(|o| o.id.clone());
         let id_changed = id != self.song_id;
@@ -762,7 +774,7 @@ impl JamView {
             self.menu = None;
             let id = self.song_id.clone();
             self.rec_load(id.as_deref());
-            if id.is_some() {
+            if std::mem::take(&mut self.asked) && id.is_some() {
                 cx.emit(popout::Opened);
             }
         }
@@ -957,17 +969,19 @@ impl JamView {
             ));
         } else {
             self.join_wait = Some(song.to_owned());
+            self.asked = false;
             self.send(JamCmd::Open(song.to_owned()));
         }
     }
 
     /// The offer's Join.
-    fn join(&mut self, song: String) {
+    fn join(&mut self, song: String, cx: &mut Context<Self>) {
         if self.rec.busy() {
             self.status = Some("Stop your take first, then Join.".into());
             return;
         }
         self.join_offer = None;
+        self.show(Some(&song), cx);
         if self.song_id.as_ref() == Some(&song) {
             self.send(JamCmd::JoinPlay);
         } else {
@@ -2117,6 +2131,11 @@ impl JamView {
         self.send(JamCmd::Close);
     }
 
+    /// The open song.
+    pub(super) fn open_id(&self) -> Option<String> {
+        self.song_id.clone()
+    }
+
     /// A song is open (not the song list).
     pub fn has_song(&self) -> bool {
         self.vm.open.is_some()
@@ -2217,9 +2236,10 @@ impl JamView {
                 .ok();
             },
             Some(move |i: usize, _: &mut Window, cx: &mut App| {
-                t2.update(cx, |s, _| {
-                    if let Some(r) = s.vm.songs.get(i) {
-                        s.send(JamCmd::Open(r.id.clone()));
+                t2.update(cx, |s, cx| {
+                    if let Some(id) = s.vm.songs.get(i).map(|r| r.id.clone()) {
+                        s.show(Some(&id), cx);
+                        s.send(JamCmd::Open(id));
                     }
                 })
                 .ok();
@@ -2227,9 +2247,12 @@ impl JamView {
             look,
         );
         let picked = row.and_then(|r| self.vm.songs.get(r)).map(|r| r.id.clone());
-        let mut bar =
-            div().flex().gap_2().child(
-                btn("jam-new", "+ New song", "New song").on_click(cx.listener(|s, _, _, _| {
+        let mut bar = div()
+            .flex()
+            .gap_2()
+            .child(
+                btn("jam-new", "+ New song", "New song").on_click(cx.listener(|s, _, _, cx| {
+                    s.show(None, cx);
                     s.send(JamCmd::New {
                         name: None,
                         bpm: None,
@@ -2247,7 +2270,8 @@ impl JamView {
             }
             bar = bar
                 .child(
-                    btn("jam-dup", "Duplicate", "Duplicate song").on_click(cx.listener(move |s, _, _, _| {
+                    btn("jam-dup", "Duplicate", "Duplicate song").on_click(cx.listener(move |s, _, _, cx| {
+                        s.show(None, cx);
                         s.send(JamCmd::Dup(a.clone()));
                     })),
                 )
@@ -2612,7 +2636,7 @@ impl JamView {
                 btn("jam-join", "Join", "Open the song and play it with everyone")
                     .flex_none()
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        s.join(song.clone());
+                        s.join(song.clone(), cx);
                         cx.notify();
                     }))
                     .into_any_element(),

@@ -287,7 +287,7 @@ input[type='range'] { accent-color: var(--accent); }
   button, button.icon { min-height: var(--tap); min-width: var(--tap); }
   .tools-toggle { display: block; position: static; opacity: 1; }
 }
-@media (pointer: coarse) and (max-width: 700px) {
+@media (pointer: coarse) and (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
   .tools-toggle { display: none; }
 }
 /* screen share (#978) */
@@ -352,8 +352,8 @@ button.live-tag { position: relative; }
 .whats-new { display: flex; align-items: center; gap: 4px; padding: 0 8px; }
 .whats-new .chip { background: var(--bg-3); font-size: 13px; }
 .whats-new-rel h4 { padding: 4px 8px; margin: 0; }
-.notes { list-style: disc; padding: 0 8px 8px 28px; }
-.notes li { margin: 4px 0; }
+.whats-new-rel .notes { list-style: disc; padding: 0 8px 8px 28px; }
+.whats-new-rel .notes li { margin: 4px 0; }
 .mixer [aria-expanded='true'] { background: var(--accent); color: var(--on-accent, #fff); }
 .mixer .menu { display: grid; gap: 4px; background: var(--bg-2); border-radius: 10px; padding: 4px; }
 .mixer .menu button, .mixer .actions .chip { min-height: var(--tap); }
