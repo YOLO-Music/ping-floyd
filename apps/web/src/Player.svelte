@@ -127,8 +127,8 @@
   .player { display: flex; align-items: center; gap: 8px; max-width: 360px; flex-wrap: wrap; }
   .play { background: var(--accent); color: var(--on-accent, #fff); display: grid; place-items: center; border-radius: 50%; width: 40px; height: 40px; padding: 0; }
   .play:disabled { opacity: 0.5; }
-  .wave { flex: 1; min-width: 120px; height: 36px; display: flex; align-items: center; gap: 1px; cursor: pointer; position: relative; background: var(--bg-2, transparent); border-radius: 4px; }
-  .wave i { flex: 1; min-width: 1px; background: var(--muted); border-radius: 1px; }
+  .wave { flex: 1; min-width: 120px; height: 36px; display: flex; align-items: center; gap: 0.25%; cursor: pointer; position: relative; background: var(--bg-2, transparent); border-radius: 4px; }
+  .wave i { flex: 1; min-width: 0; background: var(--muted); border-radius: 1px; }
   .wave i.done { background: var(--accent); }
   .wave b { display: block; height: 4px; background: var(--accent); border-radius: 2px; }
   .time, .why { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }

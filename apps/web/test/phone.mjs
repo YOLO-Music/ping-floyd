@@ -1644,6 +1644,8 @@ try {
     // the side columns leave a tablet little width: the box keeps a usable one (audit 7)
     const wide = await a.evaluate(`const t = $('.composer textarea').getBoundingClientRect(); return [t.width, t.height, $('.composer').clientWidth]`);
     check(`${size}: the message box is wide, one line`, wide[0] >= 180 && wide[1] <= 48, JSON.stringify(wide));
+    const side = await a.evaluate(`return [$('.voice-bar.side')?.getBoundingClientRect().height ?? 0, $$('.wave').filter((w) => w.scrollWidth > w.clientWidth + 1).length]`);
+    check(`${size}: the sidebar's voice panel stays compact and no waveform spills out`, side[0] > 0 && side[0] <= 200 && side[1] === 0, JSON.stringify(side));
     await press('.top [aria-label="More"]');
     await sleep(400);
     await look(`${size}-more`, ins);
