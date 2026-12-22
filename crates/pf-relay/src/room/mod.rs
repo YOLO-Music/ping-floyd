@@ -292,7 +292,9 @@ impl Room {
         for (ticket, blob) in landed {
             self.mark_landed(&ticket, &blob);
         }
-        let next_id = take(l, "!nextId").and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok());
+        let next_id = take(l, "!nextId")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok());
         // a key this version doesn't know (a newer one's "!…" meta key, or not a message list) is no channel
         l.retain(|k, v| !k.starts_with('!') && v.is_array());
         self.history = l

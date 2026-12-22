@@ -487,7 +487,10 @@ mod tests {
         tokio::spawn(async move {
             while let Some(e) = rx.recv().await {
                 if let Event::Http(HttpEvent::Ticket { reply, .. }) = e {
-                    let _ = reply.send(Ok(TicketAnswer::Fresh(serde_json::json!({"size": 10, "ext": "mp3"}), 0)));
+                    let _ = reply.send(Ok(TicketAnswer::Fresh(
+                        serde_json::json!({"size": 10, "ext": "mp3"}),
+                        0,
+                    )));
                 }
             }
         });

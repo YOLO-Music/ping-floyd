@@ -199,7 +199,10 @@ async fn a_landed_ticket_outlives_a_restart_of_the_host() {
         data_file: data.join("chat.json"),
     };
     let r = Relay::start(opts()).await.unwrap();
-    let mut alice = connect_async(format!("ws://127.0.0.1:{}/room/x", r.addr.port())).await.unwrap().0;
+    let mut alice = connect_async(format!("ws://127.0.0.1:{}/room/x", r.addr.port()))
+        .await
+        .unwrap()
+        .0;
     send(&mut alice, json!({"t": "join", "name": "alice", "password": "pw"})).await;
     next_t(&mut alice, "welcome").await;
     let t = ticket(&mut alice, 1).await;
@@ -230,7 +233,10 @@ async fn audio_no_save_names_is_removed_at_the_next_start() {
     };
     let upload = async || {
         let r = Relay::start(opts()).await.unwrap();
-        let mut alice = connect_async(format!("ws://127.0.0.1:{}/room/x", r.addr.port())).await.unwrap().0;
+        let mut alice = connect_async(format!("ws://127.0.0.1:{}/room/x", r.addr.port()))
+            .await
+            .unwrap()
+            .0;
         send(&mut alice, json!({"t": "join", "name": "alice", "password": "pw"})).await;
         next_t(&mut alice, "welcome").await;
         let t = ticket(&mut alice, 1).await;
@@ -263,6 +269,9 @@ async fn audio_no_save_names_is_removed_at_the_next_start() {
     }
     restart().await;
     restart().await;
-    assert!(saved.exists() && kept.exists() && foreign.exists(), "the history put aside still names them");
+    assert!(
+        saved.exists() && kept.exists() && foreign.exists(),
+        "the history put aside still names them"
+    );
     let _ = std::fs::remove_dir_all(&data);
 }
