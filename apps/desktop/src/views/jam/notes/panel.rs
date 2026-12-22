@@ -1,7 +1,6 @@
 //! The Notes panel: notes, markers and lyrics.
 use super::super::keymap::Do;
 use super::super::model::{Marker, Note, Song};
-use super::super::questions::Gone;
 use super::super::side::Side;
 use super::super::{JamView, btn, u};
 use super::{Filter, Mode, bar_of};
@@ -101,10 +100,8 @@ impl JamView {
                     move |s, _, window, cx| {
                         // the question is outside a pin's popover, which would take the click on it
                         s.close_pin(window, cx);
-                        s.ask = Some(super::super::Ask::Note(
-                            s.asked(json!({ "do": "comment", "comment": xid.clone(), "del": true })),
-                        ));
-                        cx.notify();
+                        let op = s.asked(json!({ "do": "comment", "comment": xid.clone(), "del": true }));
+                        s.ask(super::super::Ask::Note(op), cx);
                     },
                 )),
             );
@@ -157,9 +154,8 @@ impl JamView {
             .child(
                 btn(format!("jam-mark-{i}-del"), "×", "Delete this marker").on_click(cx.listener(
                     move |s, _, _, cx| {
-                        cx.emit(Gone::Marker(
-                            s.asked(json!({ "do": "marker", "marker": id, "del": true })),
-                        ));
+                        let op = s.asked(json!({ "do": "marker", "marker": id, "del": true }));
+                        s.ask(super::super::Ask::Marker(op), cx);
                     },
                 )),
             )

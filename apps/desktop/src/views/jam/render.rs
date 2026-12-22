@@ -308,7 +308,6 @@ impl Render for JamView {
             .flex_col()
             .child(strip)
             .children(self.space.clone())
-            .children(self.render_ask(cx))
             .child(
                 div()
                     .flex_1()
@@ -330,6 +329,7 @@ impl Render for JamView {
             .child(div().flex_1().min_h(u(0.)).flex().children(inspector).child(main))
             .children(export)
             .children(menu)
+            .children(self.plugin_pick.clone())
             .children(pin)
             .children(keys)
     }
@@ -402,7 +402,7 @@ impl JamView {
                 if s.close_pin(window, cx) {
                     return cx.notify();
                 }
-                if s.ask.is_none() && s.export.is_none() && s.roll_escape(window, cx) {
+                if s.export.is_none() && s.roll_escape(window, cx) {
                     return;
                 }
                 // the rename box's own Escape never runs: this one comes first, and hands the keys back
@@ -420,7 +420,6 @@ impl JamView {
                     && s.mark_drag.take().is_none()
                     && s.note_drag.take().is_none()
                     && s.mark.take().is_none()
-                    && s.ask.take().is_none()
                     && !s.close_export(cx)
                 {
                     s.sel.clear();
