@@ -86,6 +86,9 @@ struct Kept {
     offsets: BTreeMap<String, f64>,
     #[serde(default)]
     bt_said: bool,
+    /// Follow the playhead is off (it starts on).
+    #[serde(default)]
+    follow_off: bool,
 }
 
 /// Today's offset field's range, in ms.
@@ -354,6 +357,7 @@ impl JamView {
         self.rec.offsets = k.offsets;
         self.rec.offset_shown.take(); // the field shows what was kept
         self.rec.bt_said = k.bt_said;
+        self.follow = !k.follow_off;
     }
 
     /// Keeps Click, Count-in and this song's arms for the next launch (written whole, then renamed).
@@ -366,6 +370,7 @@ impl JamView {
         k.count_in = self.rec.count_in;
         k.offsets.clone_from(&self.rec.offsets);
         k.bt_said = self.rec.bt_said;
+        k.follow_off = !self.follow;
         if self.rec.arms.is_empty() {
             k.songs.remove(song);
         } else {
@@ -861,6 +866,43 @@ impl JamView {
         going
     }
 
+    pub(super) fn toggle_follow(&mut self, cx: &mut Context<Self>) {
+        self.follow = !self.follow;
+        self.rec_save();
+        cx.notify();
+    }
+
+    fn set_count_in(&mut self, bars: u32, cx: &mut Context<Self>) {
+        self.rec.count_in = bars;
+        self.rec_save();
+        cx.notify();
+    }
+
+    /// Count-in as Song settings shows it: none, one or two bars.
+    pub(super) fn count_in_choice(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut row = div().flex().items_center().gap_1().child("Count-in");
+        for (n, label, tip) in [
+            (0, "Off", "No count-in"),
+            (1, "1 bar", "One bar counted in"),
+            (2, "2 bars", "Two bars counted in"),
+        ] {
+            row = row.child(
+                crate::widgets::lamp::lamp(
+                    ("jam-set-count", n as usize),
+                    tip.to_owned(),
+                    label,
+                    self.rec.count_in == n,
+                    REC,
+                )
+                .flex_none()
+                .h(gpui::rems(22. / 16.))
+                .px_2()
+                .on_click(cx.listener(move |s, _, _, cx| s.set_count_in(n, cx))),
+            );
+        }
+        row
+    }
+
     pub(super) fn toggle_metronome(&mut self, cx: &mut Context<Self>) {
         self.rec.click = !self.rec.click;
         self.rec_save();
@@ -940,11 +982,7 @@ impl JamView {
                         .child(n.to_string()),
                 )
             })
-            .on_click(cx.listener(|s, _, _, cx| {
-                s.rec.count_in = (s.rec.count_in + 1) % 3;
-                s.rec_save();
-                cx.notify();
-            }))
+            .on_click(cx.listener(|s, _, _, cx| s.set_count_in((s.rec.count_in + 1) % 3, cx)))
             .into_any_element(),
         );
         out.push(

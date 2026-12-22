@@ -475,7 +475,7 @@ impl JamView {
                         .h(u(34.))
                         .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Song chat"))
                         .child(
-                            div().flex().child(Self::bell_button(cx)).child(
+                            div().flex().child(
                                 tool_btn(
                                     "jam-chat-x",
                                     "x",
@@ -580,6 +580,17 @@ impl JamView {
             .is_some_and(|o| o.song.is_some() && self.link_song.as_deref() == Some(o.id.as_str()))
     }
 
+    /// The chat panel beside song `id`; one still on its way shows it when it arrives.
+    pub fn show_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::Focusable as _;
+        self.side = Side::Chat;
+        if self.song_id.as_deref() == Some(id) && self.song_chat_unread(id) {
+            self.song_read(id);
+        }
+        window.focus(&self.sc.input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
     /// "Open at bar N" (a shared spot): the song opens, and the playhead goes to the bar once it has arrived.
     pub fn open_at(&mut self, id: &str, bar: u32, cx: &mut Context<Self>) {
         if !self.vm.songs.iter().any(|s| s.id == id) {
@@ -617,7 +628,7 @@ fn split_spots(text: &str) -> (String, Vec<(String, u32)>) {
     (kept.join(" ").trim().to_owned(), spots)
 }
 
-/// The bell of the song chat and the notes was pressed: the shell opens the song's notification settings (#1194).
+/// Song settings' Notifications was pressed: the shell opens the song's notification settings (#1194).
 pub struct SongBell;
 
 impl gpui::EventEmitter<SongBell> for JamView {}
@@ -638,20 +649,6 @@ impl JamView {
     pub fn song_label(&self) -> Option<(String, String)> {
         let s = self.song.as_ref()?;
         Some((s.id.clone(), s.name.clone()))
-    }
-
-    /// The bell for a panel's head.
-    pub(super) fn bell_button(cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        tool_btn(
-            "jam-bell",
-            "bell",
-            "Notifications for this song",
-            false,
-            crate::palette::pal().accent,
-        )
-        .on_click(cx.listener(|_, _, _, cx| {
-            cx.emit(SongBell);
-        }))
     }
 }
 

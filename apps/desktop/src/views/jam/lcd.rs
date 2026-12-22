@@ -318,6 +318,9 @@ fn bar_end(range: (f64, f64), end: bool, v: f64, inclusive: bool, step: f64, bar
 /// The ⚙ row while open: Loop from and through, Punch in and out, and the numbers last written into them.
 pub(super) struct Bars {
     pub(super) inputs: [Entity<TextInput>; 4],
+    /// The song's name, and what was last written there.
+    pub(super) name: Entity<TextInput>,
+    pub(super) name_shown: std::cell::RefCell<String>,
     shown: std::cell::Cell<[f64; 4]>,
     /// Leaving a field applies it, as Enter does.
     _left: [Subscription; 4],
@@ -359,7 +362,16 @@ impl JamView {
             let f = i.read(cx).focus_handle(cx);
             cx.on_blur(&f, window, |s, _, cx| s.bars_apply(cx))
         });
+        let me = cx.weak_entity();
+        let name = cx.new(|cx| {
+            TextInput::new("Song name", "", cx).on_submit(move |t, _, cx| {
+                let t = t.to_owned();
+                me.update(cx, |s, _| s.menu_name(&t)).ok();
+            })
+        });
         self.bars = Some(Bars {
+            name,
+            name_shown: std::cell::RefCell::default(),
             inputs,
             shown: std::cell::Cell::new([0.0; 4]),
             _left: left,
