@@ -910,7 +910,7 @@ const cases = {
       const got = await Promise.race([back.next('welcome'), back.next('error')]);
       assert.deepEqual([got.t, got.id, got.resumed], ['welcome', a.id, true]);
       const both = await roster(back, (m) => m.filter((x) => x.name === name).length === 2);
-      assert.equal(both.filter((x) => x.lite).length, 1, 'the laptop stays');
+      assert.equal(both.filter((x) => x.name === name && x.lite).length, 1, 'the laptop stays');
     }
   },
   'two reconnects with one secret at once: one gets the id back, the other is a new join that still needs a free name': async (s) => {
