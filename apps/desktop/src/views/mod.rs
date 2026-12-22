@@ -455,7 +455,7 @@ impl Shell {
         let name =
             cx.new(|cx| TextInput::new("Your name", "what friends see", cx).on_submit(submit(t1, Self::join_another)));
         let address = cx.new(|cx| {
-            TextInput::new("Room", "your room name, an invite link, or a host's IP address", cx)
+            TextInput::new("Room", "a room name, invite link or host's IP", cx)
                 .on_submit(submit(t2, Self::join_another))
                 .on_change(move |text, _, cx| {
                     // an invite link pasted in the box fills in the room and its password
