@@ -40,6 +40,16 @@ const RACKS = 'racks',
 const kept = (k) => k === RACKS || isSynced(k);
 const secret = (k) => k === RACKS || isSecret(k);
 const sealed = (v) => sealedOf(v, RACKS_MAX); // each key's own cap is its CHECK's
+// Next's direct message history (#625): one encrypted row per conversation, outside the settings, so no settings write
+// touches it. id: a keyed hash of whose conversation it is (the server can't tell); rev: a write names the one it was made
+// from, so two devices never write over each other.
+const DM_ID = /^[\w-]{43}$/;
+const DM_BYTES = 2 * 1024 * 1024, // per account, all its conversations
+  DM_ROWS = 500,
+  DM_DATABASE = 500 * 1024 * 1024; // no more once every account's data together is this big (one object holds 1 GB on the free plan)
+// conversations written a day (in memory, as SYNC_WRITES_*, and apart from them: DMs never use up the settings' writes)
+const DM_WRITES_ACCOUNT = 1000,
+  DM_WRITES_ALL = 20000;
 const USER = /^[a-z0-9_.-]{3,32}$/;
 const PASSWORD_MIN = 10;
 const SHORT = `A password is ${PASSWORD_MIN} to 256 characters.`;
@@ -270,7 +280,24 @@ const PRIVATE_SIGNUP = 'This server is private: new accounts are for its develop
 const DNAME = /^[a-z0-9_.]{2,32}$/; // a Discord username as Discord makes them now
 const ADDED_MAX = 200;
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
-const ACTIONS = ['signup', 'login', 'recover', 'refresh', 'logout', 'devices', 'settings', 'password', 'recovery', 'unlock', 'discord/start', 'discord/finish', 'discord/unlink', 'identity', 'access'];
+const ACTIONS = [
+  'signup',
+  'login',
+  'recover',
+  'refresh',
+  'logout',
+  'devices',
+  'settings',
+  'password',
+  'recovery',
+  'unlock',
+  'dms',
+  'discord/start',
+  'discord/finish',
+  'discord/unlink',
+  'identity',
+  'access'
+];
 const OPEN = ['signup', 'login', 'recover', 'discord/start', 'discord/finish']; // no session needed (discord/start checks its own for a link)
 
 // GET /auth/discord (/oauth/discord for flows started before #556): Discord sends the browser here. A small page (desktop: with the code to type), or on the web back to the app.
@@ -435,19 +462,24 @@ export class Accounts extends DurableObject {
   declare polls: Times;
   declare starts: Times;
   declare writes: Times;
+  declare dmWrites: Times;
   declare hashes: Times;
   declare daily: Times;
   declare dailyAll: Times;
+  declare dmDaily: Times;
+  declare dmDailyAll: Times;
   declare busyFlows: Set<string>;
   declare dummy: string;
   declare signer: Promise<any>;
   declare idCalls: Times;
+  declare dmRows: number; // tests only: rows the last DM write cost, as Cloudflare bills them
   constructor(ctx, env) {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, user TEXT UNIQUE, pass TEXT, recovery TEXT, settings TEXT, created INTEGER);
       CREATE TABLE IF NOT EXISTS devices (hash TEXT PRIMARY KEY, id TEXT UNIQUE, account TEXT, label TEXT, created INTEGER, last INTEGER, expires INTEGER);
       CREATE INDEX IF NOT EXISTS devices_by_account ON devices (account, last);
-      CREATE TABLE IF NOT EXISTS fails (key TEXT PRIMARY KEY, n INTEGER, until INTEGER)`);
+      CREATE TABLE IF NOT EXISTS fails (key TEXT PRIMARY KEY, n INTEGER, until INTEGER);
+      CREATE TABLE IF NOT EXISTS dms (account TEXT, id TEXT, rev INTEGER, size INTEGER, v TEXT, PRIMARY KEY (account, id)) WITHOUT ROWID`);
     // ksalt: the salt the app derives its sync key from (sync.js syncKey; not secret), added after the first accounts
     if (!this.sql("SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'ksalt'").length) ctx.storage.sql.exec('ALTER TABLE accounts ADD COLUMN ksalt TEXT');
     // discord: the linked Discord user's id (null: none; a Discord-only account has pass null), added after ksalt.
@@ -474,7 +506,12 @@ export class Accounts extends DurableObject {
       if (body.expire) this.sql('UPDATE flows SET until = 0 WHERE id = ?', body.expire); // a Discord flow that ran out
       if (body.stale) this.sql('UPDATE devices SET created = 0 WHERE account = (SELECT id FROM accounts WHERE user = ?)', body.user); // signed in long ago
       if (body.settings) this.sql('UPDATE accounts SET settings = ? WHERE user = ?', JSON.stringify(body.settings), body.user); // an older account's doc
-      return { ...this.sql('SELECT pass, ksalt, settings, discord, dname FROM accounts WHERE user = ?', body.user)[0], flows: this.sql('SELECT COUNT(*) AS n FROM flows')[0].n };
+      return {
+        ...this.sql('SELECT pass, ksalt, settings, discord, dname FROM accounts WHERE user = ?', body.user)[0],
+        flows: this.sql('SELECT COUNT(*) AS n FROM flows')[0].n,
+        dms: this.sql('SELECT id, rev, size, v FROM dms WHERE account = (SELECT id FROM accounts WHERE user = ?)', body.user),
+        rowsWritten: this.dmRows
+      };
     }
     if (!ACTIONS.includes(what)) return { status: 404, error: 'Not found.' };
     // every call, per address, in memory (a restart forgets: a few more pass): a script can't make it hash all day. The
@@ -624,6 +661,7 @@ export class Accounts extends DurableObject {
       doc = JSON.parse(acct.settings);
     for (const k of Object.keys(doc)) if (secret(k) && sealed(doc[k].v)) delete doc[k]; // gone, not a removal: devices keep theirs
     this.sql('UPDATE accounts SET pass = ?, recovery = ?, ksalt = ?, settings = ? WHERE id = ?', await hashPassword(body.password), await codeHash(recovery), ksalt, JSON.stringify(doc), acct.id);
+    this.sql('DELETE FROM dms WHERE account = ?', acct.id); // nobody can open them now, as the secrets: devices keep theirs
     this.sql('DELETE FROM devices WHERE account = ?', acct.id);
     return { token: await this.signedIn(acct.id, body.device, ip), user: acct.user, recovery, ksalt };
   }
@@ -732,6 +770,7 @@ export class Accounts extends DurableObject {
       me.account
     );
     if (!set1.length) return { status: 409, error: 'A password was just set. Sign in with it.' }; // another first password won
+    this.sql('DELETE FROM dms WHERE account = ?', me.account); // sealed under the old key: the devices send theirs again
     this.sql('DELETE FROM devices WHERE account = ? AND hash != ?', me.account, me.hash); // the others sign in with the new one
     return { ok: true, ksalt: acct.ksalt, ...(recovery && { recovery }) };
   }
@@ -919,7 +958,13 @@ export class Accounts extends DurableObject {
   settings(body: Untrusted, ip, me) {
     const row = this.sql('SELECT settings, ksalt FROM accounts WHERE id = ?', me.account)[0],
       doc = JSON.parse(row.settings);
-    const answer = (extra?) => ({ settings: body.enc === 'v1' ? doc : Object.fromEntries(Object.entries<any>(doc).filter(([k, e]) => !secret(k) || !sealed(e.v))), ksalt: row.ksalt, racks: true, ...extra }); // racks: this server keeps them, so Next offers it
+    const answer = (extra?) => ({
+      settings: body.enc === 'v1' ? doc : Object.fromEntries(Object.entries<any>(doc).filter(([k, e]) => !secret(k) || !sealed(e.v))),
+      ksalt: row.ksalt,
+      racks: true,
+      dms: true,
+      ...extra
+    }); // racks, dms: this server keeps them, so Next offers it
     if (body.set === undefined) return answer();
     if (!isObj(body.set) || Object.keys(body.set).length > 300) return { status: 400, error: 'Bad settings.' };
     const slow = limited((this.writes ??= new Map()), me.device, { n: 30, ms: 60000, error: 'Slow down: too many settings changes.' });
@@ -960,5 +1005,61 @@ export class Accounts extends DurableObject {
     }
     if (changed) this.sql('UPDATE accounts SET settings = ? WHERE id = ?', JSON.stringify(doc), me.account);
     return answer(skipped.length && { skipped });
+  }
+
+  // Direct message history. known: { id: rev } this device has; answers the rows that differ. set: { id: { v, base } }
+  // (base: the rev it was made from, 0 for a new one): one written since comes back in rows instead (null: gone), for the
+  // device to unite with its own and send again; revs: the ones written; full: the ones there's no room for.
+  dms(body: Untrusted, ip, me) {
+    const at = () => Object.fromEntries(this.sql('SELECT id, rev, size FROM dms WHERE account = ?', me.account).map((r) => [r.id, r]));
+    const row = (id) => this.sql('SELECT v, rev FROM dms WHERE account = ? AND id = ?', me.account, id)[0] ?? null;
+    if (body.set === undefined) {
+      const known = isObj(body.known) ? body.known : {};
+      return {
+        rows: Object.fromEntries(
+          Object.values<any>(at())
+            .filter((r) => known[r.id] !== r.rev)
+            .map((r) => [r.id, row(r.id)])
+        )
+      };
+    }
+    const set = isObj(body.set) ? Object.entries<any>(body.set) : [];
+    if (!set.length || set.length > DM_ROWS || set.some(([id, e]) => !DM_ID.test(id) || !isObj(e) || !Number.isSafeInteger(e.base) || typeof e.v !== 'string' || !sealed(e.v)))
+      return { status: 400, error: 'Bad messages.' };
+    const slow = limited((this.dmWrites ??= new Map()), me.device, { n: 30, ms: 60000, error: 'Slow down: too many message changes.' });
+    if (slow) return { status: 429, error: slow };
+    const now = at(),
+      out = { rows: {}, revs: {}, full: [] as string[] };
+    let total = Object.values<any>(now).reduce((n, r) => n + r.size, 0);
+    const grows = ([id, e]) => e.v.length - (now[id]?.size ?? 0);
+    set.sort((a, b) => grows(a) - grows(b)); // what makes room goes before what needs it
+    this.dmRows = 0;
+    for (const [id, e] of set) {
+      const v = sealed(e.v)!,
+        was = now[id];
+      if ((was?.rev ?? 0) !== e.base) {
+        out.rows[id] = row(id);
+        continue;
+      }
+      const grown = v.length - (was?.size ?? 0);
+      if (grown > 0 && (total + grown > DM_BYTES || (!was && Object.keys(now).length >= DM_ROWS))) {
+        out.full.push(id);
+        continue;
+      }
+      const daily = (map, key, n) => limited(map, key, { n, ms: 864e5, error: SYNC_BUSY });
+      const busy =
+        (grown > 0 && this.ctx.storage.sql.databaseSize > DM_DATABASE ? 'The account server is full.' : null) ??
+        daily((this.dmDaily ??= new Map()), me.account, DM_WRITES_ACCOUNT) ??
+        daily((this.dmDailyAll ??= new Map()), 'all', DM_WRITES_ALL);
+      // the ones written before it are said, so the device knows; the rest wait for its next try
+      if (busy) return Object.keys(out.revs).length ? out : { status: 429, error: busy };
+      const cursor = this.ctx.storage.sql.exec('INSERT OR REPLACE INTO dms VALUES (?, ?, ?, ?, ?)', me.account, id, e.base + 1, v.length, v);
+      cursor.toArray();
+      this.dmRows += cursor.rowsWritten;
+      total += grown;
+      now[id] = { id, rev: e.base + 1, size: v.length };
+      out.revs[id] = e.base + 1;
+    }
+    return out;
   }
 }
