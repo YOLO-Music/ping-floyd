@@ -1,7 +1,7 @@
 <script>
   import Icon from './Icon.svelte';
   // Who's here, then the Offline group. A tap opens a person's card; a long press opens their menu.
-  import { core } from './core.svelte.js';
+  import { core, inbox } from './core.svelte.js';
   import { ui, message, openEars } from './page.svelte.js';
   import { longpress } from './longpress.js';
   import Sheet from './ui/Sheet.svelte';
@@ -9,6 +9,10 @@
   import LiveTag from './LiveTag.svelte';
 
   let menu = $state(null);
+  // Block holds in every room (#625)
+  const blockKey = $derived(menu && !menu.isMe ? inbox('key', menu.id) : null);
+  const blocked = $derived(core.inbox.blocked.some((b) => b.key === blockKey));
+  const toggleBlock = () => (blocked ? inbox('unblock', blockKey) : inbox('block', { key: blockKey, name: menu.name }), (menu = null));
   // Invisible, or only their app watching in the background (pf-core marks both), reads as Offline (#550)
   const here = $derived(core.people.members.filter((p) => p.presence !== 'invisible'));
   const away = $derived(core.people.members.filter((p) => p.presence === 'invisible'));
@@ -57,6 +61,7 @@
     <div class="rows">
       <button onclick={() => ((ui.card = menu), (menu = null))}>Profile</button>
       {#if !menu.isMe}<button onclick={() => (message(menu), (menu = null))}>Message</button>{/if}
+      {#if blockKey}<button onclick={toggleBlock}>{blocked ? 'Unblock' : 'Block'}</button>{/if}
       {#if !menu.isMe && menu.voice}<button onclick={() => (openEars(menu), (menu = null))}>Voice and instrument</button>{/if}
     </div>
   </Sheet>

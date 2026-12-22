@@ -193,6 +193,7 @@ pub struct App {
     calls: crate::calls::Handle,
     files: crate::files::Files,
     notify: crate::notify::Host,
+    inbox: crate::inbox::Host,
     /// The view models the sidebar's song tree is made from.
     jam: watch::Receiver<JamVm>,
     chat: watch::Receiver<ChatVm>,
@@ -241,12 +242,25 @@ impl App {
                 });
             }};
         }
-        let notify = crate::notify::Host::spawn(core.chat.clone(), on_update.clone());
+        // the page and the notifications get the chat as the inbox lets it through
+        let (shown, chat_shown) = watch::channel(ChatVm::default());
+        let notify = crate::notify::Host::spawn(chat_shown.clone(), on_update.clone());
+        let lites = Lites::default();
+        let inbox = crate::inbox::Host::new(
+            on_update.clone(),
+            origin,
+            account.vm.clone(),
+            (core.people.clone(), core.commands.clone()),
+            core.chat,
+            lites.clone(),
+            notify.clone(),
+            shown,
+        );
         let room = core.room.clone(); // the files' too: in voice, transfers pace themselves
-        let (jam, chat, people) = (core.jam.clone(), core.chat.clone(), core.people.clone());
+        let (jam, chat, people) = (core.jam.clone(), chat_shown.clone(), core.people.clone());
         watch!(core.room, "room");
         watch!(core.jam, "jam");
-        watch!(core.chat, "chat");
+        watch!(chat_shown, "chat");
         watch!(core.people, "people");
         watch!(account.vm, "account");
         let (mut events, cb) = (account.events, on_update.clone());
@@ -269,10 +283,11 @@ impl App {
             calls,
             files,
             notify,
+            inbox,
             jam,
             chat,
             people,
-            lites: Lites::default(),
+            lites,
             identity,
         }
     }
@@ -287,7 +302,7 @@ impl App {
             return "[]".into();
         };
         let lites = self.lites.borrow();
-        let others: Vec<_> = lites.iter().map(|(url, v)| (url, v.borrow())).collect();
+        let others: Vec<_> = lites.iter().map(|(url, (v, _))| (url, v.borrow())).collect();
         let rooms = pf_core::people::also_in(person, &here, others.iter().map(|(url, v)| (*url, &**v)), server);
         serde_json::json!(rooms).to_string()
     }
@@ -342,7 +357,7 @@ impl App {
             jam,
         } = core;
         let _ = commands.send(c);
-        self.lites.borrow_mut().insert(req_url.clone(), people.clone());
+        let inbox_takes = self.inbox.add_lite(&req_url, &people, &commands);
         let listed = Listed(self.lites.clone(), req_url.clone());
         let mut notify = self.notify.lite(req_url);
         let cb = on_update.clone();
@@ -350,7 +365,9 @@ impl App {
         let seen = reads.clone();
         spawn_local(async move {
             while chat.changed().await.is_ok() {
-                let (v, r) = notify.feed(&chat.borrow_and_update());
+                let mut seen_chat = chat.borrow_and_update().clone();
+                inbox_takes(&mut seen_chat);
+                let (v, r) = notify.feed(&seen_chat);
                 *seen.borrow_mut() = r;
                 tell(&cb, "lite", &v);
             }
@@ -687,6 +704,12 @@ impl App {
         crate::notify::saved_due()
     }
 
+    /// One ask of the direct message inbox (#625), as `{t, c}`: `open`, `key`, `look`, `send`, `close`, `block`,
+    /// `unblock`, `off`, `reload`. Its answer (a key, or "true" for a message taken), if it has one.
+    pub fn inbox(&self, json: &str) -> Result<Option<String>, JsError> {
+        self.inbox.ask(json)
+    }
+
     /// Sends one command, in its serde form (`{t: 'sendChat', c: {channel, text}}`); a malformed one throws.
     pub fn send(&self, json: &str) -> Result<(), JsError> {
         let c: Command = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
@@ -701,7 +724,7 @@ impl App {
     }
 }
 
-type Lites = Rc<RefCell<BTreeMap<String, watch::Receiver<PeopleVm>>>>;
+use crate::inbox::Lites;
 
 /// Takes a background room's roster off the list when its session is dropped.
 struct Listed(Lites, String);

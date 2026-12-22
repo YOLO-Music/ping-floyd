@@ -46,6 +46,10 @@
   const close = () => ((signin.dialog = null), (signin.card = null), (signin.error = ''), (password = current = next = phrase = code = ''), (confirmingOut = false), settled());
   const answer = (name, yes) => (account(name, yes), (signin.ask = null), settled());
 
+  // the desktop's words for what "Remove them" loses of the direct messages
+  const dmsGone = (lost) =>
+    `${lost === 0 ? '' : lost === 1 ? " 1 direct message isn't known to be on your account and will be gone for good." : ` ${lost} direct messages aren't known to be on your account and will be gone for good.`} Changing or resetting your password on another device can delete your account's copy too.`;
+
   // "Remove them" deletes this device's unsent takes too: asked about first, with their number
   let unsentTakes = $state(null); // their ids, while the question is up
   const remove = (yes, ids) => (removeSecrets(yes, ids), (unsentTakes = null), (signin.ask = null), settled());
@@ -181,7 +185,7 @@
   </Sheet>
 {:else if signin.ask === 'removeSecrets' && !signin.recovery}
   <Sheet label="Remove from this device" onclose={() => remove(false)}>
-    <p class="confirm pad">Also remove your rooms, admin keys and jam key from this device?{signin.someStay ? " Rooms and admin keys only on this device stay, so you don't lose admin." : ''}</p>
+    <p class="confirm pad">Also remove your rooms, admin keys{signin.dms ? ', direct messages and' : ' and'} jam key from this device?{signin.someStay ? " Rooms and admin keys only on this device stay, so you don't lose admin." : ''}{signin.dms ? dmsGone(signin.dmsLost) : ''}</p>
     <Segments label="Remove them?" options={[[true, 'Remove them'], [false, 'Keep them']]} pick={(v) => (v ? removeThem() : remove(false))} />
   </Sheet>
 {/if}

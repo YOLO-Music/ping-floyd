@@ -12,6 +12,8 @@ mod chat;
 mod colour;
 #[cfg(target_arch = "wasm32")]
 mod files;
+#[cfg(target_arch = "wasm32")]
+mod inbox;
 #[cfg(any(target_arch = "wasm32", test))]
 mod jam;
 #[cfg(target_arch = "wasm32")]

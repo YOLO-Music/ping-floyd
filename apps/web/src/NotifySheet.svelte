@@ -3,7 +3,7 @@
   import Segments from './ui/Segments.svelte';
   // Notifications: this channel's bell and mute, the room's, and this device's switches (pf-core's Notifier keeps them).
   // The browser's permission is asked only here, in the tap that turns browser notifications on.
-  import { core, session, notifyChange } from './core.svelte.js';
+  import { core, session, notifyChange, inbox } from './core.svelte.js';
   import { ui } from './page.svelte.js';
   import { permission, askPermission, testNotification } from './notify.svelte.js';
   import { cues, setBlips } from './cues.svelte.js';
@@ -61,9 +61,7 @@
   {@render bell(vm.songLevel, (level) => notifyChange('songLevel', { level }))}
 
   <h3>On this device</h3>
-  <Switch on={dnd} onclick={() => setPresence((dnd = !dnd) ? 'dnd' : 'online')}>
-    <span>Do Not Disturb<br /><small class="hint">No toasts or notifications from any room.</small></span>
-  </Switch>
+<Switch on={!core.inbox.off} onclick={() => inbox('off', !core.inbox.off)}> <span>Direct messages<br /><small class="hint">Off: nothing anyone sends you is shown or kept, in any room, and nothing of yours is sent.</small></span> </Switch> <Switch on={dnd} onclick={() => setPresence((dnd = !dnd) ? 'dnd' : 'online')}> <span>Do Not Disturb<br /><small class="hint">No toasts or notifications from any room.</small></span> </Switch>
   {#each switches as s (s.key)}
     {@const blocked = s.key === 'notifyToast' && permission.v === 'denied'}
     <Switch on={s.on && !blocked} disabled={blocked} onclick={() => flip(s)}>
