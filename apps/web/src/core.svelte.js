@@ -1,6 +1,6 @@
 // The page's end of pf-core (ADR-026): the latest view models, commands out. Nothing here decides what the room is.
-import { joined } from './room-rules.js';
-import init, { App, roomUrl, fileLine, fileKind, scenesFrom, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind } from './pkg/pf_wasm.js';
+import { joined, forgotten } from './room-rules.js';
+import init, { App, roomUrl, roomsKept, roomsCut, fileLine, fileKind, scenesFrom, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind } from './pkg/pf_wasm.js';
 import { showAlerts, applyVm } from './notify.svelte.js';
 import { onFileEvent } from './upload.svelte.js';
 import { onTicket } from './record.svelte.js';
@@ -129,7 +129,8 @@ function onAccount({ t, c }) {
     if (reloading) sessionStorage.notice = c;
     else notice(c);
   } else if (t === 'settingsChanged') settingsCame();
-  else if (t === 'listsChanged') readScenes(); // a sync brought or removed some
+  else if (t === 'listsChanged') readScenes(), (saved.rooms = stored()); // a sync brought or removed some
+  else if (t === 'roomsCut') reloading ? (sessionStorage.notice = c) : notice(c);
   else if (t === 'askAddRooms') signin.ask = 'addRooms';
   else if (t === 'askRemoveSecrets') (signin.ask = 'removeSecrets'), (signin.someStay = !!c?.someStay);
   else if (t === 'recovery') {
@@ -512,9 +513,9 @@ export function join(address, name, password, retry = false) {
 }
 
 // Rooms joined on this device, newest first, with the password that worked (today's localStorage.rooms)
-const stored = () => {
+const stored = (key = 'rooms') => {
   try {
-    const r = JSON.parse(localStorage.rooms ?? '[]');
+    const r = JSON.parse(localStorage[key] ?? '[]');
     return Array.isArray(r) ? r.filter((x) => typeof x?.address === 'string') : [];
   } catch {
     return [];
@@ -551,8 +552,18 @@ export function setLook(address, name, pic) {
   looks[address] = next;
   put('roomLooks', JSON.stringify(looks));
 }
-export const saveRoom = (address, password) => keep(joined(saved.rooms, address, password, Date.now()));
-export const forgetRoom = (address) => keep(saved.rooms.filter((r) => r.address !== address));
+export function saveRoom(address, password) {
+  const all = joined(saved.rooms, address, password, Date.now());
+  const n = roomsKept(all.map((r) => JSON.stringify(r)));
+  keep(all.slice(0, n));
+  const said = roomsCut(all.slice(n).map((r) => r.address));
+  if (said) notice(said);
+}
+/** `everywhere`: signed in, on the account's other devices too. */
+export function forgetRoom(address, everywhere = true) {
+  if (everywhere && localStorage.account) put('roomsGone', JSON.stringify(forgotten(stored('roomsGone'), address, Date.now())));
+  keep(saved.rooms.filter((r) => r.address !== address));
+}
 
 export const me = () => core.people.members.find((m) => m.isMe);
 /** The voice channel we're in, or null. */
