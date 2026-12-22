@@ -49,7 +49,8 @@ pub(crate) mod double_option {
 pub(crate) const CLIENT_T: &[&str] = &[
     "join", "chat", "forward", "react", "edit", "delete", "pin", "vote", "pins", "search", "typing", "read", "dm",
     "rename", "avatar", "profile", "status", "leave", "voice", "mic", "clip", "signal", "ring", "sound", "time",
-    "click", "play", "sounds", "board", "emoji", "event", "gifs", "preview", "grant", "drive", "admin", "jam",
+    "click", "play", "sounds", "board", "emoji", "sticker", "event", "gifs", "preview", "grant", "drive", "admin",
+    "jam",
 ];
 pub(crate) const SERVER_T: &[&str] = &[
     "welcome",
@@ -84,6 +85,8 @@ pub(crate) const SERVER_T: &[&str] = &[
     "sounds",
     "board",
     "emoji",
+    "stickers",
+    "sticker",
     "events",
     "gifs",
     "preview",

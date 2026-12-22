@@ -3,7 +3,7 @@ use gpui::{
     ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
     StatefulInteractiveElement, Styled, div, point, prelude::FluentBuilder as _, px, rgb,
 };
-use pf_core::{Command, http_url};
+use pf_core::http_url;
 use pf_proto::Voice;
 
 use super::{Confirm, Shell, Then, pal};
@@ -126,10 +126,11 @@ impl Shell {
         self.ask("Stop recording? The take so far is kept.", "Stop", stop, cx);
     }
 
-    /// Runs `then` now, or after Yes when there is something to lose. `text` asks about the call.
-    fn unless_busy(
+    /// Runs `then` now, or after Yes when there is something to lose. `text` asks about the call, if it would end: it
+    /// goes on while you look at another room, and so do the takes going up in its room.
+    pub(super) fn unless_busy(
         &mut self,
-        text: String,
+        text: Option<String>,
         yes: &'static str,
         then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
@@ -137,8 +138,12 @@ impl Shell {
         if self.jam.read(cx).taking() {
             return self.ask_stop_take(None, cx);
         }
-        let call = self.in_call().then_some(text);
-        let uploading = self.jam.read(cx).uploading();
+        let uploading = if text.is_none() && self.in_call() {
+            Vec::new()
+        } else {
+            self.jam.read(cx).uploading()
+        };
+        let call = text.filter(|_| self.in_call());
         let Some(text) = leave_question(call, self.riff_unsent(), &uploading) else {
             return then(self, cx);
         };
@@ -159,12 +164,8 @@ impl Shell {
         let Some(r) = self.saved.find(address).cloned() else {
             return;
         };
-        let text = format!(
-            "You're in a call. Leave it and switch to {}?",
-            self.saved.title(&r.address)
-        );
         self.unless_busy(
-            text,
+            None,
             "Switch",
             move |s, cx| {
                 s.address.update(cx, |t, cx| t.set_text(&r.address, cx));
@@ -179,7 +180,9 @@ impl Shell {
     pub(super) fn join_another(&mut self, cx: &mut Context<Self>) {
         if self.entered {
             let to = self.address.read(cx).text().trim().to_string();
-            let text = format!("You're in a call. Leave it and join {to}?");
+            // this room again starts over, its call too
+            let again = (self.current.as_deref()).is_some_and(|c| room_id(c) == room_id(&to));
+            let text = again.then(|| format!("You're in a call. Leave it and join {to}?"));
             self.unless_busy(text, "Join", Self::join_typed, cx);
         } else {
             self.join_typed(cx);
@@ -189,12 +192,9 @@ impl Shell {
     /// Leave this room (the door icon): back to the join screen; nothing auto-joins again this session.
     pub(super) fn leave_room(&mut self, cx: &mut Context<Self>) {
         self.unless_busy(
-            "You're in a call. Leave it and the room?".into(),
+            Some("You're in a call. Leave it and the room?".into()),
             "Leave room",
-            |s, cx| {
-                s.send_command(Command::Leave);
-                cx.notify();
-            },
+            Self::leave_view,
             cx,
         );
     }

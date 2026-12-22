@@ -185,18 +185,18 @@ fn main() -> anyhow::Result<()> {
         pf_core::spawn_account(&server, device, UreqHttp::default(), account_store.clone(), TokioClock);
     drop(entered);
     runtime.spawn(account_task);
-    let lite_identity = identity.clone();
     let people = pf_core::KeepPeople(account_store.clone());
-    let lite_people = people.clone();
-    let lite_runtime = runtime.handle().clone();
-    let lite: Box<dyn Fn() -> pf_core::Core> = Box::new(move || {
-        let _in = lite_runtime.enter();
-        let (core, store) = pf_core::spawn_with_reads(WsSocket, TokioClock, lite_identity.clone(), lite_people.clone());
-        lite_runtime.spawn(store);
+    let stores = runtime.handle().clone();
+    let make = move || {
+        let _in = stores.enter();
+        let (core, store) = pf_core::spawn_with_reads(WsSocket, TokioClock, identity.clone(), people.clone());
+        stores.spawn(store);
         core
-    });
-    let (core, store) = pf_core::spawn_with_reads(WsSocket, TokioClock, identity, people);
-    runtime.spawn(store);
+    };
+    let lite: Box<dyn Fn() -> pf_core::Core> = Box::new(make.clone());
+    // the room on screen, and the call's beside it while you look elsewhere (#484)
+    let (core, rooms) = pf_core::spawn_rooms(make);
+    runtime.spawn(rooms);
     let media = pf_desktop::media::CallMedia::new(core.commands.clone());
     let (mixer, call) = start_audio(
         &runtime,
@@ -207,7 +207,7 @@ fn main() -> anyhow::Result<()> {
         media.clone(),
         pf_desktop::mixer::FriendsLink {
             commands: core.commands.clone(),
-            people: core.people.clone(),
+            people: core.voice_people,
             room: core.room.clone(),
             levels: tokio::sync::watch::channel(pf_desktop::call::FriendLevels::new()).1,
         },
@@ -283,6 +283,7 @@ fn main() -> anyhow::Result<()> {
             jam: core.jam,
             mixer,
             events: core.events,
+            apart: core.apart,
             call,
             files: Some(files),
             share,

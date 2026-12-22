@@ -1,12 +1,13 @@
 //! Move to Google Drive: which takes can go, and the move's progress and failures.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use crate::jam::db::JamDb;
 use crate::jam::disk;
-use crate::jam::files::cache_file;
+use crate::jam::files::{cache_file, dry_file};
 use crate::jam::js::{get, list, same, str_of};
-use crate::jam::pass::{FileRef, files_of};
+use crate::jam::pass::{FileRef, dry_files, files_of};
 use crate::jam::state::JamState;
 use serde_json::{Value, json};
 
@@ -14,12 +15,19 @@ use super::{Moving, skipped};
 use crate::jam::take::{UPLOADS_SPENT, next_try};
 use crate::jam::vm::MovingVm;
 
+/// The file this computer has for `f`: the cached one, else (a dry take's `key`) the copy recorded here.
+fn here(dir: &Path, f: &FileRef, key: Option<&str>) -> Option<PathBuf> {
+    let cached = cache_file(dir, &f.blob, f.ext.as_deref().unwrap_or("wav"));
+    let own = key.and_then(|k| dry_file(dir, k, "flac"));
+    cached.into_iter().chain(own).find(|p| disk::exists(p))
+}
+
 impl JamState {
     // ---- Move to Google Drive ----
 
     /// The open song's files in the room's own storage a move takes, one per blob (a take folder's retakes are files of
-    /// their own): (track, clip, file), none on a track someone else holds a record lock on.
-    pub(in crate::jam::state) fn movable(&self) -> Vec<(Value, Value, FileRef)> {
+    /// their own, as are uploaded dry takes, with their key): (track, clip, file, key), none on a track someone else holds a record lock on.
+    pub(in crate::jam::state) fn movable(&self) -> Vec<(Value, Value, FileRef, Option<String>)> {
         let Some(song) = self.open.as_ref().and_then(|o| o.shown.clone()) else {
             return Vec::new();
         };
@@ -37,9 +45,10 @@ impl JamState {
         let mut out = Vec::new();
         for t in list(&song, "tracks").iter().filter(|t| !locked(t)) {
             for c in list(t, "clips") {
-                for f in files_of(c) {
+                let takes = files_of(c).into_iter().map(|f| (f, None));
+                for (f, key) in takes.chain(dry_files(c).into_iter().map(|(k, f)| (f, Some(k)))) {
                     if !f.drive && seen.insert(f.blob.clone()) {
-                        out.push((t["id"].clone(), c["id"].clone(), f));
+                        out.push((t["id"].clone(), c["id"].clone(), f, key));
                     }
                 }
             }
@@ -53,10 +62,7 @@ impl JamState {
             return 0;
         };
         (self.movable().into_iter())
-            .filter(|(_, _, f)| {
-                let ext = f.ext.clone().unwrap_or_else(|| "wav".into());
-                cache_file(dir, &f.blob, &ext).is_some_and(|p| disk::exists(&p))
-            })
+            .filter(|(_, _, f, key)| here(dir, f, key.as_deref()).is_some())
             .count()
     }
 
@@ -80,11 +86,15 @@ impl JamState {
             })
         };
         let mut n = 0;
-        for (track, clip, f) in self.movable() {
+        for (track, clip, f, key) in self.movable() {
             let ext = f.ext.clone().unwrap_or_else(|| "wav".into());
-            let Some(path) = cache_file(&dir, &f.blob, &ext).filter(|p| disk::exists(p)) else {
+            let (Some(from), Some(path)) = (here(&dir, &f, key.as_deref()), cache_file(&dir, &f.blob, &ext)) else {
                 continue;
             };
+            // the move renames what it sends: a dry take goes as a cached copy, its own file stays
+            if from != path && !disk::copy(&from, &path) {
+                continue;
+            }
             let msg = json!({ "track": track, "clip": clip, "blob": f.blob, "name": name_of(&track) });
             let payload = json!({ "song": song, "ext": ext, "path": path.to_string_lossy(), "msg": msg });
             let r = self.db.0.as_ref().map(|d| d.push_out(&self.room, "move", &payload, 0));

@@ -173,7 +173,15 @@ impl JamView {
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(div().text_color(rgb(crate::palette::pal().muted)).child(state))
+                .min_w(super::u(0.))
+                .child(
+                    div()
+                        .min_w(super::u(0.))
+                        .truncate()
+                        .text_size(super::u(11.))
+                        .text_color(rgb(crate::palette::pal().muted))
+                        .child(state),
+                )
                 .when(!running, |d| {
                     d.child(
                         super::btn(id, label, tip).on_click(cx.listener(move |s, _, _, cx| s.bounce_region(&clip, cx))),

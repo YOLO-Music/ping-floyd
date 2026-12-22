@@ -22,7 +22,7 @@ function fallback(id, why) {
   held.delete(id);
   delete uploads[id];
   if (!h) return;
-  notice(`${why.replace(/\.?$/, '.')} It's shared straight from you while you're in the room.`);
+  notice(`${why.replace(/\.?$/, '.')} It's shared straight from you while you're in the room.`, true);
   send(...h.direct);
 }
 

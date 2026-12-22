@@ -628,5 +628,5 @@ Issues labelled `after-rewrite`: the rewrite builds these in the order on the bo
 - #546 Network 7: Room settings > Access (password, open, who can invite, people with access)
 - #545 Network 6: invite links that never carry the password (single-use, 7 days)
 - #495 Invites and access by identity: /invite, Invite to server, password only as an admin-chosen fallback
-- #484 Room switching: no connect screen, and stay in voice while viewing another room (like Discord)
+- #484 Room switching: no connect screen, and stay in voice while viewing another room (like Discord). **Next (2026-12-22):** done: `pf-core/src/rooms.rs`, `views/voice_room.rs`
 - #476 Jam: dry takes stay in the recorder's cache, uploaded only on request
