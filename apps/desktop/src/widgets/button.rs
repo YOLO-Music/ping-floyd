@@ -118,6 +118,21 @@ pub fn tool_btn(
         .child(icon(name, 16., rgb(color)))
 }
 
+/// [`tool_btn`] with words for an icon: an action on a toolbar, `w` rems-of-16 wide.
+pub fn tool_text(id: impl Into<gpui::ElementId>, text: &'static str, label: &str, w: f32) -> gpui::Stateful<gpui::Div> {
+    let b = focus_ring(div().id(id))
+        .role(Role::Button)
+        .aria_label(gpui::SharedString::from(label.to_owned()))
+        .focusable()
+        .tab_stop(true);
+    lamp_look(b, false, pal().accent)
+        .flex_none()
+        .w(gpui::rems(w / 16.))
+        .h(gpui::rems(22. / 16.))
+        .text_color(rgb(pal().text))
+        .child(text)
+}
+
 /// The icon buttons' face: bare until hovered, filled while `on`. Add what it shows as a child.
 pub fn face_btn(
     id: impl Into<gpui::ElementId>,

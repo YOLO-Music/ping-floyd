@@ -86,6 +86,7 @@ pub(super) fn color(g: Group) -> u32 {
         Group::Edit => 0x00ff_9f43,
         Group::View => 0x00b6_9bff,
         Group::Notes => CYCLE,
+        Group::Roll => 0x00ff_7eb6,
     }
 }
 

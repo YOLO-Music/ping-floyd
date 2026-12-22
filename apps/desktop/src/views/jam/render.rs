@@ -2,9 +2,10 @@
 use super::bar::tracks_label;
 use super::heads::slots;
 use super::keys::{
-    AddMarker, AddNote, Back, BackBar, BackFine, BarBack, BarFwd, Copy, Delete, Enter, Escape, Fit, FitTracks, Fwd,
-    FwdBar, FwdFine, GainDown, GainUp, Join, NextChange, OpenKeys, Paste, PlayStop, Record, Redo, SelectAll, Shorter,
-    Split, Taller, ToStart, ToggleClick, ToggleCycle, ToggleInspector, ToggleMix, Undo, ZoomIn, ZoomOut,
+    AddMarker, AddNote, Back, BackBar, BackFine, BarBack, BarFwd, Copy, Delete, EditNotes, Enter, Escape, Fit,
+    FitTracks, Fwd, FwdBar, FwdFine, GainDown, GainUp, Join, NextChange, OpenKeys, Paste, PlayStop, Record, Redo,
+    SelectAll, Shorter, Split, Taller, ToStart, ToggleClick, ToggleCycle, ToggleInspector, ToggleMix, Undo, ZoomIn,
+    ZoomOut,
 };
 use super::model::{
     CYCLE_H, Drag, MARK_H, PUNCH_H, RATE, RULER_H, cycle_after, gain_ops, join_ops, preview, rows, split_ops,
@@ -309,6 +310,7 @@ impl Render for JamView {
                     .children(self.render_side(cx)),
             )
             .children(self.render_console(window, cx))
+            .children(self.render_roll(window, cx))
             // under the tracks, so a selection never moves them (a click lands where it was aimed)
             .children(region_bar)
             .children(self.render_transfers(cx))
@@ -326,6 +328,7 @@ impl Render for JamView {
 
 impl JamView {
     /// Every key's action, on the jam room's root.
+    #[allow(clippy::too_many_lines)] // one line a key
     fn keyed(root: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         root.on_action(cx.listener(|s, _: &PlayStop, _, cx| s.play_stop(cx)))
             .on_action(cx.listener(|s, _: &Record, _, cx| s.record(cx)))
@@ -373,6 +376,7 @@ impl JamView {
             .on_action(cx.listener(|s, _: &Split, _, cx| s.with_song(split_ops, cx)))
             .on_action(cx.listener(|s, _: &Join, _, cx| s.with_song(|s, sel, _| join_ops(s, sel), cx)))
             .on_action(cx.listener(|s, _: &Delete, _, cx| s.delete(cx)))
+            .on_action(cx.listener(|s, _: &EditNotes, w, cx| s.toggle_roll(w, cx)))
             .on_action(cx.listener(|s, _: &Undo, _, _| s.send(JamCmd::Undo)))
             .on_action(cx.listener(|s, _: &Redo, _, _| s.send(JamCmd::Redo)))
             .on_action(cx.listener(|s, _: &ToggleInspector, _, cx| s.toggle_inspector(cx)))
@@ -387,6 +391,9 @@ impl JamView {
                 }
                 if s.close_pin(window, cx) {
                     return cx.notify();
+                }
+                if s.ask.is_none() && s.export.is_none() && s.roll_escape(window, cx) {
+                    return;
                 }
                 // the rename box's own Escape never runs: this one comes first, and hands the keys back
                 if s.naming.take().is_some() {
