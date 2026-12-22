@@ -10,8 +10,8 @@ use gpui::{
 };
 use pf_core::chat::compose::{self, Edit, Mark, Marks};
 use pf_core::chat::drafts::{Drafts, Recall, down_moves, right_edits, slow_down_restores, up_recalls};
+use pf_core::chat::emoji::{self, Emoji};
 use pf_core::chat::suggest;
-use pf_core::helpers::emoji::{self, Emoji};
 use pf_core::{Command, Phase};
 
 use super::rich::Rich;
@@ -211,6 +211,17 @@ impl Shell {
             return;
         };
         self.compose.drafts.set(&room, &channel, text, now_ms());
+        self.write_drafts();
+    }
+
+    /// A renamed channel's draft follows it (#667).
+    pub(super) fn rename_draft(&mut self, from: &str, to: &str) {
+        let room = self.room_key();
+        self.compose.drafts.rename(&room, from, to);
+        self.write_drafts();
+    }
+
+    fn write_drafts(&self) {
         if let Err(e) = crate::rooms::write_atomic(&self.compose.file, self.compose.drafts.to_json().as_bytes()) {
             tracing::warn!("keeping the draft: {e}");
         }

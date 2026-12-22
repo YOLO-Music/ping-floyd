@@ -271,7 +271,7 @@ mod tests {
         let meter = (scale.1 + FADER_GAP, scale.1 + FADER_GAP + METER_W);
         assert!(fader.1 < scale.0 && scale.1 < meter.0, "fader, gap, scale, gap, meter");
         // the strip's inner width: 116 px less its padding and border
-        assert!(meter.1 <= crate::mixer::strip::WIDTH - 2.0 * 4.0 - 2.0);
+        assert!(meter.1 <= crate::widgets::strip::WIDTH - 2.0 * 4.0 - 2.0);
     }
 
     #[test]

@@ -29,11 +29,13 @@ fn msg(ts: u64, name: &str, text: &str, mentions_me: bool) -> MessageVm {
         mentions_me,
         file: None,
         riff: None,
+        system: false,
     }
 }
 
 fn channel(name: &str, messages: Vec<MessageVm>, unread: u32, mentions: u32) -> ChannelVm {
     ChannelVm {
+        was: None,
         name: name.into(),
         topic: String::new(),
         messages,

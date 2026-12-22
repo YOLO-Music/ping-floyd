@@ -40,7 +40,7 @@ const WRITES: [&str; 15] = [
     "chat", "forward", "react", "edit", "delete", "pin", "vote", "avatar", "profile", "event", "board", "emoji", "jam",
     "admin", "read",
 ];
-const FREE: [&str; 3] = ["jam:open", "admin:kick", "admin:ban"];
+const FREE: [&str; 4] = ["jam:open", "admin:kick", "admin:ban", "admin:disconnect"];
 
 /// The wire gate: every outgoing message is a `pf-proto` `ServerMsg`, so a message the proto doesn't know never leaves.
 fn wire(v: &Value) -> Option<String> {
@@ -1361,6 +1361,13 @@ impl Room {
             self.send(o, &json!({"t": "moved"}));
         }
         self.push_roster(if voice.is_some() { moved } else { Some(id) });
+        if let Some(song) = voice
+            .as_deref()
+            .filter(|v| is_jam_voice(v) && was.as_deref() != Some(*v))
+            .and_then(|v| v.strip_prefix("jam:"))
+        {
+            self.jam_voiced(id, song);
+        }
     }
 
     fn avatar(&mut self, id: u32, msg: &Value) {
@@ -1437,14 +1444,19 @@ impl Room {
             Err(e) => self.notice(id, &e, None),
             Ok(l) => {
                 self.events = l;
-                let ev = Value::Array(self.events.clone());
-                let ids: Vec<u32> = self.members.keys().copied().collect();
-                for m in ids {
-                    if let Some(who) = self.who_of(m) {
-                        let (events, mine) = events_for(Some(&ev), &who);
-                        self.send(m, &json!({"t": "events", "events": events, "mine": mine}));
-                    }
-                }
+                self.send_events_all();
+            }
+        }
+    }
+
+    /// Everyone's scheduled jams, each their own mine.
+    fn send_events_all(&self) {
+        let ev = Value::Array(self.events.clone());
+        let ids: Vec<u32> = self.members.keys().copied().collect();
+        for m in ids {
+            if let Some(who) = self.who_of(m) {
+                let (events, mine) = events_for(Some(&ev), &who);
+                self.send(m, &json!({"t": "events", "events": events, "mine": mine}));
             }
         }
     }
@@ -1671,6 +1683,9 @@ impl Room {
             "topic",
             "newvoice",
             "deletevoice",
+            "renamechannel",
+            "renamevoice",
+            "disconnect",
             "open",
             "ee",
             "magic",
@@ -1724,6 +1739,11 @@ impl Room {
                     self,
                     format!("{} {} {name}.", me.name, if d == "ban" { "banned" } else { "removed" }),
                 );
+            }
+            "renamechannel" | "renamevoice" => self.rename_channel(id, &me, msg),
+            "disconnect" => {
+                let Some(t) = them.map(|t| t.id) else { return };
+                self.disconnect(id, &me, t);
             }
             "unban" => {
                 self.bans.clear();
@@ -1951,6 +1971,7 @@ fn history_obj(h: Vec<(String, Vec<Value>)>) -> Value {
     Value::Object(h.into_iter().map(|(c, m)| (c, Value::Array(m))).collect())
 }
 
+mod admin;
 mod jamroom;
 pub use jamroom::{HttpEvent, TicketAnswer};
 

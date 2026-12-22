@@ -7,6 +7,7 @@
 //! Each strip's 15 slots are Next's own, under `rack:<key>` (pf-audio's `Rack` JSON).
 
 mod device;
+mod device_list;
 mod scenes;
 pub(crate) use scenes::uuid;
 mod vm;
@@ -17,11 +18,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, watch};
 
-use crate::helpers::presets::{Json, input_of};
 use crate::platform::{MaybeSend, Storage};
+use crate::presets::{Json, input_of};
 use crate::vm::Revised;
 
 pub use device::{AudioDevice, DeviceChoiceVm, InputChoiceVm};
+pub use device_list::{DeviceGroup, DeviceRow, device_groups};
 pub use scenes::{RacksVm, SavedVm, SceneCommand};
 pub use vm::{AddGuess, AudioDeviceVm, GateVm, JamStripVm, MasterVm, MixerVm, SlotVm, StripVm, Track};
 

@@ -15,4 +15,8 @@ export type StoredMessage = { id: MsgId, channel: string, from: MemberId, name: 
 /**
  * The Drive file id of a kept chat file.
  */
-drive?: string, driveSize?: number, };
+drive?: string, driveSize?: number, 
+/**
+ * A jam event the room itself said (#637): `song`, `voice` or `take`. Nobody owns it or can act on it.
+ */
+system?: string, };

@@ -2,20 +2,19 @@
 //! the User settings switches, the badge and title count, and what each new message does (`alert_of`). Headless and
 //! synchronous: the UI feeds it every `ChatVm`, sets where it looks in [`Notifier::view`], and draws [`Notifier::vm`].
 //! The settings live in `Storage` under today's localStorage names, so an account can sync them.
+mod rename;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
 
-use pf_proto::{MemberId, SearchHit};
+use pf_proto::{JAM_VOICE_GAP_MS, MemberId, SearchHit};
 
 use crate::jam::alerts::{JamAlert, JamAlertKind};
 use crate::{AlertIn, Badge, ChatVm, Command, Level, MessageVm, Storage, alert_of, badge_of, mentions, mute_on};
 
 /// A burst in one channel (or DM) is one notification (`toastAt`).
 const TOAST_GAP_MS: u64 = 3000;
-/// Someone starting to jam alerts once per song per 10 minutes.
-const JAM_VOICE_GAP_MS: u64 = 10 * 60_000;
 /// One message ping a second at most.
 const PING_GAP_MS: u64 = 1000;
 
@@ -591,7 +590,7 @@ impl<S: Storage> Notifier<S> {
 fn news<'a>(messages: &'a [MessageVm], last: &mut u64) -> impl Iterator<Item = &'a MessageVm> {
     let since = *last;
     *last = messages.iter().map(|m| m.ts.0).max().unwrap_or(since).max(since);
-    messages.iter().filter(move |m| m.ts.0 > since && !m.mine)
+    messages.iter().filter(move |m| m.ts.0 > since && !m.mine && !m.system)
 }
 
 /// A notification's text: the message without its file tag, at most 200 characters.

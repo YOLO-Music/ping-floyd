@@ -2,7 +2,7 @@
 //! welcome's history never does, and baby talk turned on or off live gives its fanfare once, with the seed kept.
 #![allow(clippy::unwrap_used)]
 
-use pf_core::helpers::beth::Effect;
+use pf_core::chat::beth::Effect;
 use pf_core::testing::{FakeSocket, ServerEnd, TestClock};
 use pf_core::{Command, Core, Event, JoinRequest, RoomUrl, spawn};
 use serde_json::json;
@@ -108,4 +108,63 @@ async fn live_messages_set_off_room_effects_and_baby_talk_its_fanfare() {
     );
     assert_eq!(core.events.recv().await, Some(Event::Babytalk(true)));
     core.room.wait_for(|r| r.baby_seed == Some(9)).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_renamed_channel_keeps_its_messages_and_a_renamed_voice_channel_keeps_us_in_it() {
+    let (mut core, mut s) = joined().await;
+    let says = |v: serde_json::Value| s.to_client.send(v.to_string()).unwrap();
+    says(json!({"t":"channelRenamed","from":"general","to":"lobby"}));
+    says(json!({"t":"channels","channels":["lobby"],"topics":{}}));
+    let c = core
+        .chat
+        .wait_for(|c| c.channels[0].name == "lobby")
+        .await
+        .unwrap()
+        .clone();
+    assert_eq!(c.channels[0].messages.len(), 1);
+    assert_eq!(
+        c.channels[0].was.as_deref(),
+        Some("general"),
+        "the app moves its draft and bell"
+    );
+
+    says(json!({"t":"voiceChannels","voiceChannels":["lounge"]}));
+    core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
+    core.room
+        .wait_for(|r| r.call.voice.as_deref() == Some("lounge"))
+        .await
+        .unwrap();
+    while s.from_client.try_recv().is_ok() {}
+    says(json!({"t":"channelRenamed","from":"lounge","to":"studio","voice":true}));
+    says(json!({"t":"voiceChannels","voiceChannels":["studio"]}));
+    core.room.wait_for(|r| r.voice_channels == ["studio"]).await.unwrap();
+    assert_eq!(core.room.borrow().call.voice.as_deref(), Some("studio"));
+    while let Ok(sent) = s.from_client.try_recv() {
+        assert!(!sent.contains("\"voice\""), "nothing to say about voice: {sent}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_songs_system_lines_show_and_are_never_unread_or_yours() {
+    let (mut core, s) = joined().await;
+    let line = |id: u32, from: u32| {
+        json!({"id": id, "channel": "jam:s1", "from": from, "name": "bob", "text": "@everyone added a take",
+            "ts": 2_000_000_000_000_u64 + u64::from(id), "system": "take"})
+    };
+    s.to_client
+        .send(json!({"t": "jamChat", "channel": "jam:s1", "msgs": [], "mine": [], "system": [line(1, 2)]}).to_string())
+        .unwrap();
+    s.to_client
+        .send(json!({"t": "system", "msg": line(2, 1)}).to_string())
+        .unwrap();
+    let chat = core
+        .chat
+        .wait_for(|c| c.songs.iter().any(|s| s.messages.len() == 2))
+        .await
+        .unwrap()
+        .clone();
+    let s = &chat.songs[0];
+    assert!(s.messages.iter().all(|m| m.system && !m.mine && !m.mentions_me));
+    assert_eq!((s.unread, s.mentions), (0, 0));
 }

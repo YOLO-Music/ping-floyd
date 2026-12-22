@@ -41,6 +41,8 @@ const DIFFERENT = {
   // the Offline list (#610) is of signed-in accounts; host.ts checks no signed identities yet (#549), so it has no
   // accounts to list: its welcome has no offline, and the app then shows everyone under Online (no Guests or Offline)
   offline: { host: false, worker: true },
+  // renaming a text channel moves its stored messages: today's hosted room can't (its chat store has no move), the others do
+  textRename: { host: false, relay: true, worker: true },
   // the daily write budget (worker.ts ADDR_WRITES): the room server's and pf-relay's (rows 346-347); host.ts has none.
   // A key with a relay value is read for pf-relay, else the host's.
   writeCap: { host: false, relay: true, worker: true }
@@ -653,6 +655,92 @@ const cases = {
     assert.deepEqual((await b.next('channels')).channels, ['general', 'movie-night']);
     assert.deepEqual((await member(s, 'carol')).welcome.channels, ['general', 'movie-night']);
   },
+  'renaming a text channel: admins only; its messages, pins, topic and read place move to the new name; a bad or taken name refused': async (s, D) => {
+    const [a, b] = await adminAndMember(s);
+    const rename = (c, name, to) => c.send({ t: 'admin', do: 'renamechannel', name, to });
+    a.send({ t: 'admin', do: 'topic', name: 'random', text: 'anything' });
+    await b.next('channels');
+    b.send({ t: 'chat', channel: 'random', text: 'hi' });
+    const { msg } = await a.next('chat');
+    a.send({ t: 'pin', channel: 'random', id: msg.id, pinned: true });
+    await b.next('update');
+    rename(b, 'random', 'off-topic');
+    assert.equal(await noticeLike(b, /admins/), 'Only room admins can do that.');
+    if (!D.textRename) {
+      rename(a, 'random', 'off-topic');
+      return void assert.equal(await noticeLike(a, /rename/), "This room can't rename text channels.");
+    }
+    for (const [to, error] of [['general', '#general already exists.'], ['no spaces!', 'A channel name is letters, numbers, - or _, up to 24.']]) {
+      rename(a, 'random', to);
+      assert.equal(await noticeLike(a, /channel|exists/), error);
+    }
+    rename(a, 'nope', 'x');
+    assert.equal(await noticeLike(a, /nope/), "There's no #nope.");
+    rename(a, 'random', '#Off Topic');
+    assert.deepEqual(await b.next('channelRenamed'), { t: 'channelRenamed', from: 'random', to: 'off-topic' });
+    assert.deepEqual(await b.next('channels'), { t: 'channels', channels: ['general', 'off-topic'], topics: { 'off-topic': 'anything' } });
+    assert.equal(await noticeLike(b, /renamed/), 'alice renamed #random to #off-topic.');
+    const { welcome } = await member(s, 'carol');
+    assert.deepEqual(welcome.history['off-topic'].map((m) => [m.text, m.channel, m.id, m.pinned]), [['hi', 'off-topic', msg.id, true]]);
+    assert.ok(!('random' in welcome.history));
+    b.send({ t: 'pins', channel: 'off-topic' });
+    assert.deepEqual((await b.next('pins')).msgs.map((m) => m.id), [msg.id]);
+    b.send({ t: 'react', channel: 'off-topic', id: msg.id, emoji: '👍' });
+    assert.equal((await until(a, 'update', (m) => m.msg.reactions)).msg.channel, 'off-topic');
+    b.send({ t: 'chat', channel: 'random', text: 'old name' }); // an app that hasn't heard yet: not stored
+    b.send({ t: 'pins', channel: 'off-topic' }); // answered after it: the room has had it before #random is back
+    await b.next('pins');
+    a.send({ t: 'admin', do: 'newchannel', name: 'random' });
+    await until(a, 'channels', (m) => m.channels.includes('random'));
+    assert.deepEqual((await member(s, 'dave')).welcome.history.random, []);
+  },
+  'renaming a voice channel: admins only; the people in it stay in it, and its scheduled jams follow': async (s) => {
+    const [a, b] = await adminAndMember(s);
+    b.send({ t: 'voice', joined: true, channel: 'lounge' });
+    await memberIn(a, b.id, (m) => m.voice === 'lounge');
+    a.send({ t: 'event', do: 'add', title: 'Jam', when: Date.now() + 3600000, voice: 'lounge' });
+    await until(b, 'events', (m) => m.events.length);
+    b.send({ t: 'admin', do: 'renamevoice', name: 'lounge', to: 'studio' });
+    assert.equal(await noticeLike(b, /admins/), 'Only room admins can do that.');
+    a.send({ t: 'admin', do: 'renamevoice', name: 'lounge', to: 'studio' });
+    assert.deepEqual(await b.next('channelRenamed'), { t: 'channelRenamed', from: 'lounge', to: 'studio', voice: true });
+    assert.deepEqual(await b.next('voiceChannels'), { t: 'voiceChannels', voiceChannels: ['studio'] });
+    await memberIn(a, b.id, (m) => m.voice === 'studio');
+    await until(b, 'events', (m) => m.events[0]?.voice === 'studio');
+    assert.equal(await noticeLike(b, /renamed/), 'alice renamed 🔊 lounge to 🔊 studio.');
+  },
+  'disconnecting someone from voice: admins only, not yourself; they are told to hang up and stay in the room': async (s) => {
+    const [a, b] = await adminAndMember(s);
+    const off = (c, id) => c.send({ t: 'admin', do: 'disconnect', id });
+    off(a, b.id);
+    assert.equal(await noticeLike(a, /voice/), "They aren't in voice.");
+    b.send({ t: 'voice', joined: true, channel: 'lounge' });
+    await memberIn(a, b.id, (m) => m.voice === 'lounge');
+    off(b, a.id);
+    assert.equal(await noticeLike(b, /admins/), 'Only room admins can do that.');
+    off(a, a.id);
+    assert.equal(await noticeLike(a, /yourself/), "You can't do that to yourself.");
+    off(a, b.id);
+    assert.deepEqual(await b.next('moved'), { t: 'moved', by: 'alice' });
+    await memberIn(a, b.id, (m) => m.voice === false);
+    assert.equal(await noticeLike(b, /disconnected/), 'alice disconnected bob from voice.');
+  },
+  "duplicating a track: its regions on the same files, the copy the maker's, beside the original": async (s) => {
+    const [a, b] = await adminAndMember(s);
+    a.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const { song } = await a.next('jamSong');
+    await b.next('jamSong');
+    a.send({ t: 'jam', do: 'midi', song: song.id, name: 'Keys', sound: { kind: 'keys' }, start: 0, length: 48000, notes: [] });
+    const made = (await until(b, 'jamSong', (m) => m.song.tracks.length)).song;
+    const track = made.tracks.at(-1);
+    b.send({ t: 'jam', do: 'duptrack', song: song.id, track: track.id });
+    const { tracks } = (await until(a, 'jamSong', (m) => m.song.tracks.length > made.tracks.length)).song;
+    const copy = tracks[tracks.findIndex((t) => t.id === track.id) + 1];
+    assert.deepEqual([copy.name, copy.by, copy.sound, copy.clips.length], ['Keys copy', 'bob', track.sound, 1]);
+    assert.equal(new Set(tracks.flatMap((t) => [t.id, ...t.clips.map((c) => c.id)])).size, tracks.length + tracks.flatMap((t) => t.clips).length);
+    b.send({ t: 'jam', do: 'duptrack', song: song.id, track: 999 });
+    assert.equal(await noticeLike(b, /track/), 'That track is gone.');
+  },
   // the "only from your voice channel" rule for call-setting signals is the app's (renderer: handleSignal), not the servers'
   'who is the same hash as the worker makes (#551): g: + the first 16 hex of sha256("who:<room>:<ownerKey>"), the room being the room name (worker) or the Host header (host, relay)': async (s) => {
     const key = 'w'.repeat(30);
@@ -772,7 +860,8 @@ const cases = {
       [[song.id, 'Riff']]
     );
     b.send({ t: 'jam', do: 'open', song: song.id });
-    assert.deepEqual(await b.next('jamChat'), { t: 'jamChat', channel: `jam:${song.id}`, msgs: [], mine: [] });
+    const chat = await b.next('jamChat');
+    assert.deepEqual([chat.channel, chat.msgs, chat.mine], [`jam:${song.id}`, [], []]); // its system lines come beside msgs (#637)
     assert.deepEqual(await b.next('jamSong'), { t: 'jamSong', song: { ...song, mine: [] } }); // mine: per member (bob made nothing)
     b.send({ t: 'jam', do: 'open', song: 'nope' });
     assert.deepEqual(await b.next('jamSong'), { t: 'jamSong', song: { id: 'nope', deleted: true } });
@@ -802,6 +891,25 @@ const cases = {
     if (D.everyoneAdmin) return;
     b.send({ t: 'jam', do: 'comment', song: song.id, comment: 1, del: true });
     assert.deepEqual(await b.next('notice'), { t: 'notice', text: 'Only whoever wrote it (or an admin) can change a note.' });
+  },
+  'song notes follow their region to another track, and keep it when the old track is deleted': async (s) => {
+    const a = await member(s, 'alice');
+    a.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const sid = (await a.next('jamSong')).song.id;
+    const jam = async (msg, ok) => {
+      a.send({ t: 'jam', song: sid, ...msg });
+      return (await until(a, 'jamSong', (m) => ok(m.song))).song;
+    };
+    const region = { do: 'midi', start: 0, length: 96000, sound: { kind: 'keys' } };
+    await jam(region, (x) => x.tracks.length === 1);
+    const [from, to] = (await jam(region, (x) => x.tracks.length === 2)).tracks;
+    const clip = from.clips[0].id;
+    await jam({ do: 'comment', at: 100, text: 'here', track: from.id, clip }, (x) => x.comments);
+    const note = (song) => [song.comments[0].clip, song.comments[0].track, song.comments[0].at];
+    const moved = await jam({ do: 'clip', track: from.id, clip, to: to.id }, (x) => x.tracks[1].clips.length === 2);
+    assert.deepEqual(note(moved), [clip, to.id, 100]);
+    const gone = await jam({ do: 'deltrack', track: from.id }, (x) => x.tracks.length === 1);
+    assert.deepEqual(note(gone), [clip, to.id, 100]);
   },
   'riff tickets: refusals as {t:"jamTicket", req, error}, a ticket when it fits, at most 4 open per member': async (s) => {
     const a = await member(s, 'alice');
@@ -1166,6 +1274,51 @@ const cases = {
     assert.equal((await memberIn(b, a.id, (m) => m.rec)).rec, song.id);
     a.send({ t: 'jam', do: 'unlock' });
     await memberIn(b, a.id, (m) => !m.rec);
+  },
+  // #637: the lines have their own frame and jamChat field, so an app from before them shows and counts nothing
+  "jam events (#637): a song's creation, someone joining its jam voice (once per 10 minutes) and a take are system lines in its chat; nobody can send or change one": async (s) => {
+    const [a, b] = await adminAndMember(s);
+    a.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const { song } = await a.next('jamSong');
+    const channel = `jam:${song.id}`;
+    const line = async (c) => {
+      const { msg } = await c.next('system');
+      return [msg.channel, msg.system, msg.text];
+    };
+    const made = (await b.next('system')).msg;
+    assert.deepEqual([made.channel, made.system, made.name, made.text], [channel, 'song', 'alice', 'alice made this song']);
+    await a.next('system');
+    b.send({ t: 'voice', joined: true, channel });
+    assert.deepEqual(await line(a), [channel, 'voice', 'bob started jamming']);
+    b.send({ t: 'voice', joined: false });
+    b.send({ t: 'voice', joined: true, channel });
+    await nothing(a, 'system'); // once per 10 minutes per song, whoever joins
+    a.send({ t: 'jam', do: 'upload', song: song.id, ext: 'mp3', size: 2000, start: 0, in: 0, length: 48000, req: 1 });
+    const { ticket } = await a.next('jamTicket');
+    const bytes = Buffer.alloc(2000, 7);
+    bytes.write('\xff\xfb\x90\x64', 0, 'latin1');
+    const posted = await fetch(`http://127.0.0.1:${s.port}/room/${s.room}/jam/${ticket}`, { method: 'POST', body: bytes });
+    assert.equal(posted.status, 200);
+    assert.deepEqual(await line(b), [channel, 'voice', 'bob started jamming']); // (b's own, sent before the take's)
+    assert.deepEqual(await line(b), [channel, 'take', 'alice added a take']);
+    b.send({ t: 'jam', do: 'open', song: song.id });
+    const chat = await b.next('jamChat');
+    assert.deepEqual([chat.msgs, chat.system.map((m) => m.system)], [[], ['song', 'voice', 'take']]);
+    // a person's message never carries the flag
+    a.inbox.length = 0;
+    a.send({ t: 'chat', channel: 'general', text: 'mine', system: 'take' });
+    assert.equal((await a.next('chat')).msg.system, undefined);
+    for (const f of [
+      { t: 'react', channel, id: made.id, emoji: '👍' },
+      { t: 'delete', channel, id: made.id },
+      { t: 'pin', channel, id: made.id, pinned: true },
+      { t: 'forward', channel: 'general', src: { channel, id: made.id } }
+    ]) {
+      a.send(f);
+      assert.equal((await a.next('notice'))?.text, 'That message is gone.', f.t);
+    }
+    a.send({ t: 'search', q: 'this song' });
+    assert.deepEqual((await a.next('search')).results, []);
   },
   // ---------- declared differences: each backend's own answer
   'link previews: what each server says for a link with none (DIFFERENT: the room server fetches them)': async (s, D) => {

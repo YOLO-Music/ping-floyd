@@ -1,7 +1,7 @@
 //! Test copies only (`--mute-audio`): open screens by themselves, so an on-screen check needs no mouse.
 use std::time::Duration;
 
-use gpui::Context;
+use gpui::{Context, Focusable as _};
 use pf_core::jam::state::JamCmd;
 use pf_core::{Command, Phase};
 use serde_json::json;
@@ -46,7 +46,7 @@ impl Shell {
                         }
                     } else if !opened {
                         opened = true;
-                        s.pane = Pane::Jam;
+                        s.demo_show_jam(cx);
                         s.send_command(Command::Jam(JamCmd::Open(vm.songs[0].id.clone())));
                     } else if loaded && !edited {
                         // a region moved two bars and one pasted (a copy), once the files' tracks are in
@@ -97,6 +97,18 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    /// The jam room in the main window with the keyboard in it, as a click on a song leaves it (`go_to_song`).
+    fn demo_show_jam(&mut self, cx: &mut Context<Self>) {
+        self.pane = Pane::Jam;
+        let jam = self.jam.clone();
+        // a poll has no window in hand: focus once this update is over
+        cx.defer(move |cx| {
+            if let Some(w) = cx.windows().iter().find_map(gpui::AnyWindowHandle::downcast::<Shell>) {
+                drop(w.update(cx, |_, w, cx| w.focus(&jam.focus_handle(cx), cx)));
+            }
+        });
     }
 
     /// `--smoke file.json`: `[{"at": ms, "do": "chat"|"file"|"react"|"voice"|"mixer"|"settings"|"join"|"click"|"stopclick"|
@@ -188,9 +200,10 @@ impl Shell {
                         "mixer" => s.toggle_mixer(cx),
                         // the jam room by script: open the first song, Plays for, Play, the Notes panel and a note
                         "jam-open" => {
-                            if let Some(song) = s.jam_vm.borrow().songs.first() {
-                                s.pane = Pane::Jam;
-                                s.send_command(Command::Jam(JamCmd::Open(song.id.clone())));
+                            let first = s.jam_vm.borrow().songs.first().map(|s| s.id.clone());
+                            if let Some(id) = first {
+                                s.demo_show_jam(cx);
+                                s.send_command(Command::Jam(JamCmd::Open(id)));
                             }
                         }
                         "plays-for" | "play" | "notes" | "note" => s.jam.update(cx, |j, cx| j.smoke_step(st, cx)),

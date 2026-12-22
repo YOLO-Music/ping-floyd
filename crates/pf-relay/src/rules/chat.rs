@@ -351,8 +351,8 @@ pub fn message_change(
     let Some(m) = m.filter(|m| m.get("deleted").is_none() && m.get("channel") == msg.get("channel")) else {
         return err("That message is gone.");
     };
-    let Some(mo) = m.as_object() else {
-        return err("That message is gone.");
+    let Some(mo) = m.as_object().filter(|o| !o.contains_key("system")) else {
+        return err("That message is gone."); // a system line is nobody's (#637)
     };
     let t = str_of(msg.get("t"));
     let now = now_ms();
@@ -499,7 +499,7 @@ pub fn truthy(v: &Value) -> bool {
     }
 }
 
-fn channel_name(s: Option<&Value>) -> Option<String> {
+pub fn channel_name(s: Option<&Value>) -> Option<String> {
     let n = str_of(s).trim().to_lowercase();
     let n = n.strip_prefix('#').unwrap_or(&n);
     let n: String = n.split_whitespace().collect::<Vec<_>>().join("-");
@@ -523,7 +523,7 @@ pub fn admin_error(me: &Who, msg: &Value, target: Option<&Target>) -> Option<Str
         return Some("Only room admins can do that.".into());
     }
     let d = str_of(msg.get("do"));
-    if matches!(d, "kick" | "ban" | "admin" | "unadmin") {
+    if matches!(d, "kick" | "ban" | "admin" | "unadmin" | "disconnect") {
         let Some(t) = target else {
             return Some("They aren't in the room.".into());
         };
@@ -711,7 +711,10 @@ pub enum To<'a> {
     Member(u32),
 }
 pub fn forward_entry(m: Option<&Value>, me: &Who, to: To<'_>) -> Result<Obj, String> {
-    let Some(m) = m.filter(|m| m.get("deleted").is_none()).and_then(Value::as_object) else {
+    let Some(m) = m
+        .filter(|m| m.get("deleted").is_none() && m.get("system").is_none())
+        .and_then(Value::as_object)
+    else {
         return Err("That message is gone.".into());
     };
     let text = m.get("text").and_then(Value::as_str).unwrap_or("");

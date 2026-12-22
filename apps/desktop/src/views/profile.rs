@@ -206,6 +206,12 @@ impl Shell {
         if !self.am_admin() || p.is_me {
             return items;
         }
+        if p.voice != pf_proto::Voice::Out {
+            let id = p.id.clone();
+            items.push(act(cx, "Disconnect from voice", move |s, _, _| {
+                s.send_command(Command::Admin(AdminReq::Disconnect { id: id.clone() }));
+            }));
+        }
         let (id, admin) = (p.id.clone(), p.admin);
         items.push(act(
             cx,

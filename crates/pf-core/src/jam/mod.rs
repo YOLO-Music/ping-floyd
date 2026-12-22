@@ -4,6 +4,7 @@
 //! data (`engine`) and the view model (`vm`). The song format is today's JSON, both ways.
 
 pub mod alerts;
+pub mod clock;
 pub mod db;
 mod disk;
 pub mod edit;

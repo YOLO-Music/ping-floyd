@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, Image, ImageFormat, IntoElement, ParentElement, SharedString, Styled, Window, div, px, rgb, rgba,
 };
-use pf_core::helpers::beth::{Effect, baby_face};
+use pf_core::chat::beth::{Effect, baby_face};
 use pf_proto::Fx;
 
 use super::Shell;

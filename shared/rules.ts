@@ -101,7 +101,7 @@ const isMessageChange = (msg, channels) => ['react', 'edit', 'delete', 'pin', 'v
 // pins(): how many messages of the channel are pinned (only asked when pinning). custom: the room emoji's names.
 // baby: babyTalk's { names, ee } for an edit while the room's /babytalk is on, else false
 function messageChange(m, msg, me, pins: () => number, custom: string[], baby: any = false) {
-  if (!m || m.deleted || m.channel !== msg.channel) return { error: 'That message is gone.' };
+  if (!m || m.deleted || m.system || m.channel !== msg.channel) return { error: 'That message is gone.' }; // a system line is nobody's (#637)
   if (msg.t === 'react') {
     if (!reactionOk(msg.emoji) && !roomReaction(msg.emoji, custom)) return { error: 'Unknown reaction.' };
     // keyed by name: member ids change every join (names are free text, fine among friends)
@@ -153,7 +153,7 @@ const channelName = (s) => {
 // target: the member msg.id names, if they are in the room.
 function adminError(me, msg, target) {
   if (!me.admin) return 'Only room admins can do that.';
-  if (['kick', 'ban', 'admin', 'unadmin'].includes(msg.do)) {
+  if (['kick', 'ban', 'admin', 'unadmin', 'disconnect'].includes(msg.do)) {
     if (!target) return "They aren't in the room.";
     if (target.id === me.id && msg.do !== 'unadmin') return "You can't do that to yourself.";
     if ((msg.do === 'kick' || msg.do === 'ban') && target.admin) return "Admins can't be removed. Take away their admin first.";
@@ -180,6 +180,19 @@ function channelChange(channels, msg) {
   if (!channels.includes(name)) return { error: `There's no ${tag}${name}.` };
   if (channels.length === 1) return { error: `A room needs at least one ${kind}.` };
   return { name, channels: channels.filter((c) => c !== name) };
+}
+
+// { t: 'admin', do: 'renamechannel'|'renamevoice', name, to } (#667): { from, to, channels } with that one renamed in its
+// place, {} when `to` is its name already, or { error }.
+function renameChange(channels, msg) {
+  const tag = msg.do === 'renamevoice' ? '🔊 ' : '#';
+  const from = channelName(msg.name),
+    to = channelName(msg.to);
+  if (!channels.includes(from)) return { error: `There's no ${tag}${from ?? str(msg.name).slice(0, 24)}.` };
+  if (!to) return { error: 'A channel name is letters, numbers, - or _, up to 24.' };
+  if (to === from) return {};
+  if (channels.includes(to)) return { error: `${tag}${to} already exists.` };
+  return { from, to, channels: channels.map((c) => (c === from ? to : c)) };
 }
 
 // Channel topics (admins: { t: 'admin', do: 'topic', name, text }): plain text up to TOPIC_MAX, '' clears. { name, text,
@@ -229,7 +242,7 @@ const dmEntry = (msg, me, to) =>
 // sender serves it); a DM, never stored, carries the riff's text only. `to`: a channel name, or the DM's member.
 // { entry } or { error }.
 function forwardEntry(m, me, to, now = Date.now()) {
-  if (!m || m.deleted) return { error: 'That message is gone.' };
+  if (!m || m.deleted || m.system) return { error: 'That message is gone.' };
   if (/\[file:[\w-]+\]/.test(m.text)) return { error: "Files can't be forwarded." };
   const fwd = m.fwd ?? { name: m.name, channel: m.channel, ts: m.ts };
   if (typeof to !== 'string') {
@@ -245,6 +258,7 @@ const LIMITS: Record<string, any> = {
   rename: { n: 1, ms: 5000, error: 'Wait a few seconds before changing your name again.' },
   change: { n: 10, ms: 2000, error: 'Slow down: too many changes at once.' }, // reactions, edits, deletes, pins
   emoji: { n: 5, ms: 10000, error: 'Slow down: too many emoji changes at once.' }, // room emoji: each is a write of the whole list
+  channelRename: { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }, // a rename rewrites up to a channel's whole history
   roomLook: { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }, // the room's name and picture: a write and a broadcast of up to 64 KB
   state: { n: 30, ms: 10000, error: 'Slow down: too many changes at once.' }, // room server: voice, the clip buffer, status, Mute and Deafen
   // opening a song, per member: each open reads its chat's history (~220 rows; the free plan counts rows read a day)
@@ -403,6 +417,7 @@ export {
   adminError,
   openNotice,
   channelChange,
+  renameChange,
   isMessageChange,
   messageChange,
   LIMITS,
@@ -635,6 +650,7 @@ const searchSpec = (msg) => {
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif)/i;
 const searchMatch = (s, e) =>
   !e.deleted &&
+  !e.system &&
   typeof e.text === 'string' &&
   (!s.q || e.text.toLowerCase().includes(s.q.toLowerCase())) &&
   (!s.from || e.name?.toLowerCase() === s.from.toLowerCase()) &&
@@ -678,6 +694,7 @@ export { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searc
 // The room's own storage (no Drive), the owner's defaults (pending their answer: change them here): FILE_MAX a file,
 // ROOM_MAX a room (the free plan has 5 GB of Durable Object storage for the whole account), MEMBER_MAX per name, per room.
 const JAM: Record<string, any> = {
+  VOICE_GAP_MS: 10 * 60000, // one "started jamming" line a song (#637); apps ration their alert the same (pf-proto)
   FILE_MAX: 50 * 2 ** 20,
   ROOM_MAX: 200 * 2 ** 20,
   MEMBER_MAX: 100 * 2 ** 20,
@@ -960,14 +977,16 @@ const noteClean = (v) =>
     .replace(/\r\n?/g, '\n')
     .replace(/(?!\n)[\p{Cc}‪-‮⁦-⁩]/gu, ' ')
     .trim();
-// after an edit: a note on a region whose window shifted over its file (a trim, another pass, a retake, a bounce: its
+// after an edit: a note on a region follows it to its track (a move, or its old track deleted); one on a region whose window shifted over its file (a trim, another pass, a retake, a bounce: its
 // `in`, lane or file changed) stays where it sounds; one on a region that went (a delete) stays where it was, on its track; one on a
 // track that went covers the whole song
 function settle(old, tracks, comments) {
   if (!comments?.length) return comments;
   const now = new Map<number, any>(tracks.flatMap((t) => t.clips.map((c) => [c.id, c]))),
-    was = new Map<number, any>(clipsOf(old).map((c) => [c.id, c]));
-  return comments.map((n) => {
+    was = new Map<number, any>(clipsOf(old).map((c) => [c.id, c])),
+    trackOf = new Map<number, any>(tracks.flatMap((t) => t.clips.map((c) => [c.id, t.id])));
+  return comments.map((note) => {
+    const n = note.track !== undefined && now.has(note.clip) ? { ...note, track: trackOf.get(note.clip) } : note;
     const a = was.get(n.clip),
       b = now.get(n.clip);
     // only a move takes a note along: a new window, pass or file (a pick, a retake, a bounce) leaves it where it was
@@ -1113,6 +1132,23 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
       if (msg.sound !== undefined && !sound) return { error: 'Unknown sound.' };
       if (tracksFull()) return tracksFull();
       return changed([...song.tracks, newTrack(song, msg.name, me, sound)], { next: song.next + 1 });
+    }
+    case 'duptrack': {
+      // anyone (#667): a copy right after the track, the maker's, its regions on the same files (as a pasted region:
+      // a file is freed once no region plays it); the song's comments stay with the original
+      if (!track) return { error: 'That track is gone.' };
+      const full =
+        tracksFull() ??
+        clipsFull(track.clips.length) ??
+        notesFull(notesIn({ tracks: [track] })) ??
+        piecesFull(segmentsOf({ tracks: [track] }));
+      if (full) return full;
+      const { byKey: _, ...rest } = track;
+      const copy = { ...rest, id: song.next, name: `${plain(track.name, 35)} copy`, by: me.name, ...byKeyOf(me), clips: track.clips.map((c, i) => ({ ...c, id: song.next + 1 + i })) };
+      return changed(
+        song.tracks.flatMap((x) => (x === track ? [x, copy] : [x])),
+        { next: song.next + 1 + copy.clips.length }
+      );
     }
     case 'track': {
       if (!track) return { error: 'That track is gone.' };
@@ -1573,7 +1609,8 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps }: JamCaps & { 
     folder && intoFolder(folder, lanes ?? [{ start, in: at, length }], { blob, ext, size, by: me.name, ...byKeyOf(me), ...(up.drive && { drive: true }), ...(up.dry && { dry: up.dry }) }, pieces);
   // a clip of its own instead (the folder went, is full, or the take missed it): the take cap, as its ticket was never counted against it
   if (!retake && up.into !== undefined && clipsOf(song).length >= JAM.CLIPS) return { error: `A song holds ${JAM.CLIPS} takes. Delete some first.` };
-  if (retake) return { song: withNotes(song, { ...song, changed: now, tracks: song.tracks.map((t) => (t === track ? { ...t, clips: t.clips.map((c) => (c === folder ? retake : c)) } : t)) }) };
+  // take: room-core.ts jamDone says so in the song's chat
+  if (retake) return { take: true, song: withNotes(song, { ...song, changed: now, tracks: song.tracks.map((t) => (t === track ? { ...t, clips: t.clips.map((c) => (c === folder ? retake : c)) } : t)) }) };
   if (!track && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} tracks. Delete one first.` };
   if (!track) track = newTrack({ next: next++ }, up.name, me);
   const clip = {
@@ -1593,7 +1630,7 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps }: JamCaps & { 
   };
   const t = { ...track, clips: [...track.clips, clip] };
   const tracks = song.tracks.includes(track) ? song.tracks.map((x) => (x === track ? t : x)) : [...song.tracks, t];
-  return { song: { ...song, next, changed: now, tracks } };
+  return { take: true, song: { ...song, next, changed: now, tracks } };
 }
 // A move's bytes are on the Drive as file (jamChange's move upload): { song } with every clip and lane that plays the
 // stored blob (a split's parts, a take folder's retake) swapped to the file (drive: true, places kept) and freed: [the stored blob]

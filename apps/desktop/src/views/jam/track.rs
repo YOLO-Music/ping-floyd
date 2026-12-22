@@ -248,6 +248,12 @@ impl JamView {
         ]
         .map(|(label, size)| height(label, Some(row_h(size) as u32)));
         let heights = std::iter::once(height("The song's", None)).chain(heights).collect();
+        let duplicate = (!self.read_only()).then(|| {
+            let (me, id) = (me.clone(), t.id.clone());
+            MenuItem::new("Duplicate track", move |_, cx| {
+                me.update(cx, |s, _| s.send(JamCmd::DupTrack(id.clone()))).ok();
+            })
+        });
         // not while anyone records on it, you included (today's `held`)
         let delete = (!self.track_recording(t)).then(|| {
             let id = t.id.clone();
@@ -265,7 +271,7 @@ impl JamView {
             })
             .danger()
         });
-        [Some(rename), Some(MenuItem::sub("Height", heights)), delete]
+        [Some(rename), duplicate, Some(MenuItem::sub("Height", heights)), delete]
             .into_iter()
             .flatten()
             .collect()

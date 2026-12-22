@@ -1,8 +1,8 @@
 //! The jam room's keys (#1445): ONE table that the bindings, the key map panel, the menus' hints and the buttons'
 //! names all read, with your own keys on top. Yours are kept in `jamkeys.json` in Next's settings folder, per computer.
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 use gpui::{Action, App, BorrowAppContext as _, Global, KeyBinding, KeyBindingContextPredicate};
 use serde_json::{Value, json};
@@ -346,9 +346,13 @@ pub(super) fn bind(cx: &mut App) {
             ctx.push_str(" && !KeyMap");
         }
         for k in keys {
-            // Space and Enter press the control Tab is on (the room says so with `Tabbed`)
+            // Space and Enter press the control Tab is on (the room says so with `Tabbed`); one that only slides or
+            // steps (`Slider`) has nothing to press, so there they do the room's thing
             let ctx = match k.as_str() {
-                "Space" | "Enter" => format!("{ctx} && !Tabbed"),
+                "Space" | "Enter" => {
+                    room.extend(binding(&gpui_key(&k, MAC), (d.action)(), "Jam > Slider"));
+                    format!("{ctx} && !Tabbed")
+                }
                 _ => ctx.clone(),
             };
             room.extend(binding(&gpui_key(&k, MAC), (d.action)(), &ctx));
@@ -472,12 +476,12 @@ fn tidy(mut saved: BTreeMap<String, Value>) -> BTreeMap<String, Value> {
 }
 
 fn write(file: &Path, saved: &BTreeMap<String, Value>) -> io::Result<()> {
-    let tmp = file.with_extension("tmp");
-    fs::write(&tmp, serde_json::to_vec_pretty(saved).map_err(io::Error::other)?)?;
-    fs::rename(tmp, file)
+    crate::rooms::write_atomic(file, &serde_json::to_vec_pretty(saved)?)
 }
 
-fn keep(cx: &mut App, new: BTreeMap<String, Value>) {
+/// Uses `new` from now on; the answer is what to say on screen when it couldn't be kept (else nothing).
+fn keep(cx: &mut App, new: BTreeMap<String, Value>) -> String {
+    let mut said = String::new();
     cx.default_global::<Room>();
     cx.update_global::<Room, _>(|r, _| {
         r.saved = new;
@@ -485,29 +489,31 @@ fn keep(cx: &mut App, new: BTreeMap<String, Value>) {
             && let Err(e) = write(f, &r.saved)
         {
             tracing::warn!("saving the jam room's keys: {e}");
+            said = format!("Couldn't save the jam room's keys on this computer: {e}");
         }
     });
     bind(cx);
     cx.refresh_windows();
+    said
 }
 
 /// Puts `acc` on `d`, at once in every window.
-pub(super) fn assign(cx: &mut App, d: Do, acc: &str) {
+pub(super) fn assign(cx: &mut App, d: Do, acc: &str) -> String {
     let new = assigned(saved(cx), d, acc);
-    keep(cx, new);
+    keep(cx, new)
 }
 
 /// `d` back to its own keys.
-pub(super) fn reset(cx: &mut App, d: Do) {
+pub(super) fn reset(cx: &mut App, d: Do) -> String {
     let new = defaulted(saved(cx), d);
-    keep(cx, new);
+    keep(cx, new)
 }
 
 /// Everything back as it came; names the file holds that this version doesn't know stay.
-pub(super) fn reset_all(cx: &mut App) {
+pub(super) fn reset_all(cx: &mut App) -> String {
     let mut new = saved(cx);
     new.retain(|id, _| !DEFS.iter().any(|d| d.id == id));
-    keep(cx, new);
+    keep(cx, new)
 }
 
 #[cfg(test)]

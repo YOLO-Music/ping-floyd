@@ -254,6 +254,19 @@ impl JamView {
         let Some(channel) = self.chan_name() else {
             return div().into_any_element();
         };
+        // the room's own line (#637): small and grey, nothing to click
+        if m.system {
+            let line = format!("{}  {}", m.text, crate::views::time::clock(&m.ts));
+            return div()
+                .id(("jam-msg", i))
+                .role(Role::ListItem)
+                .aria_label(SharedString::from(line.clone()))
+                .px_2()
+                .text_size(u(11.))
+                .text_color(rgb(pal().muted))
+                .child(line)
+                .into_any_element();
+        }
         let picked = m.id.as_ref().is_some_and(|id| self.sc.picked.as_ref() == Some(id));
         let mut head = format!("{}  {}", m.name, crate::views::time::clock(&m.ts));
         if m.edited {
@@ -540,10 +553,11 @@ impl JamView {
             .on_click(cx.listener(|s, _, window, cx| s.toggle_chat(window, cx)))
     }
 
-    /// Join jam voice · N here / Leave jam voice (#1165): the channel is `jam:<song id>`.
-    pub(super) fn voice_button(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let id = self.song_id.clone()?;
-        let here = self.vm.voices.get(&id).map_or(0, Vec::len);
+    /// Join jam voice · N here / Leave jam voice (#1165), as the strip and ⋯ say it: (label, tip, whether I'm in it). The
+    /// channel is `jam:<song id>`.
+    pub(super) fn voice_choice(&self) -> Option<(String, String, bool)> {
+        let id = self.song_id.as_ref()?;
+        let here = self.vm.voices.get(id).map_or(0, Vec::len);
         let mine = self.vm.voice.as_deref() == Some(id.as_str());
         let label = if mine {
             "Leave jam voice".to_owned()
@@ -552,19 +566,27 @@ impl JamView {
         } else {
             "Join jam voice".to_owned()
         };
-        let who = self.vm.voices.get(&id).map(|v| v.join(", ")).filter(|w| !w.is_empty());
+        let who = self.vm.voices.get(id).map(|v| v.join(", ")).filter(|w| !w.is_empty());
         let tip = who.map_or_else(|| label.clone(), |w| format!("{label}: {w}"));
+        Some((label, tip, mine))
+    }
+
+    pub(super) fn toggle_jam_voice(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.song_id.clone() else { return };
+        self.chat_cmd(if self.vm.voice.as_deref() == Some(id.as_str()) {
+            Command::LeaveJamVoice
+        } else {
+            Command::SetVoice(Some(format!("jam:{id}")))
+        });
+        cx.notify();
+    }
+
+    pub(super) fn voice_button(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (label, tip, mine) = self.voice_choice()?;
         Some(
             super::chip("jam-voice", tip, mine, pal().accent, 26.)
                 .child(label)
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.chat_cmd(if s.vm.voice.as_deref() == Some(id.as_str()) {
-                        Command::LeaveJamVoice
-                    } else {
-                        Command::SetVoice(Some(format!("jam:{id}")))
-                    });
-                    cx.notify();
-                }))
+                .on_click(cx.listener(|s, _, _, cx| s.toggle_jam_voice(cx)))
                 .into_any_element(),
         )
     }

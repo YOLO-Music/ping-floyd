@@ -17,6 +17,8 @@ use crate::command::{Command, JoinRequest, RoomUrl};
 use crate::jam::state::{Effects, JamState};
 use crate::jam::vm::JamVm;
 use crate::platform::{BoxFuture, Clock, Conn, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket};
+mod rename;
+
 use crate::vm::{
     ChannelVm, ChatVm, Delivery, DmVm, DriveVm, Event, FileVm, GifsVm, ImageVm, MessageVm, OfflineVm, PeopleVm,
     PersonVm, Phase, PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, Revised, RiffVm, RoomVm, SearchVm, SoundsVm,
@@ -334,6 +336,7 @@ fn profile_json(p: Option<&Profile>) -> String {
 
 fn blank_channel(name: &str) -> ChannelVm {
     ChannelVm {
+        was: None,
         name: name.to_owned(),
         topic: String::new(),
         messages: Vec::new(),
@@ -371,6 +374,7 @@ fn blank(key: String, from: Option<MemberId>, name: String, text: String, ts: u6
         mentions_me: false,
         file: None,
         riff: None,
+        system: false,
     }
 }
 
@@ -1043,6 +1047,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             mentions_me: false,
             file: None,
             riff: None,
+            system: false,
         });
         self.outgoing.insert(
             nonce.clone(),
@@ -1098,7 +1103,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         if let Some(s) = self.chat.songs.iter_mut().find(|s| s.name == c.channel) {
             s.messages.retain(|m| m.id.is_none());
         }
-        for m in c.msgs.iter().flatten() {
+        for m in c.msgs.iter().chain(&c.system).flatten() {
             if let ChatMessage::Stored(m) = m {
                 self.put(m, None, false);
             }
@@ -1260,7 +1265,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         let read = self.reads.get(channel).map_or(0, |r| r.0);
         if let Some(ch) = self.chan_mut(channel) {
             ch.read = Ms(read);
-            let new = || ch.messages.iter().filter(|m| !m.mine && m.ts.0 > read);
+            let new = || ch.messages.iter().filter(|m| !m.mine && !m.system && m.ts.0 > read);
             ch.unread = u32::try_from(new().count()).unwrap_or(u32::MAX);
             ch.mentions = u32::try_from(new().filter(|m| m.mentions_me).count()).unwrap_or(u32::MAX);
         }
@@ -1708,14 +1713,18 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.profiles.insert(id, profile);
                 self.paint_people();
             }
-            // our account joined voice on another device: out of voice here, still in the room
-            ServerMsg::Moved => {
+            // our account joined voice on another device, or an admin disconnected us: out of voice here, still in the room
+            ServerMsg::Moved { by } => {
                 self.voice = None;
                 self.send_voice(None);
-                self.event(Event::Moved);
+                // an admin's disconnect (#667) is told by the room's notice, not as a move to another device
+                if by.is_none() {
+                    self.event(Event::Moved);
+                }
             }
             ServerMsg::Open { open } => self.room.open = open,
             ServerMsg::RoomLook { name, pic } => self.set_look(name, pic),
+            ServerMsg::ChannelRenamed { from, to, voice } => self.channel_renamed(&from, &to, voice),
             ServerMsg::Babytalk { on, seed } => {
                 if on != self.room.babytalk {
                     self.event(Event::Babytalk(on));
@@ -1745,11 +1754,14 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                     .flatten()
                     .filter_map(|f| serde_json::to_string(f).ok())
                     .collect();
-                let effects = crate::helpers::beth::chat_effects(&m.text, &self.ee, &fx);
+                let effects = crate::chat::beth::chat_effects(&m.text, &self.ee, &fx);
                 if !effects.is_empty() {
                     self.event(Event::Effects(effects));
                 }
             }
+            ServerMsg::System {
+                msg: ChatMessage::Stored(m),
+            } => self.put(&m, None, false),
             ServerMsg::Update { msg } => match msg {
                 // a change to a message we don't hold (older than our history) is ignored, as `messageUpdate` does
                 ChatMessage::Stored(m) => self.put(&m, None, true),
@@ -2266,7 +2278,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             closed: false,
         });
         vm.fwd.clone_from(&m.fwd);
-        vm.mentions_me = !mine && m.fwd.is_none() && mentions(&m.text, &[&me, "everyone"]);
+        vm.system = m.system.is_some();
+        vm.mine = mine && !vm.system; // nobody's line: nothing of yours to recall or edit
+        vm.mentions_me = !mine && !vm.system && m.fwd.is_none() && mentions(&m.text, &[&me, "everyone"]);
         vm.file = file_of(&m.text, m.file.as_ref()).map(|mut f| {
             f.drive.clone_from(&m.drive);
             f.url = m
