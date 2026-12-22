@@ -3,9 +3,12 @@
 //! menu bar item (`MenuBarItem`).
 //! Global hotkeys (Carbon's `RegisterEventHotKey`, no permission prompt) and the in-game overlay's panel.
 //! Video clips in chat, decoded by `AVFoundation` (`clip`, #1304).
+//! Activities that keep App Nap off (`Activity`, #1613).
 //! Each one does nothing, or answers "allowed", off Mac.
 #![allow(unsafe_code)] // FFI crate (ADR-051)
 
+mod activity;
+pub use activity::Activity;
 #[cfg(target_os = "macos")]
 mod clip;
 #[cfg(target_os = "macos")]
