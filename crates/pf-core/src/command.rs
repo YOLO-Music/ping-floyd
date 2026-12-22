@@ -277,6 +277,11 @@ pub enum Command {
         /// Friends whose screen share we're receiving.
         shares: Vec<MemberId>,
     },
+    /// Someone else is signed in on this device now (or nobody): the room is joined again as them, with a new id. The call
+    /// goes on, the direct messages don't. `key`: this device's admin key for the room.
+    Reidentify {
+        key: Option<String>,
+    },
     /// The platform's calls answer [`CallEvent::HandOver`](crate::CallEvent::HandOver): what they send from now on is the
     /// new room's.
     HandedOver,

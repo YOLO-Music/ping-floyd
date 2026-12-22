@@ -15,7 +15,7 @@ const ITERATIONS: u32 = 600_000;
 const SEALED_MAX: usize = 132_000;
 
 /// base64url without padding; reading takes it with or without (as `atob` does).
-const B64: GeneralPurpose = GeneralPurpose::new(
+pub(crate) const B64: GeneralPurpose = GeneralPurpose::new(
     &URL_SAFE,
     GeneralPurposeConfig::new()
         .with_encode_padding(false)
@@ -35,6 +35,14 @@ pub(crate) fn sync_key(password: &str, ksalt: &str) -> String {
     // its own context: never the sign-in's hash
     let salt = format!("ping-floyd sync key v1:{ksalt}");
     pbkdf2::pbkdf2_hmac::<sha2::Sha256>(password.as_bytes(), salt.as_bytes(), ITERATIONS, &mut out);
+    B64.encode(out)
+}
+
+/// A conversation's id on the account: a keyed hash (HMAC-SHA256), so the server can't tell who it's with.
+pub(crate) fn dm_id(key: &str, conversation: &str) -> String {
+    let mut out = [0u8; 32];
+    let of = format!("ping-floyd dm v1:{conversation}");
+    pbkdf2::pbkdf2_hmac::<sha2::Sha256>(key.as_bytes(), of.as_bytes(), 1, &mut out); // one round is one HMAC
     B64.encode(out)
 }
 

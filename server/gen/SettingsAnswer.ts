@@ -8,4 +8,8 @@ export type SettingsAnswer = { settings: { [key in string]: SettingEntry }, ksal
 /**
  * This server keeps effect racks (#1093); absent from one that doesn't.
  */
-racks?: boolean, };
+racks?: boolean, 
+/**
+ * This server keeps direct message history (#625); absent from one that doesn't.
+ */
+dms?: boolean, };

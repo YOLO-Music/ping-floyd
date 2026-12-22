@@ -566,7 +566,7 @@ fn invites_that_waited_show_once_and_never_from_someone_blocked_or_to_a_room_we_
     h.window
         .update(cx, |s, _, cx| {
             let shown = |s: &Shell, cx: &mut Context<Shell>| s.invite_cards(cx).len();
-            s.inbox.core.block("a:eve", "Eve");
+            s.inbox.core.block("a:eve", "Eve", 1);
             s.invites_waited(vec![one("den", "a:eve"), one("room-b", "a:dot")]);
             assert_eq!(shown(s, cx), 0, "blocked, or a room we're in");
             for _ in 0..2 {
@@ -576,7 +576,7 @@ fn invites_that_waited_show_once_and_never_from_someone_blocked_or_to_a_room_we_
             assert!(s.render_invited(cx).is_some());
             s.inbox.shown = true;
             assert!(s.render_invited(cx).is_none(), "in the list there, not twice");
-            s.inbox.core.block("a:dot", "Dot");
+            s.inbox.core.block("a:dot", "Dot", 1);
             assert_eq!(shown(s, cx), 0, "blocked after they came");
         })
         .unwrap();
