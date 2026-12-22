@@ -1051,3 +1051,19 @@ fn a_soloed_strip_leaves_the_jam_tracks_racks_playing() {
     }
     assert!((heard[8 * N - 1] - 0.75).abs() < 1e-4, "{}", heard[8 * N - 1]);
 }
+
+#[test]
+fn a_pair_on_a_one_channel_device_is_that_channel_on_both_sides() {
+    let strip = Strip::new(InputRoute::Stereo(0), listening());
+    let (mut engine, _c) = engine_with(vec![strip]);
+    let mut input = [0.25; N];
+    let mut output = vec![0.0; 2 * N];
+    for _ in 0..200 {
+        let inp = Planar::try_new(&mut input, N).unwrap();
+        let mut out = Planar::try_new(&mut output, N).unwrap();
+        engine.process(&inp, &mut out);
+    }
+    let (l, r) = output.split_at(N);
+    assert!(l[N - 1] > 0.1, "{}", l[N - 1]);
+    assert_eq!(l, r);
+}

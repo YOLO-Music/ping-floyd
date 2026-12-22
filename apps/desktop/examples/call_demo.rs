@@ -90,7 +90,7 @@ impl Demo {
             | CallAction::Share(_)
             | CallAction::Camera(_)
             | CallAction::Mixer
-            | CallAction::OutputMenu
+            | CallAction::OutputMenu(_)
             | CallAction::Click(_)
             | CallAction::Soundboard => {}
         }

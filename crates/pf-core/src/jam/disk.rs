@@ -67,7 +67,12 @@ mod native {
     }
 
     pub fn copy(from: &Path, to: &Path) -> bool {
-        to.parent().is_none_or(|d| fs::create_dir_all(d).is_ok()) && fs::copy(from, to).is_ok()
+        // aside, then renamed: the peaks sweep reads the cache meanwhile (it skips `.part`), and half a file would
+        // keep half a waveform for good
+        let tmp = to.with_extension("copy.part");
+        to.parent().is_none_or(|d| fs::create_dir_all(d).is_ok())
+            && fs::copy(from, &tmp).is_ok()
+            && fs::rename(&tmp, to).is_ok()
     }
 
     pub fn rename(from: &Path, to: &Path) -> bool {
@@ -249,6 +254,20 @@ mod tests {
         b.extend(std::iter::repeat_n(0u8, 6 * 100));
         std::fs::write(&p, &b).unwrap();
         assert_eq!(wav_frames(&p), Some(100));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_into_the_cache_never_writes_in_place() {
+        let dir = std::env::temp_dir().join(format!("pf-disk-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to, other) = (dir.join("from.wav"), dir.join("b.wav"), dir.join("other.wav"));
+        std::fs::write(&from, b"new").unwrap();
+        std::fs::write(&to, b"old").unwrap();
+        std::fs::hard_link(&to, &other).unwrap();
+        assert!(super::copy(&from, &to));
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert_eq!(std::fs::read(&other).unwrap(), b"old"); // renamed over it, not written into it
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
