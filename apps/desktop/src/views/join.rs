@@ -534,6 +534,7 @@ impl Shell {
                         .role(Role::Status)
                         .text_center()
                         .text_color(rgb(p.muted))
+                        .aria_label(status.clone())
                         .child(status),
                 )
                 .child(
@@ -624,6 +625,7 @@ impl Shell {
                     .bg(rgb(p.row))
                     .flex()
                     .flex_wrap()
+                    .aria_label(format!("You're not on this server's list. Ask an admin to add {name}."))
                     .child("You're not on this server's list. Ask an admin to add\u{a0}")
                     .child(div().font_weight(FontWeight::BOLD).child(name.clone()))
                     .child("."),
@@ -641,6 +643,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_2()
+                    .aria_label("Sign in with Discord again to confirm your access")
                     .child("Sign in with Discord again to confirm your access")
                     .child(button("relink-go", "Sign in with Discord").on_click(move |_, _, cx| {
                         t.update(cx, |s, cx| s.discord_start(true, cx)).ok();

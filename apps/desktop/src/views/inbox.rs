@@ -584,6 +584,7 @@ fn waiting_note(id: u64) -> gpui::Stateful<gpui::Div> {
         .pl(gpui::rems(56. / 16.))
         .text_size(gpui::rems(12. / 16.))
         .text_color(rgb(pal().muted))
+        .aria_label("Waiting to send")
         .child("Waiting to send")
 }
 
