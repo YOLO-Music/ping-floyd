@@ -57,7 +57,7 @@ impl Shell {
 
     pub(super) fn inbox_key(&self, session: &str, p: &PersonVm) -> String {
         let ours = pf_core::is_ours(&room_url(&self.server, session).0, &self.server);
-        key_of(session, ours, p.who.as_deref(), &p.name)
+        key_of(session, ours, p.who.as_deref(), &p.id, &p.name)
     }
 
     /// The inbox is the signed-in user's. Someone else's now: what was on screen goes, and the background rooms join
