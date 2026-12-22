@@ -64,6 +64,9 @@ impl Reader {
             .sample_rate
             .filter(|&r| r > 0)
             .ok_or(Error::Decode("no audio in the file"))?;
+        if !crate::RATES.contains(&rate) {
+            return Err(ERR);
+        }
         let channels = p.channels.map_or(1, |c| c.count().clamp(1, 2));
         let frames = p
             .n_frames

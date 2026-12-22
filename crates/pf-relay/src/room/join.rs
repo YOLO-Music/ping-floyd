@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use subtle::ConstantTimeEq;
 
-use super::{Member, Out, Room, WRONG_COST, hash, hex, history_obj, loopback, wire};
+use super::{Member, Room, WRONG_COST, hash, hex, history_obj, loopback, wire};
 use crate::rules::{
     chat::{self, *},
     jam, str_of,
@@ -16,9 +16,9 @@ impl Room {
     fn close_out(&self, conn: u64, v: &Value) {
         if let Some(c) = self.conns.get(&conn) {
             if let Some(s) = wire(v) {
-                let _ = c.tx.send(Out::Text(s));
+                c.tx.text(s);
             }
-            let _ = c.tx.send(Out::Close);
+            c.tx.close();
         }
     }
 
@@ -87,12 +87,18 @@ impl Room {
             let n = name_from(msg.get("name"));
             if n.is_empty() { "anon".to_string() } else { n }
         };
-        if again.is_none() {
+        // back under its own id with the name it still has here: no check. Else (its entry is gone, or another name) someone
+        // may have the name by now
+        let kept = again
+            .and_then(|id| self.members.get(&id))
+            .is_some_and(|m| m.name.to_lowercase() == name.to_lowercase());
+        if !kept {
             let keys: Vec<String> = by_key.iter().chain(by_keys.iter()).cloned().collect();
             let seats: Vec<Seat<'_>> = self
                 .members
                 .values()
-                .filter(|m| lite.is_none() || m.lite)
+                // a reconnect passes by lite ones: the same person's other computer, showing another room
+                .filter(|m| (lite.is_none() || m.lite) && Some(m.id) != again && (again.is_none() || !m.lite))
                 .map(|m| Seat {
                     id: m.id,
                     name: &m.name,
@@ -103,8 +109,8 @@ impl Room {
                 .collect();
             match join_name(&name, &seats, &keys, &ip) {
                 Some(NameClash::Error(e)) => return self.close_out(conn, &error(&e)),
-                Some(NameClash::Ghost(g)) => self.drop_member(g),
-                None => {}
+                Some(NameClash::Ghost(g)) if again.is_none() => self.drop_member(g),
+                _ => {}
             }
         }
         let back = again.map(|id| self.resumed(id));
@@ -179,7 +185,7 @@ impl Room {
     ) {
         let old = self.members.remove(&id);
         if let Some(o) = &old {
-            let _ = o.tx.send(Out::Close);
+            o.tx.close();
         }
         match old {
             Some(o) => {
@@ -196,7 +202,7 @@ impl Room {
     fn drop_member(&mut self, id: u32) {
         if let Some(m) = self.members.remove(&id) {
             self.forget(id);
-            let _ = m.tx.send(Out::Close);
+            m.tx.close();
         }
     }
 

@@ -25,12 +25,15 @@ pub struct FullWelcome {
     pub topics: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_channels: Option<Vec<String>>,
+    #[serde(deserialize_with = "crate::readable::by_channel")]
     pub history: BTreeMap<String, Vec<ChatMessage>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mine: Option<Vec<MsgId>>,
     pub pics: BTreeMap<String, String>,
     pub profiles: BTreeMap<String, Profile>,
+    #[serde(deserialize_with = "crate::readable::list")]
     pub board: Vec<Sound>,
+    #[serde(deserialize_with = "crate::readable::list")]
     pub emoji: Vec<Emoji>,
     /// The room stickers' names (#623); `None` from a server that has none to offer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,6 +44,7 @@ pub struct FullWelcome {
     /// The room's picture, a PNG or GIF data URL (#622).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_pic: Option<String>,
+    #[serde(deserialize_with = "crate::readable::list")]
     pub jams: Vec<JamListItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jam_key: Option<String>,
@@ -78,6 +82,7 @@ pub struct LiteWelcome {
     pub lite: bool,
     pub channels: Vec<String>,
     pub voice_channels: Vec<String>,
+    #[serde(deserialize_with = "crate::readable::by_channel")]
     pub history: BTreeMap<String, Vec<ChatMessage>>,
     pub mine: Vec<MsgId>,
     pub latest: BTreeMap<String, Ms>,
@@ -319,6 +324,7 @@ pub enum ServerMsg {
         voice_channels: Vec<String>,
     },
     Jams {
+        #[serde(deserialize_with = "crate::readable::list")]
         jams: Vec<JamListItem>,
     },
     /// A new message; the sender's own copy carries `nonce`.
@@ -344,10 +350,12 @@ pub enum ServerMsg {
     },
     Pins {
         channel: String,
+        #[serde(deserialize_with = "crate::readable::list")]
         msgs: Vec<ChatMessage>,
     },
     /// The answer to `songNews`: each song chat's newer messages (songs with none are left out).
     SongNews {
+        #[serde(deserialize_with = "crate::readable::by_channel")]
         history: BTreeMap<String, Vec<ChatMessage>>,
         mine: Vec<MsgId>,
     },
@@ -392,9 +400,11 @@ pub enum ServerMsg {
     },
     Sounds(SoundsAnswer),
     Board {
+        #[serde(deserialize_with = "crate::readable::list")]
         sounds: Vec<Sound>,
     },
     Emoji {
+        #[serde(deserialize_with = "crate::readable::list")]
         emoji: Vec<Emoji>,
     },
     Stickers {
@@ -413,6 +423,7 @@ pub enum ServerMsg {
         pic: Option<String>,
     },
     Events {
+        #[serde(deserialize_with = "crate::readable::list")]
         events: Vec<RoomEvent>,
         mine: Vec<String>,
     },

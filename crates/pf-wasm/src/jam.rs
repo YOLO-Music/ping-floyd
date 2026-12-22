@@ -16,6 +16,13 @@ pub fn jam_plan(song: &str) -> String {
     plan(song)
 }
 
+/// Where the song ends, in samples: the last region's end, whether or not it can play yet (a MIDI one not bounced).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = jamEnd)]
+pub fn jam_end(song: &str) -> f64 {
+    pf_core::jam::export::song_end(&serde_json::from_str(song).unwrap_or(serde_json::Value::Null)) as f64
+}
+
 fn span(start: f64, end: f64) -> Option<Span> {
     (end > start).then_some(Span { start, end })
 }
