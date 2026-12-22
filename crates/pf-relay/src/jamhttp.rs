@@ -176,8 +176,14 @@ pub async fn handle(req: Request, shared: Shared) -> Response {
     let mut outcome = tokio::time::timeout(upload_time(size), receive(req, &part, size, &ext))
         .await
         .unwrap_or_else(|_| Err((408, "The upload took too long.".into())));
-    if outcome.is_ok() && tokio::fs::rename(&part, &file).await.is_err() {
-        outcome = Err((500, "Couldn't save the recording on the host.".into()));
+    if outcome.is_ok()
+        && let Err(e) = tokio::fs::rename(&part, &file).await
+    {
+        // deleting the room takes the folder, and the part in it
+        outcome = Err(match e.kind() {
+            std::io::ErrorKind::NotFound => (410, "The room was deleted.".into()),
+            _ => (500, "Couldn't save the recording on the host.".into()),
+        });
     }
     if let Err((s, e)) = outcome {
         let _ = tokio::fs::remove_file(&part).await;
