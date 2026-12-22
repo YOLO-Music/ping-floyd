@@ -108,7 +108,7 @@ The same Rust toolchain on both systems: install **rustup** from https://rustup.
 4. **On a phone:** in Xcode, sign with a Personal Team for free 7-day installs; TestFlight needs the Apple program. On Android, turn on Developer options and then USB debugging.
 
 ### Build and run each target
-- **Desktop:** `cargo run -p pf-desktop` (Windows or Mac). For a release build, use `cargo build --release -p pf-desktop` and package it with `vpk`.
+- **Desktop:** `cargo run -p pf-desktop` (Windows or Mac). For an installer, run `apps/desktop/packaging/win/build.sh 0.0.1` (Git Bash) or `apps/desktop/packaging/mac/build.sh 0.0.1`; with `PF_NEXT_SERVER=wss://next.shittydev.com` before it, the app opens on the test site. Each script's header says what it needs.
 - **iPhone (Mac only):** build `pf-ffi` for `aarch64-apple-ios` and `aarch64-apple-ios-sim`. Combine them into an xcframework (`xcodebuild -create-xcframework`), generate the Swift bindings with UniFFI's bindgen, open `apps/ios` in Xcode and run on the phone.
 - **Android:** `cargo ndk -t arm64-v8a -t x86_64 -o apps/android/app/src/main/jniLibs build --release -p pf-ffi`, then generate the Kotlin bindings with UniFFI. Then, in `apps/android`, run `./gradlew installDebug` with the phone plugged in.
 - **Web:** build `pf-wasm` for `wasm32-unknown-unknown` and run `wasm-bindgen --target web` into `apps/web`. Then start the room server (`cd server && npx wrangler dev`) and `npm run dev` in `apps/web`.

@@ -33,10 +33,19 @@ pub fn should_write(current: Option<&str>, ours: &str, exists: impl Fn(&str) -> 
     if theirs.eq_ignore_ascii_case(ours) {
         return false; // already ours
     }
-    let next = theirs
-        .split(['\\', '/'])
-        .any(|c| c.eq_ignore_ascii_case("PingFloydNext"));
-    next || !exists(theirs)
+    is_next(theirs) || !exists(theirs)
+}
+
+/// Whether an exe is an installed Next (a `PingFloydNext` folder, Velopack's install dir).
+fn is_next(exe: &str) -> bool {
+    exe.split(['\\', '/']).any(|c| c.eq_ignore_ascii_case("PingFloydNext"))
+}
+
+/// Whether uninstalling may take the scheme away, given the command it holds now: only when it opens Next. Today's
+/// app may own it.
+#[must_use]
+pub fn should_remove(current: Option<&str>) -> bool {
+    current.and_then(exe_of).is_some_and(is_next)
 }
 
 /// The HKCU key the scheme lives under.
@@ -64,6 +73,22 @@ fn reg_adds(key: &str, exe: &str) -> [Vec<String>; 3] {
     ]
 }
 
+/// The open command the scheme holds now, if any.
+#[cfg(windows)]
+fn current() -> Option<String> {
+    use std::os::windows::process::CommandExt as _;
+    let out = std::process::Command::new("reg")
+        .args(["query", &format!(r"{KEY}\shell\open\command"), "/ve"])
+        .creation_flags(0x0800_0000) // no console window
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    // the default value's line: `    (Default)    REG_SZ    "<exe>" "%1"`
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (_, command) = text.lines().find_map(|l| l.split_once("REG_SZ"))?;
+    Some(command.trim().to_owned())
+}
+
 /// Makes `pingfloyd://` open this exe (Windows, under HKCU: no admin). Only Velopack's install and update hooks call
 /// it (never a plain start: a portable copy would steal today's sign-in link), and it leaves another app's key alone
 /// (`should_write`). A test copy never touches the registry.
@@ -76,20 +101,7 @@ pub fn register() {
         }
         let Ok(exe) = std::env::current_exe() else { return };
         let exe = exe.display().to_string();
-        let have = std::process::Command::new("reg")
-            .args(["query", &format!(r"{KEY}\shell\open\command"), "/ve"])
-            .creation_flags(0x0800_0000) // no console window
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-        // the default value's line: `    (Default)    REG_SZ    "<exe>" "%1"`
-        let have = have
-            .as_deref()
-            .and_then(|t| t.lines().find(|l| l.contains("REG_SZ")))
-            .and_then(|l| l.split_once("REG_SZ"))
-            .map(|(_, c)| c.trim());
-        if !should_write(have, &exe, |p| std::path::Path::new(p).is_file()) {
+        if !should_write(current().as_deref(), &exe, |p| std::path::Path::new(p).is_file()) {
             return;
         }
         for args in reg_adds(KEY, &exe) {
@@ -101,12 +113,15 @@ pub fn register() {
     }
 }
 
-/// Takes the scheme away again (the uninstall hook). A test copy never touches the registry.
+/// Takes the scheme away again if it's Next's (the uninstall hook). A test copy never touches the registry.
 pub fn unregister() {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
         if crate::platform::TEST_COPY.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        if !should_remove(current().as_deref()) {
             return;
         }
         let _ = std::process::Command::new("reg")
@@ -119,7 +134,7 @@ pub fn unregister() {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{proof_of, should_write};
+    use super::{proof_of, should_remove, should_write};
 
     #[test]
     fn another_apps_key_is_left_alone() {
@@ -134,6 +149,9 @@ mod tests {
         assert!(should_write(Some(theirs), ours, |_| false), "its exe is gone");
         assert!(should_write(Some(older), ours, exists), "an older Next install");
         assert!(should_write(Some("junk"), ours, exists), "unreadable");
+        assert!(should_remove(Some(&here)), "uninstalling takes ours away");
+        assert!(!should_remove(Some(theirs)), "uninstalling leaves today's app its link");
+        assert!(!should_remove(None) && !should_remove(Some("junk")));
     }
 
     #[test]
