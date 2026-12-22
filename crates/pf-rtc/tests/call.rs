@@ -4,6 +4,13 @@
 #![cfg(any(windows, target_os = "macos"))]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
+use libwebrtc::prelude::{
+    AnswerOptions, I420Buffer, IceCandidate, MediaStreamTrack, OfferOptions, PeerConnection, PeerConnectionFactory,
+    RtcConfiguration, RtpTransceiverDirection, SdpType, SessionDescription as Sdp, VideoFrame, VideoResolution,
+    VideoRotation,
+};
+use libwebrtc::video_source::native::NativeVideoSource;
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -778,5 +785,208 @@ fn the_second_instrument_and_camera_arrive_and_outlast_the_first() {
         while cameras[1].try_recv().is_ok() {}
         assert!(picture(&mut cameras[1]).is_some(), "the second camera goes on");
         hang_up(&runtime, &stop, relays, vec![a, b]);
+    }
+}
+
+/// A friend as the web and today's app are: a plain connection whose `add_track` takes the slot our track made.
+struct WebFriend {
+    pc: PeerConnection,
+    candidates: tokio::sync::mpsc::UnboundedReceiver<IceCandidate>,
+    calls: Calls,
+    out: tokio::sync::mpsc::UnboundedReceiver<Output>,
+    /// Their camera's pictures at our end, the newest.
+    pictures: Option<tokio::sync::mpsc::Receiver<Picture>>,
+}
+
+impl WebFriend {
+    fn tell(&self, data: Signal) {
+        let from = MemberId(2);
+        self.calls
+            .send(Input::Server(ServerMsg::Signal { from, data }))
+            .unwrap();
+    }
+
+    fn describe(&self, kind: &str, sdp: &Sdp) {
+        let description = SessionDescription {
+            kind: kind.into(),
+            sdp: sdp.to_string(),
+        };
+        self.tell(Signal::Description { description });
+    }
+
+    async fn offer(&self) {
+        // as a browser's: the default would stop receiving
+        let options = OfferOptions {
+            ice_restart: false,
+            offer_to_receive_audio: None,
+            offer_to_receive_video: None,
+        };
+        let offer = self.pc.create_offer(options).await.unwrap();
+        self.pc.set_local_description(offer.clone()).await.unwrap();
+        self.describe("offer", &offer);
+    }
+
+    /// Passes the signals on for up to `secs`, until `done`.
+    async fn until(&mut self, secs: u64, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while !done(self) {
+            assert!(Instant::now() < end, "{what}: not within {secs} s");
+            let out = tokio::select! {
+                o = self.out.recv() => o.unwrap(),
+                Some(c) = self.candidates.recv() => {
+                    let candidate = pf_proto::IceCandidate {
+                        candidate: c.candidate(),
+                        sdp_mid: Some(c.sdp_mid()),
+                        sdp_m_line_index: u32::try_from(c.sdp_mline_index()).ok(),
+                        username_fragment: None,
+                    };
+                    self.tell(Signal::Candidate { candidate });
+                    continue;
+                }
+                () = tokio::time::sleep(Duration::from_millis(20)) => continue,
+            };
+            match out {
+                Output::Send(ClientMsg::Signal {
+                    data: Signal::Description { description: d },
+                    ..
+                }) => {
+                    let offer = d.kind == "offer";
+                    let kind = if offer { SdpType::Offer } else { SdpType::Answer };
+                    let remote = Sdp::parse(&d.sdp, kind).unwrap();
+                    self.pc.set_remote_description(remote).await.unwrap();
+                    if offer {
+                        let answer = self.pc.create_answer(AnswerOptions::default()).await.unwrap();
+                        self.pc.set_local_description(answer.clone()).await.unwrap();
+                        self.describe("answer", &answer);
+                    }
+                }
+                Output::Send(ClientMsg::Signal {
+                    data: Signal::Candidate { candidate: c },
+                    ..
+                }) => {
+                    let (mid, line) = (c.sdp_mid.unwrap(), c.sdp_m_line_index.unwrap().cast_signed());
+                    let c = IceCandidate::parse(&mid, line, &c.candidate).unwrap();
+                    self.pc.add_ice_candidate(c).await.unwrap();
+                }
+                Output::Video { frames, .. } => self.pictures = Some(frames),
+                _ => {}
+            }
+        }
+    }
+
+    /// The video slots our camera arrives in, by what was negotiated (what the web's tiles go by).
+    fn receives(&self) -> usize {
+        (self.pc.transceivers().iter())
+            .filter(|t| {
+                t.mid().is_some()
+                    && t.receiver()
+                        .track()
+                        .is_some_and(|t| matches!(t, MediaStreamTrack::Video(_)))
+            })
+            .filter(|t| {
+                let now = t.current_direction();
+                matches!(
+                    now,
+                    Some(RtpTransceiverDirection::SendRecv | RtpTransceiverDirection::RecvOnly)
+                )
+            })
+            .count()
+    }
+
+    /// A picture taken from now on.
+    fn fresh(&mut self) -> bool {
+        self.pictures.as_mut().is_some_and(|p| p.try_recv().is_ok())
+    }
+
+    fn ended(&mut self) -> bool {
+        use tokio::sync::mpsc::error::TryRecvError::Disconnected;
+        self.pictures
+            .as_mut()
+            .is_some_and(|p| matches!(p.try_recv(), Err(Disconnected)))
+    }
+}
+
+/// A web friend's camera sits in the slot ours (or our share) made. Ours going off leaves theirs on and is over at
+/// their end; ours comes back; and theirs going off (`remove_track`, as the web does) is over at ours.
+#[test]
+fn a_web_friends_camera_in_our_slot_outlasts_ours() {
+    let _one = one_at_a_time();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    for kind in [VideoKind::Camera, VideoKind::Screen] {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tracks, _) = mpsc::channel();
+        let (calls, out) = side(1, 440.0, &stop, tracks);
+        let factory = PeerConnectionFactory::default();
+        let pc = factory.create_peer_connection(RtcConfiguration::default()).unwrap();
+        let (tx, candidates) = tokio::sync::mpsc::unbounded_channel();
+        pc.on_ice_candidate(Some(Box::new(move |c| drop(tx.send(c)))));
+        let mut web = WebFriend {
+            pc,
+            candidates,
+            calls,
+            out,
+            pictures: None,
+        };
+        let ours = VideoFeed::default();
+        frames(ours.clone(), kind == VideoKind::Screen, Arc::clone(&stop));
+        let send = |on: bool| Input::Video {
+            kind,
+            send: on.then(|| VideoSend {
+                feed: ours.clone(),
+                bitrate: 2_000_000,
+                fps: 30,
+            }),
+        };
+        runtime.block_on(async {
+            web.calls.send(send(true)).unwrap();
+            web.calls.send(Input::Members(vec![MemberId(2)])).unwrap();
+            web.until(20, "our video at theirs", |w| w.receives() == 1).await;
+
+            let size = VideoResolution {
+                width: 640,
+                height: 360,
+            };
+            let source = NativeVideoSource::new(size, false);
+            let track = factory.create_video_track("camera", source.clone());
+            let ending = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !ending.load(Ordering::Relaxed) {
+                    source.capture_frame(&VideoFrame::new(
+                        VideoRotation::VideoRotation0,
+                        I420Buffer::new(640, 360),
+                    ));
+                    std::thread::sleep(Duration::from_millis(33));
+                }
+            });
+            let slots = web.pc.transceivers().len();
+            let sender = web.pc.add_track(MediaStreamTrack::Video(track), &["theirs"]).unwrap();
+            assert_eq!(web.pc.transceivers().len(), slots, "it takes our slot");
+            web.offer().await;
+            web.until(20, "their camera at ours", WebFriend::fresh).await;
+            assert_eq!(web.receives(), 1, "both in one slot");
+
+            web.calls.send(send(false)).unwrap();
+            web.until(10, "ours over at theirs", |w| w.receives() == 0).await;
+            let settled = Instant::now() + Duration::from_millis(500);
+            web.until(5, "a moment", |w| {
+                w.fresh();
+                Instant::now() > settled
+            })
+            .await;
+            web.until(10, "theirs goes on", WebFriend::fresh).await;
+
+            web.calls.send(send(true)).unwrap();
+            web.until(10, "ours back at theirs", |w| w.receives() == 1).await;
+            web.until(10, "theirs still on", WebFriend::fresh).await;
+
+            web.pc.remove_track(sender).unwrap();
+            web.offer().await;
+            web.until(10, "theirs over at ours", WebFriend::ended).await;
+            assert_eq!(web.receives(), 1, "ours stays");
+            stop.store(true, Ordering::Relaxed);
+            web.pc.close();
+            web.calls.close().await;
+        });
     }
 }

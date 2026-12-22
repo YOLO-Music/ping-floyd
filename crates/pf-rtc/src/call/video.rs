@@ -185,15 +185,26 @@ fn picture(buffer: &dyn VideoBuffer, max_width: u32, full: &mut Vec<u8>) -> Opti
     })
 }
 
-/// Stops the transceiver that sends `sender`'s track (`removeTrack` would leave a dead slot in every later offer).
+/// Stops the transceiver that sends `sender`'s track (`removeTrack` would leave a dead slot in every later offer), unless
+/// the friend sends in it too: a web friend's or today's app's camera takes the slot ours made, and would end with it.
+/// shortcut: one of theirs whose offer is still on its way ends with ours; they turn it on again. Always `remove_track`
+/// if that's ever noticed.
 fn stop(peer: &Peer, sender: Option<RtpSender>) {
     let Some(id) = sender.and_then(|s| s.track()).map(|t| t.id()) else {
         return;
     };
+    let theirs = peer.theirs();
     for t in peer.pc.transceivers() {
-        if t.sender().track().is_some_and(|tr| tr.id() == id)
-            && let Err(e) = t.stop()
-        {
+        if t.sender().track().is_none_or(|tr| tr.id() != id) {
+            continue;
+        }
+        let shared = t.mid().is_some_and(|m| theirs.contains(&m));
+        let done = if shared {
+            peer.pc.remove_track(t.sender())
+        } else {
+            t.stop()
+        };
+        if let Err(e) = done {
             tracing::debug!("stopping a transceiver: {e}");
         }
     }
@@ -481,9 +492,10 @@ impl Task {
     }
 
     /// After a friend's description: their video or share sound that stopped (its transceiver stopped, or gone once
-    /// that was negotiated) ends, so its tile goes and a next share's sound has its place.
+    /// that was negotiated, or it no longer sends in it: a web friend's) ends, so its tile goes and a next share's sound has its place.
     pub(super) fn ended(&mut self, id: &MemberId) {
         let Some(peer) = self.peers.get_mut(id) else { return };
+        let theirs = peer.theirs();
         let receiving: Vec<String> = peer
             .pc
             .transceivers()
@@ -491,6 +503,7 @@ impl Task {
             // never `current_direction`: unset, it aborts the process
             .filter(|t| t.direction() != RtpTransceiverDirection::Stopped)
             .filter_map(libwebrtc::rtp_transceiver::RtpTransceiver::mid)
+            .filter(|m| theirs.contains(m))
             .collect();
         let (list, kinds) = (&mut peer.video.receiving, &mut peer.kinds);
         list.retain(|(mid, kind, task)| {

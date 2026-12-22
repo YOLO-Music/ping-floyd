@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 
 use super::TrackKind;
 use crate::Error;
-use crate::sdp::{ice_ufrag, munge_opus};
+use crate::sdp::{ice_ufrag, munge_opus, sending};
 
 /// About 10 s.
 const RESEND_POLLS: u32 = 5;
@@ -136,12 +136,17 @@ impl Peer {
     /// exposed), and a stale offer from the answering side raced the starter's (a silent track, 1 run in 3).
     pub(crate) async fn offer(&mut self, ice_restart: bool) -> Result<Option<String>, Error> {
         // a new track (no mid yet) or a stopped share or camera needs an offer: libwebrtc drops a stopped
-        // transceiver once that's negotiated. Never `current_direction`: unset, it aborts the process.
-        let due = self
-            .pc
-            .transceivers()
-            .iter()
-            .any(|t| t.mid().is_none() || t.direction() == RtpTransceiverDirection::Stopped);
+        // transceiver once that's negotiated. So does a track removed from a slot whose description still sends it.
+        // Never `current_direction`: unset, it aborts the process.
+        let said = self.pc.current_local_description().map(|d| d.to_string());
+        let said = said.as_deref().map_or_default(sending);
+        let due = self.pc.transceivers().iter().any(|t| match t.direction() {
+            RtpTransceiverDirection::Stopped => true,
+            RtpTransceiverDirection::RecvOnly | RtpTransceiverDirection::Inactive => {
+                t.mid().is_none_or(|m| said.contains(&m.as_str()))
+            }
+            _ => t.mid().is_none(),
+        });
         if self.pc.signaling_state() != SignalingState::Stable {
             self.restart |= ice_restart;
             return Ok(None);
@@ -163,6 +168,13 @@ impl Peer {
             .await
             .map_err(|e| Error::WebRtc(e.to_string()))?;
         self.set_local(offer, SdpType::Offer).await.map(Some)
+    }
+
+    /// The slots the friend sends in, by the last description taken.
+    pub(crate) fn theirs(&self) -> Vec<String> {
+        let d = self.pc.current_remote_description().map(|d| d.to_string());
+        let mids = d.as_deref().map_or_default(sending);
+        mids.into_iter().map(str::to_owned).collect()
     }
 
     /// Keeps what went out with our offer.
