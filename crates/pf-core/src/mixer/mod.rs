@@ -257,6 +257,8 @@ pub enum MixerCommand {
     Closed,
     /// A call started (or ended): it holds the device open too.
     InCall(bool),
+    /// You left the voice channel, or moved to another: Plays for goes back to Just me.
+    LeftChannel,
     /// The voice channel's Mute is on, as [`MixerVm::mute_the_call`] asked: the lone strip's own Mute goes.
     CallMuted,
     /// The call's Deafen: Hear and Solo are silent under it, and come back after.
@@ -1379,6 +1381,11 @@ impl Mixer {
                 }
                 return vec![];
             }
+            C::LeftChannel => {
+                self.plays_for = PlaysFor::Me; // a pick lasts while you stay in that channel
+                self.plays_was = None;
+                return vec![];
+            }
             C::SongVolume(db) => {
                 self.song.0 = song_db(db);
                 st.set("songVolume", &self.song.0.to_string());
@@ -1655,10 +1662,6 @@ impl Mixer {
                 out
             }
             C::InCall(on) => {
-                if !on {
-                    self.plays_for = PlaysFor::Me; // a pick lasts while you stay in that channel
-                    self.plays_was = None;
-                }
                 self.call_let_go = !on;
                 self.held.1 = on;
                 self.reopen().into_iter().collect()
