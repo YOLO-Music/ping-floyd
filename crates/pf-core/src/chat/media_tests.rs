@@ -156,3 +156,14 @@ fn what_a_picture_shows_as_it_loads_fails_or_is_looked_up() {
     );
     assert!(Shown::Gone.text_back() && Shown::Off.text_back() && !Shown::Shimmer.text_back());
 }
+
+#[test]
+fn a_sent_picture_goes_by_its_files_name() {
+    let image = ImageVm {
+        src: "data:image/jpeg;base64,AAAA".into(),
+        w: None,
+        h: None,
+    };
+    let pics = pics_of("📎 our set (live).jpg (12 KB)\n[file:abc]", Some(&image));
+    assert_eq!(pics[0].name, "our set (live).jpg");
+}

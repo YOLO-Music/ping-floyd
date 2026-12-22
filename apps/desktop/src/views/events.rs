@@ -581,11 +581,19 @@ impl Shell {
                 "event-fields-bar",
                 fields.id("event-fields").max_h(room_for).overflow_y_scroll(),
             ))
-            .child(div().id("event-when").pt_2().role(Role::Status).child(summary))
+            .child(
+                div()
+                    .id("event-when")
+                    .pt_2()
+                    .role(Role::Status)
+                    .aria_label(summary.clone())
+                    .child(summary),
+            )
             .children(error.map(|e| {
                 div()
                     .id("event-error")
                     .role(Role::Alert)
+                    .aria_label(e.clone())
                     .text_color(rgb(p.error))
                     .child(e)
             }))
