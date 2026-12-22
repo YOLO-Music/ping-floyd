@@ -2964,6 +2964,18 @@ impl JamView {
             .child(lcd)
             .child(click_well)
             .child(side().justify_end().child(self.render_mix_switch(cx)).child(more));
+        let (can_undo, can_redo) = (self.vm.open.as_ref()).map_or((false, false), |o| (o.can_undo, o.can_redo));
+        let history = bar_well()
+            .child(
+                tool_btn("jam-undo", "undo-2", "Undo (Ctrl/⌘ + Z)", false, pal().accent)
+                    .when(!can_undo, |d| d.opacity(0.4))
+                    .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Undo))),
+            )
+            .child(
+                tool_btn("jam-redo", "redo-2", "Redo (Ctrl/⌘ + Shift + Z)", false, pal().accent)
+                    .when(!can_redo, |d| d.opacity(0.4))
+                    .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Redo))),
+            );
         // the strip over the timeline: the song's tools over the track heads, the view's over the tracks
         let (plays_for, together) = self.render_together(cx);
         let armed = div()
@@ -3003,6 +3015,7 @@ impl JamView {
                     .gap(u(6.))
                     .px(u(4.))
                     .overflow_hidden()
+                    .when(!self.read_only(), |d| d.child(history))
                     .child(armed)
                     .children(together)
                     .when(!compact, |d| {
