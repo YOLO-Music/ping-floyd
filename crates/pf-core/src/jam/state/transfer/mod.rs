@@ -154,6 +154,7 @@ impl JamState {
 
     /// The song as you leave it: what's new next time is against it.
     pub(super) fn keep_seen(&mut self, o: &Open, now: u64) {
+        self.keep_left(o);
         let (Some(c), true) = (&o.confirmed, o.fresh) else {
             return;
         };

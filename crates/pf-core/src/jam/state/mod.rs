@@ -173,6 +173,8 @@ pub struct JamState {
     req_ok: bool,
     /// Edits on their way, every song's, in order.
     pending: VecDeque<Pending>,
+    /// The room's latest of each song closed with ops waiting: an older room's song is told from their answer by it.
+    left: BTreeMap<String, Value>,
     /// The last of `Open::moves`' numbers, and how many ids came to nothing (`ids`).
     move_seq: u64,
     gone: u64,
