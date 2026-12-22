@@ -302,8 +302,18 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         "dock-click" => "timer",
         _ => "x",
     };
-    let red = b.apart || lit;
-    let fill = if red { crate::palette::RED } else { pal().row };
+    // amber = muted, red = leaving or stopping
+    let amber = lit && matches!(b.id, "mute" | "deafen");
+    let fill = match (amber, b.apart || lit) {
+        (true, _) => crate::mixer::look::LED_AMBER,
+        (false, true) => crate::palette::RED,
+        _ => pal().row,
+    };
+    let ink = match (amber, b.apart || lit) {
+        (true, _) => 0x001b_1d20,
+        (false, true) => 0x00ff_ffff,
+        _ => pal().text,
+    };
     let (action, a) = (b.action.clone(), on.clone());
     let mut el = focus_ring(div().id(b.id))
         .role(Role::Button)
@@ -319,11 +329,7 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         .justify_center()
         .bg(rgb(fill))
         .on_click(move |_, w, cx| a(action.clone(), w, cx))
-        .child(crate::widgets::icon(
-            glyph,
-            22.,
-            rgb(if red { 0x00ff_ffff } else { pal().text }),
-        ));
+        .child(crate::widgets::icon(glyph, 22., rgb(ink)));
     if let Some(p) = b.pressed {
         el = el.aria_toggled(p.into());
     }

@@ -1,6 +1,6 @@
 //! The mixer in its own window (#957): strips side by side in a lane that scrolls sideways, To call (the master)
 //! on the right, meters at 30 Hz. It draws `pf-core`'s `MixerVm` and sends `MixerCommand`s; it decides nothing.
-pub(crate) use crate::widgets::lamp::lamp;
+pub(crate) use crate::widgets::lamp::{lamp, lamp_look};
 mod daw;
 pub mod engine;
 mod friends;
@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::Focusable as _;
-use gpui::prelude::FluentBuilder as _;
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, WindowHandle,
@@ -41,12 +41,11 @@ use crate::views::{
 };
 use crate::widgets::a11y::{Announcer, FocusRule, disclosure, focus_ring};
 use crate::widgets::strip::readout_color;
-use crate::widgets::{TextInput, fader};
+use crate::widgets::{TextInput, fader, row_face};
 
 const LIT: u32 = 0x00a6_e3a1;
 const AMBER: u32 = 0x00f9_e2af;
 const RED: u32 = 0x00f3_8ba8;
-const BLUE: u32 = 0x0089_b4fa;
 /// The meters' rate (ADR-026).
 const FRAME: Duration = Duration::from_millis(33);
 /// Today's converter clip: the raw input at −0.1 dBFS or more, before the trim.
@@ -828,30 +827,60 @@ pub(crate) fn sends(
 
 /// A small labelled button.
 pub(crate) fn chip(id: impl Into<gpui::ElementId>, label: String, text: String) -> gpui::Stateful<gpui::Div> {
-    chip_of(id, label).child(text)
+    picked_chip(id, label, text, false)
+}
+
+/// A `chip` that can be the picked one.
+pub(crate) fn picked_chip(
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    text: String,
+    on: bool,
+) -> gpui::Stateful<gpui::Div> {
+    face(chip_of(id, label), on).child(text)
 }
 
 /// A chip with the Lucide `x` (remove, delete).
 pub(crate) fn x_chip(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
-    chip_of(id, label).child(crate::widgets::icon("x", 12., rgb(pal().muted)))
+    face(chip_of(id, label), false)
+        .px_1()
+        .child(crate::widgets::icon("x", 12., rgb(pal().muted)))
 }
 
 fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
     let named = label.clone();
-    let chip = div()
+    div()
         .id(id)
         .debug_selector(move || named) // tests find it by its name
         .role(Role::Button)
         .aria_label(label)
         .focusable()
         .tab_stop(true)
-        .px_2()
+}
+
+/// A small control of the console (a toolbar button or one choice of a row): the lamp's face, 22 px; `on` is picked.
+pub(crate) fn face<E>(e: E, on: bool) -> E
+where
+    E: FluentBuilder + gpui::StatefulInteractiveElement + gpui::Styled,
+{
+    lamp_look(e, on, pal().accent)
+        .flex_none()
         .h(gpui::rems(22. / 16.))
-        .flex()
-        .items_center()
-        .text_size(gpui::rems(11. / 16.))
-        .bg(rgb(pal().row));
-    focus_ring(chip)
+        .px_2()
+        .when(!on, |e| e.text_color(rgb(pal().text)))
+}
+
+/// A row of a list inside a panel: a menu row, as a button.
+pub(crate) fn menu_row(id: impl Into<gpui::ElementId>, label: String, text: String) -> gpui::Stateful<gpui::Div> {
+    let named = label.clone();
+    let row = div()
+        .id(id)
+        .debug_selector(move || named) // tests find it by its name
+        .role(Role::Button)
+        .aria_label(label)
+        .focusable()
+        .tab_stop(true);
+    focus_ring(row_face(row)).child(div().flex_1().min_w(px(0.)).truncate().child(text))
 }
 
 /// `#rrggbb` as a colour; anything else is the console's gray.
@@ -901,17 +930,11 @@ impl Render for MixerWindow {
         let song = self.render_song(window, cx);
         let t = this.clone();
         let add = if self.adding {
-            div()
-                .id("add-chooser")
+            strip::frame("add-chooser", pal().accent)
                 .role(Role::Dialog)
                 .aria_label("Add input")
-                .flex()
-                .flex_col()
-                .gap_1()
                 .w(gpui::rems(180. / 16.))
-                .p_2()
-                .bg(rgb(pal().panel))
-                .child("What is it for?")
+                .child(strip::head_name(div().px_2()).flex_none().child("What is it for?"))
                 .children(
                     [
                         (AddGuess::Voice, "add-voice", "Add a voice input", "Voice"),
@@ -929,7 +952,7 @@ impl Render for MixerWindow {
                         ),
                     ]
                     .map(|(kind, id, label, text)| {
-                        let c = chip(id, label.into(), text.into());
+                        let c = menu_row(id, label.into(), text.into());
                         // the likely choice has the focus: Enter adds it
                         let c = if self.vm.add_guess == kind {
                             c.track_focus(&self.adding_focus.first)
@@ -948,7 +971,7 @@ impl Render for MixerWindow {
                     }),
                 )
                 .child(
-                    chip("add-vocal", "Add a mic you sing into".into(), "Vocal".into()).on_click(cx.listener(
+                    menu_row("add-vocal", "Add a mic you sing into".into(), "Vocal".into()).on_click(cx.listener(
                         |m, _, _, cx| {
                             m.send(MixerCommand::AddVocal);
                             m.adding = false;
@@ -959,7 +982,7 @@ impl Render for MixerWindow {
                 // hidden while looking or listing; after a failed look, tap again to retry
                 .when(self.vm.can_add_app && !matches!(self.apps, Some(Ok(_))), |d| {
                     d.child(
-                        chip("add-app", "Add an app's sound".into(), "App".into())
+                        menu_row("add-app", "Add an app's sound".into(), "App".into())
                             .on_click(cx.listener(|m, _, _, cx| m.find_apps(cx))),
                     )
                 })
@@ -1032,7 +1055,7 @@ impl Render for MixerWindow {
                 self.open.is_some(),
                 compact,
                 crate::widgets::scroll_tracked("lane-bar", &self.lane, lane),
-                self.render_master(compact, cx),
+                self.render_master(self.fader_height(window), compact, cx),
             ))
         };
         div()
@@ -1099,14 +1122,7 @@ impl MixerWindow {
                     })
                     .focusable()
                     .tab_stop(true)
-                    .map(focus_ring)
-                    .flex()
-                    .gap_1()
-                    .items_center()
-                    .px_2()
-                    .h(px(22.))
-                    .bg(rgb(if d.picked { BLUE } else { pal().panel }))
-                    .text_color(rgb(if d.picked { pal().bg } else { pal().text }))
+                    .map(|e| face(e, d.picked).gap_1())
                     .child(d.name.clone())
                     .child(div().text_size(px(10.)).opacity(0.7).child(d.detail.clone()))
                     .on_click(sends(&this, MixerCommand::Device(d.id.clone()))),
@@ -1157,9 +1173,7 @@ impl MixerWindow {
             .child(div().text_color(rgb(pal().muted)).child("Device"))
             .child(devices)
             .child(disclosure(
-                chip("scenes", "Scenes".into(), "Scenes".into())
-                    .bg(rgb(if self.scenes.is_some() { BLUE } else { pal().row }))
-                    .text_color(rgb(if self.scenes.is_some() { pal().bg } else { pal().text })),
+                picked_chip("scenes", "Scenes".into(), "Scenes".into(), self.scenes.is_some()),
                 self.scenes.is_some(),
                 {
                     let this = this.clone();
@@ -1211,7 +1225,7 @@ impl MixerWindow {
             Ok(a) if a.is_empty() => list.child(div().text_color(rgb(pal().muted)).child("Looking for apps…")),
             Ok(a) => list.children(a.iter().enumerate().map(|(i, name)| {
                 let pick = name.clone();
-                chip(("app", i), format!("Add {name}'s sound"), name.clone()).on_click(cx.listener(
+                menu_row(("app", i), format!("Add {name}'s sound"), name.clone()).on_click(cx.listener(
                     move |m, _, _, cx| {
                         m.send(MixerCommand::AddApp(pick.clone()));
                         m.adding = false;
@@ -1247,7 +1261,23 @@ fn add_input(
 
 impl MixerWindow {
     #[allow(clippy::too_many_lines)] // the bus strip's element tree
-    fn render_master(&self, compact: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    /// Every fader's height in this window, so strips with more rows don't get shorter faders than their neighbours.
+    fn fader_height(&self, window: &Window) -> f32 {
+        // with a strip's settings open the console grows past the window and scrolls instead
+        if self.open.is_some() {
+            return fader::FADER_H;
+        }
+        // what the tallest strip has besides its fader, measured: title bar, toolbar, head, rows, pan, readout, foot
+        let rest = if strip::compact(window) {
+            300.
+        } else {
+            let slots = self.vm.strips.iter().map(|s| s.slots_shown).max().unwrap_or(1);
+            495. + 28. * slots.saturating_sub(1) as f32
+        };
+        (f32::from(window.viewport_size().height) - rest).clamp(fader::FADER_MIN, fader::FADER_H)
+    }
+
+    fn render_master(&self, height: f32, compact: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let this = &cx.weak_entity();
         let m = &self.vm.master;
         let now = Instant::now();
@@ -1295,7 +1325,7 @@ impl MixerWindow {
                     .flex()
                     .flex_shrink(look::FADER_YIELDS)
                     .gap(px(look::FADER_GAP))
-                    .h(px(fader::FADER_H))
+                    .h(px(height))
                     .min_h(px(fader::FADER_MIN))
                     .child(fader::scale(6.0))
                     .child(look::meter(
@@ -1306,7 +1336,7 @@ impl MixerWindow {
                         self.master.clipping(now),
                         6.0,
                         look::METER_W,
-                        fader::FADER_H,
+                        height,
                     ))
                     // Protect's gain reduction, hanging from the top: its full height is 24 dB
                     .child(
@@ -1456,6 +1486,7 @@ fn console(
 fn track_chip(name: &'static str, strips: usize) -> impl IntoElement {
     div()
         .px_1()
+        .rounded(px(6.))
         .text_size(gpui::rems(11. / 16.))
         .bg(rgb(if strips > 0 { pal().row } else { pal().bg }))
         .text_color(rgb(if strips > 0 { pal().text } else { pal().muted }))

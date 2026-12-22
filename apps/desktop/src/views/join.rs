@@ -373,7 +373,7 @@ impl Shell {
         let update = {
             let t = this.clone();
             update_box(&self.update, move |_, cx| {
-                t.update(cx, |s, _| s.press_update()).ok();
+                t.update(cx, Self::press_update).ok();
             })
         };
         // centred, and scrolled when it's taller than the window (a small window, zoom, a long Your rooms)
@@ -995,20 +995,47 @@ mod shell_tests {
     }
 
     #[gpui::test]
-    fn restarting_to_update_in_a_call_hangs_up_first(cx: &mut TestAppContext) {
+    fn restarting_to_update_hangs_up_first_and_rejoins_when_it_fails(cx: &mut TestAppContext) {
         let mut h = shell("restart", false, cx);
         cx.run_until_parked();
         h.window
-            .update(cx, |s, _, _| {
+            .update(cx, |s, _, cx| {
                 s.update = crate::update::UpdateState::Ready {
                     version: "9.0.0".into(),
                 };
                 s.room.call.voice = Some("lounge".into());
-                s.press_update();
+                s.press_update(cx);
             })
             .unwrap();
         let sent: Vec<_> = std::iter::from_fn(|| h.commands.try_recv().ok()).collect();
-        assert!(sent.iter().any(|c| matches!(c, Command::SetVoice(None))), "{sent:?}");
+        let voice: Vec<_> = sent
+            .iter()
+            .filter_map(|c| match c {
+                Command::SetVoice(v) => Some(v.as_deref()),
+                _ => None,
+            })
+            .collect();
+        // the fake's restart returns, as a failed one does
+        assert_eq!(voice, [None, Some("lounge")], "{sent:?}");
+    }
+
+    #[gpui::test]
+    fn restarting_to_update_mid_take_asks_to_stop_it_first(cx: &mut TestAppContext) {
+        let mut h = shell("restart-take", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.update = crate::update::UpdateState::Ready {
+                    version: "9.0.0".into(),
+                };
+                s.room.call.voice = Some("lounge".into());
+                s.jam.update(cx, |j, _| j.pretend_taking());
+                s.press_update(cx);
+                assert!(s.confirm.is_some());
+            })
+            .unwrap();
+        let sent: Vec<_> = std::iter::from_fn(|| h.commands.try_recv().ok()).collect();
+        assert!(!sent.iter().any(|c| matches!(c, Command::SetVoice(_))), "{sent:?}");
     }
 
     #[gpui::test]

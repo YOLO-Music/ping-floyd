@@ -71,11 +71,11 @@ pub fn peak_readout(id: impl Into<gpui::ElementId>, label: &str, meter: &Meter) 
 }
 
 /// The row of a fader, its scale and its meter, shrinking in a short window.
-pub fn fader_zone(shrink: f32) -> gpui::Div {
+pub fn fader_zone(shrink: f32, height: f32) -> gpui::Div {
     div()
         .flex()
         .flex_shrink(shrink)
-        .h(px(crate::widgets::fader::FADER_H))
+        .h(px(height))
         .min_h(px(crate::widgets::fader::FADER_MIN))
         .gap(px(look::FADER_GAP))
         .justify_center()
