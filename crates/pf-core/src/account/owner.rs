@@ -29,7 +29,13 @@ fn own(st: &impl Storage) -> Option<String> {
 
 /// The keys as the room at `url` may know them, this install's first; `server`: a URL of our room server.
 pub(super) fn keys(st: &impl Storage, url: &str, server: &str) -> Vec<String> {
-    let http = |u: &str| origin(u).map(|o| o.replacen("ws", "http", 1));
+    let http = |u: &str| {
+        let o = origin(u)?;
+        Some(
+            o.strip_prefix("ws")
+                .map_or_else(|| o.clone(), |rest| format!("http{rest}")),
+        )
+    };
     let (Some(room), Some(at)) = (origin(url), http(url)) else {
         return Vec::new();
     };
@@ -99,6 +105,30 @@ mod tests {
             keys(&st, "ws://127.0.0.1:87/room/a", "http://127.0.0.1:87/account")[0],
             k
         );
+    }
+
+    /// Only the scheme is swapped: a "ws" in the server's name isn't one.
+    #[test]
+    fn a_server_with_ws_in_its_name_is_still_ours() {
+        let st = MemStorage::default();
+        st.set("ownerKey", "raw");
+        let first = |url: &str, server: &str| keys(&st, url, server).remove(0);
+        for server in ["https://news.example/account", "wss://news.example"] {
+            assert_eq!(first("wss://news.example/room/a", server), "raw", "{server}");
+            assert_ne!(first("wss://nehttp.example/room/a", server), "raw", "{server}");
+        }
+        assert_eq!(
+            first("ws://ws.example:87/room/a", "http://ws.example:87/account"),
+            "raw"
+        );
+        assert_ne!(
+            first("wss://news.example/room/a", "https://nehttp.example/account"),
+            "raw"
+        );
+        // the test site is a server of its own, beside the usual one
+        let next = "wss://next.shittydev.com/room/a";
+        assert_eq!(first(next, "https://next.shittydev.com/account"), "raw");
+        assert_ne!(first(next, "https://ping.shittydev.com/account"), "raw");
     }
 
     #[test]
