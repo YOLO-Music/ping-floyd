@@ -1680,6 +1680,56 @@ async function alsoIn() {
   await shots('also-in-offline');
 }
 
+// --- A camera off and on again while the friend's answers are very late (#1589): the offer goes again after 10 s, so
+// two answers come for it, and the second must not be taken for the next offer's ---
+async function lateAnswer() {
+  const { browser } = chromes[2];
+  const fresh = async () => ({ ...chromes[2], ctx: (await browser('Target.createBrowserContext')).result.browserContextId });
+  const enter = async (name) => {
+    const p = await page(false, await fresh());
+    await p.go(SITE);
+    await p.until(`return !!$('.join-card')`, 15000);
+    await join(p, 'lateanswer', name);
+    await p.until(`return !!$('.sidebar .voice-chan')`, 15000);
+    await p.evaluate(`$('.sidebar .voice-chan').click()`);
+    await p.until(`return !!$('.voice-bar .cam') || !!$('.voice-card.picked .join-voice')`);
+    await p.evaluate(`$('.voice-card.picked .join-voice')?.click()`);
+    await p.until(`return !!$('.voice-bar .cam')`, 15000);
+    return p;
+  };
+  const a = await enter('ann');
+  const b = await enter('bob');
+  const camera = async (button, a) => {
+    await a.evaluate(`$('.voice-bar .cam').click()`);
+    await a.until(`return $('dialog.sheet[aria-label=Camera] video')?.videoWidth > 0 || !!$('dialog.sheet[aria-label=Camera] .stop')`, 15000);
+    await a.evaluate(`$('dialog.sheet[aria-label=Camera] ${button}').click()`);
+  };
+  // frames still arriving, not a last picture left standing
+  const live = `const v = $('.tile video:not(.mine)'); if (!v?.videoWidth) return false; const t = v.currentTime; await new Promise((r) => setTimeout(r, 1000)); return v.isConnected && v.currentTime > t`;
+  // bob's camera on and off twice leaves ann two video slots she never sent on: her camera takes one each time it
+  // comes on, so the offer for "on again" looks like the one before it
+  for (const n of [1, 2]) {
+    await camera('.primary', b);
+    check(`late answer: A sees bob's camera (${n})`, await a.until(live, 20000));
+    await camera('.stop', b);
+    await a.until(`return !$('.tile video:not(.mine)')`, 10000);
+    await sleep(1000);
+  }
+  await camera('.primary', a);
+  check('late answer: B sees the camera to begin with', await b.until(live, 20000));
+  await b.evaluate(`window.__send = WebSocket.prototype.send; window.__held = 0; WebSocket.prototype.send = function (d) { if (/"kind":"answer"|"type":"answer"/.test(d)) { __held++; setTimeout(() => __send.call(this, d), 12000); } else __send.call(this, d); }`);
+  await camera('.stop', a);
+  await sleep(1000);
+  await camera('.primary', a);
+  await sleep(27000); // both late answers, and the next offer's own
+  const held = await b.evaluate(`return __held`);
+  console.log('DBG', await a.evaluate(`const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.signalingState + ' ' + JSON.stringify(pc.getTransceivers().map((t) => [t.mid, t.receiver.track.kind, t.direction, t.currentDirection, !!t.sender.track]))`));
+  await b.evaluate(`WebSocket.prototype.send = __send`);
+  check('late answer: the camera turned off and on again reaches B', held >= 2 && (await b.until(live, 15000)), `${held} answers held`);
+  await a.close();
+  await b.close();
+}
+
 // --- One inbox across rooms (#625). ivy is a guest on a phone with both rooms
 // saved; otto is signed in, so ivy has one conversation with him whichever room he is in ---
 async function inboxAcross() {
@@ -2191,7 +2241,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(pianoRoll).then(alsoIn).then(inviteByWho).then(waysOut).then(inboxAcross); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(pianoRoll).then(alsoIn).then(inviteByWho).then(waysOut).then(inboxAcross).then(lateAnswer); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 
