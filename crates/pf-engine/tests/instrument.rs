@@ -316,7 +316,7 @@ fn an_instrument_in_a_track_group_sounds_through_the_groups_rack() {
 fn a_bounce_waits_for_the_sounds_an_instrument_loads_and_says_when_they_never_came() {
     let (client, _notices) = start("synthloads");
     let dir = client.1.clone();
-    // its state: how many ms its sounds take, on a thread of its own; the stand-ins get 8 s in all
+    // its state: how many ms its sounds take, on a thread of its own; the stand-ins get 10 s in all
     let loads = |ms: u32| {
         let mut slot = instrument("pf-engine:test", "loads");
         if let InsertSpec::Vst3 { component, .. } = &mut slot.insert {
@@ -325,7 +325,7 @@ fn a_bounce_waits_for_the_sounds_an_instrument_loads_and_says_when_they_never_ca
         strip(InputSpec::Jam(0), slot)
     };
     client.send(&Request::Strips {
-        strips: vec![loads(4_500), loads(60_000)],
+        strips: vec![loads(3_500), loads(60_000)],
     });
     let (jam, never) = (client.jam(), AtomicBool::new(false));
     let bounce = |strip: usize| {

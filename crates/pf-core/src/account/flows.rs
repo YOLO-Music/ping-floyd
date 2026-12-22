@@ -59,8 +59,12 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                 let body = json!({ "user": user.trim(), "code": code, "password": password, "device": self.device });
                 self.password_sign_in("recover", body, &password, Mode::Existing).await;
             }
-            // an answer nobody asked for
-            AccountCommand::AddRooms(_) | AccountCommand::RemoveSecrets(_) | AccountCommand::SignOutUnsaved(_) => {}
+            // an answer nobody asked for, and the two `run` takes itself
+            AccountCommand::AddRooms(_)
+            | AccountCommand::RemoveSecrets(_)
+            | AccountCommand::SignOutUnsaved(_)
+            | AccountCommand::LookForInvites
+            | AccountCommand::AnswerInvite { .. } => {}
             AccountCommand::SignOut { everywhere } => self.sign_out(everywhere).await,
             AccountCommand::SignOutDevice(id) => self.sign_out_device(&id).await,
             AccountCommand::Devices => self.devices().await,

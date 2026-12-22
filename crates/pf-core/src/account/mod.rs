@@ -98,7 +98,26 @@ pub enum AccountCommand {
     DiscordResume(String),
     DiscordCancel,
     DiscordUnlink,
+    /// The app is back in front: look for invites (#548), at most every [`LOOK_EVERY`].
+    LookForInvites,
+    /// Invites to `room` were answered (accepted, declined, or their sender blocked: `by`): they stop waiting.
+    AnswerInvite {
+        room: String,
+        #[serde(default)]
+        by: Option<String>,
+    },
 }
+
+/// An invite left while this account was away (#548), always to a room on this app's own server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaitingInvite {
+    pub room: String,
+    /// Who sent it (`a:<id>`), for Block, and the name they had then.
+    pub by: String,
+    pub name: String,
+}
+
+const LOOK_EVERY: u64 = 60_000;
 
 /// One-off things for the UI.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -116,6 +135,8 @@ pub enum AccountEvent {
     /// The recovery code: show it once (monospace, Copy, I saved it). `reload`: settings came from the account too, so
     /// after I saved it do what `SettingsChanged` says (today's reload waits for the code).
     Recovery { code: String, reload: bool },
+    /// Invites that waited for this account: at launch, a sign-in, and when the app comes back.
+    Invites(Vec<WaitingInvite>),
     /// Settings came from the account: read them again and rejoin (today's reload).
     SettingsChanged,
     /// A sync changed the saved scenes or strip presets: the mixer reads them again.
@@ -249,6 +270,10 @@ pub fn spawn_account<H: Http, St: Storage, C: Clock>(
         wait: 0,
         flow: None,
         timer,
+        looking: None,
+        looked: 0,
+        answered: Vec::new(),
+        telling: 0,
     };
     (AccountCore { commands, vm, events }, identity, account.run())
 }
@@ -330,6 +355,12 @@ struct Account<H, St, C> {
     /// A Discord sign-in waiting for its code.
     flow: Option<String>,
     timer: Sleep,
+    /// Asking for waiting invites, beside the commands: a slow server mustn't hold them up.
+    looking: Option<BoxFuture<Option<Vec<WaitingInvite>>>>,
+    looked: u64,
+    /// Answered here, not yet told: kept until the server heard it.
+    answered: Vec<serde_json::Value>,
+    telling: usize,
 }
 
 impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
@@ -348,6 +379,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         let discord = self.api.discord_on();
         tokio::pin!(discord);
         let mut asked = false;
+        self.look();
         loop {
             let cmd = if let Some(c) = self.later.pop_front() {
                 c
@@ -378,6 +410,16 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                         }
                         continue;
                     }
+                    found = async {
+                        match &mut self.looking {
+                            Some(l) => l.await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        self.looking = None;
+                        self.found(found);
+                        continue;
+                    }
                     () = &mut self.timer => {
                         self.timer = Box::pin(self.clock.sleep(TICK));
                         self.tick().await;
@@ -386,12 +428,55 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                     }
                 }
             };
+            match cmd {
+                AccountCommand::LookForInvites => {
+                    if self.clock.now_ms().saturating_sub(self.looked) >= LOOK_EVERY {
+                        self.look();
+                    }
+                    continue;
+                }
+                AccountCommand::AnswerInvite { room, by } => {
+                    self.answered.push(json!({ "room": room, "by": by }));
+                    self.look();
+                    continue;
+                }
+                _ => {}
+            }
+            let was = self.api.st.get("account");
             self.vm.busy = true;
             self.publish();
             self.command(cmd).await;
+            if self.api.st.get("account") != was {
+                self.answered.clear(); // someone else's
+                self.look();
+            }
             self.vm.busy = false;
             self.paint();
             self.publish();
+        }
+    }
+
+    /// Asks for the invites that wait, telling which were answered. An older server has none: nothing happens.
+    fn look(&mut self) {
+        self.looking = None;
+        if self.api.st.get("account").is_none() {
+            return;
+        }
+        self.looked = self.clock.now_ms();
+        self.telling = self.answered.len();
+        let ask = self
+            .api
+            .call::<api::Waiting>("invites", json!({ "answered": self.answered }));
+        self.looking = Some(Box::pin(async move { ask.await.ok().map(|w| w.invites) }));
+    }
+
+    fn found(&mut self, found: Option<Vec<WaitingInvite>>) {
+        let Some(mut invites) = found else { return };
+        self.answered.drain(..self.telling.min(self.answered.len()));
+        // a room's name only: an address would point the app at someone's own server
+        invites.retain(|i| crate::invite::is_name(&i.room) && i.by.starts_with("a:"));
+        if !invites.is_empty() && self.api.st.get("account").is_some() {
+            self.event(AccountEvent::Invites(invites));
         }
     }
 

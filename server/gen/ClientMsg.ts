@@ -30,4 +30,8 @@ export type ClientMsg = { "t": "join" } & Join | { "t": "chat" } & Chat | { "t":
 /**
  * KLIPY stickers, not GIFs (#623).
  */
-stickers?: boolean, } | { "t": "preview", url: string, } | { "t": "grant", who: string, } | { "t": "invite", who: string, room: string, } | { "t": "link" } | { "t": "drive" } & DriveReq | { "t": "admin" } & AdminReq | { "t": "jam" } & JamReq | { "t": "jamDrag", song: SongId, at: Array<JamDragAt>, };
+stickers?: boolean, } | { "t": "preview", url: string, } | { "t": "grant", who: string, 
+/**
+ * They aren't here to be told: the invite waits on the account server until their app looks (worker only, #548).
+ */
+later?: boolean, } | { "t": "invite", who: string, room: string, } | { "t": "link" } | { "t": "drive" } & DriveReq | { "t": "admin" } & AdminReq | { "t": "jam" } & JamReq | { "t": "jamDrag", song: SongId, at: Array<JamDragAt>, };

@@ -171,6 +171,7 @@ impl Shell {
         cx.notify();
     }
 
+    #[allow(clippy::too_many_lines)] // one arm per event
     fn account_event(&mut self, e: AccountEvent, cx: &mut Context<Self>) {
         match e {
             AccountEvent::Error(m) => self.acct.error = Some(m),
@@ -254,7 +255,9 @@ impl Shell {
             AccountEvent::SettingsChanged => self.reload_synced(cx),
             AccountEvent::ListsChanged => self.lists_changed(cx),
             AccountEvent::RoomsCut(said) => self.rooms_cut(Some(said)),
+            AccountEvent::Invites(waited) => self.invites_waited(waited),
             AccountEvent::SignedOut => {
+                self.inviting.cards.clear(); // theirs, not the next person's
                 self.reload_synced(cx); // "remove my rooms" may have emptied them
                 self.account_mode(super::account::Mode::SignIn, cx); // not left on Create account
                 self.info = Some("Signed out.".into());

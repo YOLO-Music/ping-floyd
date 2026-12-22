@@ -21,6 +21,8 @@
   background: var(--bg-3);
   color: var(--fg);
 }
+/* a mouse alone needs smaller targets; anything with a touch screen (a touch laptop too) keeps 44 px */
+@media (pointer: fine) and (not (any-pointer: coarse)) { :root { --tap: 32px; } }
 * { box-sizing: border-box; }
 body { margin: 0; height: 100dvh; overflow: hidden; }
 #app { height: 100%; }

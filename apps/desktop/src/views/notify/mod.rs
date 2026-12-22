@@ -276,6 +276,9 @@ impl Shell {
             s.notify_ui.core.view.away = s.notify_ui.main_away;
             // back: what's on screen is read now
             s.mark_read();
+            if w.is_window_active() {
+                s.acct.send(pf_core::AccountCommand::LookForInvites);
+            }
             cx.notify();
         }));
         self.notify_ui.hidden = !window.is_visible();
