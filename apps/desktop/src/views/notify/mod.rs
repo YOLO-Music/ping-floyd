@@ -1059,7 +1059,7 @@ mod shown_tests {
     fn a_channel_looks_picked_only_while_it_is_on_screen(cx: &mut TestAppContext) {
         let h = harness::shell("channel-shown", false, cx);
         h.window
-            .update(cx, |s, _, _| {
+            .update(cx, |s, _, cx| {
                 assert!(s.channel_shown(), "the chat");
                 s.pane = Pane::Jam;
                 assert!(!s.channel_shown(), "the jam room has the column");
@@ -1090,6 +1090,10 @@ mod shown_tests {
                 assert!(!s.channel_shown(), "the call has the column");
                 s.voice_ui.show_chat = true;
                 assert!(s.channel_shown(), "a channel picked during the call");
+                // Alt+↑↓ and the quick switcher (#1405 review)
+                s.voice_ui.show_chat = false;
+                s.go_channel(0, cx);
+                assert!(s.channel_shown(), "a channel gone to during the call");
             })
             .unwrap();
     }

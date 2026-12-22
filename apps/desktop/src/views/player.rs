@@ -707,7 +707,8 @@ fn tiles(s: &Shell, this: &WeakEntity<Shell>, in_voice: bool) -> AnyElement {
                 })
                 .bg(hue(&snd.name))
                 .text_color(rgb(0x00ff_ffff))
-                .opacity(if in_voice { 1. } else { 0.5 })
+                // dimmed where it can't play; not in Edit, which would dim Remove with it
+                .opacity(if in_voice || s.player.edit { 1. } else { 0.5 })
                 .flex()
                 .items_center()
                 .gap_1(),
@@ -724,6 +725,7 @@ fn tiles(s: &Shell, this: &WeakEntity<Shell>, in_voice: bool) -> AnyElement {
             tile = tile.child(
                 icon_btn(("sound-x", i), "trash-2", "Remove", None)
                     .size(rems(24. / 16.))
+                    .bg(rgb(pal().panel)) // the tile is the sound's own colour
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         let (name, url) = (name.clone(), url.clone());
