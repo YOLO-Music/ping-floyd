@@ -339,7 +339,9 @@ impl JamView {
         let notes = r.visible();
         let low = notes.iter().map(|n| n.key).min().unwrap_or(60);
         let high = notes.iter().map(|n| n.key).max().unwrap_or(72);
-        g.y0 = f32::from(127 - high) * ROW - (g.grid_h() - f32::from(high - low + 1) * ROW) / 2.;
+        // centred; too wide a span shows from its top, where the tune usually is
+        let spare = (g.grid_h() - f32::from(high - low + 1) * ROW).max(2. * ROW);
+        g.y0 = f32::from(127 - high) * ROW - spare / 2.;
         o.y0 = g.clamp_y(g.y0);
     }
 }

@@ -89,6 +89,7 @@ impl JamView {
                     // a double click opens a MIDI region's notes
                     Part::Body if clip.midi && e.click_count == 2 && !add => {
                         self.open_roll(key, window, cx);
+                        window.prevent_default(); // else the press focuses the room again
                         None
                     }
                     _ if ro || add => None,

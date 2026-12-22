@@ -55,7 +55,7 @@ impl Roll {
         Self {
             open: None,
             focus,
-            height: 280.,
+            height: 320.,
             grid: PPQ / 4,
             snap: true,
             strength: 100,
@@ -380,9 +380,13 @@ impl JamView {
             self.bounce_later(jobs, cx);
         }
         // the region went, or is one no more: the roll with it
-        let gone = self.roll.open.is_some() && self.roll_region().is_none();
-        if gone {
+        let Some(r) = self.roll_region() else {
             self.roll.open = None;
+            return;
+        };
+        // a note gone (undone, or deleted by a friend) is no longer selected
+        if let Some(o) = &mut self.roll.open {
+            o.sel.retain(|id| r.notes.iter().any(|n| n.id() == *id));
         }
     }
 }

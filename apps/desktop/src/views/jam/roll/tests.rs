@@ -86,6 +86,7 @@ fn e_and_a_double_click_open_it_and_escape_or_mix_close_it(cx: &mut TestAppConte
     }
     draw(&mut v);
     assert_eq!(open(&mut v).as_deref(), Some("1"));
+    assert!(jam(h, &mut v, |j, w, _| j.roll.focus.is_focused(w)), "the keys are the roll's");
     v.simulate_keystrokes("e");
     assert_eq!(open(&mut v), None);
     v.simulate_keystrokes("e");
