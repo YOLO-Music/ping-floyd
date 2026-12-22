@@ -164,6 +164,17 @@ pub enum Pick<'a> {
 /// Before an ASIO driver's name in the id of a strip saved on it (no device list has drivers; pf-core writes the same).
 pub const ASIO_ID: &str = "asio:";
 
+/// The ASIO drivers that may run in place of the input saved as `label` and `id`: none when `id` is a Windows audio
+/// endpoint the user chose (not the system's default), which opens as chosen or says it isn't there.
+#[must_use]
+pub fn drivers_for<'a>(label: &str, id: &str, asio: &'a [DeviceInfo]) -> &'a [DeviceInfo] {
+    if id.starts_with("{0.0.") && !is_default(label) {
+        &[]
+    } else {
+        asio
+    }
+}
+
 /// The device for a strip whose input is `label` (Windows): an ASIO driver matching it, else that
 /// very input through Windows audio, else nothing: friends never get another mic than the one named.
 /// An empty label (nothing picked yet) or the system's default ([`is_default`]; pass the default's own name
