@@ -14,6 +14,7 @@ export const ui = $state({
   drawer: false,
   preview: '', // a voice channel picked in the drawer while out of a call (Voice tab)
   call: false, // a computer's main column shows the call, not the conversation
+  jam: false, // …or the open song
   ears: null, // the quick popover: { id, at: the clicked element's rect }
   card: null, // the person whose card is open
   rung: {}, // id -> when you last rang them
@@ -104,7 +105,7 @@ export async function joinVoice(c) {
   if (session.address !== room || !['joined', 'reconnecting'].includes(core.room.phase.kind)) return void (me()?.voice || closeMic());
   send('setVoice', c);
   ui.preview = '';
-  ui.call = true;
+  ui.call = !c.startsWith('jam:'); // a song's voice is joined from the song: stay on it
 }
 
 export function openEars(m, from) {
