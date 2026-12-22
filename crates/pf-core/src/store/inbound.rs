@@ -200,6 +200,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.chat.previews.insert(a.url, v);
             }
             ServerMsg::JamChat(c) => self.song_chat(&c),
+            ServerMsg::SongNews { history, mine } => self.song_news(history, mine),
             ServerMsg::Jams { jams } => {
                 // a deleted song takes its chat with it
                 self.chat.songs.retain(|c| {
@@ -343,7 +344,14 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.set_channels(&l.channels, &BTreeMap::new());
                 self.history(l.history, false);
             }
-            Welcome::Full(f) => self.full_welcome(*f, id),
+            Welcome::Full(f) => {
+                let songs = !f.jams.is_empty();
+                self.full_welcome(*f, id);
+                // before this welcome's guesses: a guess is not a time we last read anything
+                if songs {
+                    self.ask_song_news();
+                }
+            }
         }
         self.guess_reads();
         // what was pinned or deleted while we were away: ask for each list we hold again
