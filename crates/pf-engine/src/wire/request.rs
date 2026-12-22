@@ -152,6 +152,18 @@ pub enum Request {
         /// Where, in samples.
         to: f64,
     },
+    /// A key played live (a MIDI keyboard) on the instrument of the strip that reads jam stem `stem`, song playing or
+    /// not. Not played after a restart.
+    JamKey {
+        /// The stem.
+        stem: usize,
+        /// Its MIDI key, 0 to 127.
+        key: u8,
+        /// How hard, 1 to 127; 0: let go.
+        velocity: u8,
+    },
+    /// Lets go of every key played live: its keyboard went away, or plays another track now.
+    JamKeysUp,
     /// The cycle the playhead loops: once it reaches `.1` from before it, it goes back to `.0`. `None`: off.
     JamLoop {
         /// From and to, in samples.

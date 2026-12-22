@@ -80,6 +80,7 @@ impl JamView {
             if !self.sel.contains(&key) {
                 self.sel = BTreeSet::from([key]);
             }
+            self.link_sel();
             let on = (s.tracks[t].id.clone(), Some(s.tracks[t].clips[c].id.clone()));
             self.take_items(Some(notes::Mode::At(here, 0.0, Some(on))), cx)
         } else {

@@ -7,6 +7,7 @@
   import { core, signin, join, saved, forgetRoom, looks, titleOf, account, discordSignIn, put } from './core.svelte.js';
   import { setTypedPassword } from './page.svelte.js';
   import { version } from './whats-new.js';
+  import { invite, pasteInvite, codeFor } from './invite.svelte.js';
   import { untrack } from 'svelte';
   import { colorOf } from './tint.js';
   import { onColor } from './appearance.js';
@@ -53,6 +54,13 @@
   $effect(() => {
     if (me && !untrack(() => name)) name = me.user; // not again while you clear the field
   });
+
+  // an invite link, opened or pasted into the Room box: its room, and its password if it has one
+  $effect(() => {
+    const got = invite.now;
+    if (got) (address = got.room), (password = got.password || (untrack(() => saved.rooms).find((r) => r.address === got.room)?.password ?? ''));
+  });
+  const invited = $derived(!!codeFor(address));
 
   // a half-typed password holds back an update's reload (a saved one comes back by itself)
   $effect(() => {
@@ -148,8 +156,8 @@
           {/each}
         </ul>
       {/if}
-      <label>Room <input bind:value={address} autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="a room name" /></label>
-      <label>Room password <input type="password" bind:value={password} autocomplete="current-password" placeholder="a new room: pick one" /></label>
+      <label>Room <input bind:value={address} oninput={() => address.includes('#join=') && pasteInvite(address)} autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="a room name" /></label>
+      <label>Room password <input type="password" bind:value={password} autocomplete="current-password" placeholder={invited ? 'not needed: you have an invite' : 'a new room: pick one'} /></label>
       {@render line()}
       <button class="primary" type="submit" disabled={!core.ready || !acct.ready || phase.kind === 'connecting' || acct.discordWaiting}>{core.ready && acct.ready ? 'Join' : 'Loading…'}</button>
     {:else}
@@ -171,7 +179,7 @@
   <Question text={`Forget ${titleOf(forgetting)}? Its saved password goes too.`} action="Forget room" onaction={() => (forgetRoom(forgetting), (forgetting = null))} oncancel={() => (forgetting = null)} />
 {/if}
 
-{#snippet line()}<FormLine class="join-status" text={status} {bad} />{/snippet}
+{#snippet line()}<FormLine class="join-status" text={status || (invited ? "Invite added: you don't need a password." : '')} {bad} />{/snippet}
 
 <style>
   /* the desktop app's join screen (#1478): a soft accent backdrop, one card, one main button, the rest quiet */

@@ -53,6 +53,11 @@ pub trait Identity: Clone + MaybeSend + 'static {
     /// A fresh identity for this room server, or `None` for a guest.
     fn fresh(&self, url: RoomUrl) -> impl Future<Output = Option<String>> + MaybeSend + use<Self>;
 
+    /// Signed in on this device, whether or not `fresh` got an identity just now.
+    fn signed_in(&self) -> bool {
+        false
+    }
+
     /// This install's ownerKey (who made what) as this room may know it, then up to 2 from before an account's replaced
     /// it. Asked on every connect too: a sign-in changes them. Secrets: never logged.
     fn owner_keys(&self, _url: &RoomUrl) -> Vec<String> {

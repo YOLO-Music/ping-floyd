@@ -176,3 +176,49 @@ fn stepped_parameters_snap_once_processed_so_the_ui_reads_them_back() {
     // The spike's case (BYOD's Oversampling: 0.83 -> 0.75) is why the slot UI shows `param`, not what it set.
     assert!(!snapped.is_empty(), "no installed plug-in snapped a stepped parameter");
 }
+
+/// Each installed instrument plays a note into memory; each effect without a note input says so.
+#[test]
+#[ignore = "needs installed VST3 plug-ins"]
+fn every_installed_instrument_plays_a_note() {
+    let mut played = 0;
+    for (module, info) in installed() {
+        let is_instrument = info.categories.contains("Instrument");
+        let mut plugin = match Plugin::new(module, info.class) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("skipped: {e}");
+                continue;
+            }
+        };
+        if let Err(e) = plugin.play_notes() {
+            assert!(!is_instrument, "{}: {e}", info.name);
+            assert_eq!(e.to_string(), "the plug-in has no note input");
+            continue;
+        }
+        if !is_instrument {
+            continue; // an effect that takes notes too
+        }
+        plugin.offline();
+        let mut p = plugin.activate(RATE, BLOCK).unwrap();
+        let mut peak = [0f32; 2];
+        let (mut left, mut right) = ([0f32; BLOCK], [0f32; BLOCK]);
+        for block in 0..2_000 {
+            match block {
+                20 => p.note(5, 60, 100),
+                400 => p.all_notes_off(),
+                _ => {}
+            }
+            let allocations = rust_allocations(|| p.process(&[], &mut [&mut left, &mut right]).unwrap());
+            assert_eq!(allocations, 0, "{}", info.name);
+            let loud = left.iter().chain(&right).fold(0f32, |m, s| m.max(s.abs()));
+            let part = usize::from(block > 1_900);
+            peak[part] = peak[part].max(loud);
+        }
+        eprintln!("{}: {peak:?} (while it plays, long after)", info.name);
+        assert!(peak[0] > 0.0, "{} played nothing", info.name);
+        assert!(peak[1] < peak[0], "{} hangs", info.name);
+        played += 1;
+    }
+    eprintln!("{played} instruments");
+}

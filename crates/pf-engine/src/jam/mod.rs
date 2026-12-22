@@ -24,8 +24,10 @@ use crate::wire::JamTrack;
 
 mod control;
 mod loader;
+mod notes;
 mod player;
 mod takes;
+pub(crate) use notes::{Lanes, NoteEvent, Notes, Reader, Seat, events};
 #[cfg(test)]
 pub(crate) use player::{player, song_player};
 use player::{player_with, wall_ms};
@@ -71,6 +73,8 @@ struct Track {
     pieces: Vec<Piece>,
     /// Into this stem instead of the pair.
     stem: Option<usize>,
+    /// What its instrument plays, in that stem's strip.
+    notes: Arc<[NoteEvent]>,
 }
 
 struct Piece {
@@ -106,6 +110,10 @@ pub(crate) enum Msg {
     Record(bool, u64, Option<u64>),
     /// How far ahead each stem is read: its strip's latency, so its rack's output lands in time.
     Ahead([u64; STEMS]),
+    /// A key played live on a stem's instrument, and its velocity (0: let go).
+    Key(usize, u8, u8),
+    /// Every live key let go of.
+    KeysUp,
 }
 
 /// The metronome.
@@ -159,6 +167,8 @@ const WHOLE: i64 = i64::MIN;
 #[derive(Default)]
 pub(crate) struct Loader {
     files: HashMap<(PathBuf, i64), Source>,
+    /// Each stem's notes: the same ones stay the same `Arc`, so the callback knows an instrument plays on.
+    notes: HashMap<usize, Arc<[NoteEvent]>>,
     /// None: every file is decoded whole.
     pool: Option<Pool>,
 }
@@ -246,6 +256,8 @@ pub(crate) struct Control {
     /// The strip reading each stem, and how far ahead each is read as last sent.
     stem_strips: [Option<usize>; STEMS],
     ahead: [u64; STEMS],
+    /// Where the player leaves the instruments their notes.
+    lanes: Arc<Lanes>,
     /// The last seek or play's playhead.
     at: u64,
     /// Where the song goes on once a device opens: where the last one left it, or a seek or play sent since.
@@ -284,6 +296,7 @@ pub(crate) struct Player {
     tapping: bool,
     rec: Arc<Recording>,
     ahead: [u64; STEMS],
+    notes: Notes,
     /// The clicks of the last render, left then right, when kept apart from the song ([`Player::clicks_apart`]).
     clicks: Box<[f32]>,
 }
