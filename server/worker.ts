@@ -74,9 +74,9 @@ const RENAME_ROWS = 10000; // rows all renames of text channels may rewrite in a
 const RENAME_FULL = 'Not renamed: it rewrites every message in the channel, and that is more than can be saved today. Try again after 00:00 UTC.';
 const ROOMS_MADE = 5;
 const WRITES_FULL = 'Slow down: your connection has saved a lot in this room today. Messages and changes work again at 00:00 UTC.';
+const today = (w, day) => (w?.day === day ? w.n : 0); // a socket's writes, if counted today
 // messages that may write, each one of the sender's budget; not a kick or ban (an admin can always remove someone, and
 // each needs a join, which counts), nor opening a song (a read)
-const today = (w, day) => (w?.day === day ? w.n : 0); // a socket's writes, if counted today
 const WRITES = new Set(['chat', 'forward', 'react', 'edit', 'delete', 'pin', 'vote', 'avatar', 'profile', 'event', 'board', 'emoji', 'jam', 'admin', 'read']);
 const FREE = new Set(['jam:open', 'admin:kick', 'admin:ban', 'admin:disconnect']);
 // Jam audio stored in all rooms together (the free plan's 5 GB of Durable Object storage is the whole account's, and
