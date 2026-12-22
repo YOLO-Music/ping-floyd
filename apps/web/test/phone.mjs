@@ -969,7 +969,7 @@ async function pianoRoll() {
     const tag = phone ? 'phone' : 'computer';
     await p.until(`return !!$('.region .midi i')`, 15000);
     await p.tap('.region[role=button]');
-    const seen = `const r = $('.roll'); if (!r) return 'none'; const v = r.querySelector('.view').getBoundingClientRect(), n = [...r.querySelectorAll('.notes i')].map((i) => i.getBoundingClientRect()); return JSON.stringify([n.length, n.filter((q) => q.top >= v.top && q.bottom <= v.bottom && q.left < v.right).length, [...r.querySelectorAll('.ruler span')].map((s) => s.textContent).join(), [...r.querySelectorAll('.notes i')].map((i) => i.style.opacity.slice(0, 4)).join(), /computer app/.test(r.textContent), r.querySelectorAll('input, .notes button').length, document.documentElement.scrollWidth - innerWidth])`;
+    const seen = `const r = $('.roll'); if (!r) return 'none'; const v = r.querySelector('.view').getBoundingClientRect(), n = [...r.querySelectorAll('.notes i')].map((i) => i.getBoundingClientRect()); return JSON.stringify([n.length, n.filter((q) => q.top >= v.top && q.bottom <= v.bottom && q.left < v.right).length, [...r.querySelectorAll('.ruler span')].map((s) => s.textContent).join(), [...r.querySelectorAll('.notes i')].map((i) => i.style.opacity.slice(0, 4)).join(), /Edit in the desktop app/.test(r.textContent), r.querySelectorAll('input, .notes button').length, document.documentElement.scrollWidth - innerWidth])`;
     check(`piano roll (${tag}): a tap on a MIDI region opens its notes in view, velocity as shade, the song's bar numbers, read only`, await p.until(`const got = (() => { ${seen} })(); if (got === 'none') return false; const [all, inView, bars, shade, says, controls, wide] = JSON.parse(got); return all === 4 && inView >= 3 && bars.startsWith('2,3') && shade.startsWith('1,0.81') && says && controls === 0 && wide <= 0`, 10000), await p.evaluate(seen));
     const width = `return $('.roll .notes i').getBoundingClientRect().width`;
     const before = await p.evaluate(width);
@@ -987,6 +987,24 @@ async function pianoRoll() {
     await p.shot(`web-roll-${tag}`);
     await p.tap('.roll [aria-label="Close the piano roll"]');
     check(`piano roll (${tag}): × closes it`, await p.until(`return !$('.roll')`, 3000));
+    await p.tap('.region[role=button]');
+    await p.until(`return !!$('.roll')`, 3000);
+    // a phone's track sheet, a computer's note field: their Escape, not the roll's
+    if (phone) {
+      await p.tap('.track-row');
+      await p.until(`return !!$('dialog:modal')`, 3000);
+    } else await p.evaluate(`$('.side .notes input').focus()`);
+    await p.key('Escape');
+    await sleep(300);
+    check(`piano roll (${tag}): Escape in ${phone ? 'a sheet' : 'a text field'} leaves it open`, await p.evaluate(`return !!$('.roll') && !$('dialog:modal')`));
+    await p.evaluate(`document.activeElement.blur()`);
+    await p.key('Escape');
+    check(`piano roll (${tag}): Escape closes it and the focus is back on the region`, await p.until(`return !$('.roll') && document.activeElement === $('.region[role=button]')`, 3000), await p.evaluate(`return document.activeElement.outerHTML.slice(0, 120)`));
+    // nothing is bounced, so nothing can play: the length is the regions' all the same, and follows a new one
+    const long = `return $$('.where').map((e) => e.textContent).join()`;
+    const first = await p.until(`return $$('.where').some((e) => e.textContent.startsWith('0:10 long'))`, 3000);
+    await sam.send({ t: 'jam', do: 'midi', song: id, name: 'Bass', sound: { kind: 'bass' }, start: 960000, length: 96000, notes: [] });
+    check(`piano roll (${tag}): a song of unbounced MIDI says its real length`, first && (await p.until(`return $$('.where').some((e) => e.textContent.startsWith('0:22 long'))`, 5000)), await p.evaluate(long));
     await p.close();
   }
 }

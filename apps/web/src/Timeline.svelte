@@ -170,7 +170,9 @@
 
   let rolled = $state(null); // the MIDI region whose notes are open
   const roll = $derived(song.tracks.flatMap((t, i) => (t.clips ?? []).map((c) => ({ c, color: colorOfTrack(t, i) }))).find((r) => r.c.id === rolled && r.c.notes));
-  const open = (e, c) => (e.stopPropagation(), (rolled = c.id));
+  let opener; // the region the roll came from: closing gives it the focus back
+  const open = (e, c) => (e.stopPropagation(), (opener = e.currentTarget), (rolled = c.id));
+  const closeRoll = () => ((rolled = null), opener?.focus());
   let shown = $state({}); // track id -> its takes are listed (a computer)
   let sheet = $state(null); // the track whose bottom sheet is open (a phone)
   const sheeted = $derived(song.tracks.find((t) => t.id === sheet));
@@ -282,14 +284,14 @@
       <!-- empty lanes carry the grid down to the bottom -->
       <div class="row rest">
         <div class="head"></div>
-        <div class="rest-lane" style:width="{width}px" style:background-size="{bar * pps}px 100%"><p class="hint where">{time(player.len)} long. Edit and import in the desktop app.</p></div>
+        <div class="rest-lane" style:width="{width}px" style:background-size="{bar * pps}px 100%"><p class="hint where">{time(player.len)} long. Edit in the desktop app.</p></div>
       </div>
     {/if}
     <div class="at" style:left="{head + player.pos * pps}px" aria-hidden="true"></div>
   </div>
 </div>
-{#if roll}<Roll clip={roll.c} color={roll.color} {beats} {beat} onclose={() => (rolled = null)} />{/if}
-{#if ui.phone}<p class="hint where">{time(player.len)} long. Edit and import in the desktop app.</p>{/if}
+{#if roll}<Roll clip={roll.c} color={roll.color} {beats} {beat} onclose={closeRoll} />{/if}
+{#if ui.phone}<p class="hint where">{time(player.len)} long. Edit in the desktop app.</p>{/if}
 
 {#if pinnedNotes.length}
   <Sheet label={pinnedNotes.length > 1 ? 'Notes here' : `Note by ${pinnedNotes[0].by}`} onclose={() => (pinned = null)}>

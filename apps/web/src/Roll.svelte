@@ -1,8 +1,9 @@
 <script>
   // A MIDI region's notes, to look at (#676): keys down the side, the song's bars along the top, velocity as shade, the
-  // playhead. Scroll, pinch (or Ctrl + wheel) to zoom; editing is the computer app's.
+  // playhead. Scroll, pinch (or Ctrl + wheel) to zoom; editing is the desktop app's.
   import { flushSync, untrack } from 'svelte';
   import { player } from './jam-play.svelte.js';
+  import { ui } from './page.svelte.js';
   import Icon from './Icon.svelte';
 
   let { clip, beats, beat, color, onclose } = $props(); // beat: seconds
@@ -53,12 +54,17 @@
   const touchstart = (e) => (pinch = e.touches.length === 2 ? { d: apart(e.touches), ppb } : null);
   const touchmove = (e) => pinch && e.touches.length === 2 && zoom((pinch.ppb * apart(e.touches)) / pinch.d);
   const wheel = (e) => e.ctrlKey && (e.preventDefault(), zoom(ppb * Math.exp(-e.deltaY / 100)));
+
+  // Escape closes it, unless a sheet, the drawer or a text field has the key (seen first, before the drawer shuts itself)
+  const esc = (e) => e.key === 'Escape' && !ui.drawer && !e.target.closest?.('input, textarea, [contenteditable]') && !document.querySelector('dialog:modal') && (e.preventDefault(), onclose());
 </script>
+
+<svelte:window onkeydowncapture={esc} />
 
 <section class="roll" aria-label="Piano roll" style:--tc={color}>
   <header>
     <b>Notes{clip.by ? ` · ${clip.by}` : ''}</b>
-    <span class="hint">To look at: editing is on the computer app.</span>
+    <span class="hint">Edit in the desktop app.</span>
     <button class="icon" aria-label="Close the piano roll" onclick={onclose}><Icon name="x" /></button>
   </header>
   <!-- svelte-ignore a11y_no_static_element_interactions (pinch zoom; scrolling is the browser's) -->
