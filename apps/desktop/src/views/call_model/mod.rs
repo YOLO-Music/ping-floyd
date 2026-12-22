@@ -246,6 +246,8 @@ pub struct VoiceChannelVm {
     pub name: String,
     /// The one we are in: highlighted.
     pub here: bool,
+    /// We are in it on another device only: its row says so and offers to move the call here.
+    pub elsewhere: bool,
     pub people: Vec<TileVm>,
 }
 
@@ -428,12 +430,9 @@ fn me(people: &PeopleVm) -> Option<&PersonVm> {
     people.members.iter().find(|p| p.is_me)
 }
 
-/// Our voice channel, by the roster.
+/// The voice channel this device is in, by the roster.
 pub(super) fn my_channel(people: &PeopleVm) -> Option<&str> {
-    match &me(people)?.voice {
-        Voice::In(c) => Some(c),
-        Voice::Out => None,
-    }
+    people.my_voice()
 }
 
 /// `None` out of voice, else whether someone else is in our channel.
@@ -513,14 +512,22 @@ pub fn voice_list(channels: &[String], people: &PeopleVm, feed: &CallFeed) -> Ve
         .iter()
         .map(|name| {
             let here = mine == Some(name.as_str());
+            let elsewhere = people.elsewhere.as_ref() == Some(name);
             VoiceChannelVm {
                 name: name.clone(),
                 here,
+                elsewhere,
                 people: people
                     .members
                     .iter()
                     .filter(|p| matches!(&p.voice, Voice::In(c) if c == name))
-                    .map(|p| tile(p, feed, here))
+                    .map(|p| {
+                        let mut t = tile(p, feed, here);
+                        if elsewhere && t.you {
+                            t.name.push_str(" (on another device)");
+                        }
+                        t
+                    })
                     .collect(),
             }
         })
@@ -544,7 +551,7 @@ pub struct MenuRow {
     pub action: CallAction,
 }
 
-/// A voice channel's menu: Join voice (Leave voice on ours), Copy link, and for an admin Delete (never the last one).
+/// A voice channel's menu: Join voice (Leave voice on ours, Join here on the one another device of ours is in), Copy link, and for an admin Delete (never the last one).
 #[must_use]
 pub fn channel_menu(c: &VoiceChannelVm, admin: bool, count: usize) -> Vec<MenuRow> {
     let row = |label, danger, action| MenuRow { label, danger, action };
@@ -552,7 +559,8 @@ pub fn channel_menu(c: &VoiceChannelVm, admin: bool, count: usize) -> Vec<MenuRo
         if c.here {
             row("Leave voice", false, CallAction::LeaveVoice)
         } else {
-            row("Join voice", false, CallAction::JoinVoice(c.name.clone()))
+            let join = if c.elsewhere { "Join here" } else { "Join voice" };
+            row(join, false, CallAction::JoinVoice(c.name.clone()))
         },
         row("Copy link", false, CallAction::CopyLink(c.name.clone())),
     ];

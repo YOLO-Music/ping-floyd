@@ -456,3 +456,7 @@ pub(super) fn parse_click(bpm: &str, beats: &str) -> Result<(f64, u32), &'static
         _ => Err("Beats in a bar is 1 to 12."),
     }
 }
+
+#[cfg(test)]
+#[path = "other_device_tests.rs"]
+mod other_device_tests;

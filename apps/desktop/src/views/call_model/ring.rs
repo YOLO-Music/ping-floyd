@@ -31,13 +31,13 @@ pub struct RingVm {
 /// Ring shows on a friend's card while we are in voice and they aren't in our channel.
 #[must_use]
 pub fn can_ring(people: &PeopleVm, id: &MemberId) -> bool {
-    let Some(Voice::In(mine)) = me(people).map(|p| &p.voice) else {
+    let Some(mine) = people.my_voice() else {
         return false;
     };
     people
         .members
         .iter()
-        .any(|p| &p.id == id && !p.is_me && p.voice != Voice::In(mine.clone()))
+        .any(|p| &p.id == id && !p.is_me && p.voice != Voice::In(mine.to_owned()))
 }
 
 /// The dialog for `r` at `now_ms`, or `None` once it stops: after 20 s, when the caller is gone or out of that

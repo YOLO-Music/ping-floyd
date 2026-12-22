@@ -401,8 +401,22 @@ pub struct PeopleVm {
     pub members: Vec<PersonVm>,
     /// Accounts seen before and not here now, last seen first, at most 100.
     pub offline: Vec<OfflineVm>,
+    /// The voice another device of our account is in while this one is out (#1545). Our own row, one per account,
+    /// shows that voice as anyone's does, so ask [`Self::my_voice`] whether *this* device is in a call.
+    pub elsewhere: Option<String>,
 }
 revised!(PeopleVm);
+
+impl PeopleVm {
+    /// The voice this device is in, by the roster.
+    #[must_use]
+    pub fn my_voice(&self) -> Option<&str> {
+        match &self.members.iter().find(|m| m.is_me)?.voice {
+            pf_proto::Voice::In(c) if self.elsewhere.is_none() => Some(c),
+            _ => None,
+        }
+    }
+}
 
 /// One-off things for the UI (a toast, a reset), not state.
 #[derive(Debug, Clone, PartialEq, Serialize)]

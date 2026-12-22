@@ -2,7 +2,7 @@
   // The camera dialog: a live preview ("Starting camera…" while it opens), the resolution as chips, Front or Back on a
   // phone (a camera by name on a computer), and Turn on, which sends the preview (the camera opens once). Live, a choice
   // switches the camera in place (friends keep the tile) and a refusal puts the last one back.
-  import { camera, me, openCameraStream, sendCamera, switchCamera, stopCamera, setCameraChoice, myCamera, phoneCamera, CAM_SIZES, notice } from './core.svelte.js';
+  import { camera, myVoice, openCameraStream, sendCamera, switchCamera, stopCamera, setCameraChoice, myCamera, phoneCamera, CAM_SIZES, notice } from './core.svelte.js';
   import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
 
@@ -99,7 +99,7 @@
       {/if}
       <button class="stop" onclick={() => (stopCamera(), onclose())}><Icon name="video-off" /> Turn off</button>
     {:else}
-      <button class="primary" disabled={!stream || !me()?.voice} onclick={turnOn}><Icon name="video" /> Turn on</button>
+      <button class="primary" disabled={!stream || !myVoice()} onclick={turnOn}><Icon name="video" /> Turn on</button>
     {/if}
   </div>
 </Sheet>

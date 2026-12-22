@@ -258,7 +258,8 @@ impl Shell {
         // a transfer's answer names its transfer, and the click is the call's: whichever room says it
         let anywhere = matches!(
             &e,
-            Event::FileTicket { .. }
+            Event::Moved
+                | Event::FileTicket { .. }
                 | Event::FileRefused { .. }
                 | Event::Jam(
                     JamEvent::Fetch { .. } | JamEvent::Upload { .. } | JamEvent::Together(TogetherEvent::Click(_))

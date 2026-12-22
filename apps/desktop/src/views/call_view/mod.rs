@@ -573,6 +573,8 @@ pub fn voice_list(
         let key_name = menu_name.clone();
         let label = if c.here {
             format!("{}, you're here", c.name)
+        } else if c.elsewhere {
+            format!("Join here: {}, you're in voice on another device", c.name)
         } else {
             format!("Join voice: {}", c.name)
         };
@@ -607,7 +609,15 @@ pub fn voice_list(
                     18.,
                     rgb(if c.here { pal().positive } else { pal().muted }),
                 ))
-                .child(c.name.clone()),
+                .child(c.name.clone())
+                .children(c.elsewhere.then(|| {
+                    div()
+                        .ml_auto()
+                        .whitespace_nowrap()
+                        .text_sm()
+                        .text_color(rgb(pal().text))
+                        .child("Join here")
+                })),
         );
         out = out.children(voice_people(c, on));
     }
