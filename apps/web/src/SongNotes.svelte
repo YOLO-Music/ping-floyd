@@ -1,4 +1,5 @@
 <script>
+  import Segments from './ui/Segments.svelte';
   import Rename from './ui/Rename.svelte';
   import Question from './ui/Question.svelte';
   // A song's notes and markers (#1168, pf-core's `comment` and `marker` ops): the note list (Open / Resolved / Mine / @me)
@@ -70,9 +71,7 @@
   {#if part !== 'lyrics'}
 
   <h3 class="notes-title"><Icon name="message-square" /> Notes <span class="hint">{notes.filter((n) => !n.done).length} open</span></h3>
-  <div class="segment" role="group" aria-label="Which notes">
-    {#each FILTERS as [k, words] (k)}<button aria-pressed={filter === k} onclick={() => (filter = k)}>{words}</button>{/each}
-  </div>
+  <Segments label="Which notes" options={FILTERS} value={filter} pick={(k) => (filter = k)} />
   <ul class="note-list">
     {#each shown as n (n.id)}
       <li class="note" class:done={!!n.done} data-note={n.id}>
@@ -113,13 +112,13 @@
 <style>
   .notes { padding-bottom: 8px; }
   .notes h3 { display: flex; align-items: center; gap: 6px; padding: 0 12px; }
-  .notes .segment { margin-inline: 12px; }
+  .notes :global(.segment) { margin-inline: 12px; }
   /* in a computer's side panel the box stays at the bottom while the notes scroll */
   :global(.side) .notes-title { font-size: 12px; margin-block: 4px; }
   @media (max-width: 999px) { :global(.side) .notes-title { display: none; } }
   /* a 280 px panel: the four filters fit */
-  :global(.side) .notes .segment { max-width: calc(100% - 24px); }
-  :global(body:not(.phone) .side) .notes .segment button { padding-inline: 8px; }
+  :global(.side) .notes :global(.segment) { max-width: calc(100% - 24px); }
+  :global(body:not(.phone) .side) .notes :global(.segment button) { padding-inline: 8px; }
   :global(.side) .notes .search { position: sticky; bottom: 0; background: var(--bg); padding-block: 8px; }
   .notes .search { padding-inline: 12px; }
   .note-list { list-style: none; margin: 0; padding: 0 12px; display: grid; gap: 8px; }
