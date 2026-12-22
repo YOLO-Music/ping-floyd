@@ -63,7 +63,9 @@ export async function driveMessage(room, ws, me, msg: Untrusted) {
   if (!me.admin) return reply({ t: 'notice', text: 'Only room admins can do that.' });
   if (msg.do === 'unlink') {
     // not Google's /revoke: that ends the admin's grant for every room they linked. Files stay in their Drive.
-    const { folder } = (await room.ctx.storage.get('drive')) ?? {};
+    const link = (await room.ctx.storage.get('drive')) ?? {};
+    if (!link.enc && !link.broken) return reply(full(room, link)); // nothing linked: nothing to save or tell the others
+    const { folder } = link;
     await room.ctx.storage.put('drive', { folder });
     room.driveToken = null;
     everyone(room, full(room, { folder }));

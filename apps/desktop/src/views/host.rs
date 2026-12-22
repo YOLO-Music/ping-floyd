@@ -41,6 +41,10 @@ impl HostUi {
     }
 }
 
+/// The host's one line while its chat can't be saved.
+const NOT_SAVED: &str =
+    "The room you host can't save its chat: check this computer's free disk space. It keeps trying.";
+
 fn click(
     this: &gpui::WeakEntity<Shell>,
     f: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
@@ -98,11 +102,42 @@ impl Shell {
                         .ok()
                         .map_or_else(Vec::new, |&b| share_addresses(local_ips(), b));
                     ui.error = e.err();
+                    s.watch_saves(cx);
                     cx.notify();
                 })
                 .ok();
             })
             .detach();
+        }
+        cx.notify();
+    }
+
+    /// Says so while the hosted room's chat can't be saved.
+    fn watch_saves(&self, cx: &mut Context<Self>) {
+        let Some(mut failed) = self.host_ui.host.save_failed() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            while failed.changed().await.is_ok() {
+                let bad = *failed.borrow_and_update();
+                if this.update(cx, |s, cx| s.host_saves(bad, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The line comes when a save fails and goes when one works; another notice since stays.
+    fn host_saves(&mut self, bad: bool, cx: &mut Context<Self>) {
+        let line = if self.entered { &mut self.notice } else { &mut self.info };
+        if bad {
+            *line = Some(NOT_SAVED.into());
+            self.announcer.say(NOT_SAVED);
+        } else {
+            for l in [&mut self.notice, &mut self.info] {
+                l.take_if(|l| l == NOT_SAVED);
+            }
         }
         cx.notify();
     }
@@ -210,5 +245,37 @@ impl Shell {
                 );
         }
         body.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::super::harness::shell;
+    use super::NOT_SAVED;
+
+    #[gpui::test]
+    fn the_host_is_told_while_the_chat_cannot_be_saved(cx: &mut TestAppContext) {
+        let h = shell("host-saves", false, cx);
+        cx.run_until_parked();
+        (h.window)
+            .update(cx, |s, _, cx| {
+                (s.notice, s.info) = (None, None);
+                for entered in [true, false] {
+                    s.entered = entered;
+                    s.host_saves(true, cx);
+                    let line = if entered { &s.notice } else { &s.info };
+                    assert_eq!(line.as_deref(), Some(NOT_SAVED));
+                    s.host_saves(false, cx);
+                    assert_eq!((s.notice.as_deref(), s.info.as_deref()), (None, None));
+                }
+                s.host_saves(true, cx);
+                s.notice = Some("Something newer.".into());
+                s.info = Some("Something newer.".into());
+                s.host_saves(false, cx);
+                assert_eq!(s.notice.as_deref(), Some("Something newer."));
+            })
+            .unwrap();
     }
 }

@@ -19,6 +19,7 @@ impl Room {
     pub(super) fn save_chat(&mut self, mut entry: chat::Obj) -> Value {
         entry.insert("id".into(), self.next_msg.into());
         self.next_msg += 1;
+        self.dirty = true;
         let channel = str_of(entry.get("channel")).to_string();
         let entry = Value::Object(entry);
         let h = self.hist_mut(&channel);

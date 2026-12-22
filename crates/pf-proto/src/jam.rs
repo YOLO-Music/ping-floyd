@@ -640,6 +640,7 @@ pub const JAM_VOICE_GAP_MS: u64 = 10 * 60_000;
 pub struct JamChat {
     pub channel: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "crate::readable::maybe_list")]
     pub msgs: Option<Vec<crate::ChatMessage>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mine: Option<Vec<crate::MsgId>>,
@@ -647,6 +648,7 @@ pub struct JamChat {
     pub rationed: Option<bool>,
     /// Its system lines (#637), beside `msgs`: an app from before them shows none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "crate::readable::maybe_list")]
     pub system: Option<Vec<crate::ChatMessage>>,
 }
 

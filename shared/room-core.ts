@@ -566,15 +566,18 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
   // gives the id and the resume secret; the core does what both do alike.
   // A join's name among the members here (rules.js joinName): why not, or null; this install's own older socket gives
   // way (dropped). A lite join is checked only against lite ones (it never replaces another device's call); skip: members
-  // the server lets share the name (the room server: the same account's other devices, #560)
-  function clash(name: string, keys: (string | undefined)[], ip: string, lite: boolean, skip = (_m: M) => false) {
+  // the server lets share the name (the room server: the same account's other devices, #560). back: the id a seamless
+  // reconnect comes back under: the name it still has here is its own; else someone may have it by now (not a lite
+  // member: that is the same person's other computer, showing another room), and nobody is dropped
+  function clash(name: string, keys: (string | undefined)[], ip: string, lite: boolean, skip = (_m: M) => false, back?: number) {
+    if (back !== undefined && port.members().some((m) => m.id === back && m.name.toLowerCase() === name.toLowerCase())) return null;
     const c = joinName(
       name,
-      port.members().filter((m) => (!lite || m.lite) && !skip(m)),
+      port.members().filter((m) => (!lite || m.lite) && m.id !== back && (back === undefined || !m.lite) && !skip(m)),
       keys,
       ip
     );
-    if (c?.ghost) port.drop(c.ghost, false);
+    if (c?.ghost && back === undefined) port.drop(c.ghost, false);
     return c?.error ?? null;
   }
   // A seamless reconnect's id, as it was: its voice channel and the call's state (click, play, clip, mic, record lock)

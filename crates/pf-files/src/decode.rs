@@ -14,6 +14,10 @@ use symphonia::core::probe::Hint;
 
 use crate::{Error, RATE};
 
+/// The most samples (every channel's) one file decodes to: two hours of 48 kHz stereo. A few MB of a compressed file can
+/// claim far more, and most callers hold it all.
+const SAMPLES_MAX: u64 = 2 * 3600 * 48_000 * 2;
+
 /// A decoded file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Decoded {
@@ -46,8 +50,19 @@ pub fn decode_chunks(
 fn chunks(
     src: Box<dyn symphonia::core::io::MediaSource>,
     ext: Option<&str>,
-    mut sink: impl FnMut(u32, u16, &[f32]) -> Result<(), Error>,
+    mut to: impl FnMut(u32, u16, &[f32]) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    let mut total = 0;
+    let mut sink = |rate: u32, channels: u16, s: &[f32]| {
+        if !crate::RATES.contains(&rate) {
+            return Err(Error::Decode("the file's sample rate can't be converted"));
+        }
+        total += s.len() as u64;
+        if total > SAMPLES_MAX {
+            return Err(Error::Decode("too long to play here"));
+        }
+        to(rate, channels, s)
+    };
     let mut hint = Hint::new();
     if let Some(e) = ext {
         hint.with_extension(e);
@@ -298,6 +313,27 @@ mod tests {
         // shorter than one of the resampler's chunks
         let short = wav_bytes(&[vec![0.1f32; 100]], Depth::Int24, 44_100, &mut || 0.0).unwrap();
         assert!(decode_48k(short, None).unwrap()[0].len().abs_diff(109) <= 2);
+    }
+
+    #[test]
+    fn refuses_a_rate_no_recorder_has() {
+        let path = std::env::temp_dir().join(format!("pf-files-rate-{}.wav", std::process::id()));
+        for (rate, ok) in [
+            (1, false),
+            (7_999, false),
+            (8_000, true),
+            (384_000, true),
+            (384_001, false),
+            (4_000_000_000, false),
+        ] {
+            let mut wav = crate::wav_header(9_600, 1, Depth::Int16, 48_000).to_vec();
+            wav[24..28].copy_from_slice(&u32::to_le_bytes(rate));
+            wav.resize(44 + 9_600, 1);
+            std::fs::write(&path, &wav).unwrap();
+            assert_eq!(decode(wav, Some("wav")).is_ok(), ok, "{rate} Hz whole");
+            assert_eq!(crate::Reader::open(&path).is_ok(), ok, "{rate} Hz streamed");
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
