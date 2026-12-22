@@ -818,6 +818,11 @@ async function songsAndNotes() {
   check('notes: a region’s note follows the region', moved, JSON.stringify(await marks()));
   await click(r, '.pin[aria-label*="late on the two"]');
   check('notes: a tap on a pin opens its note with its actions', await r.until(`const d = $('dialog'); return !!d && /late on the two/.test(d.textContent) && ['Jump', 'Reply', 'Resolve', 'Share', 'Edit', 'Delete'].every((w) => [...d.querySelectorAll('.chip')].some((b) => b.textContent.trim() === w))`), await r.evaluate(`return $('dialog')?.textContent ?? 'no sheet'`));
+  check('with a mouse a note card\'s actions fit one row, its targets 32 px', await r.evaluate(`const b = [...$('dialog .chips-row').children].map((x) => x.getBoundingClientRect()); return new Set(b.map((q) => Math.round(q.top))).size === 1 && b.every((q) => q.height >= 31.5 && q.height < 44)`), await r.evaluate(`return [...$('dialog .chips-row').children].map((x) => Math.round(x.getBoundingClientRect().width) + 'x' + Math.round(x.getBoundingClientRect().height) + '@' + Math.round(x.getBoundingClientRect().top)).join()`));
+  await r.shot('web-mouse-note');
+  await r.send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 800, deviceScaleFactor: 1, mobile: false });
+  check('...and in a narrower window\'s side panel, all inside it', await r.until(`const d = $('dialog .chips-row'); const b = [...d.children].map((x) => x.getBoundingClientRect()); return new Set(b.map((q) => Math.round(q.top))).size === 1 && b.at(-1).right <= d.getBoundingClientRect().right + 0.5`));
+  await r.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await clickText(r, 'dialog .chip', 'Reply');
   check('notes: Reply from a pin goes to the note box', await r.until(`return !$('dialog') && document.activeElement === $('.notes form input') && $('.notes form input').placeholder === 'Reply to the note'`), await r.evaluate(`return document.activeElement.outerHTML.slice(0, 120)`));
   await fill(r, '.notes form input', 'on it');
