@@ -185,7 +185,7 @@ async function page(phone, { port, browser, ctx } = chromes[0]) {
   await send('Page.addScriptToEvaluateOnNewDocument', {
     source: `window.__oscn = 0; const O = OscillatorNode; window.OscillatorNode = class extends O { constructor(...a) { super(...a); __oscn++; } }; window.__refuse = 0; const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); navigator.mediaDevices.getUserMedia = (c) => (c?.video && __refuse > 0 && __refuse-- ? Promise.reject(new DOMException('Permission denied', 'NotAllowedError')) : gum(c)); window.__ctx = []; const AC = AudioContext; window.AudioContext = class extends AC { constructor(...a) { super(...a); __ctx.push(this); } }; window.__amber = false; new MutationObserver(() => { if (document.querySelector('.voice-bar.connecting')) __amber = true; }).observe(document, { subtree: true, attributes: true, childList: true });`
   });
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__pcs = []; window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); __pcs.push(this); } };` });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `const sp = RTCRtpSender.prototype.setParameters; RTCRtpSender.prototype.setParameters = async function (p) { if (this.__busy) throw new DOMException('a setParameters is pending', 'InvalidStateError'); this.__busy = true; try { const r = await sp.call(this, p); if (window.__slow) await new Promise((f) => setTimeout(f, __slow)); return r; } finally { this.__busy = false; } }; window.__pcs = []; window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); __pcs.push(this); } };` });
   if (phone === 'tablet') {
     await send('Emulation.setDeviceMetricsOverride', { width: 834, height: 1112, deviceScaleFactor: 1, mobile: true });
     await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
@@ -1827,6 +1827,18 @@ try {
   await sleep(2000);
   const sent1 = await a.evaluate(received);
   check('Screen share: nothing is sent to a friend who has not pressed Watch', sent1 === sent0, `${sent0} then ${sent1} frames`);
+  // Watch, then Stop watching while the sharer is still setting the first: the second must not be lost (#1464: the
+  // browser refused it, nothing asked again, and the share kept coming)
+  await b.evaluate(`window.__slow = 500`);
+  await a.evaluate(`$('.stage-card .primary').click()`);
+  await sleep(150);
+  await a.evaluate(`$$('.stage-share button').find((x) => x.textContent === 'Stop watching').click()`);
+  await sleep(2500);
+  await b.evaluate(`window.__slow = 0`);
+  const stopped0 = await a.evaluate(received);
+  await sleep(1500);
+  const stopped1 = await a.evaluate(received);
+  check('Screen share: Stop watching lands even while the sharer is still busy with Watch', stopped1 === stopped0, `${stopped0} then ${stopped1} frames`);
   await a.tap('.stage-card .primary');
   check('Share fills the call area: the share (frames, contained, never cropped) above, the tiles a strip under it', await a.until(`const v = $('.stage-share video'); const g = $('.call .grid'); return !!v && v.videoWidth > 0 && getComputedStyle(v).objectFit === 'contain' && $('.call').classList.contains('sharing') && getComputedStyle(g).display === 'flex' && v.getBoundingClientRect().bottom <= g.getBoundingClientRect().top + 1`, 15000), await a.evaluate(WATCHER));
   // a moment of lost connection (a busy machine, a bad network) must not throw away what you watch
