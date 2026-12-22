@@ -78,8 +78,8 @@ impl Host {
         if new.len() > MAX_STRIPS {
             return self.fail("strips", None, format!("more than {MAX_STRIPS} strips"));
         }
-        self.jam.stems(new.iter().map(|s| s.input));
         if self.run.is_none() {
+            self.jam.stems(new.iter().map(|s| s.input));
             self.strips = new;
             return;
         }
@@ -141,7 +141,7 @@ impl Host {
             self.strips.push(spec);
         }
         self.write_live(None);
-        self.jam.remap(&from);
+        let carried_from = from.clone();
         let inputs = self.run.as_ref().map_or(0, |r| r.inputs);
         let mut strips = Vec::with_capacity(from.len());
         for (i, from) in from.into_iter().enumerate() {
@@ -196,6 +196,9 @@ impl Host {
             let owners = crate::jam::owners(self.strips.iter().map(|s| (s.id, s.input)));
             self.send(Command::Graph(Box::new(graph.tagged(owners)))); // never past MAX_STRIPS: checked before anything loads
         }
+        // the read-ahead follows the graph: the running layout keeps its own while this one loads
+        self.jam.stems(self.strips.iter().map(|s| s.input));
+        self.jam.remap(&carried_from);
         // after it: an instrument moved to another stem reads it once the song is mixed that way
         self.seat();
         self.write_live(None);

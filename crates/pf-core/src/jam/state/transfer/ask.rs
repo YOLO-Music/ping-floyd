@@ -127,6 +127,9 @@ impl JamState {
                 track: msg.get("track").cloned(),
                 start: msg["start"].as_f64().unwrap_or(0.0),
                 length: msg["length"].as_f64().unwrap_or(0.0),
+                at: msg["in"].as_f64().unwrap_or(0.0),
+                path: str_of(&r.payload, "path").unwrap_or("").to_owned(),
+                over: !r.payload["into"].is_null(),
             });
         }
         out

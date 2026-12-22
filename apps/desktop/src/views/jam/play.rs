@@ -2,11 +2,12 @@
 //! whole as pf-engine's `JamSong` (the engine decodes only files new to it), the transport's Play, Stop, seek and
 //! cycle, and the playhead read back from the engine's shared memory.
 
+use super::held::{self, Held};
 use std::collections::HashSet;
 
 use pf_core::jam::engine::{EngineCmd, TrackPlan};
 use pf_core::jam::together::Grid;
-use pf_core::{MixerCommand, MixerVm, StripVm};
+use pf_core::{MixerCommand, MixerVm, PlaysFor, StripVm};
 use pf_engine::{DeviceState, JamArmTake, JamHandle, JamNote, JamPiece, JamRender, JamTrack, Request};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
@@ -35,6 +36,10 @@ pub struct Player {
     notes: Vec<(String, Vec<JamNote>)>,
     /// Mix mode: the song never goes to friends.
     private: bool,
+    /// Takes held for an answer: they play here, never for friends (#1515).
+    held: Vec<Held>,
+    /// Whether the engine's song has them.
+    laid: bool,
     /// The song the plan is of (its id).
     song: String,
     /// The engines that had ended by themselves when the transport last looked.
@@ -75,9 +80,44 @@ impl Player {
         }
     }
 
-    fn send_song(&self) {
-        let tracks = self
-            .plan
+    /// The takes held for an answer, as the core lists them.
+    pub(super) fn held(&mut self, held: Vec<Held>) {
+        if held != self.held {
+            self.held = held;
+            self.send_song();
+        }
+    }
+
+    /// The mixer changed: held takes leave a song that friends now hear through the call, and come back after.
+    pub fn call_changed(&mut self) {
+        if self.laid == self.to_call() && self.held.iter().any(|h| h.of(&self.song)) {
+            self.send_song();
+        }
+    }
+
+    /// The song goes to friends through the call.
+    pub fn to_call(&self) -> bool {
+        (self.strips.as_ref()).is_some_and(|v| v.borrow().plays_for == PlaysFor::Call)
+    }
+
+    /// Whether a track has something to play.
+    pub fn sounds(&self, t: &TrackPlan) -> bool {
+        !t.pieces.is_empty() || self.held.iter().any(|h| h.on(&self.song, &t.id))
+    }
+
+    fn send_song(&mut self) {
+        let song = self.song_now();
+        self.send(&song);
+    }
+
+    fn song_now(&mut self) -> Request {
+        let laid = (!self.to_call())
+            .then(|| held::lay(&self.plan, &self.held, &self.song))
+            .flatten();
+        self.laid = laid.is_some();
+        let tracks = laid
+            .as_ref()
+            .unwrap_or(&self.plan)
             .iter()
             .map(|t| {
                 let mut j = track(t);
@@ -93,10 +133,11 @@ impl Player {
                 j
             })
             .collect();
-        self.send(&Request::JamSong {
+        Request::JamSong {
             tracks,
-            private: self.private,
-        });
+            // with a held take in it the song is never a friend's, not even while Plays for is changing
+            private: self.private || self.laid,
+        }
     }
 
     /// Whether only you hear the song (Mix mode), whatever Plays for says.
@@ -436,6 +477,54 @@ mod tests {
         assert!(player.device_state().is_none() && !player.goes_on());
         drop(client);
         let _ = std::fs::remove_dir_all(state_dir);
+    }
+
+    /// #1515: a take waiting for its answer is heard here, and friends never get it through the call.
+    #[test]
+    fn a_held_take_plays_only_while_the_song_isnt_a_friends() {
+        let (mixer, vms) = watch::channel(MixerVm::default());
+        let mut p = Player::new(None, None, Some(vms));
+        let tracks = plan(&song(0, 1.0, false), &[], |_| Some("cache/b.wav".into()));
+        p.plan(EngineCmd::SongLoad {
+            key: "s".into(),
+            tracks,
+        });
+        let now = |p: &mut Player| match p.song_now() {
+            Request::JamSong { tracks, private } => (tracks[1].pieces.len(), private),
+            r => panic!("{r:?}"),
+        };
+        assert_eq!(now(&mut p), (1, false));
+        let take = pf_core::jam::vm::WaitingTake {
+            track: Some(json!(3)),
+            start: 960.0,
+            length: 480.0,
+            at: 0.0,
+            path: "takes/t.wav".into(),
+            over: false,
+        };
+        p.held(held::held(&[pf_core::jam::vm::WaitingVm {
+            id: "r".into(),
+            song: "s".into(),
+            takes: vec![take],
+        }]));
+        assert_eq!(now(&mut p), (2, true));
+        let plays_for = |to| {
+            mixer
+                .send(MixerVm {
+                    plays_for: to,
+                    ..MixerVm::default()
+                })
+                .unwrap();
+        };
+        plays_for(PlaysFor::Call);
+        p.call_changed();
+        assert!(!p.laid, "the engine was told at once");
+        assert_eq!(now(&mut p), (1, false));
+        plays_for(PlaysFor::Me);
+        p.call_changed();
+        assert_eq!(now(&mut p), (2, true));
+        p.held(Vec::new());
+        assert_eq!(now(&mut p), (1, false), "answered");
     }
 
     /// A patch applied to the kept plan gives the plan the core has: what the engine plays matches the song.

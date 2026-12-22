@@ -248,7 +248,8 @@ fn an_instrument_track_bounces_on_the_sample_with_its_tail_or_says_why_not() {
         ];
         jam.rack(strip).unwrap().render_notes(notes, 10_000, tail, &dir, &never)
     };
-    let [l, r] = bounce(0, 480_000).unwrap().unwrap();
+    let ([l, r], late) = bounce(0, 480_000).unwrap().unwrap();
+    assert!(!late);
     let said =
         |side: &[f32]| -> Vec<(usize, f32)> { side.iter().copied().enumerate().filter(|(_, x)| *x != 0.0).collect() };
     assert_eq!(said(&l), [(0, 0.5), (5_000, 0.25), (9_000, 0.75)]);
@@ -264,7 +265,7 @@ fn an_instrument_track_bounces_on_the_sample_with_its_tail_or_says_why_not() {
         ]
     );
     assert_eq!(l.len(), 14_801, "to the tail's last sound");
-    assert_eq!(bounce(0, 0).unwrap().unwrap()[0].len(), 10_000, "no tail (a Cycle)");
+    assert_eq!(bounce(0, 0).unwrap().unwrap().0[0].len(), 10_000, "no tail (a Cycle)");
     assert_eq!(bounce(1, 0).unwrap_err(), "a plug-in crashed");
     assert_eq!(
         bounce(2, 0).unwrap_err(),
@@ -309,4 +310,32 @@ fn an_instrument_in_a_track_group_sounds_through_the_groups_rack() {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(peak, 0.5, "the member's notes, on the group's strip");
+}
+
+#[test]
+fn a_bounce_waits_for_the_sounds_an_instrument_loads_and_says_when_they_never_came() {
+    let (client, _notices) = start("synthloads");
+    let dir = client.1.clone();
+    // its state: how many ms its sounds take, on a thread of its own; the stand-ins get 8 s in all
+    let loads = |ms: u32| {
+        let mut slot = instrument("pf-engine:test", "loads");
+        if let InsertSpec::Vst3 { component, .. } = &mut slot.insert {
+            *component = ms.to_le_bytes().to_vec();
+        }
+        strip(InputSpec::Jam(0), slot)
+    };
+    client.send(&Request::Strips {
+        strips: vec![loads(4_500), loads(60_000)],
+    });
+    let (jam, never) = (client.jam(), AtomicBool::new(false));
+    let bounce = |strip: usize| {
+        let rack = jam.rack(strip).unwrap();
+        rack.render_notes(vec![note(0.0, 100.0, 64)], 10_000, 0, &dir, &never)
+            .unwrap()
+            .unwrap()
+    };
+    let ([l, _], late) = bounce(0);
+    assert_eq!((l[0], late), (0.5, false), "its first note");
+    let ([l, _], late) = bounce(1);
+    assert_eq!((l[0], late), (0.0, true));
 }

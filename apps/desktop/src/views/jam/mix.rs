@@ -121,6 +121,7 @@ fn racks(
                 gain_db: db(gain),
                 pan: pan as f32,
                 instrument,
+                unplaced: false,
             }
         })
         .collect()
@@ -178,6 +179,7 @@ impl JamView {
 
     pub(super) fn mix_vm(&mut self, v: &MixerVm, cx: &mut Context<Self>) {
         self.mix.first = v.strips.len();
+        self.player.call_changed();
         let song = Some((v.song_db, v.song_muted, v.plays_for));
         if song != self.mix.song {
             self.mix.song = song;
@@ -266,11 +268,16 @@ impl JamView {
                         name.unwrap_or_default(),
                         t.mix.gain,
                         t.mix.pan,
-                        !t.pieces.is_empty(),
+                        self.player.sounds(t),
                         self.instrument_uid(&t.id),
                     )
                 });
-                Some((song, racks(tracks, self.mix.on, adding)))
+                let mut racks = racks(tracks, self.mix.on, adding);
+                for r in &mut racks {
+                    let id = serde_json::from_str(&r.track).unwrap_or_default();
+                    r.unplaced = r.instrument.is_none() && self.sound(&id).is_some();
+                }
+                Some((song, racks))
             }
             _ => None,
         };
@@ -604,7 +611,7 @@ impl JamView {
                 "All {MAX_STRIPS} strips are taken: remove an input, or another track's inserts, first."
             ));
         } else {
-            if !(self.player.tracks().iter()).any(|t| t.id.to_string().as_str() == track && !t.pieces.is_empty()) {
+            if !(self.player.tracks().iter()).any(|t| t.id.to_string().as_str() == track && self.player.sounds(t)) {
                 self.status = Some("The insert goes on once the track's takes have loaded.".into());
             }
             self.mix.adding = Some((track.to_owned(), uid));
