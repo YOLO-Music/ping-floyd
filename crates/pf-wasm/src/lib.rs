@@ -18,6 +18,8 @@ mod inbox;
 mod jam;
 #[cfg(target_arch = "wasm32")]
 mod notify;
+#[cfg(any(target_arch = "wasm32", test))]
+mod pictures;
 #[cfg(target_arch = "wasm32")]
 mod slash;
 

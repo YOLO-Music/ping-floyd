@@ -80,6 +80,7 @@ const wrangler = (port = WR, insp = INSP, state = 'state', more = []) =>
   });
 // a fake KLIPY (its Tenor-style v2 API) for the room server's GIF search: six GIFs per search
 const TINY_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+const TINY_JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2Q==';
 const klipy = http
   .createServer((req, res) => {
     const q = new URL(req.url, 'http://x').searchParams.get('q') ?? 'top';
@@ -1143,6 +1144,44 @@ async function songWide() {
     await p.close();
   }
 }
+// --- Each picture crosses from pf-wasm once (#1602) ---
+async function pictureKeys() {
+  const room = `pics${Date.now().toString(36)}`;
+  const p = await page(false, chromes[2]);
+  // every view model the page parses, checked for picture data; its sockets, to drop them
+  await p.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.__carried = 0; const parse = JSON.parse; JSON.parse = function (s, ...a) { if (typeof s === 'string' && s.includes('"revision"') && s.includes('data:image/')) __carried++; return parse.call(this, s, ...a); }; window.__socks = []; window.WebSocket = class extends WebSocket { constructor(...a) { super(...a); __socks.push(this); } };`
+  });
+  const enter = async (to) => {
+    await p.until(`return !!$('.join-card')`, 15000);
+    await join(p, to, 'pat');
+    await p.until(`return !!$('.composer textarea') && $('.room-name .room-title')?.textContent === '${to}'`, 15000);
+  };
+  await p.go(SITE);
+  await p.evaluate(`localStorage.clear()`);
+  await p.go(SITE);
+  await enter(room);
+  const sam = client(room, { port: WR });
+  await sam.join('sam', 'pf-web-test-pw');
+  await sam.next('welcome');
+  await sam.send({ t: 'avatar', pic: TINY_JPEG });
+  await sam.send({ t: 'chat', channel: 'general', text: 'look', image: TINY_GIF, w: 1, h: 1 });
+  const shown = `$('img.pic')?.getAttribute('src') === ${JSON.stringify(TINY_GIF)} && $$('.avatar img').some((i) => i.getAttribute('src') === ${JSON.stringify(TINY_JPEG)})`;
+  check('pictures: a chat picture and an avatar show', await p.until(`return ${shown}`, 15000));
+  await sam.send({ t: 'chat', channel: 'general', text: 'and again' });
+  const changed = await p.until(`return $$('.msg').some((m) => m.textContent.includes('and again')) && ${shown}`, 15000);
+  check('pictures: a chat change leaves them showing, and no view model carries them', changed && (await p.evaluate(`return __carried === 0`)), await p.evaluate(`return String(__carried)`));
+  await p.evaluate(`__socks.forEach((s) => s.close())`);
+  const dropped = await p.until(`return !!$('.pill')`, 10000);
+  check('pictures: they still show after a reconnect', dropped && (await p.until(`return !$('.pill') && ${shown}`, 30000)));
+  await click(p, '[aria-label="Join another room"]');
+  await enter(`${room}b`);
+  await p.evaluate(`$$('.room-icon').find((b) => !b.classList.contains('here') && b.getAttribute('aria-label')?.startsWith('${room}')).click()`);
+  check('pictures: they still show after switching rooms and back', await p.until(`return $('.room-name .room-title')?.textContent === '${room}' && ${shown}`, 30000));
+  sam.ws.close();
+  await p.close();
+}
+
 // --- A room's display name and picture (#621, #622) ---
 async function roomLooks() {
   const stamp = Date.now().toString(36);
@@ -2240,7 +2279,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(pianoRoll).then(alsoIn).then(inviteByWho).then(waysOut).then(inboxAcross).then(lateAnswer); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(songWide).then(pictureKeys).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(pianoRoll).then(alsoIn).then(inviteByWho).then(waysOut).then(inboxAcross).then(lateAnswer); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 

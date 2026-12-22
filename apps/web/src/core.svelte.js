@@ -1,5 +1,6 @@
 // The page's end of pf-core (ADR-026): the latest view models, commands out. Nothing here decides what the room is.
 import { joined, forgotten } from './room-rules.js';
+import { pictureShelf } from './pictures.js';
 import init, { App, noticeIsError, roomUrl, roomsMax, roomsCut, fileLine, fileKind, scenesFrom, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind } from './pkg/pf_wasm.js';
 import { showAlerts, applyVm } from './notify.svelte.js';
 import { onFileEvent } from './upload.svelte.js';
@@ -191,9 +192,11 @@ let deaf = false;
 export async function start() {
   await init();
   readScenes();
+  const pictures = pictureShelf();
   app = new App(
-    (kind, json) => {
+    (kind, json, added) => {
       const v = JSON.parse(json);
+      if (added) pictures(kind, v, added); // chat, people and room come with keys for their pictures
       // what the calls know (up, speaking, cameras, shares, levels, delays) goes by the device in voice, not the row
       if (kind === 'people') for (const m of v.members) m.callId = v.calls[m.id] ?? m.id;
       if (kind === 'event') onEvent(v);
