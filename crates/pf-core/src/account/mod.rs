@@ -288,6 +288,10 @@ impl<H: Http, St: Storage, C: Clock> Identity for AccountIdentity<H, St, C> {
         }
     }
 
+    fn signed_in(&self) -> bool {
+        self.api.st.get("account").is_some()
+    }
+
     fn owner_keys(&self, url: &RoomUrl) -> Vec<String> {
         owner::keys(&self.api.st, &url.0, &self.api.base)
     }

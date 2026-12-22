@@ -213,6 +213,12 @@ impl Shell {
     /// One room's event, never handled as another's.
     pub(super) fn room_event(&mut self, room: Option<&RoomUrl>, e: Event, cx: &mut Context<Self>) {
         self.apart_sync(cx);
+        // to the clipboard, named by the room that answered: it may be off screen by now
+        let e = match e {
+            Event::InviteLink(link) => return self.invite_made(&self.event_address(room), Ok(link), cx),
+            Event::InviteRefused(why) => return self.invite_made(&self.event_address(room), Err(why), cx),
+            e => e,
+        };
         // a transfer's answer names its transfer, and the click is the call's: whichever room says it
         let anywhere = matches!(
             &e,
@@ -248,6 +254,12 @@ impl Shell {
             _ => {}
         }
         cx.notify();
+    }
+
+    fn event_address(&self, room: Option<&RoomUrl>) -> String {
+        let here = || self.current.clone().unwrap_or_default();
+        room.filter(|r| self.other_room(Some(r)))
+            .map_or_else(here, |r| self.address_of(r))
     }
 
     /// The address a room was saved under, else its name in the URL.

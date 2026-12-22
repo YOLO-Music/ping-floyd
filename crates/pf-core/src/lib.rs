@@ -13,6 +13,7 @@ pub mod chat;
 mod command;
 mod error;
 pub mod inbox;
+pub mod invite;
 pub mod jam;
 mod js;
 pub(crate) mod jsre;

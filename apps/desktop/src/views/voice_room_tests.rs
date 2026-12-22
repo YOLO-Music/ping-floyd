@@ -277,6 +277,49 @@ fn an_event_of_one_room_is_never_handled_as_the_others(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn an_invite_to_the_calls_room_is_that_rooms_whatever_is_on_screen(cx: &mut TestAppContext) {
+    let (mut h, mut a) = apart("vr-invite", cx);
+    let mut v = room("room-a", 1, Phase::Joined);
+    v.links = true;
+    a.room.send_replace(v);
+    let link = "https://h/#join=room-a&inv=Ab-_5678901234567890yZ";
+    h.window
+        .update(cx, |s, _, cx| {
+            assert!(!s.room.links, "room-b makes none");
+            s.copy_invite("room-a", cx);
+        })
+        .unwrap();
+    assert_eq!(
+        a.commands.try_recv().unwrap(),
+        Command::InviteLink,
+        "asked on the call's connection"
+    );
+    assert_eq!(sent(&mut h), [], "never the room on screen");
+    h.window
+        .update(cx, |s, _, cx| {
+            s.room_event(
+                Some(&url("room-a")),
+                Event::InviteRefused("Only room admins can invite here.".into()),
+                cx,
+            );
+            assert_eq!(s.notice.as_deref(), Some("room-a: Only room admins can invite here."));
+            s.room_event(Some(&url("room-a")), Event::InviteLink(link.into()), cx);
+        })
+        .unwrap();
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some(link));
+    // asked of room-b, answered once room-b is off screen
+    h.window
+        .update(cx, |s, _, cx| {
+            s.saved.set_look("room-b", Some("Studio B"), None).unwrap();
+            s.back_to_voice(cx);
+            s.room_event(Some(&url("room-b")), Event::InviteLink(link.into()), cx);
+            assert!(s.info.as_deref().unwrap().starts_with("Invite link to Studio B copied"));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn the_voice_panel_names_the_calls_room_and_goes_back_to_it(cx: &mut TestAppContext) {
     let (mut h, mut a) = apart("vr-panel", cx);
     let mut v = VisualTestContext::from_window(h.window.into(), cx);
