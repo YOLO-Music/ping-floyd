@@ -8,8 +8,10 @@ pub mod fader;
 
 pub mod a11y;
 pub mod button;
+pub mod chip;
 pub mod icons;
 pub mod keybind;
+pub mod knob;
 pub mod lamp;
 mod list;
 mod menu;

@@ -744,7 +744,7 @@ impl JamView {
         let (mute, solo) = self.track_lamps(&track, ("jam-mix-mute", "jam-mix-solo"), ("Mute", "Solo"), i, cx);
         let pan = {
             let (me, t) = (cx.weak_entity(), track.clone());
-            crate::mixer::knob::knob(
+            crate::widgets::knob::knob(
                 ("jam-mix-pan", n),
                 &format!("{name} pan for everyone (centre is 0)"),
                 t.pan,
