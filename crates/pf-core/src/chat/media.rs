@@ -219,7 +219,7 @@ pub fn pics_of(text: &str, image: Option<&ImageVm>) -> Vec<Pic> {
     let sent =
         image.filter(|i| i.src.starts_with("data:image/jpeg;base64,") || i.src.starts_with("data:image/gif;base64,"));
     sent.map(|i| Pic {
-        src: Some(i.src.clone()),
+        src: Some(i.src.to_string()),
         gif: i.src.starts_with("data:image/gif"),
         w: i.w.unwrap_or(0),
         h: i.h.unwrap_or(0),

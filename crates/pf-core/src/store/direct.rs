@@ -87,7 +87,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         let key = format!("d{}", self.dm_seq);
         let mut row = blank(key.clone(), me, name, text.clone(), ts);
         row.delivery = if online { Delivery::Pending } else { Delivery::Failed };
-        row.image = image.clone().map(|src| ImageVm { src, w, h });
+        row.image = image.clone().map(|src| ImageVm { src: src.into(), w, h });
         self.chat.dms[i].messages.push(row);
         let dm = Dm {
             to,
@@ -158,7 +158,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         );
         row.mine = mine;
         row.image = msg.image.clone().map(|src| ImageVm {
-            src,
+            src: src.into(),
             w: msg.w,
             h: msg.h,
         });

@@ -51,10 +51,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     /// Mark unread from message `id` on: this device only (the room keeps only newer read times), like Discord.
     pub(super) fn mark_unread(&mut self, channel: &str, id: &MsgId) {
         let Some(t) = self
-            .chat
-            .channels
-            .iter()
-            .find(|c| c.name == channel)
+            .chan(channel)
             .and_then(|c| c.messages.iter().find(|m| m.id.as_ref() == Some(id)))
             .map(|m| m.ts.0)
         else {

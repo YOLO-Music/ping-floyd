@@ -403,6 +403,13 @@ mod tests {
     use crate::me::MeFile;
     use crate::prefs;
 
+    /// Saves now what the stores would write a moment later, on their own threads: that may be into a deleted folder.
+    fn save(s: &SyncStorage) {
+        for f in [&s.own, &s.seen, &s.notify, &s.dms, &s.mixer] {
+            f.write_pending();
+        }
+    }
+
     /// The next launch knows what was read, so what came since counts (#631).
     #[test]
     fn read_times_are_kept_between_launches_in_their_own_file() {
@@ -411,14 +418,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let url = RoomUrl("ws://x/room/a".into());
         let reads = BTreeMap::from([("general".to_owned(), pf_proto::Ms(7))]);
-        KeepPeople(SyncStorage::open(dir.clone())).save(&url, &reads);
-        // the write is made on its own thread
-        for _ in 0..500 {
-            if dir.join("reads.json").exists() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        let s = SyncStorage::open(dir.clone());
+        KeepPeople(s.clone()).save(&url, &reads);
+        save(&s);
         assert_eq!(KeepPeople(SyncStorage::open(dir.clone())).load(&url), reads);
         assert!(dir.join("reads.json").exists() && !dir.join("account.json").exists());
         std::fs::remove_dir_all(dir).unwrap();
@@ -441,6 +443,7 @@ mod tests {
         assert_eq!(mixer.get("racksOffered"), None);
         s.remove("racks");
         assert_eq!(mixer.get("racks"), None);
+        save(&s);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -455,12 +458,12 @@ mod tests {
         assert!(
             s.dm_store().keys().contains(&"inboxIn:sam 1".to_owned()) && s.keys().contains(&"inbox:sam".to_owned())
         );
-        std::thread::sleep(std::time::Duration::from_millis(600));
+        save(&s);
         assert!(!s.unsure());
         // the disk refuses it: a password change must not count on it being there
         std::fs::remove_dir_all(&dir).unwrap();
         s.set("inbox:sam", "{}");
-        std::thread::sleep(std::time::Duration::from_millis(600));
+        save(&s);
         assert!(s.unsure());
     }
 
@@ -487,6 +490,7 @@ mod tests {
                 .unwrap()
                 .contains("old")
         );
+        save(&s);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -626,6 +630,7 @@ mod tests {
         s.remove("adminKey:wss://x/room/jam");
         assert_eq!(s.get("rooms"), None);
         assert_eq!(s.get("adminKey:wss://x/room/jam"), None);
+        save(&s);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

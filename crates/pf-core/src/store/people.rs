@@ -45,8 +45,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.room.name = name
             .map(|n| n.chars().filter(|c| !c.is_control()).take(40).collect::<String>())
             .filter(|n| !n.is_empty());
-        self.room.pic =
-            pic.filter(|p| p.len() <= 65536 && (p.starts_with("data:image/png;") || p.starts_with("data:image/gif;")));
+        self.room.pic = pic
+            .filter(|p| p.len() <= 65536 && (p.starts_with("data:image/png;") || p.starts_with("data:image/gif;")))
+            .map(Into::into);
     }
 
     pub(super) fn members(&mut self, members: Vec<Member>, gone: Option<&MemberId>) {

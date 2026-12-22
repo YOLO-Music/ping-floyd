@@ -19,6 +19,8 @@ struct Script {
     started: Vec<String>,
     /// A start waits for this before answering.
     gate: Option<oneshot::Receiver<()>>,
+    /// Each running capture's pictures, as `ends`.
+    pictures: Vec<watch::Sender<()>>,
 }
 
 #[derive(Clone, Default)]
@@ -53,9 +55,12 @@ impl Fake {
         self.most.fetch_max(n, Ordering::SeqCst);
         let (tx, ended) = oneshot::channel();
         s.ends.push(tx);
+        let (pictures_tx, pictures) = watch::channel(());
+        s.pictures.push(pictures_tx);
         Ok(Started {
             live: Live(self.open.clone()),
             ended,
+            pictures,
         })
     }
 }
@@ -76,8 +81,13 @@ impl Capture for Fake {
     fn cameras(&mut self) -> impl Future<Output = Result<Vec<CameraDevice>, CaptureError>> + Send {
         std::future::ready(Ok(self.script.lock().unwrap().cameras.clone()))
     }
-    async fn start_camera(&mut self, id: &CameraId, _: CameraRes) -> Result<Started<Live>, CaptureError> {
-        self.start(&id.0).await
+    fn start_camera(
+        &mut self,
+        id: &CameraId,
+        _: CameraRes,
+    ) -> impl Future<Output = Result<Started<Live>, CaptureError>> + Send + use<> {
+        let (fake, id) = (self.clone(), id.0.clone());
+        async move { fake.start(&id).await }
     }
 }
 
@@ -439,4 +449,137 @@ async fn a_refused_camera_permission_offers_its_settings() {
     let d = vm.camera_dialog.unwrap();
     assert_eq!(d.allow, Some(Allow::Camera));
     assert!(d.error.unwrap().starts_with("Camera"));
+}
+
+impl Harness {
+    /// The newest capture sends a picture a second for `s` seconds, or none.
+    async fn seconds(&mut self, s: u32, pictures: bool) -> ShareVm {
+        for _ in 0..s {
+            if pictures {
+                self.fake
+                    .script
+                    .lock()
+                    .unwrap()
+                    .pictures
+                    .last()
+                    .unwrap()
+                    .send_replace(());
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        self.settle().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_camera_that_opens_and_sends_nothing_says_so_and_a_late_picture_clears_it() {
+    let mut h = Harness::new();
+    h.send(ShareCommand::OpenCamera).await;
+    let d = h.seconds(8, false).await.camera_dialog.unwrap();
+    assert!(d.open && !d.stuck && d.error.is_none(), "a slow camera isn't stuck yet");
+    let d = h.seconds(3, false).await.camera_dialog.unwrap();
+    assert_eq!(
+        d.error.as_deref(),
+        Some("Your camera isn't sending a picture. Unplug it, plug it back in, then try again.")
+    );
+    assert!(d.stuck && !d.can_turn_on);
+    assert!(h.send(ShareCommand::TurnOnCamera).await.camera.is_none());
+    assert_eq!(h.open(), 1, "it stays open for a late picture");
+
+    let d = h.seconds(2, true).await.camera_dialog.unwrap();
+    assert!(
+        !d.stuck && d.can_turn_on && d.error.is_none(),
+        "its picture came after 12 s"
+    );
+    // and stops again, still in the dialog
+    let d = h.seconds(12, false).await.camera_dialog.unwrap();
+    assert!(d.stuck && d.error.is_some());
+
+    // Try again looks for the cameras again and opens the picked one
+    h.send(ShareCommand::PickCamera(CameraId("b".into()))).await;
+    h.seconds(12, false).await;
+    h.fake.script.lock().unwrap().cameras.push(camera("c"));
+    let d = h.send(ShareCommand::OpenCamera).await.camera_dialog.unwrap();
+    assert!(d.open && !d.stuck && d.can_turn_on && d.error.is_none());
+    assert_eq!((d.cameras.len(), d.selected), (3, Some(CameraId("b".into()))));
+    assert_eq!(h.fake.script.lock().unwrap().started, ["a", "b", "b"]);
+    assert_eq!(h.fake.most.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_live_camera_that_stops_sending_goes_off_with_a_notice() {
+    let mut h = Harness::new();
+    h.send(ShareCommand::OpenCamera).await;
+    h.send(ShareCommand::TurnOnCamera).await;
+    let vm = h.seconds(30, true).await;
+    assert!(vm.camera.is_some() && vm.notice.is_none());
+    let vm = h.seconds(8, false).await;
+    assert!(vm.camera.is_some(), "a hiccup is no stop");
+    h.seconds(1, true).await;
+    let vm = h.seconds(8, false).await;
+    assert!(vm.camera.is_some(), "counted from the last picture");
+    let vm = h.seconds(4, false).await;
+    assert!(vm.camera.is_none());
+    assert!(
+        vm.notice
+            .unwrap()
+            .starts_with("Your camera stopped sending a picture, so it's off.")
+    );
+    assert_eq!(h.open(), 0, "it was let go");
+
+    // a share of a still screen sends no pictures and goes on
+    h.send(ShareCommand::OpenPicker).await;
+    h.send(ShareCommand::PickSource(SourceId("win1".into()))).await;
+    h.send(ShareCommand::GoLive).await;
+    let vm = h.seconds(60, false).await;
+    assert!(vm.screen.is_some() && vm.notice.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_camera_that_hangs_while_it_opens_holds_nothing_up() {
+    let mut h = Harness::new();
+    let hang = |h: &Harness| {
+        let (tx, gate) = oneshot::channel();
+        h.fake.script.lock().unwrap().gate = Some(gate);
+        tx
+    };
+    let _a = hang(&h);
+    h.send(ShareCommand::OpenCamera).await;
+    let d = h.seconds(12, false).await.camera_dialog.unwrap();
+    assert!(!d.open && d.stuck && d.error.is_some());
+
+    // another camera opens at once
+    let vm = h.send(ShareCommand::PickCamera(CameraId("b".into()))).await;
+    let d = vm.camera_dialog.unwrap();
+    assert!(d.open && !d.stuck && d.error.is_none());
+
+    // closing and leaving voice too
+    let _b = hang(&h);
+    h.send(ShareCommand::PickCamera(CameraId("a".into()))).await;
+    assert!(h.send(ShareCommand::CloseCamera).await.camera_dialog.is_none());
+    let _c = hang(&h);
+    h.send(ShareCommand::OpenCamera).await;
+    assert!(h.send(ShareCommand::LeftVoice).await.camera_dialog.is_none());
+    assert_eq!(h.open(), 0);
+
+    // a switch to one that hangs turns the camera off, with the notice
+    h.send(ShareCommand::OpenCamera).await;
+    h.send(ShareCommand::TurnOnCamera).await;
+    let _d = hang(&h);
+    h.send(ShareCommand::FlipCamera).await;
+    let vm = h.seconds(12, false).await;
+    assert!(vm.camera.is_none() && vm.notice.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_camera_that_takes_12_seconds_to_open_still_comes() {
+    let mut h = Harness::new();
+    let (release, gate) = oneshot::channel();
+    h.fake.script.lock().unwrap().gate = Some(gate);
+    h.send(ShareCommand::OpenCamera).await;
+    assert!(h.seconds(12, false).await.camera_dialog.unwrap().stuck);
+    release.send(()).unwrap();
+    h.settle().await;
+    let d = h.seconds(2, true).await.camera_dialog.unwrap();
+    assert!(d.open && !d.stuck && d.can_turn_on && d.error.is_none());
 }

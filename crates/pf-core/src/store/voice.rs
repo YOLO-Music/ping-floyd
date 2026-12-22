@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use pf_proto::{ClientMsg, IceServer, MemberId, Voice};
+use pf_proto::{ClientMsg, IceServer, MemberId, Signal, Voice};
 
 use crate::call::{CallEvent, Gains};
 
@@ -23,7 +23,13 @@ pub(super) struct Told {
 impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     pub(super) fn call_command(&mut self, c: Command) {
         match c {
-            Command::Signal { to, data } => self.send(&ClientMsg::Signal { to, data }),
+            Command::Signal { to, data } => {
+                // nothing else repeats a press that is lost to a connection that is away, ours or theirs
+                if matches!(data, Signal::Watch { .. }) && (self.signals_lost || !self.is_joined()) {
+                    self.watch_again.insert(to.clone(), data.clone());
+                }
+                self.send(&ClientMsg::Signal { to, data });
+            }
             Command::Ring { to } => self.send(&ClientMsg::Ring { to }),
             Command::SetEars { name, ears } => {
                 self.ears_set(&name, ears);
@@ -142,6 +148,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         }
         if self.signals_lost && self.is_joined() && self.ghosts.is_empty() {
             self.signals_lost = false;
+            for (to, data) in std::mem::take(&mut self.watch_again) {
+                self.send(&ClientMsg::Signal { to, data });
+            }
             self.call(CallEvent::Back);
         }
     }

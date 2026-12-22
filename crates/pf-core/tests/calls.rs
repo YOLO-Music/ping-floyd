@@ -666,3 +666,59 @@ async fn our_other_device_back_first_does_not_end_our_call() {
     }
     assert!(held(&mut core, 7));
 }
+
+/// The next signal we send; fails rather than waits for ever.
+async fn next_signal(s: &mut ServerEnd) -> Value {
+    let found = async {
+        loop {
+            let sent = next_json(s).await;
+            if sent["t"] == "signal" {
+                break sent;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), found)
+        .await
+        .unwrap() // timed out: the Watch was lost
+}
+
+/// #1589: "Watch" pressed while the room connection, ours or the sharer's, is away goes out once everyone is back.
+#[tokio::test(start_paused = true)]
+async fn watch_pressed_while_a_connection_is_away_goes_out_when_everyone_is_back() {
+    let (mut core, mut net) = start();
+    let mut s = joined(&core, &mut net).await;
+    core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
+    let both = [(5, "alice", json!("lounge")), (6, "bob", json!("lounge"))];
+    roster(&s, &both);
+    assert_eq!(peers(&mut core).await, vec![MemberId(6)]);
+    let watch = |on| Command::Signal {
+        to: MemberId(6),
+        data: Signal::Watch { watch: on },
+    };
+    let wanted = json!({"t":"signal","to":6,"data":{"watch":true}});
+    // ours is away
+    drop(s);
+    let mut room = core.room.clone();
+    room.wait_for(|r| matches!(r.phase, Phase::Reconnecting { .. }))
+        .await
+        .unwrap();
+    core.commands.send(watch(true)).unwrap();
+    s = net.accept().await.unwrap();
+    assert_eq!(next_json(&mut s).await["t"], "join");
+    let welcome = json!({"t":"welcome","v":2,"id":5,"resume":"s2","resumed":true,"channels":["general"],"topics":{},
+        "voiceChannels":["lounge"],"history":{},"mine":[],"pics":{},"profiles":{},"board":[],"emoji":[],"jams":[]});
+    s.to_client.send(welcome.to_string()).unwrap();
+    roster(&s, &both);
+    assert_eq!(next_signal(&mut s).await, wanted);
+
+    // the sharer's is away: the room drops what we say to them until they're back
+    roster(&s, &both[..1]);
+    core.people
+        .wait_for(|p| p.members.iter().any(|m| m.ghost))
+        .await
+        .unwrap();
+    core.commands.send(watch(true)).unwrap();
+    assert_eq!(next_signal(&mut s).await, wanted, "tried at once");
+    roster(&s, &both);
+    assert_eq!(next_signal(&mut s).await, wanted, "and again once they're back");
+}

@@ -9,7 +9,7 @@ use crate::jam::news::{self};
 
 use crate::jam::rules::over_limits;
 
-use super::{Effects, JamEvent, JamState, Pending, RATION_MS, SLOW, SLOW_MS, forget, same_change};
+use super::{Effects, JamEvent, JamState, Open, Pending, RATION_MS, SLOW, SLOW_MS, forget, same_change};
 
 /// How the room's refusals of a jam change begin (rules.ts jamChange and jamBatch, `LIMITS.jamEdit`, the worker's write
 /// budget; each up to its first variable part). Before the room echoes `req`, only a notice saying one of these is an
@@ -193,6 +193,9 @@ impl JamState {
             p.makes
         });
         self.settle(song, ids);
+        if self.left.remove(&id).is_some() && self.pending.iter().any(|p| p.song == id) {
+            self.left.insert(id.clone(), song.clone());
+        }
         if get(v, "created") == Some(&Value::Bool(true)) && from_me {
             // ours: the app that made it opens it, as today
             self.open_song(&id, fx);
@@ -244,18 +247,23 @@ impl JamState {
         self.refresh(now, fx);
     }
 
+    /// Closing `o` with ops on it still waiting: its song is kept, to tell an older room's answer to them.
+    pub(super) fn keep_left(&mut self, o: &Open) {
+        if let Some(c) = &o.confirmed
+            && self.pending.iter().any(|p| p.song == o.id)
+        {
+            self.left.insert(o.id.clone(), c.clone());
+        }
+    }
+
     /// An older room's song from me is the in-flight op's ack only if it is that op's change on the song we had (a song
     /// we don't hold: taken as it, today's assumption).
     fn own_change(&self, p: &Pending, song: &Value, now: u64) -> bool {
-        let Some(had) = self
-            .open
-            .as_ref()
-            .filter(|o| o.id == p.song)
-            .and_then(|o| o.confirmed.as_ref())
-        else {
+        let open = self.open.as_ref().filter(|o| o.id == p.song);
+        let Some(had) = open.map_or_else(|| self.left.get(&p.song), |o| o.confirmed.as_ref()) else {
             return true;
         };
-        let made = self.open.as_ref().map_or(&[][..], |o| o.made.as_slice());
+        let made = open.map_or(&[][..], |o| o.made.as_slice());
         self.apply(had, &p.msg, now, made)
             .is_ok_and(|want| same_change(&want, song))
     }

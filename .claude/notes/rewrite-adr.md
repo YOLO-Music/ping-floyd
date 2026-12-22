@@ -198,7 +198,7 @@ iced is the fallback if spike M0c fails.
   The patches come from branch `spike/m0a-calls` (`spikes/m0a-calls/patches/v2-*.patch`: thread-safe field trials, and the minimum delay as `Option<Duration>`). **They stay in our repo: we never send code to other projects** (owner, 2026-12-16). Each libwebrtc bump re-applies them. `pf-rtc-shim` is dropped from ADR-020.
 - **`zero_playout_delay` does nothing for audio.** It sets `WebRTC-ForcePlayoutDelay`, which only video reads (M0a: a 26.0 ms jitter buffer with and without it). Audio delay is set with the minimum-delay patch and field trials.
 - **The static CRT on Windows.** LiveKit's prebuilt is built `/MT`, so the whole workspace links with `+crt-static` (`.cargo/config.toml`), and any C++ we compile uses `/MT`.
-- **Prebuilt libwebrtc** comes from LiveKit's releases (for example `webrtc-a6e4448`). They cover Windows, Mac, Android (arm, arm64, x64) and iOS (device arm64, simulator arm64; no x64 simulator), so the later phone apps have binaries too.
+- **Prebuilt libwebrtc** comes from LiveKit's releases (for example `webrtc-a6e4448`). They cover Windows, Mac, Android (arm, arm64, x64) and iOS (device arm64, simulator arm64; no x64 simulator), so the later phone apps have binaries too. Each archive we build with is pinned by SHA-256 in our patched `webrtc-sys-build` (#983): a different one fails the build before anything in it is unpacked. The pins are trust on first use (LiveKit's release as of 2026-12-22), and `LK_CUSTOM_WEBRTC` skips them. These builds contain FFmpeg, ADR-050's one named exception.
 
 **Why.** It's the most complete Rust WebRTC that uses Google's real stack (NetEq, AEC3, Opus) and interoperates with Chromium, which is what today's app and the web app run.
 
@@ -456,6 +456,7 @@ The chain is a fixed array of 15 `Option<SlotRef>` in the audio graph, allocated
 - **Shipped code** (production dependencies and anything bundled) is permissive, or MPL-2.0: MIT, BSD, ISC, Apache-2.0, Zlib, Unicode, BSL-1.0, CC0, public domain, or MPL-2.0. MPL is fine anywhere, shipped code too (owner, 2026-12-16), because its copyleft covers only its own files.
 - **Not allowed:** GPL, LGPL, AGPL, SSPL, BUSL, or commercial licences. No such code is copied, ported, translated or read for the app's own code.
 - **`deny.toml`** fails CI on any other licence, an unknown licence, a duplicate major version of a heavy crate, or a git source not on the allow list (GPUI's revision and the libwebrtc prebuilt fetch).
+- **One named exception (#983, 2026-12-22):** FFmpeg (LGPL 2.1 or later, no GPL parts) inside LiveKit's prebuilt libwebrtc, until our own H.264-free build replaces it. It covers that library only; `deny.toml` and the rule above are unchanged. The packaged app ships its notice, the LGPL 2.1 text and where its source is (`apps/desktop/packaging/notices.sh`).
 - **Specific exclusions:**
   - `vst3-sys` (GPLv3) is banned; VST3 bindings come from Steinberg's MIT SDK (since 3.8.0) or a permissively licensed crate.
   - JUCE is not used.
