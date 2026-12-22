@@ -244,7 +244,7 @@
     const max = core.room.fileMax;
     if (max == null) return send(...direct);
     if (file.size > max) {
-      notice(`${file.name} is over ${Math.round(max / 2 ** 20)} MB, so the room doesn't keep it: it's shared straight from you while you're in the room.`);
+      notice(`${file.name} is over ${Math.round(max / 2 ** 20)} MB, so the room doesn't keep it: it's shared straight from you while you're in the room.`, true);
       return send(...direct);
     }
     store(file, { id, channel: where.channel.name, size: file.size, text, image: p.image ?? null, w: p.w ?? null, h: p.h ?? null }, direct);

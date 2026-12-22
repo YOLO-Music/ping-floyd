@@ -43,7 +43,8 @@
   const close = () => ((signin.dialog = null), (signin.card = null), (signin.error = ''), (password = current = next = phrase = code = ''), (confirmingOut = false), settled());
   const answer = (name, yes) => (account(name, yes), (signin.ask = null), settled());
   async function copy() {
-    notice((await copyText(signin.recovery)) ? 'Recovery code copied.' : "Couldn't copy it: select it and copy by hand.");
+    const ok = await copyText(signin.recovery);
+    notice(ok ? 'Recovery code copied.' : "Couldn't copy it: select it and copy by hand.", ok);
   }
   const saved = () => ((signin.recovery = null), settled());
   const ago = (ms) => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });

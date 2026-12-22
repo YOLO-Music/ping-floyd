@@ -1714,6 +1714,7 @@ try {
   await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   await a.evaluate(`const r = $('.mixer #trim'); r.value = 3; r.dispatchEvent(new Event('input', { bubbles: true }))`);
   check('Mixer: a full or blocked storage does not throw; a quiet note says settings are not kept, and Trim still works', await a.until(`return $('.toast')?.textContent.includes("won't keep") && $('.mixer .card output').textContent === '+3.0 dB'`));
+  check('an error notice stays past 5 s, over the sheet, until its × is tapped', await a.evaluate(`await new Promise((r) => setTimeout(r, 6000)); const b = [...$$('dialog.sheet .toast button[aria-label=Dismiss]')].at(-1); if (!b) return false; b.click(); await new Promise((r) => setTimeout(r, 200)); return !$('.toast')`));
   await a.evaluate(`Storage.prototype.setItem = __setItem; const r = $('.mixer #trim'); r.value = 0; r.dispatchEvent(new Event('input', { bubbles: true }))`);
   await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Friends').click()`);
   check('Mixer: Friends has a card for B with a dB readout', await a.until(`return /dB/.test($('.mixer .card output')?.textContent ?? '')`));
@@ -2812,7 +2813,7 @@ try {
     const box = await a.evaluate(`const t = $('.composer textarea').getBoundingClientRect(); return [t.width, t.height, $('.composer textarea').scrollHeight - $('.composer textarea').clientHeight]`);
     check(`${size}: the message box is wide, one line, no scrollbar`, box[0] >= 180 && box[1] <= 48 && box[2] <= 0, JSON.stringify(box));
     if (size === 'side') {
-      const n = await a.evaluate(`document.body.classList.add('typing-open'); const t = document.createElement('p'); t.className = 'toast'; t.textContent = 'A notice'; $('.top').append(t); const got = [t.getBoundingClientRect().height, $('.top .title').getBoundingClientRect().height]; t.remove(); document.body.classList.remove('typing-open'); return got`);
+      const n = await a.evaluate(`document.body.classList.add('typing-open'); const t = document.createElement('p'); t.className = 'toast'; t.textContent = 'A notice'; $('.toasts').append(t); const got = [t.getBoundingClientRect().height, $('.top .title').getBoundingClientRect().height]; t.remove(); document.body.classList.remove('typing-open'); return got`);
       check('a phone on its side has no column of ⋯ under the messages (a long press opens them)', await a.evaluate(`return $$('.tools-toggle').length > 0 && $$('.tools-toggle').every((b) => b.getBoundingClientRect().height <= 1)`));
       check('a notice still shows while you type on a phone on its side; the rest of the top bar goes', n[0] > 0 && n[1] === 0, JSON.stringify(n));
     }
