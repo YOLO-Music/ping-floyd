@@ -253,7 +253,7 @@ impl Shell {
     }
 
     pub(super) fn open_settings(&mut self, section: Section, cx: &mut Context<Self>) {
-        self.notice = None; // a chat line ("Saved for later…") is not the settings page's
+        self.drop_news(); // a chat line ("Saved for later…") is not the settings page's
         self.settings_ui = Some(super::settings::SettingsUi::new(section, cx));
         self.enter_section(section, cx);
         cx.notify();

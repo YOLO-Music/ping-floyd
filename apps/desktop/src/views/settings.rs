@@ -154,7 +154,7 @@ impl Shell {
 
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_ui = None;
-        self.notice = None;
+        self.drop_news();
         self.info = None;
         cx.notify();
     }

@@ -13,6 +13,11 @@ use super::{Shell, pal};
 const FADE: Duration = Duration::from_secs(5);
 
 impl Shell {
+    /// Changing page drops news; an error stays until it's closed.
+    pub(super) fn drop_news(&mut self) {
+        self.notice.take_if(|n| tone(n) != Tone::Error);
+    }
+
     pub(super) fn render_notice(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(text) = self.notice.clone() else {
             self.fading = None;
@@ -105,5 +110,13 @@ mod tests {
                 .update(cx, |s, _, _| assert_eq!(s.notice.is_some(), stays, "{text}"))
                 .unwrap();
         }
+        // the error left standing outlives a change of page
+        h.window
+            .update(cx, |s, _, cx| {
+                s.open_settings(super::super::settings::Section::Appearance, cx);
+                s.close_settings(cx);
+                assert!(s.notice.is_some());
+            })
+            .unwrap();
     }
 }
