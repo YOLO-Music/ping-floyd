@@ -1,0 +1,173 @@
+//! The roster: who is here, away or offline, and our own picture and profile.
+
+use std::collections::BTreeSet;
+
+use pf_proto::{ClientMsg, Member, MemberId, Profile, Voice};
+use std::time::Duration;
+
+use super::{GHOST, Store};
+use crate::platform::{Clock, Identity, ReadStore, Socket};
+use crate::vm::{Event, OfflineVm, PersonVm};
+
+/// The room takes one profile change per 2 s and drops the rest silently (as `sendProfile` today).
+const PROFILE_GAP_MS: u64 = 2100;
+/// The Offline group's length (as `renderMembers` today; the room sends at most as many).
+const OFFLINE_MAX: usize = 100;
+
+pub(super) const NO_PROFILE: &str = "{}";
+
+fn profile_json(p: Option<&Profile>) -> String {
+    p.and_then(|p| serde_json::to_string(p).ok())
+        .unwrap_or_else(|| NO_PROFILE.into())
+}
+
+impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
+    /// Sends our profile if the room doesn't have it yet, no sooner than `PROFILE_GAP_MS` after the last.
+    pub(super) fn send_profile(&mut self) {
+        self.profile_timer = None;
+        if !self.is_joined() || profile_json(self.my_profile.as_ref()) == self.sent_profile {
+            return;
+        }
+        let wait = (self.profile_at + PROFILE_GAP_MS).saturating_sub(self.clock.now_ms());
+        self.profile_timer = Some(Box::pin(self.clock.sleep(Duration::from_millis(wait))));
+    }
+
+    pub(super) fn profile_due(&mut self) {
+        self.profile_timer = None;
+        let Some(profile) = self.my_profile.clone() else { return };
+        self.sent_profile = profile_json(Some(&profile));
+        self.profile_at = self.clock.now_ms();
+        self.send(&ClientMsg::Profile { profile });
+    }
+
+    /// The room's name and picture as it says them, held to the limits (a friend's host is not ours).
+    pub(super) fn set_look(&mut self, name: Option<String>, pic: Option<String>) {
+        self.room.name = name
+            .map(|n| n.chars().filter(|c| !c.is_control()).take(40).collect::<String>())
+            .filter(|n| !n.is_empty());
+        self.room.pic =
+            pic.filter(|p| p.len() <= 65536 && (p.starts_with("data:image/png;") || p.starts_with("data:image/gif;")));
+    }
+
+    pub(super) fn members(&mut self, members: Vec<Member>, gone: Option<&MemberId>) {
+        // ghosts: friends who dropped out with us stay as they were until they're back (in voice again, if they were),
+        // gone for good (kicked, left voice: `gone`), or their name is back under another id (names are unique in a
+        // room, and compared in lowercase)
+        // a friend in our call who drops without `gone` is reconnecting: a ghost too, so the call holds
+        if let Some(mine) = &self.voice {
+            let dropped: Vec<Member> = (self.raw.iter())
+                .filter(|m| Some(&m.id) != self.room.me.as_ref() && Some(&m.id) != gone)
+                .filter(|m| matches!(&m.voice, Voice::In(c) if c == mine))
+                .filter(|m| !members.iter().chain(&self.ghosts).any(|o| o.id == m.id))
+                .cloned()
+                .collect();
+            if !dropped.is_empty() {
+                // shortcut: one timer for all ghosts, so an earlier one can stay up to 40 s. A deadline each, and
+                // ending one when its call drops (today's app), if that's ever noticed.
+                self.ghost_timer = Some(Box::pin(self.clock.sleep(GHOST)));
+                self.ghosts.extend(dropped);
+            }
+        }
+        self.ghosts.retain(|g| {
+            let name = g.name.to_lowercase();
+            let back = members
+                .iter()
+                .find(|m| m.id == g.id)
+                .is_some_and(|m| m.voice != Voice::Out || g.voice == Voice::Out);
+            Some(&g.id) != gone && !back && !members.iter().any(|m| m.id != g.id && m.name.to_lowercase() == name)
+        });
+        if self.ghosts.is_empty() {
+            self.ghost_timer = None;
+        }
+        // a rename sticks: the next join says the roster's name for us, not the one we started with
+        if let (Some(me), Some(req)) = (&self.room.me, &mut self.req)
+            && let Some(m) = members.iter().find(|m| &m.id == me)
+        {
+            req.name.clone_from(&m.name);
+        }
+        // here now: Online, and not Offline again unless the room says so
+        for w in members.iter().filter_map(|m| m.who.as_ref()) {
+            self.offline.remove(w);
+        }
+        // a rename keeps the mix we set for them (people.ts `rosterChanged`)
+        for old in &self.raw {
+            if let Some(m) = members.iter().find(|m| m.id == old.id && m.name != old.name) {
+                let to = m.name.to_lowercase();
+                if !self.ears.contains_key(&to)
+                    && let Some(e) = self.ears.remove(&old.name.to_lowercase())
+                {
+                    self.ears.insert(to, e);
+                }
+            }
+        }
+        let before = std::mem::replace(&mut self.raw, members);
+        for a in self.jam_watch.roster(&before, &self.raw, &self.room.me) {
+            self.event(Event::JamAlert(a));
+        }
+        let fx = self.jam.roster(&self.raw, self.clock.now_ms());
+        self.jam_effects(fx);
+        self.paint_people();
+        self.paint_typing();
+        self.paint_dms();
+    }
+
+    pub(super) fn paint_people(&mut self) {
+        let me = self.room.me.clone();
+        let person = |m: &Member, ghost: bool, voice: Voice| PersonVm {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            is_me: Some(&m.id) == me.as_ref(),
+            admin: m.admin,
+            voice,
+            muted: m.muted == Some(true),
+            deafened: m.deafened == Some(true),
+            status: m.status.clone(),
+            emoji: m.emoji.clone(),
+            presence: m.presence.clone(),
+            activity: m.activity.clone(),
+            ghost,
+            pic: self.pics.get(&m.id).cloned(),
+            profile: self.profiles.get(&m.id).cloned(),
+            guest: self.accounts && !m.who.as_deref().is_some_and(|w| w.starts_with("a:")),
+            ears: self.ears.get(&m.name.to_lowercase()).copied().unwrap_or_default(),
+            devices: Vec::new(),
+        };
+        let rows = self
+            .raw
+            .iter()
+            // back in the room but not yet in voice again: still shown in the call, as before the drop
+            .map(|m| {
+                let voice = self
+                    .ghosts
+                    .iter()
+                    .find(|g| g.id == m.id)
+                    .map_or_else(|| m.voice.clone(), |g| g.voice.clone());
+                person(m, false, voice)
+            })
+            .chain(
+                self.ghosts
+                    .iter()
+                    .filter(|g| !self.raw.iter().any(|m| m.id == g.id))
+                    .map(|g| person(g, true, g.voice.clone())),
+            )
+            .collect();
+        let known: Vec<&Member> = self.raw.iter().chain(&self.ghosts).collect();
+        self.people.members = crate::account::one_per_person(rows, &known);
+        // a reconnecting friend still shown (a ghost) is never Offline too
+        let here: BTreeSet<&String> = self
+            .raw
+            .iter()
+            .chain(&self.ghosts)
+            .filter_map(|m| m.who.as_ref())
+            .collect();
+        let mut offline: Vec<OfflineVm> = self
+            .offline
+            .values()
+            .filter(|o| !here.contains(&o.who))
+            .cloned()
+            .collect();
+        offline.sort_by_key(|o| std::cmp::Reverse(o.seen.0));
+        offline.truncate(OFFLINE_MAX);
+        self.people.offline = offline;
+    }
+}
