@@ -456,7 +456,7 @@ export class Room extends DurableObject {
           this.sql('INSERT OR IGNORE INTO bans VALUES (?)', m.ip);
           if (!m.who) return;
           this.sql('DELETE FROM grants WHERE who = ?', m.who); // a ban ends their access too; a kick doesn't
-          this.sql('INSERT OR IGNORE INTO bans VALUES (?)', m.who); // no invite link lets them back in from another address (redeem)
+          this.sql('INSERT OR IGNORE INTO bans VALUES (?)', m.who); // nor from another address
         },
         unban: () => this.sql('DELETE FROM bans')
       },
@@ -743,7 +743,11 @@ export class Room extends DurableObject {
     // a private server (accounts.ts isPrivate): an allowed account's signed identity or nothing, before anything is stored
     const signed = await this.signedIn(msg.identity, me.aud);
     if (isPrivate(this.env) && !signed?.ok) return this.reject(ws, PRIVATE, 'privateServer');
-    if (this.sql('SELECT 1 FROM bans WHERE ip = ?', me.ip).length) return this.reject(ws, 'You are banned from this room.');
+    const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
+    // who this is (#551): a signed-in person's account (a signed identity, #541), else per room, so rooms can't link a guest
+    const who = signed ? `a:${signed.sub}` : owner && 'g:' + (await sha(`who:${me.room}:${owner}`)).slice(0, 16);
+    // a ban is of the address and the person (#495). shortcut: someone with a new key, or who signs in or out, is a new person
+    if (this.sql('SELECT 1 FROM bans WHERE ip IN (?, ?)', me.ip, who || me.ip).length) return this.reject(ws, 'You are banned from this room.');
     // open (#483): an admin let anyone join without the password; the password stays stored for when it's turned off
     const open = (await this.ctx.storage.get('open')) === true;
     const fail = this.sql('SELECT n, until FROM fails WHERE ip = ?', me.ip)[0] ?? { n: 0, until: 0 };
@@ -777,13 +781,10 @@ export class Room extends DurableObject {
         key = await this.newAdmin(); // whoever makes the room is its admin
       }
     }
-    const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
     const byKey = owner && (await sha(owner));
     const byKeys = await Promise.all(ownerKeysOf(msg.ownerKeysOld).map(sha)); // this install's keys from before an account's replaced it (account.js): still its own
     const inv = msg.inv === undefined ? undefined : await sha(str(msg.inv)); // an invite link's code (#545), only ever as its hash
-    // who this is (#551): a signed-in person's account (a signed identity, #541), else per room, so rooms can't link a guest
     const { aud, ...was } = me;
-    const who = signed ? `a:${signed.sub}` : owner && 'g:' + (await sha(`who:${me.room}:${owner}`)).slice(0, 16);
     // an admin's app keeps its key per room (localStorage) and sends it with every join
     const keyHash = key ? await sha(key) : typeof msg.key === 'string' ? await sha(msg.key) : null;
     const keyOk = !!keyHash && this.sql('SELECT 1 FROM admins WHERE hash = ?', keyHash).length > 0;
