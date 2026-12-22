@@ -9,7 +9,7 @@
   import Delay from './Delay.svelte';
   import DelayGraph from './DelayGraph.svelte';
   import Faders from './Faders.svelte';
-  import { inviting, roomsFor, inviteTo, setBlocked } from './inviting.svelte.js';
+  import { isBlocked, roomsFor, inviteTo, setBlocked } from './inviting.svelte.js';
 
   let { onroom } = $props();
   const card = $derived(ui.card);
@@ -70,7 +70,7 @@
         {#if !card.isMe}<button class="primary" onclick={() => message(card)}>Message</button>{/if}
         {#if canRing}<button class="ring-btn" disabled={waiting} onclick={ring}><Icon name="bell" /> {waiting ? 'Ringing…' : 'Ring'}</button>{/if}
         {#if me()?.admin && inVoice}<button onclick={() => (send('admin', { do: 'disconnect', id: card.id }), close())}>Disconnect from voice</button>{/if}
-        {#if inviting.blocked[live.who]}<button onclick={() => setBlocked(live.who, live.name, false)}>Unblock invites</button>{/if}
+        {#if isBlocked(live.who)}<button onclick={() => setBlocked(live.who, live.name, false)}>Unblock</button>{/if}
         <button onclick={close}>Close</button>
       </div>
       {#if inviteRooms.length}

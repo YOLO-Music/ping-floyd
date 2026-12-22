@@ -450,7 +450,7 @@ async function inviteByWho() {
   await settled();
   await sleep(2500);
   check('invite: it never shows from someone blocked', await back.evaluate(`return !$('.invited')`));
-  await back.evaluate(`localStorage.inviteBlocks = '{}'`);
+  await back.evaluate(`for (const k of Object.keys(localStorage).filter((k) => k.startsWith('inbox:'))) localStorage[k] = JSON.stringify({ ...JSON.parse(localStorage[k]), blocked: {} })`);
   await settled();
   check('invite: back again, it is there on the join screen', await back.until(`return $('.invited')?.textContent.includes('ann invites you to ${attic}')`, 10000));
   await back.shot('web-invite-waited-phone');
@@ -3254,8 +3254,6 @@ try {
   await b.evaluate(`$$('.sidebar .chan')[0].click()`);
   await sleep(400); // the drawer slides in (0.2 s)
   check('a DM to A counts on the Direct messages button and in the tab title', await a.until(dmUnread, 10000) && /^\(\d+\) /.test(await a.evaluate(`return document.title`)));
-  await a.evaluate(`$('.toast button')?.click()`); // an error notice stays until dismissed and lies over the rail
-  await a.until(`return !$('.toast, .toast-card')`, 15000);
   await hold('.room-icon.here');
   check('phone: every row of a long-press menu is 44 px or more', await a.until(`return !!$('.sheet .rows button') && ${rowsTall}`));
   check('phone: a long press on a room opens its menu (Mark as read, Copy invite link, Leave, Forget)', await a.until(`return $$('.sheet .rows button').map((b) => b.textContent).join() === 'Mark as read,Copy invite link,Leave room,Forget room'`));

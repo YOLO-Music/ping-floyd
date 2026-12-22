@@ -1,14 +1,16 @@
 // The / commands, and inviting someone by who they are (#547; pf-core decides, over JSON): their room gives them access, then
 // a room you share tells them. An invite names a room, always one on this page's own server.
-import { core, session, send, me, notice, titleOf, account } from './core.svelte.js';
+import { core, session, send, me, notice, titleOf, account, inbox } from './core.svelte.js';
 import { lite, liteSend } from './lite.svelte.js';
 import { Slash, slashSuggestions, inviteRooms } from './pkg/pf_wasm.js';
 
 export const inviting = $state({
   cards: [], // invites waiting for an answer: { who, name, room }
-  link: null, // { text, room }: a guest needs a link, so the page asks
-  blocked: JSON.parse(localStorage.inviteBlocks ?? '{}') // who -> their name then
+  link: null // { text, room }: a guest needs a link, so the page asks
 });
+// one block list, the direct messages' (a guest's key there is "<room> <who>")
+const blocks = (who) => core.inbox.blocked.filter((b) => who && (b.key === who || b.key.endsWith(` ${who}`)));
+export const isBlocked = (who) => blocks(who).length > 0;
 const WAITING_MAX = 5;
 let slash;
 
@@ -67,7 +69,7 @@ export const isIn = (room) => near().some((n) => n.room === room);
 
 /** Someone gave us access to `room`; not from someone blocked, nor to a room we're in. */
 export function invited({ who, name, room }) {
-  if (!who || inviting.blocked[who] || inviting.cards.length >= WAITING_MAX) return;
+  if (!who || isBlocked(who) || inviting.cards.length >= WAITING_MAX) return;
   if (isIn(room) || inviting.cards.some((c) => c.room === room)) return;
   inviting.cards.push({ who, name, room });
 }
@@ -79,8 +81,7 @@ export function answered(room, by = null) {
   account('answerInvite', { room, by });
 }
 export function setBlocked(who, name, on) {
-  if (on) inviting.blocked[who] = name;
-  else delete inviting.blocked[who];
-  localStorage.inviteBlocks = JSON.stringify(inviting.blocked);
+  if (on) inbox('block', { key: who, name });
+  else for (const b of blocks(who)) inbox('unblock', b.key);
   if (on) for (const c of inviting.cards.filter((c) => c.who === who)) answered(c.room, who);
 }
