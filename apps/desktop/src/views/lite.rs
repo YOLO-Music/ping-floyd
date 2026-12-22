@@ -41,7 +41,7 @@ pub(super) struct LiteUi {
     make: Box<dyn Fn() -> Core>,
     sessions: BTreeMap<String, Session>,
     /// A room that refused a lite join (a changed password, a ban, a name taken): left alone until a restart.
-    refused: BTreeSet<String>,
+    pub(super) refused: BTreeSet<String>,
     epoch: u64,
     ping_at: u64,
     toast_at: BTreeMap<String, u64>,

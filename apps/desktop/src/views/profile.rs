@@ -22,6 +22,7 @@ use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::icon_btn;
 use crate::widgets::button::pick;
 use crate::widgets::popover::popover_frame;
+use crate::widgets::{EmojiGrid, emoji_grid};
 
 /// A dialog of ours that saves when it closes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -462,9 +463,6 @@ impl Shell {
             .children(voice);
         let card = popover_frame("person-card", p.name.clone())
             .track_focus(&self.people_ui.card_focus.first)
-            .absolute()
-            .top(gpui::rems(48. / 16.))
-            .left(gpui::rems(210. / 16.))
             .w(gpui::rems(300. / 16.))
             .text_size(gpui::rems(1.))
             .pb_2()
@@ -488,7 +486,18 @@ impl Shell {
                     .bg(rgb(band_of(&p.name, p.profile.as_ref()))),
             )
             .child(body);
-        Some(card.into_any_element())
+        Some(match self.people_ui.card_at {
+            Some(at) => gpui::anchored()
+                .position(at)
+                .snap_to_window()
+                .child(card)
+                .into_any_element(),
+            None => card
+                .absolute()
+                .top(gpui::rems(48. / 16.))
+                .left(gpui::rems(210. / 16.))
+                .into_any_element(),
+        })
     }
 
     fn status_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -562,43 +571,36 @@ impl Shell {
     /// The custom status's emoji: None or one picked from a searchable grid (never typed text).
     fn status_emoji_picker(&self, cx: &mut Context<Self>) -> gpui::Div {
         let pick = self.people_ui.emoji_pick.clone();
-        let q = self.people_ui.emoji_search.read(cx).text().to_string();
         let none =
             segment("status-emoji-none".into(), "No emoji", pick.is_empty()).on_click(cx.listener(|s, _, _, cx| {
                 s.people_ui.emoji_pick.clear();
                 cx.notify();
             }));
-        let grid = super::people::status_emoji_found(&q)
-            .into_iter()
-            .take(48)
-            .enumerate()
-            .map(|(i, e)| {
-                let on = e.e == pick;
-                let picked = e.e.clone();
-                focus_ring(
-                    div()
-                        .id(("status-emoji", i))
-                        .role(Role::RadioButton)
-                        .aria_label(SharedString::from(e.name.clone()))
-                        .aria_selected(on)
-                        .focusable()
-                        .tab_stop(true),
-                )
-                .size(gpui::rems(32. / 16.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(gpui::rems(20. / 16.))
-                .rounded_md()
-                .when(on, |d| d.bg(rgb(pal().accent)))
-                .hover(|d| d.bg(rgb(pal().row)))
-                .child(e.e.clone())
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.people_ui.emoji_pick.clone_from(&picked);
-                    cx.notify();
-                }))
-            })
-            .collect::<Vec<_>>();
+        let (tabbed, chosen) = (cx.weak_entity(), cx.weak_entity());
+        // a status's emoji is one of Unicode's, so no room ones
+        let grid = EmojiGrid {
+            search: self.people_ui.emoji_search.read(cx).text(),
+            room: &[],
+            tab: self.people_ui.emoji_tab,
+            picked: &pick,
+            on_tab: Rc::new(move |i, _, cx| {
+                tabbed
+                    .update(cx, |s, cx| {
+                        s.people_ui.emoji_tab = i;
+                        cx.notify();
+                    })
+                    .ok();
+            }),
+            on_pick: Rc::new(move |e, _, cx| {
+                chosen
+                    .update(cx, |s, cx| {
+                        s.people_ui.emoji_pick = e.to_string();
+                        cx.notify();
+                    })
+                    .ok();
+            }),
+        };
+        let grid = emoji_grid(&grid, |_| None);
         div()
             .flex()
             .flex_col()
@@ -612,16 +614,7 @@ impl Shell {
                     .child(none),
             )
             .child(self.people_ui.emoji_search.clone())
-            .child(crate::widgets::scroll(
-                "status-emoji-bar",
-                div()
-                    .id("status-emoji-grid")
-                    .flex()
-                    .flex_wrap()
-                    .max_h(gpui::rems(120. / 16.))
-                    .overflow_y_scroll()
-                    .children(grid),
-            ))
+            .child(grid)
     }
 
     fn swatch(&self, key: Option<&'static str>, color: u32, cx: &mut Context<Self>) -> AnyElement {
