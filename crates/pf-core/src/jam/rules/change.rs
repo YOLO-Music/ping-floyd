@@ -2,7 +2,7 @@
 
 use super::{
     CLIPS, CLOSED, COLORS, COMP, GAIN_MAX, HELD, HOUR, LOOP_BARS, Lock, MARKERS, Me, Opts, SEGMENTS, SONG_NOTES,
-    SONG_TEXT, SONGS, TRACKS, bpm_of, by_key_of, clips_of, comment, comment_at, comp_of, cut_comp, end_of, eq_of,
+    SONG_TEXT, SONGS, TRACKS, bpm_of, by_key_of, clips_of, comment, comment_at, comp_of, cut_comp, dry, end_of, eq_of,
     eq_on, err, files_of, fit_fades, freed_of, instrument_of, is_midi, jam_batch, lock_has, mine, new_track, notes_bad,
     notes_in, notes_of, notes_where, pick_lane, piece, place_of, rebase, restale, segments_of, settle, ticks_of,
     tracks_of, upload,
@@ -1137,6 +1137,7 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Me, o: &Opts) -> Value {
             let clips: Vec<Value> = clips_of(song).cloned().collect();
             freeing(json!({ "removed": song["id"] }), &clips)
         }
+        "dry" => dry(songs, song, msg, me, o),
         "upload" => upload(
             songs,
             song,

@@ -5,7 +5,7 @@ use crate::rules::Who;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-use super::{JamCaps, clips_of, eqv, fnum, is_midi, js_max, js_round, lanes_of, nn, set, set_f, truthy};
+use super::{JamCaps, clips_of, copy_key, eqv, fnum, is_midi, js_max, js_round, lanes_of, nn, set, set_f, truthy};
 
 pub(super) fn mb(n: f64) -> String {
     format!("{} MB", js_round(n / 1_048_576.0) as i64)
@@ -30,9 +30,36 @@ pub(super) fn restale(c: &Value) -> Value {
 
 /// Every file a clip plays, one per blob (a retake lane's own entry over the window's).
 pub(super) fn files_of(c: &Value) -> Vec<Value> {
-    let mut all: Vec<&Value> = vec![c];
-    all.extend(lanes_of(c));
-    uniq_by_blob(all.into_iter().filter(|x| truthy(x.get("blob"))).cloned().collect())
+    let all = std::iter::once(c)
+        .chain(lanes_of(c))
+        .flat_map(|x| [Some(x.clone()), dry_of(x)]);
+    uniq_by_blob(all.flatten().filter(|x| truthy(x.get("blob"))).collect())
+}
+
+/// An uploaded dry take, as a file of its own (`by`: who uploaded it, whoever's clip names it).
+fn dry_of(x: &Value) -> Option<Value> {
+    let d = x.get("dry").filter(|d| truthy(d.get("blob")))?;
+    let mut f = serde_json::json!({});
+    for k in ["blob", "ext", "size", "by"] {
+        copy_key(&mut f, d, k);
+    }
+    if truthy(d.get("drive")) {
+        set(&mut f, "drive", Value::Bool(true));
+    }
+    Some(f)
+}
+
+/// The stored dry take of `key`, when someone uploaded it.
+pub(super) fn dry_stored(songs: &[Value], key: &str) -> Option<Value> {
+    jam_files(songs)
+        .iter()
+        .filter_map(|f| f.get("dry"))
+        .find(|d| dry_key(d) == Some(key) && truthy(d.get("blob")))
+        .cloned()
+}
+
+pub(super) fn dry_key(dry: &Value) -> Option<&str> {
+    dry.get("key").and_then(Value::as_str)
 }
 
 fn blob_key(x: &Value) -> Option<String> {
