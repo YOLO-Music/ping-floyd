@@ -84,7 +84,7 @@ On the `*.workers.dev` host only `/busy`, `/update/*` and `/room/ci-health-*` an
 ### The server's checks, in order
 **Worker** (`Room.join`):
 1. A private server (`isPrivate`: the `ALLOWED_DISCORD` secret is set) refuses a join without an allowed signed identity: `{t:'error', msg: PRIVATE, code:'privateServer'}`.
-2. A banned address: "You are banned from this room."
+2. A banned address or a banned `who` (#495; the server's own, never one the app sends), whatever else would let them in: "You are banned from this room." pf-relay does the same; today's host only by address.
 3. The join ration, `LIMITS.join` (10 a minute per address and room, in memory; never for a valid `resume`).
 4. The address's daily write budget (`ADDR_WRITES`, see section 6): "Slow down: your connection has saved a lot in this room today. ..."
 5. A room nobody made: a lite join gets "No such room."; an empty password gets "Set a room password: the first person into a new room picks it."; past `ROOMS_MADE` (5) rooms per address in a room lifetime (90 days): "Too many new rooms from your address lately. ..." (loopback never).
@@ -244,7 +244,7 @@ Every message below needs a joined socket. "Ration" names the rules.ts `LIMITS` 
 Unknown `do`: notice "Unknown command." Not an admin: "Only room admins can do that." (`adminError`). Kick, ban, admin and unadmin need `id` of a member here; not yourself (but unadmin); kick and ban not an admin, and ban not your own address.
 | `do` | Fields | Effect |
 |---|---|---|
-| `kick`, `ban` | `id` | the member gets `{t:'error', msg: '<admin> removed you from the room.'}` and is closed, its resume forgotten; roster with `gone`; notice to everyone. A ban keeps the address out until `unban` (worker: also ends its grant). **Worker:** a new peek key for everyone else |
+| `kick`, `ban` | `id` | the member gets `{t:'error', msg: '<admin> removed you from the room.'}` and is closed, its resume forgotten; roster with `gone`; notice to everyone. A ban keeps the address and the person (their `who`, where they have one) out until `unban` (worker: also ends their grant). **Worker:** a new peek key for everyone else |
 | `unban` | | everyone banned can join again |
 | `admin`, `unadmin` | `id` | roster and notice to everyone. **Worker:** admin follows the account and its keys (#749); a promoted member gets `{t:'key'}`. **Host:** only while connected |
 | `newchannel`, `deletechannel` | `name` (`channelName`: `[a-z0-9][a-z0-9_-]{0,23}`, `#` and spaces taken) | `{t:'channels', channels, topics}` and a notice; deleting drops the channel's messages, audio and topic; at least one channel |

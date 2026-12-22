@@ -17,7 +17,7 @@ if ('serviceWorker' in navigator && isSecureContext) {
   navigator.serviceWorker.addEventListener('message', (e) => e.data?.type === 'open' && open(e.data.target));
 }
 
-const away = () => document.hidden || !document.hasFocus();
+export const away = () => document.hidden || !document.hasFocus();
 
 /** Shows one: `target` is {kind: 'channel'|'dm', to} (or null). */
 export function show({ title, body, target, silent = false }) {

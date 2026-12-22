@@ -383,6 +383,7 @@ async function inviteByWho() {
     await join(ann, room, 'ann');
     await inRoom(ann, room);
   }
+  await bea.send('Page.addScriptToEvaluateOnNewDocument', { source: `Notification.permission = 'granted'` });
   await signUp(bea, `bea${id}`);
   await join(bea, shared, 'bea');
   await inRoom(bea, shared);
@@ -428,8 +429,11 @@ async function inviteByWho() {
   const offered = `$$('[aria-label="Invite to"] button').map((b) => b.textContent.trim()).join()`;
   check('invite: their card offers the rooms they are not in', await ann.until(`return ${offered} === '${attic}'`, 10000), await ann.evaluate(`return ${offered}`));
   await ann.shot('web-invite-card');
+  await bea.evaluate(`__notes.length = 0; document.hasFocus = () => false; dispatchEvent(new Event('blur'))`);
   await clickText(ann, '[aria-label="Invite to"] button', attic);
   check('invite: it reaches them in a room their app is only watching', await bea.until(`return $('.invited')?.textContent.includes('ann invites you to ${attic}')`, 15000));
+  check('invite: with the tab in the background, a system notification too', await bea.until(`return __notes.some((n) => n.title === 'ann invites you to ${attic}') && !$('.toast-card')`), await bea.evaluate(`return JSON.stringify(__notes)`));
+  await bea.evaluate(`document.hasFocus = () => true; dispatchEvent(new Event('focus'))`);
   await clickText(bea, '.invited button', 'Block invites from ann');
   await bea.until(`return !$('.invited')`);
   await type(`/invite bea ${attic}`);

@@ -3885,6 +3885,16 @@ test('invite by who (#547): the welcome says who may invite', async () => {
   assert.equal((await joinAs('inv-may', 'eve', '10.3.3.4', null, '')).mayInvite, undefined);
 });
 
+test('a ban follows an account (#495): another device, another address; someone else signed in behind the same address gets in', async () => {
+  const [bobId, catId] = [await account('banned495', '10.4.8.2'), await account('other495', '10.4.8.4')];
+  const ann = await joinAs('ban-account', 'ann', '10.4.8.1');
+  const bob = await joinAs('ban-account', 'bob', '10.4.8.2', bobId);
+  ann.send({ t: 'admin', do: 'ban', id: bob.id });
+  await noticeLike(ann, /banned bob/);
+  assert.equal((await joinAs('ban-account', 'laptop', '10.4.8.3', bobId)).error, 'You are banned from this room.');
+  assert.ok((await joinAs('ban-account', 'cat', '10.4.8.3', catId)).id);
+});
+
 // what waits for the account that identity is of, as its app asks; answered: rooms it answers first
 const waiting = async (token, body = {}) =>
   (await (await fetch(`http://127.0.0.1:${worker.port}/account/invites`, { method: 'POST', headers: { 'CF-Connecting-IP': '10.4.9.9' }, body: JSON.stringify({ token, ...body }) })).json()).invites;
@@ -3951,7 +3961,7 @@ const inviteRoom = (room, port = worker.port) => {
     c.ws.addEventListener('message', ({ data }) => raw.push(String(data)));
     await c.send({ t: 'join', v: 2, name, password: '', ownerKey: ownerKey(name), ...more });
     const w = await Promise.race([c.next('welcome'), c.next('error')]);
-    return Object.assign(c, { raw }, w.t === 'welcome' ? { id: w.id, key: w.key, links: w.links } : { error: w.msg });
+    return Object.assign(c, { raw }, w.t === 'welcome' ? { id: w.id, key: w.key, links: w.links, resume: w.resume } : { error: w.msg });
   };
   // a new link's { code }, or the { error } that refused it
   const link = async (c) => {
@@ -4063,9 +4073,46 @@ test('invite links (#545): who may make one, and a link stops with its maker: re
   await admin({ do: 'ban', id: bob.id }, /banned bob/);
   assert.equal(await works(banned), false);
   assert.equal((await join('bob', '10.2.2.2', { inv: given })).error, 'You are banned from this room.');
-  assert.equal((await join('bob', '10.2.2.3', { inv: given })).error, DEAD);
+  assert.equal((await join('bob', '10.2.2.3', { inv: given })).error, 'You are banned from this room.');
   await admin({ do: 'unban' }, /can join again/);
   assert.ok((await join('bob', '10.2.2.4', { inv: given })).id, 'and it was never used up');
+});
+
+test('a ban follows the person (#495): from another address too, whatever would let them in; nobody else is refused', async () => {
+  const room = 'ban-person';
+  const { join, link, whoOf } = inviteRoom(room);
+  const refused = async (ip, more) => assert.equal((await join('bob', ip, more)).error, 'You are banned from this room.', JSON.stringify(more));
+  const alice = await join('alice', '10.4.9.1', { password: 'pw' });
+  const { code } = await link(alice);
+  const phone = await join('bobs phone', '10.4.9.6', { password: 'pw', ownerKey: 'bob-owner-key-0123456789' });
+  const resume = { id: phone.id, secret: phone.resume };
+  phone.ws.close();
+  const bob = await join('bob', '10.4.9.2', { password: 'pw' });
+  alice.send({ t: 'admin', do: 'ban', id: bob.id });
+  await noticeLike(alice, /banned bob/);
+  await refused('10.4.9.2', { password: 'pw' }); // the address, as before
+  await refused('10.4.9.3', { password: 'pw' });
+  await refused('10.4.9.3', { inv: code });
+  await refused('10.4.9.3', { password: 'pw', lite: {} });
+  await refused('10.4.9.6', { password: 'pw', resume }); // another device's way back
+  await refused('10.4.9.3', { password: 'pw', name: 'someone new', who: whoOf('cat') }); // what an app claims counts for nothing
+  alice.send({ t: 'grant', who: whoOf('bob') });
+  assert.equal((await alice.next('grant')).error, undefined);
+  await refused('10.4.9.3'); // access given since
+  alice.send({ t: 'admin', do: 'open', open: true });
+  await noticeLike(alice, /let anyone join/);
+  await refused('10.4.9.3');
+  // not banned: someone else where they tried from, and two people whose apps send no key
+  const cat = await join('cat', '10.4.9.3', { password: 'pw' });
+  assert.ok(cat.id);
+  assert.ok((await join('old app', '10.4.9.4', { ownerKey: undefined })).id);
+  const old = await join('older app', '10.4.9.5', { ownerKey: undefined });
+  alice.send({ t: 'admin', do: 'ban', id: old.id });
+  await noticeLike(alice, /banned older app/);
+  assert.ok((await join('third app', '10.4.9.7', { ownerKey: undefined })).id, 'one with no key is banned by address only');
+  alice.send({ t: 'admin', do: 'unban' });
+  await noticeLike(alice, /can join again/);
+  assert.ok((await join('bob', '10.4.9.3', { password: 'pw' })).id);
 });
 
 test('invite links (#545): an open room, a guest with no key, a room that was never made, and one deleted and made again', async () => {
