@@ -281,6 +281,7 @@ impl Shell {
                             .id("click-error")
                             .role(Role::Status)
                             .text_color(rgb(pal().error))
+                            .aria_label(e)
                             .child(e),
                     );
                 }
