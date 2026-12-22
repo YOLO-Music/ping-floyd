@@ -208,7 +208,7 @@
     try {
       join(r.address, localStorage.name ?? '', r.password ?? '');
     } catch {
-      forgetRoom(r.address); // saved by an older app and not joinable from a browser
+      forgetRoom(r.address, false); // saved by an older app and not joinable from a browser
     }
   }
   function leaveRoom() {
