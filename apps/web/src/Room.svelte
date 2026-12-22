@@ -2,7 +2,7 @@
   // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick, untrack } from 'svelte';
-  import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, stopSounds, share } from './core.svelte.js';
+  import { core, session, send, me, myVoice, join, saved, forgetRoom, looks, titleOf, iphone, speaker, setSpeaker, camera, stopSounds, share } from './core.svelte.js';
   import { ui, joinVoice, channelName, voiceIcon } from './page.svelte.js';
   import EarsPop from './EarsPop.svelte';
   import PersonCard from './PersonCard.svelte';
@@ -30,6 +30,7 @@
   import { lite, dropLite, markRead } from './lite.svelte.js';
   import Ring from './Ring.svelte';
   import SongTree from './SongTree.svelte';
+  import RoomFace from './RoomFace.svelte';
   import VoiceList from './VoiceList.svelte';
   import ShareStage from './ShareStage.svelte';
   import Icon from './Icon.svelte';
@@ -165,7 +166,7 @@
     closeDrawer();
   }
   let asking = $state(null); // { name, go }: you're in a call, so leaving this room asks first (today's)
-  const unlessInCall = (go) => (myVoice() ? (asking = { name: session.address, go }) : go());
+  const unlessInCall = (go) => (myVoice() ? (asking = { name: titleOf(session.address), go }) : go());
   function switchRoom(r) {
     closeDrawer();
     if (r.address === session.address) return;
@@ -272,17 +273,17 @@
         <button
           class="room-icon"
           class:here={r.address === session.address}
-          aria-label={r.address + (r.address !== session.address && lite.rooms[r.address]?.unread ? ', unread' : '')}
-          title={r.address}
+          aria-label={titleOf(r.address) + (r.address !== session.address && lite.rooms[r.address]?.unread ? ', unread' : '')}
+          title={titleOf(r.address)}
           use:longpress={() => (roomMenu = { room: r, forgetting: false })}
           onclick={() => switchRoom(r)}
-          >{r.address.slice(0, 2).toUpperCase()}{#if r.address !== session.address && lite.rooms[r.address]?.unread}<i class="room-unread" aria-hidden="true"></i>{/if}{#if r.address !== session.address && lite.rooms[r.address]?.mentions}<span class="badge room-mentions">{lite.rooms[r.address].mentions}</span>{/if}</button
+          ><RoomFace address={r.address} />{#if r.address !== session.address && lite.rooms[r.address]?.unread}<i class="room-unread" aria-hidden="true"></i>{/if}{#if r.address !== session.address && lite.rooms[r.address]?.mentions}<span class="badge room-mentions">{lite.rooms[r.address].mentions}</span>{/if}</button
         >
       {/each}
       <button class="room-icon add" aria-label="Join another room" onclick={leaveRoom}>+</button>
     </nav>
     <aside class="sidebar">
-      <h2 class="room-name">{session.address}{#if ui.phone}<button class="icon" aria-label="Settings" onclick={() => (closeDrawer(), (more = 'settings'))}><Icon name="settings" /></button>{/if}</h2>
+      <h2 class="room-name">{#if looks[session.address]?.pic}<img class="room-pic" src={looks[session.address].pic} alt="" />{/if}<span class="room-title">{titleOf(session.address)}</span>{#if ui.phone}<button class="icon" aria-label="Settings" onclick={() => (closeDrawer(), (more = 'settings'))}><Icon name="settings" /></button>{/if}</h2>
       <WhatsNew />
       <h3>Text channels</h3>
       <ul>
@@ -340,7 +341,8 @@
       {#if ui.phone}
         <button class="icon menu-btn" class:dot={news} bind:this={menuBtn} aria-label="Rooms and channels" aria-expanded={ui.drawer} onclick={openDrawer}><Icon name="menu" /></button>
       {/if}
-      <h1 class="title" class:muted={roomMuted && !calling}>{#if inSong}<Icon name="music" /> {title}{:else if calling}<Icon name={voiceIcon(here ?? ui.preview)} /> {channelName(here ?? ui.preview)}{:else}{#if ui.phone && ui.tab === 'voice' && here?.startsWith('jam:')}<Icon name="music" /> {/if}{title}{/if}</h1>
+      {#if ui.phone && looks[session.address]?.pic}<img class="room-pic" src={looks[session.address].pic} alt="" />{/if}
+      <h1 class="title" class:muted={roomMuted && !calling}>{#if inSong}<Icon name="music" /> {title}{:else if calling}<Icon name={voiceIcon(here ?? ui.preview)} /> {channelName(here ?? ui.preview)}{:else}{#if ui.phone && ui.tab === 'voice' && here?.startsWith('jam:')}<Icon name="music" /> {/if}{title}{/if}{#if ui.phone && looks[session.address]?.name}<small class="title-room">{looks[session.address].name}</small>{/if}</h1>
       {#if calling && here}<span class="connected">Voice connected</span>{/if}
       {#if core.room.phase.kind === 'reconnecting'}<span class="pill" role="status">Reconnecting…</span>{/if}
       {#if !ui.phone || ui.tab === 'chat'}
@@ -420,10 +422,11 @@
 {#if roomMenu}
   {@const r = roomMenu?.room ?? { address: "" }} <!-- null while the sheet closes -->
   {@const current = r.address === session.address}
-  <Sheet label={r.address} onclose={() => (roomMenu = null)}>
-    <h2 class="sheet-title">{r.address}</h2>
+  <Sheet label={titleOf(r.address)} onclose={() => (roomMenu = null)}>
+    <h2 class="sheet-title">{titleOf(r.address)}</h2>
+    {#if looks[r.address]?.name}<p class="hint room-address">Address: {r.address}</p>{/if}
     {#if roomMenu.forgetting}
-      <p class="confirm">Forget {r.address}? This device drops it and its saved password{current ? ', and you leave it.' : '.'}</p>
+      <p class="confirm">Forget {titleOf(r.address)}? This device drops it and its saved password{current ? ', and you leave it.' : '.'}</p>
       <div class="rows">
         <button class="danger" onclick={() => forget(r)}>Forget</button>
         <button onclick={() => (roomMenu = null)}>Cancel</button>

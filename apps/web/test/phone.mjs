@@ -677,6 +677,123 @@ async function songsAndNotes() {
   await ph.close();
   await sam.send({ t: 'voice', joined: false });
 }
+// --- A room's display name and picture (#621, #622) ---
+async function roomLooks() {
+  const stamp = Date.now().toString(36);
+  const room = `look${stamp}`,
+    other = `side${stamp}`;
+  const r = await page(false, chromes[2]);
+  await r.go(SITE);
+  await r.evaluate(`delete localStorage.theme; delete localStorage.rooms; delete localStorage.roomLooks`);
+  const enter = async (p, to, name) => {
+    await p.go(SITE);
+    await p.until(`return !!$('.join-card') || !!$('.composer textarea')`, 15000);
+    if (await p.evaluate(`return !!$('.join-card')`)) await join(p, to, name);
+    await p.until(`return !!$('.composer textarea')`, 15000);
+  };
+  await enter(r, room, 'rio');
+  const sam = client(room, { port: WR });
+  await sam.join('sam', 'pf-web-test-pw');
+  const samId = (await sam.next('welcome')).id;
+  const settings = async (p) => {
+    await click(p, '[aria-label="More"]');
+    await p.until(`return $$('.sheet .rows button').some((b) => b.textContent.includes('Room settings'))`, 10000);
+    await clickText(p, '.sheet .rows button', 'Room settings');
+    await p.until(`return !!$('[data-section=room]')`);
+    await click(p, '[data-section=room]');
+  };
+  const head = `$('.room-name .room-title')?.textContent`;
+  const rail = `$('.room-icon.here')`;
+  await settings(r);
+  check('room name: admins have "Name and picture", which says the address', await r.evaluate(`return $('.rs-head h2').textContent === 'Name and picture' && $('dialog').textContent.includes('Address: ${room}. Invite links and passwords keep using it.') && $('dialog [aria-label="Room name"]').maxLength === 40`), await r.evaluate(`return $('dialog').textContent`));
+  await fill(r, 'dialog [aria-label="Room name"]', '  The <b>Band</b>  ');
+  await clickText(r, 'dialog button', 'Save name');
+  const got = await sam.next('roomLook', 10000);
+  check('room name: saved for everyone, shown as text in the drawer, rail, tab title and as a line', got?.name === 'The <b>Band</b>' && (await r.until(`return ${head} === 'The <b>Band</b>' && ${rail}.getAttribute('aria-label') === 'The <b>Band</b>' && ${rail}.title === 'The <b>Band</b>' && ${rail}.textContent.trim() === 'TH' && document.title === 'The <b>Band</b> - Ping Floyd' && /rio renamed the room to The <b>Band<\\/b>/.test(document.body.textContent) && !$('.room-name b')`, 10000)), JSON.stringify(got) + (await r.evaluate(`return [${head}, document.title, ${rail}.outerHTML].join(' | ')`)));
+  // a photo too big as it is: cut square and made small enough
+  await r.evaluate(`const c = Object.assign(document.createElement('canvas'), { width: 900, height: 600 }); const g = c.getContext('2d'); const d = g.createImageData(900, 600); let n = 7; for (let i = 0; i < d.data.length; i++) d.data[i] = i % 4 === 3 ? 255 : (n = (n * 48271) % 2147483647) % 256; g.putImageData(d, 0, 0);
+    const file = new File([await new Promise((res) => c.toBlob(res, 'image/png'))], 'noise.png', { type: 'image/png' }); const t = new DataTransfer(); t.items.add(file); const i = $('dialog input[type=file]'); i.files = t.files; i.dispatchEvent(new Event('change', { bubbles: true }))`);
+  const pictured = await sam.next('roomLook', 15000);
+  const sized = await r.until(`const i = ${rail}.querySelector('img'); return !!i && i.complete && i.naturalWidth > 0 && i.naturalWidth === i.naturalHeight && i.naturalWidth <= 256 && !!$('.room-name .room-pic') && !!$('dialog .room-now') && i.naturalWidth`, 10000);
+  check('room picture: cut square, at most 64 KB, shown in the rail and drawer', !!sized && pictured?.pic?.startsWith('data:image/png;base64,') && pictured.pic.length <= 65536, `${sized} ${pictured?.pic?.length}`);
+  // a picture that's easy to see, for the screenshots
+  await r.evaluate(`const c = Object.assign(document.createElement('canvas'), { width: 300, height: 300 }); const g = c.getContext('2d'); g.fillStyle = '#e67e22'; g.fillRect(0, 0, 300, 300); g.fillStyle = '#fff'; g.beginPath(); g.arc(150, 150, 80, 0, 7); g.fill();
+    const file = new File([await new Promise((res) => c.toBlob(res, 'image/png'))], 'sun.png', { type: 'image/png' }); const t = new DataTransfer(); t.items.add(file); const i = $('dialog input[type=file]'); i.files = t.files; i.dispatchEvent(new Event('change', { bubbles: true }))`);
+  const sun = (await sam.next('roomLook', 15000))?.pic;
+  await r.until(`return $('dialog .room-now')?.src === ${JSON.stringify(sun)}`, 10000);
+  await r.shot('web-621-desktop-settings-dark');
+  await r.key('Escape');
+  await r.until(`return !$('dialog')`);
+  await r.shot('web-621-desktop-room-dark');
+  // the room's menu: the address, to share
+  await r.evaluate(`${rail}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`);
+  check('room name: the rail menu names the room and keeps the address in view', await r.until(`return $('dialog .sheet-title')?.textContent === 'The <b>Band</b>' && $('dialog .room-address')?.textContent === 'Address: ${room}'`), await r.evaluate(`return $('dialog')?.textContent`));
+  await r.key('Escape');
+  await r.until(`return !$('dialog')`);
+  // the join screen remembers it, apart from the synced rooms
+  await sam.send({ t: 'admin', do: 'ping' });
+  await r.evaluate(`localStorage.theme = 'light'`);
+  await r.go(SITE);
+  await r.until(`return !!$('.join-card .rooms li')`, 15000);
+  check('room look: the join screen shows the saved room by name and picture, with its address; `rooms` keeps its shape', await r.evaluate(`const li = $('.rooms li'); return li.querySelector('.row-name').textContent === 'The <b>Band</b>${room}' && li.querySelector('img')?.src === ${JSON.stringify(sun)} && $('.join-pic')?.src === ${JSON.stringify(sun)} && Object.keys(JSON.parse(localStorage.rooms)[0]).sort().join() === 'address,password,t'`), await r.evaluate(`return $('.join-card').textContent + localStorage.rooms`));
+  await r.shot('web-621-desktop-join-light');
+  await click(r, '.rooms .room-row');
+  await r.until(`return !!$('.composer textarea')`, 15000);
+  await r.shot('web-621-desktop-room-light');
+  // a second room: the first is live in the background, and a change there reaches the rail
+  await settings(r);
+  await r.key('Escape');
+  await r.until(`return !$('dialog')`);
+  await click(r, '[aria-label="More"]');
+  await clickText(r, '.sheet .rows button', 'Room settings');
+  await click(r, '[data-section=people]');
+  await r.evaluate(`$$('.people-list li').find((l) => l.textContent.startsWith('sam')).querySelector('.chip').click()`);
+  await r.until(`return $$('.people-list li').find((l) => l.textContent.startsWith('sam')).querySelector('.chip').getAttribute('aria-pressed') === 'true'`, 10000);
+  await r.key('Escape');
+  await r.until(`return !$('dialog')`);
+  await click(r, '[aria-label="Join another room"]');
+  await r.until(`return !!$('.join-card')`, 15000);
+  await join(r, other, 'rio');
+  await r.until(`return !!$('.composer textarea') && ${head} === '${other}'`, 15000);
+  check('room look: a room with no name shows its address, and takes nothing from the last room', (await r.evaluate(`return !$('.room-name img') && document.title.endsWith('${other} - Ping Floyd') && !JSON.parse(localStorage.roomLooks)['${other}']?.name`)) === true, await r.evaluate(`return localStorage.roomLooks.slice(0, 300) + document.title`));
+  await sleep(1500);
+  await sam.send({ t: 'admin', do: 'roomname', name: 'Friday crew' });
+  check('room look: a saved room kept live in the background updates its rail name', await r.until(`return $$('.room-icon').some((b) => b.getAttribute('aria-label').startsWith('Friday crew'))`, 20000), await r.evaluate(`return $$('.room-icon').map((b) => b.getAttribute('aria-label')).join()`));
+  // only checked picture data is read back
+  await r.evaluate(`localStorage.roomLooks = JSON.stringify({ '${room}': { name: 'x'.repeat(60), pic: 'https://example.invalid/a.png' } })`);
+  await enter(r, other, 'rio');
+  check('room look: a stored look is checked when read (40 characters, image data only)', await r.until(`const b = $$('.room-icon').find((b) => b.getAttribute('aria-label').startsWith('xxx')); return !!b && b.getAttribute('aria-label').replace(', unread', '').length === 40 && !b.querySelector('img')`, 10000) || (await r.until(`return $$('.room-icon').some((b) => b.getAttribute('aria-label').startsWith('Friday crew'))`, 1000)), await r.evaluate(`return $$('.room-icon').map((b) => b.outerHTML).join().slice(0, 400)`));
+  await r.close();
+  // back to the named room on a phone, at 390 and 320 px
+  const ph = await page(true, chromes[2]);
+  for (const [width, theme] of [[390, ''], [320, 'light']]) {
+    const tag = `${width}-${theme || 'dark'}`;
+    await ph.send('Emulation.setDeviceMetricsOverride', { width, height: width === 320 ? 640 : 844, deviceScaleFactor: 2, mobile: true });
+    await ph.go(SITE);
+    await ph.evaluate(`${theme ? `localStorage.theme = '${theme}'` : `delete localStorage.theme`}; delete localStorage.rooms; delete localStorage.roomLooks`);
+    await enter(ph, room, `pip${width}`);
+    await ph.until(`return !!$('.top .room-pic') && $('.title-room')?.textContent === 'Friday crew'`, 15000);
+    const fits = () => ph.evaluate(`return document.documentElement.scrollWidth <= innerWidth && $('.title').getBoundingClientRect().right <= innerWidth`);
+    check(`phone ${tag}: the top bar has the room's picture and name, on screen`, await fits());
+    await ph.shot(`web-621-phone-top-${tag}`);
+    await click(ph, '.menu-btn');
+    await sleep(400);
+    check(`phone ${tag}: the drawer header has the name and picture, Settings still 44 px`, await ph.evaluate(`const b = $('.room-name button').getBoundingClientRect(); return $('.room-name .room-title').textContent === 'Friday crew' && !!$('.room-name .room-pic') && b.width >= 44 && b.height >= 44 && b.right <= $('.sidebar').getBoundingClientRect().right`), await ph.evaluate(`return $('.room-name').outerHTML.slice(0, 200)`));
+    await ph.shot(`web-621-phone-drawer-${tag}`);
+    await ph.go(SITE);
+    await ph.until(`return !!$('.join-card .rooms li')`, 15000);
+    check(`phone ${tag}: the join screen's saved room is a finger-sized row`, await ph.evaluate(`return $('.rooms .room-row').getBoundingClientRect().height >= 44 && document.documentElement.scrollWidth <= innerWidth`));
+    await ph.shot(`web-621-phone-join-${tag}`);
+  }
+  // the admin's page on a phone
+  await ph.evaluate(`localStorage.theme = 'light'`);
+  await enter(ph, room, 'pip320');
+  await sam.send({ t: 'admin', do: 'admin', id: (await ph.evaluate(`return 0`)) || samId });
+  await sam.send({ t: 'admin', do: 'roompic', pic: null });
+  await sam.send({ t: 'admin', do: 'roomname', name: '' });
+  check('room look: clearing the name and picture brings the address back', await ph.until(`return !$('.top .room-pic') && !$('.title-room') && !JSON.parse(localStorage.roomLooks)['${room}']?.name`, 10000), await ph.evaluate(`return localStorage.roomLooks`));
+  await ph.close();
+}
 // Accounts and Sign in with Discord: they need the room server up and nothing from the two main pages
 async function accountAndDiscord(room) {
   // --- The account on the web (accounts.md): username and password, the recovery code, Manage, sign out, sign in again.
@@ -896,7 +1013,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(roomLooks); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 
@@ -1472,7 +1589,7 @@ try {
   await say('toast me');
   check('away, no permission yet: an in-app toast names who and where', await a.until(`return /bob in #general/.test($('.toast-card')?.textContent ?? '') && /toast me/.test($('.toast-card').textContent)`), await a.evaluate(`return $('.toasts').textContent`));
   check('the message sound: scheduled once on Web Audio (two soft blips), after a tap had started the context', await a.until(`return __osc === ${osc0} + 2`), await a.evaluate(`return __osc`));
-  check('the tab title carries the unread count', await a.until(`return /^\\(\\d+\\) Ping Floyd$/.test(document.title)`), await a.evaluate(`return document.title`));
+  check('the tab title carries the unread count', await a.until(`return /^\\(\\d+\\) \\S+ - Ping Floyd$/.test(document.title)`), await a.evaluate(`return document.title`));
   await a.evaluate(`$('.toast-card').click()`);
   check('a toast opens its channel', await a.until(`return !$('.toast-card') && $('.tab[aria-current]').textContent === 'Chat'`));
   await more('Notifications');

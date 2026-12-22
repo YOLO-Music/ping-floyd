@@ -23,3 +23,23 @@ export async function emojiPic(file) {
   }
   throw new Error('That picture is too detailed for an emoji.');
 }
+
+// A room's picture (#622), as the desktop app makes it: the square from the middle, 256 px, smaller until its PNG data URL
+// fits the room's 64 KB (a browser can't write the GIF the desktop app tries first).
+export async function roomPic(file) {
+  const bad = new Error("That picture couldn't be used. Try a PNG, JPEG or GIF.");
+  let img;
+  try {
+    img = await createImageBitmap(file);
+  } catch {
+    throw bad;
+  }
+  const s = Math.min(img.width, img.height);
+  for (const size of [256, 192, 128, 96, 64]) {
+    const c = Object.assign(document.createElement('canvas'), { width: size, height: size });
+    c.getContext('2d').drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, size, size);
+    const url = c.toDataURL('image/png');
+    if (url.length <= 65536) return url;
+  }
+  throw bad;
+}

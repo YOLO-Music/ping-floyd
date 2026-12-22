@@ -1,7 +1,7 @@
 // The other saved rooms stay live (#543, today's rooms-live.ts): each but the one on screen gets a lite session (no voice,
 // the newest history), and its unread and @mention counts feed the rail's pill. A room that refuses a lite join (a changed
 // password, a ban) goes back to being a plain saved room until the page reloads.
-import { openLite } from './core.svelte.js';
+import { openLite, setLook, titleOf } from './core.svelte.js';
 import { showAlerts } from './notify.svelte.js';
 import { wanted } from './lite-rules.js';
 
@@ -27,9 +27,10 @@ export function syncLite(here, rooms, name) {
         address,
         openLite(address, name, room.password ?? '', (v) => {
           if (!open.has(address)) return;
+          if (v.look) return setLook(address, v.look.name, v.look.pic);
           if (v.refused) return refused.add(address), dropLite(address);
           // pf-core's Notifier for that room decided (its levels and mutes, DND, the switches); a click on one opens nothing yet
-          showAlerts({ ...v.alerts, toasts: v.alerts.toasts.map((t) => ({ ...t, title: `${address}: ${t.title}`, target: null })) });
+          showAlerts({ ...v.alerts, toasts: v.alerts.toasts.map((t) => ({ ...t, title: `${titleOf(address)}: ${t.title}`, target: null })) });
           lite.rooms[address] = { unread: v.unread, mentions: v.mentions, reads: v.reads }; // reads: what Mark as read clears (channels and DMs)
         })
       );
