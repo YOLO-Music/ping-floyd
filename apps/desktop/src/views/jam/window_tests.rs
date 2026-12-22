@@ -46,7 +46,7 @@ pub(super) fn open(tracks: &Value) -> JamVm {
     }
 }
 
-fn set(h: &Harness, vm: JamVm, cx: &mut TestAppContext) {
+pub(super) fn set(h: &Harness, vm: JamVm, cx: &mut TestAppContext) {
     h.window
         .update(cx, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(vm, cx)))
         .unwrap();
@@ -456,7 +456,7 @@ fn arms_hold_still_when_a_strip_is_gone_or_a_take_runs(cx: &mut TestAppContext) 
         .unwrap();
 }
 
-fn draw(v: &mut VisualTestContext) {
+pub(super) fn draw(v: &mut VisualTestContext) {
     v.update(|w, _| w.refresh());
     v.run_until_parked();
     v.update(|w, _| w.refresh());
@@ -464,7 +464,7 @@ fn draw(v: &mut VisualTestContext) {
 }
 
 /// A joined jam pane on `tracks`, drawn, with the keys bound.
-fn jam_window(name: &str, tracks: &Value, cx: &mut TestAppContext) -> (Harness, VisualTestContext) {
+pub(super) fn jam_window(name: &str, tracks: &Value, cx: &mut TestAppContext) -> (Harness, VisualTestContext) {
     let h = shell(name, false, cx);
     h.room.send_modify(|r| r.phase = Phase::Joined);
     cx.run_until_parked();
@@ -478,7 +478,7 @@ fn jam_window(name: &str, tracks: &Value, cx: &mut TestAppContext) -> (Harness, 
     (h, v)
 }
 
-fn jam<R>(
+pub(super) fn jam<R>(
     h: &Harness,
     v: &mut VisualTestContext,
     f: impl FnOnce(&mut JamView, &mut Window, &mut Context<JamView>) -> R,
@@ -683,7 +683,7 @@ fn taking_in_a_play(j: &mut JamView, mine: bool) {
     j.wait_for_lock();
 }
 
-fn sent(h: &mut Harness) -> Vec<Command> {
+pub(super) fn sent(h: &mut Harness) -> Vec<Command> {
     std::iter::from_fn(|| h.commands.try_recv().ok()).collect()
 }
 
@@ -983,7 +983,7 @@ fn drag_room(
     (h, v, from, at)
 }
 
-fn jam_ops(h: &mut Harness, v: &mut VisualTestContext) -> Vec<Value> {
+pub(super) fn jam_ops(h: &mut Harness, v: &mut VisualTestContext) -> Vec<Value> {
     v.run_until_parked();
     sent(h)
         .into_iter()

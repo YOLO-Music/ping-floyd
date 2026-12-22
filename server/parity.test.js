@@ -725,6 +725,21 @@ const cases = {
     await memberIn(a, b.id, (m) => m.voice === false);
     assert.equal(await noticeLike(b, /disconnected/), 'alice disconnected bob from voice.');
   },
+  "a region's notes sent with a stale version are refused, so two editors never silently lose notes (#676)": async (s) => {
+    const [a, b] = await adminAndMember(s);
+    a.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const { song } = await a.next('jamSong');
+    a.send({ t: 'jam', do: 'midi', song: song.id, name: 'Keys', sound: { kind: 'keys' }, start: 0, length: 48000, notes: [0, 480, 60, 100] });
+    const made = (await until(b, 'jamSong', (m) => m.song.tracks.length)).song;
+    const t = made.tracks[0],
+      c = t.clips[0];
+    const edit = { t: 'jam', do: 'clip', song: song.id, track: t.id, clip: c.id };
+    a.send({ ...edit, notes: [0, 480, 62, 100], ifv: c.v });
+    const after = (await until(b, 'jamSong', (m) => m.song.tracks[0].clips[0].v > c.v)).song;
+    b.send({ ...edit, notes: [0, 480, 64, 100], ifv: c.v });
+    assert.match(await noticeLike(b, /notes/), /Someone else changed these notes/);
+    assert.deepEqual(after.tracks[0].clips[0].notes, [0, 480, 62, 100]);
+  },
   "duplicating a track: its regions on the same files, the copy the maker's, beside the original": async (s) => {
     const [a, b] = await adminAndMember(s);
     a.send({ t: 'jam', do: 'new', name: 'Riff' });
@@ -1238,6 +1253,49 @@ const cases = {
       (await a.next('search')).results.map((r) => r.text),
       ['Élan vital']
     );
+  },
+  'jam dry upload (#476): the maker only, its bytes over HTTP, set on every song that names the take; downloadable, freed with the last': async (s) => {
+    const a = await member(s, 'alice');
+    const b = await member(s, 'bob');
+    const base = `http://127.0.0.1:${s.port}/room/${s.room}/jam`;
+    const flac = (size) => {
+      const bytes = Buffer.alloc(size, 1);
+      bytes.write('fLaC', 0, 'latin1');
+      return bytes;
+    };
+    a.send({ t: 'jam', do: 'new', name: 'Dry' });
+    const { id: song } = (await a.next('jamSong')).song;
+    const send = async (c, msg, req) => {
+      c.send({ t: 'jam', song, req, ...msg });
+      return until(c, 'jamTicket', (m) => m.req === req);
+    };
+    const post = async (ticket, size) => {
+      const up = await fetch(`${base}/${ticket}`, { method: 'POST', body: flac(size) });
+      assert.equal(up.status, 200);
+      return (await up.json()).blob;
+    };
+    const get = async (blob) => (await fetch(`${base}/blob/${blob}?key=${b.welcome.jamKey}`)).status;
+    const upload = { do: 'upload', ext: 'flac', size: 2000, start: 0, in: 0, length: 48000, dry: { key: 'k1' } };
+    await post((await send(a, upload, 1)).ticket, 2000);
+    a.send({ t: 'jam', do: 'dupsong', song });
+    const { id: copy } = (await until(a, 'jamSong', (m) => m.created && m.song.id !== song)).song;
+    const ask = { do: 'dry', key: 'k1', size: 1000, ext: 'flac' };
+    assert.deepEqual(await send(b, ask, 2), { t: 'jamTicket', req: 2, error: 'Only its maker can upload a dry take.' });
+    const blob = await post((await send(a, ask, 3)).ticket, 1000);
+    const want = { key: 'k1', blob, ext: 'flac', size: 1000, by: 'alice' };
+    for (const id of [song, copy]) {
+      const got = (await until(b, 'jamSong', (m) => m.song.id === id && m.song.tracks[0]?.clips[0].dry.blob)).song;
+      assert.deepEqual(got.tracks[0].clips[0].dry, want);
+    }
+    assert.equal(await get(blob), 200);
+    assert.deepEqual(await send(a, ask, 4), { t: 'jamTicket', req: 4, error: 'That dry take is uploaded already.' });
+    a.send({ t: 'jam', do: 'delsong', song: copy });
+    await until(b, 'jamSong', (m) => m.song.deleted);
+    assert.equal(await get(blob), 200, 'the first song still has it');
+    a.send({ t: 'jam', do: 'delsong', song });
+    await until(b, 'jamSong', (m) => m.song.id === song && m.song.deleted);
+    for (let i = 0; i < 50 && (await get(blob)) !== 404; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(await get(blob), 404, 'gone with the last song');
   },
   'riff audio over HTTP: the ticket POSTs once (its chat message follows), only audio, downloads with a member key; the record lock shows as rec': async (s) => {
     const a = await member(s, 'alice');

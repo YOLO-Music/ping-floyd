@@ -679,7 +679,9 @@ export { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searc
 // end: how far into the file the clip may play (endOf). Split clips share one blob: it is freed when no clip plays it.
 // dry: { key } (#512, mix mode #474): the take before its rack or noise suppression, kept on its recorder's computer
 // (desktop/jam-files.js userData/dry/<key>.<ext>); key is the take id main made (a uuid). It comes with the upload, goes
-// with its file (a split copies it, a take folder's lane carries its own) and is never counted in the caps: nothing is uploaded.
+// with its file (a split copies it, a take folder's lane carries its own). It stays off the server, and out of the caps,
+// until its maker uploads it by hand (`dry`, #476): then every clip and lane with that key has dry: { key, blob, ext, size,
+// by, drive? }, a file like any other (filesOf: counted once, against its maker, freed with the last clip that names it).
 // by: a member name, shown; byKey: the SHA-256 (hex) of its maker's ownerKey (ownerKeyOf),
 // on songs, tracks and clips made since; it decides who may delete (items without one fall back to the name). Apps never
 // get it: jamSongFor.
@@ -787,7 +789,18 @@ function instrumentOf(s) {
 }
 const restale = (c) => (isMidi(c) ? { ...c, v: (c.v ?? 0) + 1, stale: true } : c); // its bounce must follow
 // every file a clip plays, one per blob ({blob, drive, size, by, …}: a retake lane's own entry over the window's)
-const filesOf = (c) => [...new Map([c, ...(c.lanes ?? [])].filter((x) => x.blob).map((x) => [x.blob, x])).values()];
+// an uploaded dry take, as a file of its own (by: who uploaded it, whoever's clip names it)
+const dryOf = (x) => x.dry?.blob && { blob: x.dry.blob, ext: x.dry.ext, size: x.dry.size, by: x.dry.by, ...(x.dry.drive && { drive: true }) };
+const filesOf = (c) => [
+  ...new Map(
+    [c, ...(c.lanes ?? [])]
+      .flatMap((x) => [x, dryOf(x)])
+      .filter((x) => x?.blob)
+      .map((x) => [x.blob, x])
+  ).values()
+];
+// the stored dry take of key, when someone uploaded it
+const dryStored = (songs, key) => jamFiles(songs).find((f) => f.dry?.key === key && f.dry.blob)?.dry;
 // every file the room's songs play (the servers: orphaned rows, Drive files the room may stream)
 const jamFiles = (songs) => songs.flatMap(clipsOf).flatMap(filesOf);
 // what deleting these files (filesOf the deleted clips, or a lane) frees, given the room's songs after the change: blobs
@@ -1071,6 +1084,9 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
     return h ? { error: `${h.name} is recording on “${dest.name}”: wait for the take.` } : null;
   };
   const freeing = (r, gone) => ({ ...r, ...freedOf(gone.flatMap(filesOf), r.removed ? songs.filter((x) => x !== song) : songs.map((x) => (x === song ? r.song : x))) });
+  // an upload's announced size (upload, dry)
+  const sizeBad = !Number.isInteger(msg.size) || msg.size < 1 || msg.size > (caps.drive ? JAM.DRIVE_MAX : JAM.FILE_MAX);
+  const sizeError = { error: caps.drive ? 'A file can be up to 1 GB.' : `A file can be up to ${MB(JAM.FILE_MAX)}.` };
   switch (msg.do) {
     case 'lock': {
       // tracks: the existing tracks the take lands on, takes: how many it records; no tracks (an older app): the whole song
@@ -1223,6 +1239,8 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
       // anyone: move it (start alone: its lanes with it), trim it (in and/or length, start with them: the
       // window moves over the file, the lanes stay), play another lane, a comp, its gain and fades
       if (!clip) return { error: 'That take is gone.' };
+      // ifv: the notes' version an edit was made on (#676): a list of notes replaces them all, so never a stale one
+      if (msg.ifv !== undefined && msg.ifv !== clip.v) return { error: 'Someone else changed these notes meanwhile: nothing changed. Try again.' };
       let c = { ...clip }; // unknown fields (newer apps') stay
       // the lane first, then a window sent with it: an undo of a lane pick puts back the lane, its window, then its comp
       if (msg.lane !== undefined) {
@@ -1512,8 +1530,6 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
       // said on the ticket: jamAdd and jamMove check again when the bytes land
       const editor = song.editors === 'creator' && { editor: true };
       // a take (into msg.track, or a new track) or an imported file (a new track named msg.name)
-      const sizeBad = !Number.isInteger(msg.size) || msg.size < 1 || msg.size > (caps.drive ? JAM.DRIVE_MAX : JAM.FILE_MAX);
-      const sizeError = { error: caps.drive ? 'A file can be up to 1 GB.' : `A file can be up to ${MB(JAM.FILE_MAX)}.` };
       if (msg.bounce !== undefined) {
         // a MIDI region's audio as pf-host rendered it: replaces its bounce (jamAdd)
         const r = track?.clips.find((x) => x.id === msg.bounce);
@@ -1559,7 +1575,8 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
       // dry: the take's dry copy stays on this computer (the clip's dry), the key main gave the take
       const dry = msg.dry === undefined ? undefined : typeof msg.dry?.key === 'string' && /^[\w-]{1,64}$/.test(msg.dry.key) ? { key: msg.dry.key } : null;
       // a key on someone else's file: refused (their app would forget its dry copy with this clip)
-      const theirs = dry && jamFiles(songs).some((f) => f.dry?.key === dry.key && !(f.byKey ? myKey(f, me) : f.by === me.name));
+      // uploaded, anyone may name it: a rebounce of it keeps the old sound one click away
+      const theirs = dry && !dryStored(songs, dry.key) && jamFiles(songs).some((f) => f.dry?.key === dry.key && !(f.byKey ? myKey(f, me) : f.by === me.name));
       if (dry === null || theirs) return { error: "That take's dry copy has a bad name." };
       const full = jamRoom(songs, msg.size, me, caps);
       if (full) return { error: full };
@@ -1579,6 +1596,18 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
           ...editor
         }
       };
+    }
+    case 'dry': {
+      // upload a take's dry copy (#476): its maker only, once; jamAdd sets it on every clip and lane with the key
+      const key = typeof msg.key === 'string' && /^[\w-]{1,64}$/.test(msg.key) ? msg.key : undefined;
+      if (!key || !clipsOf(song).flatMap(filesOf).some((f) => f.dry?.key === key)) return { error: 'That take is gone.' };
+      if (jamFiles(songs).some((f) => f.dry?.key === key && !(f.byKey ? myKey(f, me) : f.by === me.name))) return { error: 'Only its maker can upload a dry take.' };
+      if (dryStored(songs, key)) return { error: 'That dry take is uploaded already.' };
+      if (!['flac', 'wav'].includes(msg.ext)) return { error: 'A dry take is FLAC or WAV.' };
+      if (sizeBad) return sizeError;
+      const full = jamRoom(songs, msg.size, me, caps);
+      if (full) return { error: full };
+      return { upload: { song: song.id, dryKey: key, name: 'Dry take', ext: msg.ext, size: msg.size, ...(caps.drive && { drive: true }), ...(song.editors === 'creator' && { editor: true }) } };
     }
   }
   return { error: 'Unknown jam change.' };
@@ -1610,6 +1639,9 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps }: JamCaps & { 
   if (song.editors === 'creator' && !up.editor) return { error: CLOSED };
   const full = jamRoom(songs, up.size, me, { ...caps, drive: up.drive });
   if (full) return { error: full };
+  if (up.dryKey) return dryAdd(songs, up, blob, me);
+  // a named dry copy that is uploaded: the stored one, whole
+  const dry = up.dry && (dryStored(songs, up.dry.key) ?? up.dry);
   let track = song.tracks.find((t) => t.id === up.track),
     next = song.next;
   if (up.bounce !== undefined) {
@@ -1632,7 +1664,7 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps }: JamCaps & { 
   const folder = up.into !== undefined && track?.clips.find((c) => c.id === up.into);
   const pieces = folder && JAM.SEGMENTS - segmentsOf(song) + (folder.comp?.length || 1); // what the folder may play
   const retake =
-    folder && intoFolder(folder, lanes ?? [{ start, in: at, length }], { blob, ext, size, by: me.name, ...byKeyOf(me), ...(up.drive && { drive: true }), ...(up.dry && { dry: up.dry }) }, pieces);
+    folder && intoFolder(folder, lanes ?? [{ start, in: at, length }], { blob, ext, size, by: me.name, ...byKeyOf(me), ...(up.drive && { drive: true }), ...(dry && { dry }) }, pieces);
   // a clip of its own instead (the folder went, is full, or the take missed it): the take cap, as its ticket was never counted against it
   if (!retake && up.into !== undefined && clipsOf(song).length >= JAM.CLIPS) return { error: `A song holds ${JAM.CLIPS} takes. Delete some first.` };
   // take: room-core.ts jamDone says so in the song's chat
@@ -1652,11 +1684,25 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps }: JamCaps & { 
     length,
     ...(lanes && { lanes, lane, ...lanes[lane] }),
     ...(up.drive && { drive: true }),
-    ...(up.dry && { dry: up.dry })
+    ...(dry && { dry })
   };
   const t = { ...track, clips: [...track.clips, clip] };
   const tracks = song.tracks.includes(track) ? song.tracks.map((x) => (x === track ? t : x)) : [...song.tracks, t];
   return { take: true, song: { ...song, next, changed: now, tracks } };
+}
+// A dry take's bytes are stored as blob (jamAdd's `dry` upload): { songs } with it on every clip and lane that names the
+// key, a duplicated song's too (each song is saved and sent as usual; their changed times stay: nothing sounds different),
+// or { error } (every such take went, or it was uploaded meanwhile).
+function dryAdd(songs, up, blob, me) {
+  const files = jamFiles(songs).filter((f) => f.dry?.key === up.dryKey);
+  if (!files.length) return { error: 'That take is gone.' };
+  if (dryStored(songs, up.dryKey)) return { error: 'That dry take is uploaded already.' };
+  const set = (x) => (x.dry?.key === up.dryKey ? { ...x, dry: { ...x.dry, blob, ext: up.ext, size: up.size, by: me.name, ...(up.drive && { drive: true }) } } : x);
+  return {
+    songs: songs
+      .filter((s) => clipsOf(s).flatMap(filesOf).some((f) => f.dry?.key === up.dryKey))
+      .map((s) => ({ ...s, tracks: s.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => ({ ...set(c), ...(c.lanes && { lanes: c.lanes.map(set) }) })) })) }))
+  };
 }
 // A move's bytes are on the Drive as file (jamChange's move upload): { song } with every clip and lane that plays the
 // stored blob (a split's parts, a take folder's retake) swapped to the file (drive: true, places kept) and freed: [the stored blob]
@@ -1672,7 +1718,8 @@ function jamMove(songs, up, file, { locks = [] }: any = {}) {
   const clip = track?.clips.find((c) => c.id === up.clip);
   const f = clip && filesOf(clip).find((x) => x.blob === up.blob);
   if (!f || f.drive) return { error: 'That take is gone, or was moved already.' };
-  const swap = (x) => (x.blob === up.blob ? { ...x, blob: file, drive: true } : x);
+  const moved = (x) => (x?.blob === up.blob ? { ...x, blob: file, drive: true } : x);
+  const swap = (x) => (x.dry ? { ...moved(x), dry: moved(x.dry) } : moved(x)); // an uploaded dry take moves as any file
   const tracks = song.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => ({ ...swap(c), ...(c.lanes && { lanes: c.lanes.map(swap) }) })) }));
   const n = { ...song, tracks };
   return {

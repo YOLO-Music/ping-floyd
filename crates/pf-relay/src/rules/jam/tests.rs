@@ -1096,3 +1096,94 @@ fn jam_song_for_hides_keys_and_lists_mine() {
     let out = jam_song_for(&song, &me, &shown);
     assert_eq!(out["mine"], json!([1, 2, 3, "l1"]));
 }
+
+/// #476: the same as test/host.test.js's "jam dry upload": counted once, on every song that names the take, freed once.
+#[test]
+fn an_uploaded_dry_take_is_its_makers_counted_once_and_freed_with_the_last_clip() {
+    let (alice, bob) = (who(1, "alice"), who(2, "bob"));
+    let mut songs: Vec<Value> = vec![];
+    let c = change(&songs, json!({"do":"new","name":"Dry"}), &alice);
+    apply(&mut songs, &c);
+    let sid = songs[0]["id"].clone();
+    let c = change(&songs, json!({"do":"addtrack","song":sid}), &alice);
+    apply(&mut songs, &c);
+    let t = songs[0]["tracks"][0]["id"].clone();
+    let take = json!({"do":"upload","song":sid,"track":t,"ext":"flac","size":1000,"start":0,"in":0,"length":96000,"dry":{"key":"k"}});
+    let add = |songs: &mut Vec<Value>, up: &Value, blob: &str, me: &Who| {
+        let r = jam_add(songs, &up["upload"], &json!(blob), me, 1, &JamCaps::default());
+        assert!(r.get("error").is_none(), "{r}");
+        match r.get("songs").and_then(Value::as_array) {
+            Some(all) => {
+                for s in all {
+                    apply(songs, &json!({ "song": s }));
+                }
+            }
+            None => apply(songs, &r),
+        }
+    };
+    let up = change(&songs, take.clone(), &alice);
+    add(&mut songs, &up, "wet", &alice);
+    let c = change(&songs, json!({"do":"dupsong","song":sid}), &bob);
+    apply(&mut songs, &c);
+    let ask = json!({"do":"dry","song":sid,"key":"k","size":500,"ext":"flac"});
+    assert_eq!(
+        error_of(&change(&songs, ask.clone(), &bob)),
+        "Only its maker can upload a dry take."
+    );
+    let small = JamOpts {
+        caps: JamCaps {
+            member_max: 1499.0,
+            ..JamCaps::default()
+        },
+        ..opts(1000)
+    };
+    assert!(error_of(&jam_change(&songs, &ask, &alice, &small)).contains("You have"));
+    let dry = change(&songs, ask.clone(), &alice);
+    add(&mut songs, &dry, "drb", &alice);
+    let stored = json!({"key":"k","blob":"drb","ext":"flac","size":500,"by":"alice"});
+    for s in &songs {
+        assert_eq!(s["tracks"][0]["clips"][0]["dry"], stored);
+    }
+    assert!((jam_used(&songs, None, &[], false) - 1500.0).abs() < f64::EPSILON);
+    assert_eq!(
+        error_of(&change(&songs, ask, &alice)),
+        "That dry take is uploaded already."
+    );
+    // moved to the Drive: swapped like any file
+    let moving = json!({"do":"upload","song":sid,"track":t,"clip":songs.iter().find(|s| s["id"] == sid).unwrap()["tracks"][0]["clips"][0]["id"],"blob":"drb"});
+    let drive = JamOpts {
+        caps: JamCaps {
+            drive: true,
+            ..JamCaps::default()
+        },
+        ..opts(1000)
+    };
+    let up = jam_change(&songs, &moving, &alice, &drive);
+    let moved = jam_move(&songs, &up["upload"], &json!("on-drive"), &[]);
+    assert_eq!(moved["freed"], json!([]), "the other song still has it");
+    assert_eq!(moved["song"]["tracks"][0]["clips"][0]["dry"]["blob"], "on-drive");
+    // freed with the last song, once
+    let other = songs.iter().find(|s| s["id"] != sid).unwrap()["id"].clone();
+    let c = change(&songs, json!({"do":"delsong","song":other}), &bob);
+    assert_eq!(c["freed"], json!([]));
+    apply(&mut songs, &c);
+    let c = change(&songs, json!({"do":"delsong","song":sid}), &alice);
+    let mut freed = c["freed"].as_array().unwrap().clone();
+    freed.sort_by_key(ToString::to_string);
+    assert_eq!(freed, [json!("drb"), json!("wet")]);
+}
+
+#[test]
+fn a_dry_take_still_lands_in_a_song_only_its_maker_may_edit() {
+    let alice = who(1, "alice");
+    let song = json!({ "id": "s", "by": "alice", "editors": "creator", "next": 3, "tracks": [{ "id": 1, "clips": [
+        { "id": 2, "blob": "w", "by": "alice", "size": 9, "start": 0, "in": 0, "length": 960, "dry": { "key": "k" } }] }] });
+    let songs = vec![song];
+    let up = change(
+        &songs,
+        json!({"do":"dry","song":"s","key":"k","size":5,"ext":"flac"}),
+        &alice,
+    );
+    let r = jam_add(&songs, &up["upload"], &json!("drb"), &alice, 1, &JamCaps::default());
+    assert_eq!(r["songs"][0]["tracks"][0]["clips"][0]["dry"]["blob"], "drb", "{r}");
+}
