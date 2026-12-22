@@ -75,6 +75,7 @@ fn key_list(key: &str, off: bool) -> Content {
         ],
         note: None,
         empty: String::new(),
+        foot: Vec::new(),
     }
 }
 
