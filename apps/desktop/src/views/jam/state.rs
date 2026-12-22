@@ -129,6 +129,7 @@ impl JamView {
             self.mix_sync(); // a track's sound may have changed
         }
         self.arm_new(&v);
+        self.waits.note(&v.waiting);
         if let (Some(Ask::Track(op, seen)), Some(id)) = (&mut self.ask, &self.song_id) {
             note_uploads(seen, &v.transfers, id, &op["track"]);
         }

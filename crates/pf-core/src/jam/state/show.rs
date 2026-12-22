@@ -232,6 +232,7 @@ impl JamState {
             open,
             layout: self.layout.clone(),
             transfers: self.transfers(),
+            waiting: self.waiting(),
             sent: self.sent.clone(),
             status: self.status.clone(),
             drive: self.drive_linked,

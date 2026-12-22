@@ -127,8 +127,9 @@ impl Shell {
         })
         .detach();
         cx.subscribe(&jam, |s, jam, _: &jam::questions::Asked, cx| {
+            let yes = jam.read(cx).yes();
             let then = move |_: &mut Self, cx: &mut Context<Self>| jam.update(cx, jam::JamView::answer_yes);
-            s.ask(String::new(), "Delete", then, cx);
+            s.ask(String::new(), yes, then, cx);
             // the words are the jam's, read as they're drawn (`render_confirm`); the jam shows only in one window
             if let Some(c) = s.confirm.as_mut() {
                 c.jam = true;

@@ -11,6 +11,7 @@ use std::time::Instant;
 /// What `rec.json` in the jam folder keeps across launches: Click, Count-in, each song's arms and
 /// each device's recording offset.
 #[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // each its own setting
 pub(crate) struct Kept {
     pub(crate) click: bool,
     pub(crate) count_in: u32,
@@ -28,6 +29,8 @@ pub(crate) struct Kept {
     pub(crate) inputs: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
     pub(crate) click_level: Option<f64>,
+    #[serde(default)]
+    pub(crate) ask_upload: bool,
 }
 
 /// + Track with an input: the strip, the tracks there were, and when to give up (the room or we refused it).
@@ -76,6 +79,7 @@ impl JamView {
         let k = kept(dir);
         self.rec.click = k.click;
         self.rec.click_level = k.click_level;
+        self.rec.ask_upload = k.ask_upload;
         self.rec.count_in = k.count_in.min(2);
         self.rec.arms = song.and_then(|s| k.songs.get(s).cloned()).unwrap_or_default();
         self.rec.inputs = song.and_then(|s| k.inputs.get(s).cloned()).unwrap_or_default();
@@ -98,6 +102,7 @@ impl JamView {
         let mut k = kept(dir);
         k.click = self.rec.click;
         k.click_level = self.rec.click_level;
+        k.ask_upload = self.rec.ask_upload;
         k.count_in = self.rec.count_in;
         k.offsets.clone_from(&self.rec.offsets);
         k.bt_said = self.rec.bt_said;

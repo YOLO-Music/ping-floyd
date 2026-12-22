@@ -116,6 +116,12 @@ Tickets wait at most 60 s for a reconnect (`roomAsk`), and the upload is one bar
 - **Every in-flight item shows in one place**: a transfers chip in the control bar ("2 takes uploading"). Clicking it opens the list. #643's in-place ghosts and rings stay.
 - **Leaving a room mid-upload no longer needs to ask** (#580): the upload just continues later. Leaving mid-*take* still asks.
 
+**Upload takes: ask each time** (#1515, Song settings > Yours, `rec.json`):
+- The setting when Record starts marks the sidecar with `ask` (the recording's id). Its outbox row is **held**: `ask` in the payload and a `next_at` that never comes (`transfer/ask.rs`), so no build sends it, older ones included.
+- One box per room lists every recording that waits: Upload, Discard (asks again) or Not now. Only Discard deletes. Changing the setting back leaves waiting takes waiting.
+- Uploaded, its dry copy follows it (`dry` row, once the take lands). Discarded, the dry copy goes too.
+- The take folder it lands in (`into`) is settled when it finishes, so what others record there meanwhile never takes it in. Track or folder gone by then: a new track or its own region. Song gone: kept, with Save to a file and Discard.
+
 **Cost.** Medium. It's mostly `pf-core::jam::take` plus two tables; the engine writes the sidecar's passes.
 
 **Format:** none.

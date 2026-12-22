@@ -461,6 +461,15 @@ impl JamView {
             }))
             .child(click_level)
             .child(count_in)
+            .child(choices(
+                named("Upload takes"),
+                "jam-set-upload",
+                self.rec.ask_upload,
+                &[(false, "Right away"), (true, "Ask each time")],
+                false,
+                JamView::set_ask_upload,
+                cx,
+            ))
             .child(switch("jam-set-notes", "Show notes", "", !self.vm.layout.hide_notes, {
                 let me = cx.weak_entity();
                 move |_, _, cx| {
