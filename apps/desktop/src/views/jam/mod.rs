@@ -2810,8 +2810,7 @@ impl JamView {
         // the pane's width as last painted (timeline and heads). Every group has one place at a width; only the
         // window's width moves one: nothing that shows or goes pushes another around.
         let w = un(self.bounds.get().size.width) + HEAD_W;
-        // one row that never wraps; below 1100 the strip keeps less and ⋯ holds the rest (#1194)
-        let (wide, compact) = (w >= 1100., w < 760.);
+        let (wide, compact) = self.room();
         let seg = |id: &'static str, icon_name: &'static str, tip: &str, on: bool| {
             tool_btn(id, icon_name, tip, on, pal().accent).aria_toggled(if on { Toggled::True } else { Toggled::False })
         };
@@ -2838,7 +2837,9 @@ impl JamView {
                 .child(click_menu)
         } else {
             click_well = click_well.child(div().relative().child(gear).child(click_menu));
-            div().flex_none().child(Self::more_button(cx))
+            div()
+                .flex_none()
+                .children((!wide || !self.popped).then(|| Self::more_button(cx)))
         };
         let zoom_well = bar_well()
             .child(
@@ -3021,6 +3022,13 @@ impl JamView {
             .border_color(rgb(if self.mix.on { pal().accent } else { line() }))
             .child(row)
             .child(strip)
+    }
+
+    /// The pane's room as last painted: (wide: everything has a place on screen, compact: the strip keeps the least).
+    /// One row that never wraps: what has no place goes to ⋯ (#1194).
+    fn room(&self) -> (bool, bool) {
+        let w = un(self.bounds.get().size.width) + HEAD_W;
+        (w >= 1100., w < 760.)
     }
 
     /// The selection's tools on one row (Logic's region inspector): gain, fades, split, join, delete.
