@@ -122,7 +122,8 @@ impl Drop for Clip {
 
 /// The decoding thread: shows each picture at its time on the wall clock (a late one is skipped for the next),
 /// paused or playing as told; a seek opens the file again there (`open(ms)`). The place it reports is the clock's, so
-/// the sound and the seek bar move on between sparse pictures.
+/// the sound and the seek bar move on between sparse pictures. It ends once the pictures and the stated length are
+/// both through: a file may hold pictures past that length (Windows' encoder), or stop short of it.
 fn run(open: impl Fn(u64) -> Result<Box<dyn ClipDecoder>, String>, ctl: &mpsc::Receiver<Ctl>, out: &Mutex<Out>) {
     let mut dec = match open(0) {
         Ok(d) => d,
@@ -134,9 +135,9 @@ fn run(open: impl Fn(u64) -> Result<Box<dyn ClipDecoder>, String>, ctl: &mpsc::R
     let mut next = dec.next_frame();
     let mut shown = Instant::now();
     loop {
-        let now = clock(base, since).min(length_ms);
+        let now = clock(base, since);
         if since.is_some() {
-            lock(out).at_ms = now;
+            lock(out).at_ms = now.min(length_ms); // only what shows is capped: a picture past the length is still due
         }
         let wait = match (&next, since) {
             (_, None) => None,
@@ -152,6 +153,8 @@ fn run(open: impl Fn(u64) -> Result<Box<dyn ClipDecoder>, String>, ctl: &mpsc::R
                 lock(out).frame = f;
                 continue;
             }
+            // the last picture holds while the length (and its sound) runs on
+            (None, Some(_)) if now < length_ms => Some(Duration::from_millis(length_ms - now).min(STEP)),
             (None, Some(_)) => {
                 // the end: held there until a seek or Play
                 (base, since) = (length_ms, None);
@@ -180,13 +183,13 @@ fn run(open: impl Fn(u64) -> Result<Box<dyn ClipDecoder>, String>, ctl: &mpsc::R
         }
         match play {
             Some(true) => since = since.or_else(|| Some(Instant::now())),
-            Some(false) => (base, since) = (clock(base, since).min(length_ms), None),
+            Some(false) => (base, since) = (clock(base, since), None),
             None => {}
         }
         match msg {
             None => return, // the card let it go
             Some(Ctl::Play(true)) => since = since.or_else(|| Some(Instant::now())),
-            Some(Ctl::Play(false)) => (base, since) = (clock(base, since).min(length_ms), None),
+            Some(Ctl::Play(false)) => (base, since) = (clock(base, since), None),
             Some(Ctl::Seek(ms)) => {
                 match open(ms) {
                     Ok(d) => dec = d,
@@ -593,17 +596,16 @@ pub(super) fn clip_view(
 mod tests {
     use super::*;
 
-    /// Pictures 30 ms apart from `from` on, 3 s in all: long enough that a slow CI machine
-    /// doesn't reach the end by itself.
-    struct Fake(u64);
+    /// Pictures 30 ms apart from the first field on, up to the second; the third is the stated length (all ms).
+    struct Fake(u64, u64, u64);
 
     impl ClipDecoder for Fake {
         fn length(&self) -> f64 {
-            3.0
+            self.2 as f64 / 1000.
         }
 
         fn next_frame(&mut self) -> Option<Frame> {
-            (self.0 < 3000).then(|| {
+            (self.0 < self.1).then(|| {
                 self.0 += 30;
                 Frame {
                     at_ms: self.0 - 30,
@@ -636,7 +638,12 @@ mod tests {
         let o = out.clone();
         let began = std::time::Instant::now();
         let t = std::thread::spawn(move || {
-            run(|ms| Ok(Box::new(Fake(ms - ms % 30)) as Box<dyn ClipDecoder>), &rx, &o);
+            // 3 s: long enough that a slow CI machine doesn't reach the end by itself
+            run(
+                |ms| Ok(Box::new(Fake(ms - ms % 30, 3000, 3000)) as Box<dyn ClipDecoder>),
+                &rx,
+                &o,
+            );
         });
         let (a, _) = until(&out, |(ms, _)| ms >= 60);
         let real = began.elapsed().as_millis() as u64;
@@ -655,6 +662,52 @@ mod tests {
         assert_eq!(end, (3000, true), "played to the end and held there");
         drop(tx);
         t.join().unwrap(); // the card let it go: the thread ends
+    }
+
+    /// Plays a clip of `length` whose last picture is before `pictures`, twice (Play after the end): each time it
+    /// ends, shows `length`, and not before both have gone by.
+    fn ends_and_starts_over(pictures: u64, length: u64) {
+        let (tx, rx) = mpsc::channel();
+        let out = Arc::new(Mutex::new(Out::default()));
+        let o = out.clone();
+        let t = std::thread::spawn(move || {
+            run(
+                |ms| Ok(Box::new(Fake(ms - ms % 30, pictures, length)) as Box<dyn ClipDecoder>),
+                &rx,
+                &o,
+            );
+        });
+        let whole = Duration::from_millis(length.max(pictures.saturating_sub(30)));
+        for round in 0..2 {
+            let began = std::time::Instant::now();
+            if round > 0 {
+                lock(&out).ended = false; // as the card's Play does
+                tx.send(Ctl::Seek(0)).unwrap();
+                tx.send(Ctl::Play(true)).unwrap();
+            }
+            let end = until(&out, |(_, ended)| ended);
+            assert_eq!(end, (length, true), "round {round}");
+            // (a little under: the thread's clock started before ours)
+            let took = began.elapsed() + Duration::from_millis(20);
+            assert!(took >= whole, "round {round} ended after {took:?}");
+        }
+        drop(tx);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn pictures_past_the_stated_length_still_end() {
+        ends_and_starts_over(600, 300);
+    }
+
+    #[test]
+    fn pictures_short_of_the_stated_length_are_held_to_it() {
+        ends_and_starts_over(150, 600);
+    }
+
+    #[test]
+    fn a_stated_length_of_nothing_still_ends() {
+        ends_and_starts_over(150, 0);
     }
 
     /// The card alone, in a list it can be scrolled out of.
