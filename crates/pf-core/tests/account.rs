@@ -630,11 +630,26 @@ async fn one_account_is_one_person_and_voice_on_another_device_moves_us_out() {
         "our own device's row, admin as any device is: {p:?}"
     );
     assert_eq!(ann.voice, pf_proto::Voice::In("lounge".into()));
+    // ...but this device isn't in that call (#1545)
+    assert_eq!((p.elsewhere.as_deref(), p.my_voice()), (Some("lounge"), None));
     assert_eq!(ann.devices, ["Mac app", "Windows browser"]);
     assert_eq!(ann.presence, None, "active as any device is");
     assert_eq!(p.members[1].devices, Vec::<String>::new());
     // only the app is there (#542), said per row; an account is there while any device is
     assert_eq!((ann.lite, p.members[1].lite, p.members[2].lite), (false, true, false));
+    // the call is this device's: nothing is elsewhere
+    let mut here = members.clone();
+    here["members"][0]["voice"] = json!("lounge");
+    here["members"][1]["voice"] = json!(false);
+    s.to_client.send(here.to_string()).unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        core.people
+            .wait_for(|p| p.elsewhere.is_none() && p.my_voice() == Some("lounge")),
+    )
+    .await
+    .unwrap()
+    .unwrap();
 
     core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
     // in voice before the move: the command and the server's frame otherwise race into the Store in either order

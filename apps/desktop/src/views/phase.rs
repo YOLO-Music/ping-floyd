@@ -44,9 +44,9 @@ pub(super) fn retry_text(attempt: u32) -> String {
     format!("Could not connect. Trying again in {wait} s…")
 }
 
-/// Whether the roster has us in a voice channel.
+/// Whether the roster has this device in a voice channel.
 pub(super) fn in_voice(p: &PeopleVm) -> bool {
-    p.members.iter().any(|m| m.is_me && m.voice != pf_proto::Voice::Out)
+    p.my_voice().is_some()
 }
 
 /// The join request for what was typed (or saved): a launch join retries, and a room we are admin of gets its key.

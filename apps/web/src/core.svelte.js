@@ -94,7 +94,7 @@ function onEvent({ t, c }) {
     if (by) invited({ who: by.who, name: by.name, room: c.room });
   }
   else if (t === 'jam' && c.Opened) send('jam', { Open: c.Opened }); // a song we made opens
-  else if (t === 'moved') notice('Your voice moved to your other device.', true);
+  else if (t === 'moved') notice('You joined voice on another device, so you left voice here.', true);
   else if (t === 'ring') ringed.call = c; // Ring.svelte shows it
   else if (t === 'driveSignIn') driveSignIn.url = typeof c === 'string' && c.startsWith('https://accounts.google.com/') ? c : '';
 }
@@ -422,7 +422,7 @@ export function setCameraChoice(change) {
 }
 /** Sends `stream` (the preview) to every friend; a switch while live swaps it in place. */
 export function sendCamera(stream) {
-  if (!me()?.voice) return stream.getTracks().forEach((t) => t.stop()); // left the call while the browser asked
+  if (!myVoice()) return stream.getTracks().forEach((t) => t.stop()); // left the call while the browser asked
   app.setCamera(stream);
   camera.on = true;
   camera.rev++;
@@ -487,7 +487,7 @@ export async function startShare() {
     const [w, h] = SHARE_SIZES[share.res];
     share.sound = await app.openShare(w, h, +share.fps, share.include, () => (share.on = share.sound = false));
     share.on = true;
-    if (!me()?.voice) stopShare(); // left the call while the browser asked
+    if (!myVoice()) stopShare(); // left the call while the browser asked
   } catch (e) {
     if (e?.name !== 'NotAllowedError') notice(`Share: ${e?.message || e}`); // Cancel in the picker is no error
   }
@@ -592,11 +592,8 @@ export function forgetRoom(address, everywhere = true) {
 }
 
 export const me = () => core.people.members.find((m) => m.isMe);
-/** The voice channel we're in, or null. */
-export const myVoice = () => {
-  const v = me()?.voice;
-  return v === undefined || v === false ? null : v;
-};
+/** The voice channel this device is in, or null: our one row is in voice when any device of our account is (#1545). */
+export const myVoice = () => (core.people.elsewhere ? null : me()?.voice || null);
 
 // --- Notifications and Saved (pf-wasm's notify host over pf-core's Notifier and Saved) ---
 /** Where the user looks: `{url, away, channel, dm, dnd, deafened}`; the core decides what's worth a notification. */

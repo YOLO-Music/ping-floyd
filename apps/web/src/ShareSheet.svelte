@@ -3,12 +3,12 @@
   // The screen-share bar (#978), phone first. Watching: a chip per friend who shares (a tap watches that one, full screen
   // and the share sound's volume). Sharing: resolution and framerate chips, the share's sound and Stop share (the browser's
   // own picker chooses the screen; none on an iPhone). The mesh sends a share only to friends who watch it.
-  import { core, send, me, share, canShare, setShare, startShare, stopShare, watching, watch, myShare, shareOf, shareWatchers } from './core.svelte.js';
+  import { core, send, share, myVoice, canShare, setShare, startShare, stopShare, watching, watch, myShare, shareOf, shareWatchers } from './core.svelte.js';
   import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
 
   let { onclose } = $props();
-  const here = $derived(me()?.voice);
+  const here = $derived(myVoice());
   const sharers = $derived(core.people.members.filter((m) => !m.isMe && m.voice === here && core.room.call.shares.includes(m.id)));
   const watched = $derived(sharers.find((m) => watching.ids.includes(m.id)));
   let video = $state();
