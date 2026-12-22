@@ -38,6 +38,9 @@ const DIFFERENT = {
   // access by who (#544) is the room server's: a hosted room keeps its password (it listens on every network, #549)
   grant: { host: 'A hosted room uses its password: share it to invite someone.', worker: 'Access given.' },
   access: { host: 'notice', worker: 'access' },
+  // invite links (#545) give such access, so they are the room server's too: a hosted room's welcome has no links and it
+  // doesn't answer {t:'link'} (its apps keep sharing its address and password); it has no use for a join's inv
+  links: { host: undefined, worker: true },
   // /ee edits (LIMITS.ee): rationed for every admin on the room server; host.ts exempts its own loopback admin, as all limits
   eeLimited: { host: false, worker: true },
   // the Offline list (#610) is of signed-in accounts; host.ts checks no signed identities yet (#549), so it has no
@@ -183,6 +186,7 @@ const cases = {
       'emoji',
       ...(D.adminKeys ? ['key'] : []),
       ...(D.fileMax ? ['fileMax'] : []),
+      ...(D.links ? ['links'] : []),
       ...(D.offline ? ['offline'] : []),
       ...(D.stickers ? ['stickers'] : [])
     ];
@@ -207,7 +211,7 @@ const cases = {
       ['alice', 'anon']
     ); // no name: anon
   },
-  "lite join (#542): no resume and no history, only the messages after since and each channel's newest ts; a resume is ignored; the roster marks it lite; it gets chat live": async (s) => {
+  "lite join (#542): no resume and no history, only the messages after since and each channel's newest ts; a resume is ignored; the roster marks it lite; it gets chat live": async (s, D) => {
     const a = await member(s, 'alice');
     const said = [];
     for (const text of ['one', 'two', 'three']) {
@@ -215,7 +219,7 @@ const cases = {
       said.push((await until(a, 'chat', (m) => m.msg.text === text)).msg);
     }
     const b = await member(s, 'bob', { lite: { since: { general: said[0].ts, random: 'junk' } }, resume: { id: a.id, secret: a.welcome.resume } });
-    assert.deepEqual(Object.keys(b.welcome).sort(), ['channels', 'history', 'id', 'latest', 'lite', 'mine', 't', 'v', 'voiceChannels']);
+    assert.deepEqual(Object.keys(b.welcome).sort(), ['channels', 'history', 'id', 'latest', ...(D.links ? ['links'] : []), 'lite', 'mine', 't', 'v', 'voiceChannels']);
     assert.deepEqual(
       b.welcome.history.general.map((m) => m.text),
       said.filter((m) => m.ts > said[0].ts).map((m) => m.text)
@@ -1584,6 +1588,16 @@ const cases = {
     assert.equal((await a.next('notice')).text, D.grant);
     a.send({ t: 'admin', do: 'access' });
     assert.ok(await a.next(D.access));
+  },
+  'invite links: only the room server offers and makes them (DIFFERENT); a code never stands in for a hosted room\'s password': async (s, D) => {
+    const a = await member(s, 'alice');
+    assert.equal(a.welcome.links, D.links);
+    a.send({ t: 'link' });
+    const { code = 'A'.repeat(22) } = (await a.next('link', 500)) ?? {};
+    assert.equal(code !== 'A'.repeat(22), !!D.links);
+    const b = connect(s, '10.0.0.2');
+    await b.join('bob', 'nope', { inv: code, ownerKey: 'bob-owner-key-0123456789' });
+    assert.ok(await b.next(D.links ? 'welcome' : 'error', 3000));
   },
   "GIF search: an error that says why (DIFFERENT: the key is the room server's)": async (s, D) => {
     const a = await member(s, 'alice');

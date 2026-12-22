@@ -294,6 +294,8 @@ pub struct JamView {
     /// The groups you folded (`song:group`).
     // shortcut: kept while the app runs only; save it with the layout if people miss it
     folded_groups: BTreeSet<String>,
+    /// The groups you edit region by region (`song:group`); the others are linked.
+    unlinked_groups: BTreeSet<String>,
     group_lift: Option<groups::GroupLift>,
     /// What Copy took: (track id, the region as the song has it).
     copied: Vec<(Value, Value)>,
@@ -455,6 +457,7 @@ impl JamView {
             solo: BTreeSet::new(),
             heads: BTreeSet::new(),
             folded_groups: BTreeSet::new(),
+            unlinked_groups: BTreeSet::new(),
             group_lift: None,
             copied: Vec::new(),
             menu: None,
