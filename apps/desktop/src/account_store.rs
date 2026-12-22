@@ -17,7 +17,14 @@ use crate::rooms::write_atomic;
 const GONE_MAX: usize = 30;
 const ADMIN: &str = "adminKey:";
 /// The synced keys the mixer keeps, so they're in its file; each with what a sync keeps beside it (`scenes:more`).
-const MIXER: [&str; 4] = ["racks", "scenes", "stripPresets", "presetsGone"];
+const MIXER: [&str; 6] = [
+    "racks",
+    "racksSaving",
+    "racksPull",
+    "scenes",
+    "stripPresets",
+    "presetsGone",
+];
 
 fn is_mixer(k: &str) -> bool {
     MIXER.contains(&k.split(':').next().unwrap_or_default())

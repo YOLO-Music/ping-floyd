@@ -391,6 +391,7 @@ fn plays_for_sends_the_track_only_into_the_call_and_a_play_for_everyone_holds_it
         }
     }
     // leaving (or changing) the voice channel goes back to Just me
+    m.apply(C::InChannel(Some(true)), &st);
     m.apply(C::InCall(true), &st);
     assert!(m.apply(C::LeftChannel, &st).contains(&track(false)));
     assert_eq!(m.vm().plays_for, PlaysFor::Me);
@@ -3627,10 +3628,45 @@ fn a_fresh_strip_on_a_mic_with_no_outputs_plays_friends_on_the_default_output() 
 fn alone_in_a_channel_is_in_it_but_has_no_one_to_play_for() {
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);
-    m.apply(C::InChannel(true), &st);
+    m.apply(C::InChannel(Some(false)), &st);
+    m.apply(C::InCall(true), &st); // a cue plays: the same hold as a call's
     assert!(m.vm().in_channel && !m.vm().can_play_all);
-    m.apply(C::InCall(true), &st); // someone else is there: the call starts
+    m.apply(C::InChannel(Some(true)), &st);
     assert!(m.vm().can_play_all);
+}
+
+#[test]
+fn saved_is_said_only_once_the_account_says_so() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    st.set("racksOffered", "1");
+    let mut m = Mixer::load(&st);
+    let status = |m: &Mixer| m.vm().scene_status.unwrap();
+    m.apply(C::Scene(S::Open), &st);
+    assert_eq!(
+        st.get("racksPull"),
+        Some("1".into()),
+        "the panel asks what the account holds"
+    );
+    let checking = |m: &Mixer| m.vm().account_racks.unwrap().checking;
+    // until the account has answered, a save could replace racks not seen yet without asking
+    m.apply(C::Scene(S::SaveRacks), &st);
+    assert!(checking(&m) && st.get("racks").is_none(), "held");
+    st.remove("racksPull"); // answered, or failed: offline still saves
+    m.apply(C::Scene(S::Look), &st);
+    assert!(!checking(&m));
+    m.apply(C::Scene(S::SaveRacks), &st);
+    assert!(status(&m).starts_with("Saving your racks"), "{}", status(&m));
+    st.set("racksSaving", "No connection.");
+    m.apply(C::Scene(S::Look), &st);
+    assert!(
+        status(&m).contains("aren't saved yet. No connection."),
+        "{}",
+        status(&m)
+    );
+    st.set("racksSaving", "saved");
+    m.apply(C::Scene(S::Look), &st);
+    assert_eq!(status(&m), "Saved your racks to your account");
 }
 
 /// #1396: a strip with no device named opens two inputs, so an interface's In 3 to In 8 were offered and silent.

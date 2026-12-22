@@ -411,8 +411,8 @@ impl Mixer {
             in_sync: (self.track_delay.filter(|_| self.plays_for == super::PlaysFor::Call))
                 .map(|f| format!("In sync (+{:.0} ms)", f64::from(f) / 48.0)),
             can_play_call: self.strips.iter().any(super::Strip::low_latency),
-            can_play_all: self.held.1,
-            in_channel: self.in_channel,
+            can_play_all: self.channel == Some(true),
+            in_channel: self.channel.is_some(),
             instrument_sends: self.instrument_sends(),
         }
     }

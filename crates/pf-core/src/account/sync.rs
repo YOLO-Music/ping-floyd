@@ -587,14 +587,9 @@ pub(crate) fn scan(st: &impl Storage, stamps: &mut Stamps, now: u64) -> bool {
         if stamps.get(&k).and_then(|s| s.hash.clone()) == h {
             continue;
         }
-        stamps.insert(
-            k,
-            Stamp {
-                t: now,
-                hash: h,
-                up: true,
-            },
-        );
+        // past the value it replaces, so a slow clock here still counts as newer
+        let t = now.max(stamps.get(&k).map_or(0, |s| s.t + 1));
+        stamps.insert(k, Stamp { t, hash: h, up: true });
         changed = true;
     }
     changed

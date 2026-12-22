@@ -195,6 +195,23 @@ impl Shell {
                     c.no = "Keep them";
                 }
             }
+            AccountEvent::AskSignOutUnsaved => {
+                let (yes, no) = (self.acct.tx.clone(), self.acct.tx.clone());
+                self.ask_or(
+                    "The racks you saved haven't reached your account yet. Sign out and lose that save?",
+                    "Sign out anyway",
+                    move |_, _| {
+                        drop(yes.send(AccountCommand::SignOutUnsaved(true)));
+                    },
+                    Some(Box::new(move |_, _| {
+                        drop(no.send(AccountCommand::SignOutUnsaved(false)));
+                    })),
+                    cx,
+                );
+                if let Some(c) = self.confirm.as_mut() {
+                    c.no = "Stay signed in";
+                }
+            }
             // a recovery code is shown once: copied for you, since text here can't be selected
             AccountEvent::Recovery { code, reload } => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
@@ -239,8 +256,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// The account changed Your rooms or the name: read them again (the rejoin today's reload does isn't needed: the room
-    /// you're in stays).
     /// The mixer reads its saved scenes, presets and account racks again: a sync may have changed them.
     fn reread_mixer(&self) {
         drop(
@@ -250,6 +265,8 @@ impl Shell {
         );
     }
 
+    /// The account changed Your rooms or the name: read them again (the rejoin today's reload does isn't needed: the room
+    /// you're in stays).
     fn reload_synced(&mut self, cx: &mut Context<Self>) {
         self.saved = Saved::load(&self.settings);
         self.reread_mixer();

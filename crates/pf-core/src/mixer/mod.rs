@@ -259,8 +259,9 @@ pub enum MixerCommand {
     InCall(bool),
     /// You left the voice channel, or moved to another: Plays for goes back to Just me.
     LeftChannel,
-    /// You're in a voice channel, with or without company ([`MixerCommand::InCall`] waits for someone to call).
-    InChannel(bool),
+    /// Your voice channel: `None` out of one, else whether someone else is in it. ([`MixerCommand::InCall`] can't
+    /// say: a cue holds it too.)
+    InChannel(Option<bool>),
     /// The voice channel's Mute is on, as [`MixerVm::mute_the_call`] asked: the lone strip's own Mute goes.
     CallMuted,
     /// The call's Deafen: Hear and Solo are silent under it, and come back after.
@@ -764,7 +765,7 @@ pub struct Mixer {
     device: Device,
     /// Who needs the device open: (the window, a call, the jam room), as today's `rtc.hold`.
     held: (bool, bool, bool),
-    in_channel: bool,
+    channel: Option<bool>,
     /// A jam take is under way, and a Shared switch came during it: the device reopens when it ends.
     taking: (bool, bool),
     /// The devices listed during the take: they count once it ends, so no strip changes its mic mid-take.
@@ -801,6 +802,8 @@ pub struct Mixer {
     presets: Vec<Json>,
     /// The account's effect racks, while its server keeps them.
     account_racks: Option<RacksVm>,
+    /// A save of the racks not yet on the server: what to say after its status.
+    racks_saving: Option<String>,
     /// Plug-in names saved with them, for one not installed here.
     rack_names: std::collections::BTreeMap<String, String>,
     /// The mix's fingerprint as last saved or loaded as a scene.
@@ -891,7 +894,7 @@ impl Mixer {
             app_problems: Default::default(),
             sent: Sent::default(),
             held: (false, false, false),
-            in_channel: false,
+            channel: None,
             taking: (false, false),
             held_list: None,
             take_output: None,
@@ -912,6 +915,7 @@ impl Mixer {
             scenes: Vec::new(),
             presets: Vec::new(),
             account_racks: None,
+            racks_saving: None,
             rack_names: std::collections::BTreeMap::new(),
             last_scene: None,
             scene_status: None,
@@ -1402,8 +1406,8 @@ impl Mixer {
                 self.plays_was = None;
                 return vec![];
             }
-            C::InChannel(on) => {
-                self.in_channel = on;
+            C::InChannel(company) => {
+                self.channel = company;
                 return vec![];
             }
             C::SongVolume(db) => {
