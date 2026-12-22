@@ -3259,7 +3259,8 @@ impl JamView {
                     })
                     .when(wide, |d| d.child(heights))
                     .child(self.chat_button(cx))
-                    .when(wide, |d| d.child(self.notes_button(cx))),
+                    // hidden notes: the chip and its count stay at every width, so they aren't forgotten
+                    .when(wide || self.vm.layout.hide_notes, |d| d.child(self.notes_button(cx))),
             );
         // Mix tints the song (today's `.jam.mixing`): an accent line under the bar
         let strip = strip
@@ -4232,20 +4233,10 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             q(a.r(x, RULER_H - MARK_H - 6., 1., 6.), rgb(pal().row));
         }
     }
-    for &(n0, n1, row) in &p.bands {
-        // a note over a range: shaded across the tracks, or its own
+    // a note over a range with no lane: shaded across the tracks (a lane's own is drawn over its regions, below)
+    for &(n0, n1, _) in p.bands.iter().filter(|b| b.2.is_none()) {
         let (xa, xb) = (g.x(n0) as f32, g.x(n1) as f32);
-        let (top, high) = match row.and_then(|t| Some((p.tops.get(t)?, p.rows.get(t)?))) {
-            Some((y, r)) => {
-                let top = RULER_H + y - p.y0;
-                (top.max(RULER_H), (top + r.h - top.max(RULER_H)).max(0.0))
-            }
-            None => (RULER_H, h - RULER_H),
-        };
-        q(
-            a.r(xa, top, xb - xa, high),
-            alpha(pal().link, if row.is_some() { 0.16 } else { 0.08 }),
-        );
+        q(a.r(xa, RULER_H, xb - xa, h - RULER_H), alpha(pal().link, 0.08));
     }
     if let Some((p0, p1)) = p.punch {
         // Punch's own brace under the cycle's, and its span tinted red across the tracks (Logic's)
@@ -4340,6 +4331,11 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
                     q(a.r(xa, ly, xb - xa, LANE_H - 1.), alpha(pal().accent, 0.35));
                 }
             }
+        }
+        for &(n0, n1, _) in p.bands.iter().filter(|b| b.2 == Some(ti)) {
+            let (xa, xb) = (g.x(n0) as f32, g.x(n1) as f32);
+            let y0 = top.max(RULER_H);
+            q(a.r(xa, y0, xb - xa, (top + r.base - y0).max(0.0)), alpha(pal().link, 0.22));
         }
     }
     // your takes on their way up: a ghost where each lands, with a ring turning (a pulse) at its corner

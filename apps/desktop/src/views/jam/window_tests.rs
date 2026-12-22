@@ -1257,7 +1257,7 @@ fn a_note_lands_on_the_picked_or_clicked_track(cx: &mut TestAppContext) {
             100.,
             0,
             "menu-row-Add note here",
-            json!({ "do": "comment", "at": 24_000.0, "text": "hi", "track": 1, "clip": 1 }),
+            json!({ "do": "comment", "at": 120_000.0, "text": "hi", "track": 1, "clip": 1 }),
         ),
     ] {
         v.simulate_mouse_down(at(x, row), MouseButton::Right, Modifiers::none());

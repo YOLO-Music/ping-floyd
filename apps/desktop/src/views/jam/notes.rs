@@ -227,7 +227,8 @@ impl JamView {
                 };
                 if let Some((track, clip)) = on {
                     op["track"] = track;
-                    // on a region it travels with it, its `at` counting from the start
+                    // on a region it travels with it: the op still says where on the timeline (the room takes the
+                    // region's start off), inside the region
                     let region = clip.and_then(|id| {
                         let s = self.song.as_ref()?;
                         s.clips()
@@ -241,7 +242,7 @@ impl JamView {
                             start
                         };
                         op["clip"] = id;
-                        op["at"] = json!((at - start).round());
+                        op["at"] = json!(at.round());
                     }
                 }
                 if len > 0.0 {
