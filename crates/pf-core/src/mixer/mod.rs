@@ -759,7 +759,8 @@ pub struct Mixer {
     taking: (bool, bool),
     /// The devices listed during the take: they count once it ends, so no strip changes its mic mid-take.
     held_list: Option<Vec<AudioDevice>>,
-    /// The ids of devices seen connected beside another with the same name: neither is the other come back.
+    /// The ids of devices ever seen connected beside another with the same name: neither is the other come back.
+    /// Saved under `twins`, on this computer only.
     twins: std::collections::HashSet<String>,
     /// Frames per callback the device opens with. Saved under `buffer`.
     buffer: u32,
@@ -871,7 +872,7 @@ impl Mixer {
             held: (false, false, false),
             taking: (false, false),
             held_list: None,
-            twins: std::collections::HashSet::new(),
+            twins: (st.get("twins").and_then(|t| serde_json::from_str(&t).ok())).unwrap_or_default(),
             buffer_note: None,
             idle: None,
             call_let_go: false,
