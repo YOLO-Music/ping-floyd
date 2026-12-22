@@ -47,6 +47,7 @@ impl JamView {
             self.sel.clear();
             self.roll.open = None;
             self.roll.touched.clear();
+            self.making = None;
             self.track = None;
             self.bars = None; // the menu's boxes were the last song's
             self.lcd.scrub = None; // the typing box goes in `lcd_follow_selection`, which has the window
@@ -129,6 +130,7 @@ impl JamView {
             self.mix_sync(); // a track's sound may have changed
         }
         self.arm_new(&v);
+        self.region_made(&v);
         self.waits.note(&v.waiting);
         self.player.held(held::held(&v.waiting));
         self.mix_sync(); // a held take is something for its track's rack to play
