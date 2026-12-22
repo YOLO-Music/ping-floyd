@@ -520,7 +520,7 @@ impl JamState {
 
     /// The song a take of ours is under way on.
     pub fn my_take(&self) -> Option<String> {
-        self.take.clone()
+        self.take.clone().or_else(|| self.held())
     }
 
     /// The song our record lock is on in the room.
