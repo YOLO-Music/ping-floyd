@@ -5,7 +5,7 @@ import { openLite, setLook, titleOf } from './core.svelte.js';
 import { showAlerts } from './notify.svelte.js';
 import { wanted } from './lite-rules.js';
 
-export const lite = $state({ rooms: {} }); // address -> { unread, mentions, reads }
+export const lite = $state({ rooms: {}, rev: 0 }); // address -> { unread, mentions, reads }; rev: a roster changed
 const open = new Map(); // address -> the session
 const refused = new Set();
 
@@ -18,6 +18,7 @@ export function syncLite(here, rooms, name) {
     session.free();
     open.delete(address);
     delete lite.rooms[address];
+    lite.rev++;
   }
   for (const address of want) {
     if (open.has(address)) continue;
@@ -27,6 +28,7 @@ export function syncLite(here, rooms, name) {
         address,
         openLite(address, name, room.password ?? '', (v) => {
           if (!open.has(address)) return;
+          if (v.people) return lite.rev++;
           if (v.look) return setLook(address, v.look.name, v.look.pic);
           if (v.refused) return refused.add(address), dropLite(address);
           // pf-core's Notifier for that room decided (its levels and mutes, DND, the switches); a click on one opens nothing yet
@@ -49,6 +51,7 @@ export function dropLite(address) {
   open.get(address)?.free();
   open.delete(address);
   delete lite.rooms[address];
+  lite.rev++;
 }
 
 /** Ends every session (leaving the room, or the page's end). */

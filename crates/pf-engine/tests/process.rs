@@ -1780,6 +1780,7 @@ fn a_stem_track_plays_through_its_jam_strip_only() {
 /// A group's rack that moves or appears while its layout loads a slow plug-in: nothing gets louder than the track
 /// is set, before, during or after; a reopened device still mixes it at that; and a group's rack has no dry take.
 #[test]
+#[allow(clippy::too_many_lines)] // one engine through each change in turn
 fn a_track_group_keeps_its_level_while_a_layout_loads_and_through_a_reopen() {
     const SET: f32 = 0.05;
     let (client, notices, _reader) = start("group", &["--test-inserts"]);

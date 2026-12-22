@@ -76,7 +76,7 @@ fn slot(s: &EngineSlot, found: &BTreeMap<String, Found>) -> Option<SlotSpec> {
             class: f.class.clone(),
             component,
             controller,
-            instrument: false,
+            instrument: f.plugin.instrument,
         },
         bypass: s.bypass,
     })
@@ -408,16 +408,57 @@ fn watch_default_output(client: Option<&Arc<Client>>) -> Option<pf_engine::Defau
     .ok()
 }
 
+/// Test copies: `PF_TEST_INSERTS=1` lists the engine's stand-ins instead of this computer's plug-ins.
+fn stand_ins() -> bool {
+    std::env::var_os("PF_TEST_INSERTS").is_some()
+}
+
+/// The stand-ins as a scan would find them: an instrument, one silent until its window opens, and an effect.
+fn stand_in_plugins() -> BTreeMap<String, Found> {
+    [
+        ("synth", "Glass Synth", true, '5'),
+        ("kit", "Empty Drums", true, '7'),
+        ("echo", "Echo", false, 'E'),
+    ]
+    .map(|(class, name, instrument, digit)| {
+        let plugin = Plugin {
+            uid: uid_of(&digit.to_string().repeat(32)),
+            name: name.into(),
+            vendor: "Stand-in".into(),
+            aliases: Vec::new(),
+            instrument,
+        };
+        let found = Found {
+            bundle: "pf-engine:test".into(),
+            class: class.into(),
+            plugin,
+        };
+        (found.plugin.uid.clone(), found)
+    })
+    .into()
+}
+
 impl Engine {
+    /// Whether [`Self::scan`] has anything to look for: a test copy leaves this computer's plug-ins alone.
+    pub fn can_scan(&self) -> bool {
+        !self.mute_audio || stand_ins()
+    }
+
     /// Starts `pf-engine` (beside the app's binary), with what calls read of it. A failure is logged: the mixer still
     /// works, silent, and there are no calls. Device news, plug-in states and load failures go to the mixer on `mixer`.
     pub fn start(state_dir: &Path, mute_audio: bool, mixer: UnboundedSender<MixerCommand>) -> (Self, Option<Taps>) {
+        let mut args = Vec::new();
+        // test copies: PF_NULL_SILENT=<file> silences the null device's tone while that file exists (No signal)
+        if let Some(f) = std::env::var("PF_NULL_SILENT").ok().filter(|_| mute_audio) {
+            args.extend(["--null-silent".into(), f]);
+        }
+        if mute_audio && stand_ins() {
+            args.push("--test-inserts".into());
+        }
         let config = Config {
             exe: crate::call::engine_exe(),
             state_dir: state_dir.to_path_buf(),
-            // test copies: PF_NULL_SILENT=<file> silences the null device's tone while that file exists (No signal)
-            args: (std::env::var("PF_NULL_SILENT").ok().filter(|_| mute_audio))
-                .map_or_else(Vec::new, |f| vec!["--null-silent".into(), f]),
+            args,
         };
         let (client, taps) = match Client::start(config) {
             Ok((mut client, notices)) => {
@@ -518,6 +559,18 @@ impl Engine {
     /// the UI thread.
     pub fn scan(&self, again: bool) -> Vec<Plugin> {
         let _one = self.scanning.lock();
+        if self.mute_audio {
+            let list = if stand_ins() {
+                stand_in_plugins()
+            } else {
+                BTreeMap::new()
+            };
+            let plugins = list.values().map(|f| f.plugin.clone()).collect();
+            if let Ok(mut f) = self.found.lock() {
+                *f = list;
+            }
+            return plugins;
+        }
         if let Ok(f) = self.found.lock()
             && !f.is_empty()
             && !again
@@ -538,6 +591,7 @@ impl Engine {
                 Ok(list) => {
                     for p in list {
                         let class = p.class.to_string();
+                        let instrument = p.is_instrument();
                         let uid = uid_of(&class);
                         let mut aliases = super::racks::aliases(&today, &p.name, &p.vendor);
                         aliases.push(uid_of(
@@ -553,6 +607,7 @@ impl Engine {
                                     uid,
                                     name: p.name,
                                     vendor: p.vendor,
+                                    instrument,
                                 },
                             },
                         );
@@ -579,6 +634,9 @@ impl Engine {
 }
 
 #[cfg(test)]
+mod reopen_tests;
+
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
@@ -593,6 +651,7 @@ mod tests {
                 uid: uid_of(&class),
                 name: "Fuzz".into(),
                 vendor: "Acme".into(),
+                instrument: false,
             },
         };
         BTreeMap::from([(f.plugin.uid.clone(), f)])

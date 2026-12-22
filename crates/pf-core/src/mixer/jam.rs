@@ -3,8 +3,8 @@
 use crate::platform::Storage;
 
 use super::{
-    EngineChange, EngineInput, EngineMix, EngineStrip, JamRack, MAX_STRIPS, Mixer, RackFile, Strip, from_db, new_input,
-    to_db,
+    EngineChange, EngineInput, EngineMix, EngineStrip, JamRack, MAX_STRIPS, Mixer, RackFile, Saved, Slot, Strip,
+    from_db, new_input, to_db,
 };
 
 impl Mixer {
@@ -43,6 +43,7 @@ impl Mixer {
         // Jam runs only the tracks that have inserts: a strip is one of 16
         tracks.retain(|t| {
             t.keep
+                || t.instrument.is_some()
                 || (st.get(&format!("rack:jam-{song}-{}", t.track)))
                     .and_then(|f| serde_json::from_str::<RackFile>(&f).ok())
                     .is_some_and(|f| f.slots.iter().any(Option::is_some))
@@ -51,6 +52,7 @@ impl Mixer {
             && (self.jam.iter().zip(&tracks))
                 .all(|(s, t)| s.input.key.as_deref() == Some(&format!("jam-{song}-{}", t.track)));
         let mut old = std::mem::take(&mut self.jam);
+        let mut moved = Vec::new();
         for t in tracks {
             let key = format!("jam-{song}-{}", t.track);
             let kept = old.iter().position(|s| s.input.key.as_deref() == Some(&key));
@@ -64,9 +66,15 @@ impl Mixer {
             strip.input.name = Some(t.name);
             strip.input.gain = from_db(t.gain_db);
             strip.input.pan = Some(t.pan.clamp(-1.0, 1.0));
+            if self.seat(&mut strip, t.instrument) {
+                moved.push(self.strips.len() + self.jam.len());
+            }
             self.jam.push(strip);
         }
-        if !same {
+        for i in &moved {
+            self.save_rack(*i, st);
+        }
+        if !same || !moved.is_empty() {
             return vec![self.layout()];
         }
         // the same racks: only their volumes and pans
@@ -77,5 +85,46 @@ impl Mixer {
                 mix: self.jam_strip(k, s).mix,
             })
             .collect()
+    }
+
+    /// Whether engine place `i`'s slot `slot` is a jam track's instrument: it stays there while the track plays it.
+    pub(super) fn is_instrument(&self, i: usize, slot: usize) -> bool {
+        slot == 0 && i >= self.strips.len() && self.place(i).is_some_and(|s| self.has_instrument(s))
+    }
+
+    fn has_instrument(&self, s: &Strip) -> bool {
+        let uid = s.slots[0].as_ref().map(|x| &x.saved.uid);
+        self.plugins.iter().any(|p| p.instrument && Some(&p.uid) == uid)
+    }
+
+    /// Puts the track's instrument in `s`'s first slot, its effects after it, and takes out one the track no longer
+    /// plays; true when that changed something. One that isn't scanned here stays saved.
+    fn seat(&self, s: &mut Strip, uid: Option<String>) -> bool {
+        let had = self.has_instrument(s);
+        let Some(uid) = uid else {
+            if had {
+                s.slots[0] = None;
+            }
+            return had;
+        };
+        if s.slots[0].as_ref().is_some_and(|x| x.saved.uid == uid) {
+            return false;
+        }
+        if !had {
+            let Some(free) = s.slots.iter().position(Option::is_none) else {
+                return false; // 15 effects: the track plays its bounce
+            };
+            s.slots[..=free].rotate_right(1);
+        }
+        s.slots[0] = Some(Slot {
+            saved: Saved {
+                uid,
+                state: None,
+                bypass: false,
+            },
+            failed: None,
+            turns: 0,
+        });
+        true
     }
 }

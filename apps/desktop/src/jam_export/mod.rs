@@ -11,6 +11,7 @@
 //! and draws it under its button (e.g. in `anchored()`). Escape or the × dismisses it. `set_song` keeps it current.
 mod decode;
 pub mod drag;
+pub(crate) mod part;
 mod run;
 
 use std::path::PathBuf;
@@ -162,7 +163,8 @@ impl ExportPopover {
         }
         let (from, to) = self.range();
         let stems = self.stems && !bounce;
-        let mut jobs = match jobs(&self.of.song, stems, from, to) {
+        let heard = (self.of.heard)(cx);
+        let mut jobs = match jobs(&self.of.song, stems, from, to, &heard.live(&self.of.song)) {
             Ok(j) => j,
             Err(e) => return self.say(Status::Failed(e.to_string()), cx),
         };
@@ -175,7 +177,7 @@ impl ExportPopover {
             jobs,
             from,
             to,
-            heard: (self.of.heard)(cx),
+            heard,
             tail: !self.use_cycle,
             format: if bounce { Format::Flac } else { self.format },
             normalize: self.normalize,

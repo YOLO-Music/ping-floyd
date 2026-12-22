@@ -266,41 +266,6 @@ impl JamView {
         });
         self.send(JamCmd::Op(json!({ "do": "addtrack" })));
     }
-
-    /// + Track (today's addTrackItems): an audio track, or an instrument track playing a built-in sound.
-    // shortcut: no VST3 instruments yet (the engine plays no plug-in sound); add with it.
-    pub(super) fn add_track_menu(&mut self, e: &ClickEvent, w: &mut gpui::Window, cx: &mut Context<Self>) {
-        let me = cx.weak_entity();
-        let add = |label: &'static str, sound: Option<&'static str>| {
-            let me = me.clone();
-            MenuItem::new(label, move |_, cx| {
-                let op = match sound {
-                    Some(kind) => json!({ "do": "addtrack", "sound": { "kind": kind } }),
-                    None => json!({ "do": "addtrack" }),
-                };
-                me.update(cx, |s, _| {
-                    s.rec.arm_next = None; // this track is a plain one
-                    s.send(JamCmd::Op(op));
-                })
-                .ok();
-            })
-        };
-        let mut items = vec![
-            add("Audio track", None),
-            add("Keys", Some("keys")),
-            add("Bass", Some("bass")),
-            add("Pad", Some("pad")),
-            add("Drums", Some("drums")),
-        ];
-        // an audio track with its input picked and armed
-        for (key, name) in self.player.strips() {
-            let me = cx.weak_entity();
-            items.push(MenuItem::new(format!("Audio track, record {name}"), move |_, cx| {
-                me.update(cx, |s, cx| s.add_armed_track(&key, cx)).ok();
-            }));
-        }
-        self.open_menu("Add a track", e.position(), items, w, cx);
-    }
 }
 
 #[cfg(test)]

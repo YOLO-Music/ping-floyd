@@ -273,7 +273,7 @@ impl JamView {
                 tool_btn(
                     "jam-add-track",
                     "plus",
-                    "Add a track: audio, or Keys, Bass, Pad, Drums",
+                    "Add a track: audio, a built-in sound or a plug-in",
                     false,
                     pal().accent,
                 )

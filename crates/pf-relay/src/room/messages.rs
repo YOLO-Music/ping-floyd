@@ -49,6 +49,7 @@ impl Room {
             "pins" => self.pins(id, msg),
             "search" => self.search(id, msg),
             "read" => self.read(id, msg),
+            "songNews" => self.song_news(id, msg),
             "admin" => self.admin(id, msg),
             "jam" => self.jam(id, msg),
             "grant" => self.notice(id, HOSTED_ACCESS, None),

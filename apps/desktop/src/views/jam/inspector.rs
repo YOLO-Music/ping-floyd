@@ -6,6 +6,7 @@ use std::time::Instant;
 use gpui::{ClickEvent, Context, IntoElement, Role, SharedString, Styled, Window, div, prelude::*, px, rgb};
 use pf_core::{MixerCommand, PlaysFor, SONG_MAX_DB};
 
+use super::instrument::Here;
 use super::model::{self, Song};
 use super::track::Naming;
 use super::{JamView, btn, color_of, u};
@@ -223,6 +224,24 @@ impl JamView {
                 .into_any_element()
             });
         col = col.child(row("Input").children(r).child(input));
+        if let Some((name, here)) = self.instrument(&t.id) {
+            let id = t.id.clone();
+            let open = btn(
+                "jam-insp-sound",
+                SharedString::from(name.clone()),
+                &format!("Open {name}'s window"),
+            )
+            .min_w(u(0.))
+            .truncate()
+            .on_click(cx.listener(move |s, _, _, _| s.open_instrument(&id)));
+            col = col.child(row("Plug-in").child(match &here {
+                Here::Not(why) => muted_text(format!("{name} {why}: you hear its bounces")).into_any_element(),
+                _ => open.into_any_element(),
+            }));
+            if matches!(here, Here::Plays(_)) {
+                col = col.child(row("Keyboard").child(self.keyboard_pick(cx)));
+            }
+        }
         if !extras.is_empty() {
             col = col.child(row("").flex_wrap().children(extras));
         }
@@ -353,5 +372,9 @@ impl JamView {
 }
 
 fn muted(text: &'static str) -> gpui::Div {
+    muted_text(text.to_owned())
+}
+
+fn muted_text(text: String) -> gpui::Div {
     div().text_size(u(11.)).text_color(rgb(pal().muted)).child(text)
 }

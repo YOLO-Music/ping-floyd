@@ -47,8 +47,11 @@ fn source(i: usize, n: usize) -> f32 {
     ((x >> 8) as f32 / (1 << 24) as f32 - 0.5) * 0.2
 }
 
+/// A track's sound, its stem with the strip it names (`None`: no rack), and its gain.
+type Part = (Vec<f32>, Option<(usize, u32)>, f32);
+
 /// Each track on its stem, with the strip it names; `None`: no rack, so on the pair.
-fn song(tracks: &[(Vec<f32>, Option<(usize, u32)>, f32)]) -> Arc<Song> {
+fn song(tracks: &[Part]) -> Arc<Song> {
     let tracks = tracks.iter().map(|(audio, stem, gain)| {
         let mut t = track(vec![piece(vec![audio.clone()], 0, 0, audio.len() as u64)]);
         (t.stem, t.rack, t.gain) = (stem.map(|s| s.0), stem.map_or(0, |s| s.1), *gain);
@@ -330,12 +333,7 @@ fn an_instrument_in_a_group_plays_on_the_note_and_leaves_none_down() {
 
 /// The blocks between a `Strips` request and its graph, and after it, with the song as it was: each no louder than
 /// `loud`, and `settled` at the end of each.
-fn changes(
-    before: Layout,
-    tracks: &[(Vec<f32>, Option<(usize, u32)>, f32)],
-    after: impl Fn() -> Layout,
-    loud: f32,
-) -> Rig {
+fn changes(before: Layout, tracks: &[Part], after: impl Fn() -> Layout, loud: f32) -> Rig {
     let mut rig = Rig::new();
     rig.apply(before);
     rig.send(Msg::Song(song(tracks)));

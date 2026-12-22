@@ -7,9 +7,8 @@ use std::time::Duration;
 
 use pf_core::jam::tree;
 use pf_core::jam::vm::JamVm;
-use pf_core::{AccountCommand, Clock, Command, Conn, Error, Http, HttpAnswer, ReadStore, RoomUrl, Socket, Storage};
+use pf_core::{AccountCommand, Clock, Command, Conn, Error, Http, HttpAnswer, KeepPeople, Socket, Storage};
 use pf_core::{ChatVm, PeopleVm};
-use pf_proto::Ms;
 use tokio::sync::{mpsc, oneshot, watch};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -119,41 +118,6 @@ impl Socket for WebSock {
     }
 }
 
-/// Per-device read times in today's `localStorage["seen:<room url>"]` (`{channel: ms}`, ADR-040).
-#[derive(Clone, Copy, Default)]
-struct LocalReads;
-
-fn local() -> Option<web_sys::Storage> {
-    web_sys::window()?.local_storage().ok()?
-}
-
-impl ReadStore for LocalReads {
-    fn load(&self, url: &RoomUrl) -> BTreeMap<String, Ms> {
-        local()
-            .and_then(|s| s.get_item(&format!("seen:{}", url.0)).ok()?)
-            .and_then(|j| serde_json::from_str::<BTreeMap<String, serde_json::Value>>(&j).ok())
-            .map_or_default(|m| {
-                m.into_iter()
-                    .filter_map(|(c, t)| Some((c, Ms(t.as_f64()? as u64))))
-                    .collect()
-            })
-    }
-
-    fn save(&self, url: &RoomUrl, reads: &BTreeMap<String, Ms>) {
-        if let (Some(s), Ok(j)) = (local(), serde_json::to_string(reads)) {
-            let _ = s.set_item(&format!("seen:{}", url.0), &j);
-        }
-    }
-
-    fn people(&self) -> Option<String> {
-        LocalStore.get("people")
-    }
-
-    fn keep_people(&self, people: &str) {
-        LocalStore.set("people", people);
-    }
-}
-
 /// `fetch` to the account server (same origin: its Discord proof cookie goes too), as today's `accountCall`.
 #[derive(Clone, Copy, Default)]
 struct WebHttp;
@@ -185,6 +149,10 @@ impl Http for WebHttp {
 /// The account's keys in localStorage under today's names (`account`, `accountKey`, ...), as today's web app keeps them.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct LocalStore;
+
+fn local() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
 
 impl Storage for LocalStore {
     fn get(&self, key: &str) -> Option<String> {
@@ -229,6 +197,8 @@ pub struct App {
     jam: watch::Receiver<JamVm>,
     chat: watch::Receiver<ChatVm>,
     people: watch::Receiver<PeopleVm>,
+    /// The background rooms' rosters by URL, for "Also in" (#550).
+    lites: Lites,
     /// Who we are to a room, for the saved rooms kept live in the background.
     identity: pf_core::AccountIdentity<WebHttp, LocalStore, WebClock>,
 }
@@ -256,7 +226,7 @@ impl App {
     pub fn new(on_update: js_sys::Function, origin: &str, device: &str) -> App {
         let (account, identity, run) = pf_core::spawn_account(origin, device, WebHttp, LocalStore, WebClock);
         spawn_local(run);
-        let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, identity.clone(), LocalReads);
+        let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, identity.clone(), KeepPeople(LocalStore));
         spawn_local(run);
         macro_rules! watch {
             ($rx:expr, $kind:literal) => {{
@@ -302,8 +272,24 @@ impl App {
             jam,
             chat,
             people,
+            lites: Lites::default(),
             identity,
         }
+    }
+
+    /// "Also in" for the member `id` (JSON) of the open room (#550): `[[url, inVoice], …]` of the background rooms where
+    /// their account is now. `server`: the page's origin.
+    #[wasm_bindgen(js_name = alsoIn)]
+    pub fn also_in(&self, id: &str, server: &str) -> String {
+        let here = self.people.borrow();
+        let id = serde_json::from_str::<pf_proto::MemberId>(id).ok();
+        let Some(person) = here.members.iter().find(|p| Some(&p.id) == id.as_ref()) else {
+            return "[]".into();
+        };
+        let lites = self.lites.borrow();
+        let others: Vec<_> = lites.iter().map(|(url, v)| (url, v.borrow())).collect();
+        let rooms = pf_core::people::also_in(person, &here, others.iter().map(|(url, v)| (*url, &**v)), server);
+        serde_json::json!(rooms).to_string()
     }
 
     /// The sidebar's songs (#631, pf-core's `jam::tree`) as JSON. `fold`: the ones opened or closed by hand,
@@ -343,7 +329,7 @@ impl App {
         };
         req.lite = Some(std::collections::BTreeMap::new());
         let req_url = req.url.0.clone();
-        let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, self.identity.clone(), LocalReads);
+        let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, self.identity.clone(), KeepPeople(LocalStore));
         spawn_local(run);
         let pf_core::Core {
             commands,
@@ -352,9 +338,18 @@ impl App {
             calls,
             files,
             jam,
+            mut people,
             ..
         } = core;
         let _ = commands.send(c);
+        self.lites.borrow_mut().insert(req_url.clone(), people.clone());
+        let listed = Listed(self.lites.clone(), req_url.clone());
+        let rosters = on_update.clone();
+        spawn_local(async move {
+            while people.changed().await.is_ok() {
+                tell(&rosters, "lite", &serde_json::json!({ "people": true }));
+            }
+        });
         let mut notify = self.notify.lite(req_url);
         let cb = on_update.clone();
         let reads = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -390,7 +385,7 @@ impl App {
         Ok(Lite {
             commands,
             reads,
-            _hold: Box::new((calls, files, jam)),
+            _hold: Box::new((calls, files, jam, listed)),
         })
     }
 
@@ -666,6 +661,17 @@ impl App {
     pub fn account(&self, json: &str) -> Result<(), JsError> {
         let c: AccountCommand = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
         self.account.send(c).map_err(|_| JsError::new("the account stopped"))
+    }
+}
+
+type Lites = Rc<RefCell<BTreeMap<String, watch::Receiver<PeopleVm>>>>;
+
+/// Takes a background room's roster off the list when its session is dropped.
+struct Listed(Lites, String);
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        self.0.borrow_mut().remove(&self.1);
     }
 }
 
