@@ -10,6 +10,8 @@
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
 
+  // list: a computer's sheet, the songs only (an open song takes the main column); onback: after its Back
+  let { list = false, onback = null } = $props();
   const jam = $derived(core.jam);
   const chatOf = (id) => core.chat.songs.find((c) => c.name === `jam:${id}`);
   let name = $state('');
@@ -23,11 +25,12 @@
   function close() {
     release();
     send('jam', 'Close');
+    onback?.();
   }
 </script>
 
 <section class="jams" aria-label="Jams">
-  {#if jam.open}
+  {#if jam.open && !list}
     <Song onback={close} />
   {:else}
     <Schedule />

@@ -13,6 +13,8 @@
     want.id = id;
     want.bar = Number(bar);
     ui.tab = 'jams';
+    ui.jam = true;
+    ui.call = false;
     send('jam', { Open: id });
   }
 </script>

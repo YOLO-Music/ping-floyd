@@ -39,7 +39,7 @@ export function apply() {
   if (key === 'dark' && !accent()) {
     for (const v of ['bg', 'bg-2', 'bg-3', 'fg', 'muted', 'accent', 'on-accent', 'red']) s.removeProperty(`--${v}`); // the stylesheet's own
   } else {
-    const set = { bg, 'bg-2': panel, 'bg-3': `color-mix(in srgb, ${panel} 70%, black)`, fg: text, muted: `color-mix(in srgb, ${text} 65%, ${bg})`, accent: a, 'on-accent': accent() ? onColor(a) : on, red: error };
+    const set = { bg, 'bg-2': panel, 'bg-3': `color-mix(in srgb, ${panel} ${LIGHT.includes(key) ? 93 : 70}%, black)`, fg: text, muted: `color-mix(in srgb, ${text} 65%, ${bg})`, accent: a, 'on-accent': accent() ? onColor(a) : on, red: error };
     for (const [k, v] of Object.entries(set)) s.setProperty(`--${k}`, v);
   }
   s.colorScheme = LIGHT.includes(key) ? 'light' : 'dark';
