@@ -286,6 +286,9 @@ fn fill_keys<V: AsRef<str>>(to: &Path, name: &str, kept: &BTreeMap<&str, V>) -> 
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
         Err(_) => return false,
     };
+    if all.get("inputs").is_some_and(|i| blank_inputs(i)) && kept.contains_key("inputs") {
+        all.remove("inputs");
+    }
     let had = all.len();
     for (k, v) in kept {
         all.entry((*k).to_owned()).or_insert_with(|| v.as_ref().to_owned());
@@ -297,6 +300,14 @@ fn fill_keys<V: AsRef<str>>(to: &Path, name: &str, kept: &BTreeMap<&str, V>) -> 
         .and_then(|b| write_atomic(&path, &b))
         .inspect_err(|e| tracing::warn!("import: {name}: {e}"))
         .is_ok()
+}
+
+/// Whether `inputs` is only the one strip Next makes itself, as it made it: nothing set there.
+fn blank_inputs(inputs: &str) -> bool {
+    let mut strips: Vec<Map<String, Value>> = serde_json::from_str(inputs).unwrap_or_default();
+    strips.iter_mut().for_each(|s| drop(s.remove("arm")));
+    let made = serde_json::json!([{ "id": "", "gain": 1.0, "channel": null, "muted": false, "send": true }]);
+    serde_json::to_value(strips).is_ok_and(|s| s == made)
 }
 
 /// The items of a JSON list that read as `T`; a damaged one is left out.
@@ -1242,6 +1253,12 @@ mod tests {
         // Next is used meanwhile
         fs::write(to.join("name.txt"), "Bea").unwrap();
         fs::write(to.join("account.json"), r#"{"ownerKey":"made-here"}"#).unwrap();
+        let blank = r#"[{"id":"","gain":1.0,"channel":null,"muted":false,"send":true,"arm":"a1"}]"#; // as its mixer makes it
+        fs::write(
+            to.join("mixer.json"),
+            serde_json::json!({ "inputs": blank }).to_string(),
+        )
+        .unwrap();
         fs::write(&current, good).unwrap();
         run(&t.0, &to);
         wait_done(&to);
@@ -1253,6 +1270,11 @@ mod tests {
             (&"made-here".into(), &r#"["o1","o0"]"#.into())
         );
         assert!(own["people"].as_str().unwrap().contains("Sam"));
+        assert!(read(&to, "mixer.json")["inputs"].as_str().unwrap().contains("g1"));
+        assert!(
+            !blank_inputs(&blank.replace("1.0", "0.5")),
+            "a strip that was set stays"
+        );
     }
 
     #[test]
