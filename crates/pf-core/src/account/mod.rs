@@ -12,7 +12,7 @@ mod sync;
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use pf_proto::{IdentityAnswer, Ms};
+use pf_proto::{IdentityAnswer, Ms, SettingsAnswer};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
@@ -448,13 +448,32 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
 
     /// Forgets the session here: a 401, a stale key, or a sign-out. Settings stay.
     fn forget(&mut self) {
-        for k in ["account", "accountKey", "accountKsalt", "accountSync", "syncSkip"] {
+        for k in [
+            "account",
+            "accountKey",
+            "accountKsalt",
+            "accountSync",
+            "syncSkip",
+            "racks",
+            "racksTaken",
+        ] {
             self.api.st.remove(k);
         }
         self.stamps.clear();
         self.flow = None;
         self.vm.discord_waiting = false;
         self.vm.signed_in = None;
+    }
+
+    /// `POST /account/settings`, noting whether this server keeps effect racks: only then are they offered.
+    async fn settings(&mut self, body: serde_json::Value) -> Result<SettingsAnswer, api::Fail> {
+        let a = self.call::<SettingsAnswer>("settings", body).await?;
+        if a.racks == Some(true) {
+            self.api.st.set("racksTaken", "1");
+        } else {
+            self.api.st.remove("racksTaken");
+        }
+        Ok(a)
     }
 
     /// A call; one that signs the device out forgets it here.

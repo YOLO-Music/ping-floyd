@@ -42,6 +42,7 @@ fn init_logging(settings: &Path) -> anyhow::Result<()> {
 
 /// The mixer (its own task, pf-core) and the calls, on the app's one engine: fed from the mixer on a plain thread (a
 /// pipe write may block). `--mute-audio` (test copies): devices open on the null backend, so nothing plays out loud.
+#[allow(clippy::too_many_arguments)] // main's wiring, one caller
 fn start_audio(
     runtime: &tokio::runtime::Runtime,
     settings: &Path,
@@ -50,8 +51,8 @@ fn start_audio(
     commands: tokio::sync::mpsc::UnboundedSender<pf_core::Command>,
     media: pf_desktop::media::CallMedia,
     friends: pf_desktop::mixer::FriendsLink,
+    mut saved: FileStorage,
 ) -> (MixerWiring, Option<call::CallView>) {
-    let mut saved = FileStorage::open(settings.join("mixer.json"));
     if let Some(base) = pf_desktop::settings_base() {
         saved = saved.reading(pf_desktop::mixer::racks::today_dir(&base)); // today's racks, read-only (ADR-040)
     }
@@ -208,6 +209,7 @@ fn main() -> anyhow::Result<()> {
             room: core.room.clone(),
             levels: tokio::sync::watch::channel(pf_desktop::call::FriendLevels::new()).1,
         },
+        account_store.mixer_store(),
     );
     // files in chat: test copies (--mute-audio) stay on loopback, as their calls do
     let files = pf_desktop::files::spawn(

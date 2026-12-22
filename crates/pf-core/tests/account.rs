@@ -92,6 +92,25 @@ async fn a_launch_takes_newer_settings_before_the_app_joins() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn effect_racks_are_taken_up_only_from_a_server_that_says_it_keeps_them() {
+    for (answer, taken) in [
+        (json!({"settings": {}, "ksalt": SALT}), None),
+        (json!({"settings": {}, "ksalt": SALT, "racks": true}), Some("1")),
+    ] {
+        let st = signed_in("pw pw pw pw");
+        st.set("racksTaken", "1");
+        let http = FakeHttp::new(move |url, body| match what(url, body).0.as_str() {
+            "refresh" => ok(json!({"user": "sam", "device": "d", "discord": false})),
+            "settings" => ok(answer.clone()),
+            _ => None,
+        });
+        let mut core = start(http, st.clone());
+        until(&mut core.vm, |v| v.ready).await;
+        assert_eq!(st.get("racksTaken").as_deref(), taken);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_old_account_with_no_ksalt_still_syncs_keyless() {
     let st = MemStorage::default();
     st.set("account", TOKEN);

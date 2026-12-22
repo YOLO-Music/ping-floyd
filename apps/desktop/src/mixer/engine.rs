@@ -530,13 +530,17 @@ impl Engine {
                     for p in list {
                         let class = p.class.to_string();
                         let uid = uid_of(&class);
+                        let mut aliases = super::racks::aliases(&today, &p.name, &p.vendor);
+                        aliases.push(uid_of(
+                            &pf_plugins::ClassId(super::racks::other_platform(p.class.0)).to_string(),
+                        ));
                         found.insert(
                             uid.clone(),
                             Found {
                                 bundle: p.bundle,
                                 class,
                                 plugin: Plugin {
-                                    aliases: super::racks::aliases(&today, &p.name, &p.vendor),
+                                    aliases,
                                     uid,
                                     name: p.name,
                                     vendor: p.vendor,

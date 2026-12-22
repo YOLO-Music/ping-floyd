@@ -4,4 +4,8 @@ import type { SettingEntry } from "./SettingEntry";
 /**
  * `skipped` (key names left out) is there only after a write that skipped some.
  */
-export type SettingsAnswer = { settings: { [key in string]: SettingEntry }, ksalt: string, skipped?: Array<string>, };
+export type SettingsAnswer = { settings: { [key in string]: SettingEntry }, ksalt: string, skipped?: Array<string>, 
+/**
+ * This server keeps effect racks (#1093); absent from one that doesn't.
+ */
+racks?: boolean, };

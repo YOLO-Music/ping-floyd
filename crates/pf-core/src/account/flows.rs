@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use pf_proto::{Ms, SettingEntry, SettingsAnswer};
+use pf_proto::{Ms, SettingEntry};
 use serde_json::{Value, json};
 
 use super::api::{self, Fail};
@@ -114,11 +114,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         self.save_stamps();
         let remote = match self.push().await {
             Some(doc) => Some(doc),
-            None => self
-                .call::<SettingsAnswer>("settings", json!({}))
-                .await
-                .ok()
-                .map(|a| a.settings),
+            None => self.settings(json!({})).await.ok().map(|a| a.settings),
         };
         if let Some(remote) = remote
             && self.apply_remote(&remote, false, false).await
@@ -133,7 +129,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             return None;
         }
         let set = sync::waiting(&self.api.st, &self.stamps);
-        if let Ok(out) = self.call::<SettingsAnswer>("settings", json!({ "set": set })).await {
+        if let Ok(out) = self.settings(json!({ "set": set })).await {
             let skipped = out.skipped.unwrap_or_default();
             for (k, e) in &set {
                 // sent (a skipped one too: never kept)
@@ -269,7 +265,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             self.push().await;
             false
         } else {
-            let remote = self.call::<SettingsAnswer>("settings", json!({})).await?.settings;
+            let remote = self.settings(json!({})).await?.settings;
             let changed = self.apply_remote(&remote, true, true).await;
             self.push().await;
             changed
@@ -325,7 +321,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         let key = st.get("accountKey");
         let doc = match &key {
             Some(_) => self
-                .call::<SettingsAnswer>("settings", json!({}))
+                .settings(json!({}))
                 .await
                 .map_or_else(|_| Doc::new(), |a| a.settings),
             None => Doc::new(),
@@ -387,7 +383,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         let was_keyless = st.get("accountKey").is_none();
         let Some(has_pass) = self.has_pass().await else { return };
         let first = !has_pass;
-        let a = match self.call::<SettingsAnswer>("settings", json!({})).await {
+        let a = match self.settings(json!({})).await {
             Ok(a) => a,
             Err(e) => return self.error(&e),
         };
@@ -454,7 +450,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             .into(),
         ));
         let mut reload = false;
-        if was_keyless && let Ok(a) = self.call::<SettingsAnswer>("settings", json!({})).await {
+        if was_keyless && let Ok(a) = self.settings(json!({})).await {
             reload = self.apply_remote(&a.settings, true, false).await;
         }
         match out.recovery {
@@ -481,7 +477,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         if !has_pass && phrase.encode_utf16().count() < 10 {
             return self.event(AccountEvent::Error("A passphrase is 10 characters or more.".into()));
         }
-        let a = match self.call::<SettingsAnswer>("settings", json!({})).await {
+        let a = match self.settings(json!({})).await {
             Ok(a) => a,
             Err(e) => return self.error(&e),
         };
