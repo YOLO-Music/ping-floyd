@@ -7,7 +7,7 @@ use gpui::{
 };
 use pf_core::{MixerCommand as C, SavedVm, SceneCommand as S, StripVm};
 
-use super::{LIT, MixerWindow, chip, lamp, picked_chip, sends, x_chip};
+use super::{GREEN, MixerWindow, chip, lamp, picked_chip, sends, x_chip};
 use crate::palette::pal;
 use crate::widgets::TextInput;
 
@@ -273,7 +273,7 @@ impl MixerWindow {
                             "Save its fader, pan, name and colour too".into(),
                             "With looks",
                             looks,
-                            LIT,
+                            GREEN,
                         )
                         .on_click(move |_, _, cx: &mut App| {
                             w.update(cx, |m, cx| {

@@ -11,14 +11,17 @@ use pf_core::{AudioDeviceVm, COLORS, MixerCommand as C, NoiseMode, SlotAt, SlotV
 
 use super::look;
 use super::{
-    AMBER, DragSlot, DragStrip, Ghost, LIT, MixerWindow, Open, RED, chip, face, hex, lamp, menu_row, sends, x_chip,
+    AMBER, DragSlot, DragStrip, GREEN, Ghost, MixerWindow, Open, RED, chip, face, hex, icon_chip, lamp, menu_row,
+    sends, x_chip,
 };
 use crate::palette::pal;
 use crate::views::{FocusNext, FocusPrev};
 use crate::widgets::a11y::{disclosure, focus_ring};
 use crate::widgets::fader::{fader, scale};
+use crate::widgets::icon;
 use crate::widgets::notice::notice;
 pub(super) use crate::widgets::strip::{fader_value, fader_zone, foot, frame, head_name, pan_row, peak_readout, plate};
+use crate::widgets::switch::switch;
 use crate::widgets::{Slider, TextInput, slider};
 
 /// A strip's width: every strip is this wide, so they line up.
@@ -35,6 +38,11 @@ const COMPACT_BELOW: f32 = 600.0;
 const MUTED: &str = "Muted: friends can't hear your guitar";
 /// With Send off too, Unmute alone wouldn't be heard.
 const MUTED_AND_OFF: &str = "Muted, and Send is off: friends can't hear your guitar";
+
+/// The app's zoom: text is in rems, so the strips' widths grow with it.
+pub(super) fn zoom(window: &Window) -> f32 {
+    f32::from(window.rem_size()) / 16.
+}
 
 /// Whether the window is short enough for compact strips (by size, no setting).
 pub(super) fn compact(window: &Window) -> bool {
@@ -87,7 +95,7 @@ impl MixerWindow {
             .tab_stop(true)
             .map(focus_ring)
             .text_color(rgb(pal().muted))
-            .child("⠿")
+            .child(icon("grip-vertical", 14., rgb(pal().muted)))
             .on_drag(DragStrip(id, s.name.clone().into(), i, hex(&s.color)), |d, _, _, cx| {
                 cx.new(|_| Ghost(d.1.clone(), d.3))
             })
@@ -148,8 +156,8 @@ impl MixerWindow {
             .role(Role::Group)
             .aria_label(format!("Input {n}: {}", s.name))
             // spare room in the lane goes to the strips, so a device's name shows whole
-            .flex_basis(px(if full { WIDTH } else { COMPACT_W }))
-            .max_w(px(if full { WIDEST } else { COMPACT_W }))
+            .flex_basis(px(if full { WIDTH } else { COMPACT_W } * zoom(window)))
+            .max_w(px(if full { WIDEST } else { COMPACT_W } * zoom(window)))
             .flex_grow(1.)
             .group(gpui::SharedString::from(format!("strip-{}", id.0)))
             // the others make room: a gap opens on the side the dragged strip will land
@@ -243,7 +251,7 @@ impl MixerWindow {
                         .rounded(px(4.))
                         .font_weight(gpui::FontWeight::BOLD)
                         .bg(if on {
-                            look::tint(LIT, 0.35)
+                            look::tint(GREEN, 0.35)
                         } else {
                             rgb(pal().row).into()
                         })
@@ -258,7 +266,7 @@ impl MixerWindow {
         let clip = self.clipping(id, Instant::now());
         let hot = !clip && self.hot(id, Instant::now());
         let trim = if clip { "Clipping" } else { s.trim_text.as_str() };
-        let mut well = div().flex().gap(px(2.)).child(
+        let mut well = div().flex().gap(px(1.)).child(
             set_slot(
                 ("trim", id.0),
                 format!("Input {n} trim: {trim}{}", if hot { ", running hot" } else { "" }),
@@ -463,6 +471,7 @@ impl MixerWindow {
                         })
                         .ok();
                     },
+                    true,
                     window,
                     cx,
                 ))
@@ -705,10 +714,11 @@ impl MixerWindow {
                 .flex_wrap() // a strip is narrow: Move right goes under Move left
                 .gap_1()
                 .child(
-                    chip(
+                    icon_chip(
                         ("move-left", id.0),
                         format!("Move input {n} left"),
-                        "◀ Move left".into(),
+                        "chevron-left",
+                        "Move left",
                     )
                     .aria_disabled(i == 0)
                     .on_click({
@@ -724,8 +734,10 @@ impl MixerWindow {
                     chip(
                         ("move-right", id.0),
                         format!("Move input {n} right"),
-                        "Move right ▶".into(),
+                        "Move right".into(),
                     )
+                    .gap_1()
+                    .child(icon("chevron-right", 12., rgb(pal().text)))
                     .aria_disabled(i + 1 >= count)
                     .on_click(move |_, _, cx| {
                         if i + 1 < count {
@@ -848,17 +860,13 @@ impl MixerWindow {
                             NoiseMode::Strong => "Also keys and barking; 10 ms later",
                         }),
                 )
-                .child(
-                    lamp(
-                        ("gate-on", id.0),
-                        format!("Input {n} noise gate"),
-                        "Noise gate",
-                        g.on,
-                        LIT,
-                    )
-                    .flex_none()
-                    .on_click(sends(this, C::Gate { strip: id, on: !g.on })),
-                )
+                .child(switch(
+                    ("gate-on", id.0),
+                    "Noise gate",
+                    "",
+                    g.on,
+                    sends(this, C::Gate { strip: id, on: !g.on }),
+                ))
                 .child(
                     div()
                         .text_size(gpui::rems(11. / 16.))
@@ -897,8 +905,13 @@ impl MixerWindow {
         let more = self.more;
         let t = this.clone();
         p = p.child(disclosure(
-            chip(("more", id.0), format!("Input {n} more: presets and reset"), "⋯".into())
-                .debug_selector(move || format!("more-{}", id.0)),
+            icon_chip(
+                ("more", id.0),
+                format!("Input {n} more: presets and reset"),
+                "ellipsis",
+                "",
+            )
+            .debug_selector(move || format!("more-{}", id.0)),
             more,
             move |_, cx| {
                 t.update(cx, |m, cx| {
@@ -988,7 +1001,11 @@ impl MixerWindow {
             .flex_col()
             .gap(gpui::rems(2. / 16.))
             .child(if heard {
-                small("daw-check", LIT, "✓ Your DAW comes through".into())
+                small("daw-check", GREEN, "Your DAW comes through".into())
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(icon("check", 12., rgb(look::ink(GREEN))))
             } else {
                 small("daw-check", AMBER, "Press play in your DAW…".into())
             })
@@ -1144,10 +1161,11 @@ impl MixerWindow {
                 })),
         )
         .child(
-            chip(
+            icon_chip(
                 SharedId::menu(at),
                 format!("Input {n} slot {} actions", at.slot + 1),
-                "⋯".into(),
+                "ellipsis",
+                "",
             )
             .debug_selector(move || format!("menu-{}-{}", at.strip.0, at.slot))
             .flex_none()
@@ -1496,7 +1514,7 @@ fn actions(
             ..at
         };
         row = row.child(
-            chip((SharedId::actions(at), 4), label("move up"), "↑".into()).on_click(sends(
+            icon_chip((SharedId::actions(at), 4), label("move up"), "chevron-up", "").on_click(sends(
                 this,
                 C::MoveInsert {
                     from: at,
@@ -1512,7 +1530,7 @@ fn actions(
             ..at
         };
         row = row.child(
-            chip((SharedId::actions(at), 5), label("move down"), "↓".into()).on_click(sends(
+            icon_chip((SharedId::actions(at), 5), label("move down"), "chevron-down", "").on_click(sends(
                 this,
                 C::MoveInsert {
                     from: at,
@@ -1555,8 +1573,8 @@ fn set_slot(
         .focusable()
         .tab_stop(true)
         .map(focus_ring)
-        .flex_1()
-        .min_w(px(0.)) // Trim, Gate and Auto share one row
+        .flex_auto() // by their words: "Noise" is wider than "Gate"
+        .min_w(px(0.))
         .overflow_hidden()
         .whitespace_nowrap()
         .flex()
@@ -1572,9 +1590,9 @@ fn set_slot(
                 .child(
                     div()
                         .flex_none()
-                        .size(gpui::rems(6. / 16.))
+                        .size(gpui::rems(5. / 16.))
                         .rounded_full()
-                        .bg(rgb(if lit { look::ink(LIT) } else { pal().row })),
+                        .bg(rgb(if lit { look::ink(GREEN) } else { pal().row })),
                 )
                 .child(name),
         )

@@ -21,7 +21,7 @@ use pf_proto::Ms;
 use super::people::now_ms;
 use super::{Shell, pal};
 use crate::widgets::TextInput;
-use crate::widgets::a11y::{focus_ring, toggle};
+use crate::widgets::a11y::focus_ring;
 
 /// What the shell keeps: the dialog is wanted (a reminder's click, with no window in hand to open it).
 #[derive(Default)]
@@ -132,10 +132,7 @@ struct Snap {
 }
 
 fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
-    toggle(id, label, on)
-        .py_1()
-        .rounded(rems(10. / 16.))
-        .when(on, |d| d.bg(rgb(pal().accent)).text_color(rgb(pal().on_accent)))
+    crate::widgets::button::pick(id, label, on).aria_toggled(on.into())
 }
 
 impl Shell {
@@ -228,16 +225,12 @@ impl Shell {
         let segs = Rsvp::ALL.iter().enumerate().map(|(k, &r)| {
             let id = id.clone();
             let on = e.me == Some(r);
-            toggle(("rsvp", i * 3 + k), r.label(), on)
-                .py_1()
-                .rounded(rems(6. / 16.))
-                .when(on, |d| d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)))
-                .on_click(cx.listener(move |s, _, _, _| {
-                    s.send_command(Command::Schedule(ScheduleCmd::Rsvp {
-                        id: id.clone(),
-                        rsvp: r,
-                    }));
-                }))
+            chip(("rsvp", i * 3 + k), r.label(), on).on_click(cx.listener(move |s, _, _, _| {
+                s.send_command(Command::Schedule(ScheduleCmd::Rsvp {
+                    id: id.clone(),
+                    rsvp: r,
+                }));
+            }))
         });
         let button = |key: &'static str, label: &'static str| {
             focus_ring(
@@ -341,7 +334,11 @@ impl Shell {
                     .tab_stop(true),
             )
             .px_2()
-            .child(if step < 0 { "‹" } else { "›" })
+            .child(crate::widgets::icon(
+                if step < 0 { "chevron-left" } else { "chevron-right" },
+                16.,
+                rgb(pal().text),
+            ))
             .on_click(cx.listener(move |_, _, _, cx| {
                 if let Some(form) = st.borrow_mut().form.as_mut() {
                     form.month = form
@@ -453,16 +450,14 @@ impl Shell {
         let head = format!("{} {}", month_name(f.month), f.month.year());
         let ampm = [false, true].map(|pm| {
             let st = st.clone();
-            toggle(("ampm", usize::from(pm)), if pm { "PM" } else { "AM" }, f.pm == pm)
-                .py_1()
-                .rounded(rems(6. / 16.))
-                .when(f.pm == pm, |d| d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)))
-                .on_click(cx.listener(move |_, _, _, cx| {
+            chip(("ampm", usize::from(pm)), if pm { "PM" } else { "AM" }, f.pm == pm).on_click(cx.listener(
+                move |_, _, _, cx| {
                     if let Some(form) = st.borrow_mut().form.as_mut() {
                         form.pm = pm;
                     }
                     cx.notify();
-                }))
+                },
+            ))
         });
         let error = f.error.clone();
         let save = {

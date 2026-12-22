@@ -21,7 +21,7 @@ use crate::mixer::FileStorage;
 use crate::platform;
 use crate::rooms::room_id;
 use crate::widgets::MenuItem;
-use crate::widgets::a11y::{focus_ring, toggle};
+use crate::widgets::a11y::focus_ring;
 use crate::widgets::icon;
 
 /// How often due Saved reminders are looked for (as today).
@@ -39,7 +39,7 @@ pub(crate) struct NotifyUi {
     visibility: Option<Subscription>,
     /// Why the last picked file was refused.
     pub sound_error: Option<String>,
-    clicks: mpsc::UnboundedSender<Target>,
+    pub(super) clicks: mpsc::UnboundedSender<Target>,
     window: Option<AnyWindowHandle>,
     activation: Option<Subscription>,
     title: String,
@@ -110,10 +110,7 @@ impl NotifyUi {
 
 /// A segment of a segmented control: a pressed toggle that keeps its one name.
 fn segment(id: impl Into<gpui::ElementId>, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
-    toggle(id, label, on)
-        .py_1()
-        .rounded(gpui::rems(6. / 16.))
-        .when(on, |d| d.bg(rgb(pal().accent)).text_color(rgb(pal().on_accent)))
+    crate::widgets::button::pick(id, label, on).aria_toggled(on.into())
 }
 
 /// "until 3:40 PM", or "until you turn it back on".

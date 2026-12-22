@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{ExternalPaths, FileDropEvent, Modifiers, TestAppContext, VisualTestContext, point, px};
+use gpui::{ExternalPaths, FileDropEvent, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 use pf_core::jam::state::JamCmd;
 use pf_core::jam::storage::Meter;
 use pf_core::jam::vm::{JamVm, SongVm, TransferVm};
@@ -206,6 +206,141 @@ fn leaving_the_room_asks_while_a_take_is_still_going_up(cx: &mut TestAppContext)
     h.window.update(cx, |s, _, cx| s.leave_room(cx)).unwrap();
     cx.run_until_parked();
     assert!(h.commands.try_recv().is_err(), "it asks before it leaves");
+}
+
+/// parity "drag to reorder by its grip": the drag moves the track for everyone, Escape puts it back, the arrow keys on
+/// the grip move it too.
+#[gpui::test]
+fn a_track_moves_by_its_grip_and_escape_puts_a_dragged_one_back(cx: &mut TestAppContext) {
+    let mut h = shell("jam-reorder", false, cx);
+    h.room.send_modify(|r| r.phase = Phase::Joined);
+    cx.run_until_parked();
+    cx.update(crate::views::bind_keys);
+    set(&h, open(&json!([track(1, ""), track(2, ""), track(3, "")])), cx);
+    h.window.update(cx, |s, _, _| s.pane = Pane::Jam).unwrap();
+    let mut v = VisualTestContext::from_window(h.window.into(), cx);
+    // twice: the heads are laid out from the size the frame before painted
+    v.update(|w, _| w.refresh());
+    v.run_until_parked();
+    v.update(|w, _| w.refresh());
+    v.run_until_parked();
+    let mut orders = |v: &mut VisualTestContext| {
+        v.run_until_parked();
+        let mut got = Vec::new();
+        while let Ok(c) = h.commands.try_recv() {
+            if let Command::Jam(JamCmd::Op(op)) = c
+                && op["do"] == "order"
+            {
+                got.push(op["tracks"].clone());
+            }
+        }
+        got
+    };
+    let drag = |v: &mut VisualTestContext, escape: bool| {
+        let from = v.debug_bounds("jam-grip-1").unwrap().center();
+        let to = v.debug_bounds("jam-grip-3").unwrap().center() + point(px(0.), px(20.));
+        v.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        v.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        if escape {
+            v.simulate_keystrokes("escape");
+        }
+        v.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    };
+    orders(&mut v);
+    drag(&mut v, true);
+    assert_eq!(orders(&mut v), Vec::<Value>::new(), "Escape put it back");
+    drag(&mut v, false);
+    assert_eq!(orders(&mut v), [json!([2, 3, 1])]);
+    let grip = v.debug_bounds("jam-grip-2").unwrap().center();
+    v.simulate_click(grip, Modifiers::none());
+    v.update(|w, _| w.refresh()); // the menu is drawn before it takes keys
+    v.run_until_parked();
+    v.simulate_keystrokes("escape"); // the click's menu
+    v.simulate_keystrokes("down");
+    assert_eq!(orders(&mut v).len(), 1, "arrows on the grip");
+}
+
+/// #1388's review: a gain being typed is for the region it was opened on, and the keys work again after it.
+#[gpui::test]
+fn a_typed_gain_never_lands_on_another_region_and_escape_hands_the_keys_back(cx: &mut TestAppContext) {
+    let mut h = shell("jam-typed-gain", false, cx);
+    h.room.send_modify(|r| r.phase = Phase::Joined);
+    cx.run_until_parked();
+    cx.update(crate::views::bind_keys);
+    let clip = |id: u32, start: u32| json!({ "id": id, "blob": "b", "start": start, "length": 48_000, "offset": 0 });
+    let t = json!([{ "id": 1, "name": "T", "clips": [clip(1, 0), clip(2, 96_000)] }]);
+    set(&h, open(&t), cx);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.pane = Pane::Jam;
+            s.jam.update(cx, |j, cx| {
+                let first = j.song.as_ref().unwrap().tracks[0].clips[0].key.clone();
+                j.sel = [first].into();
+                cx.notify();
+            });
+        })
+        .unwrap();
+    let mut v = VisualTestContext::from_window(h.window.into(), cx);
+    let draw = |v: &mut VisualTestContext| {
+        v.update(|w, _| w.refresh());
+        v.run_until_parked();
+    };
+    draw(&mut v);
+    draw(&mut v);
+    let click_gain = |v: &mut VisualTestContext| {
+        let at = v.debug_bounds("jam-lcd-gain").unwrap().center();
+        v.simulate_click(at, Modifiers::none());
+        draw(v);
+    };
+    click_gain(&mut v);
+    h.window
+        .update(&mut v, |s, _, cx| {
+            s.jam.update(cx, |j, cx| {
+                let second = j.song.as_ref().unwrap().tracks[0].clips[1].key.clone();
+                j.sel = [second].into();
+                cx.notify();
+            });
+        })
+        .unwrap();
+    draw(&mut v);
+    while h.commands.try_recv().is_ok() {}
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    while let Ok(c) = h.commands.try_recv() {
+        assert!(!matches!(c, Command::Jam(JamCmd::Op(_) | JamCmd::Ops(_))), "{c:?}");
+    }
+    click_gain(&mut v);
+    v.simulate_keystrokes("escape");
+    draw(&mut v);
+    let click = |v: &mut VisualTestContext| h.window.update(v, |s, _, cx| s.jam.read(cx).rec.click).unwrap();
+    let was = click(&mut v);
+    v.simulate_keystrokes("k");
+    assert_ne!(click(&mut v), was, "K reaches the jam room again");
+    let sel = h.window.update(&mut v, |s, _, cx| s.jam.read(cx).sel.len()).unwrap();
+    assert_eq!(sel, 1, "Escape took the box, not the selection");
+}
+
+/// #1388's review: an upload is named after a track only in its own song.
+#[gpui::test]
+fn an_upload_of_another_song_is_not_named_after_this_songs_track(cx: &mut TestAppContext) {
+    let h = shell("jam-upload-name", false, cx);
+    set(&h, open(&json!([{ "id": 1, "name": "Bass", "clips": [] }])), cx);
+    let mut t = TransferVm {
+        id: "7".into(),
+        name: "riff".into(),
+        up: true,
+        song: "s2".into(),
+        track: Some(json!(1)),
+        span: None,
+        error: None,
+        path: None,
+    };
+    let name = |t: &TransferVm, cx: &mut TestAppContext| {
+        h.window.update(cx, |s, _, cx| s.jam.read(cx).transfer_name(t)).unwrap()
+    };
+    assert_eq!(name(&t, cx), "riff");
+    t.song = "s1".into();
+    assert_eq!(name(&t, cx), "Bass");
 }
 
 /// #1377's review: a bounce comes in as an import onto its own song, and says so only then.

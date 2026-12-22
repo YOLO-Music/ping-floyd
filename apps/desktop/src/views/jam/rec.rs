@@ -48,7 +48,7 @@ impl EventEmitter<StopAsk> for JamView {}
 pub(super) struct Rec {
     /// Strip key → the track it records onto (`None`: a new track).
     pub(super) arms: Vec<(String, Option<Value>)>,
-    click: bool,
+    pub(super) click: bool,
     /// Bars of count-in: 0, 1 or 2.
     pub(super) count_in: u32,
     pub(super) punch: bool,
@@ -78,7 +78,7 @@ pub(super) struct Rec {
 /// each device's recording offset.
 #[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Kept {
-    click: bool,
+    pub(super) click: bool,
     count_in: u32,
     /// Song id → its arms (strip key, the track's id or none for a new track).
     songs: BTreeMap<String, Vec<(String, Option<Value>)>>,
@@ -186,11 +186,21 @@ fn cant_record(device: Option<DeviceState>) -> Option<&'static str> {
     }
 }
 
-/// What to say when the transport must stop: the engine died, or a take's device went and isn't coming back.
+/// Why Play can't start now: the device didn't open, or stopped for good. With no engine the playhead runs on the clock.
+pub(super) fn cant_play(device: Option<DeviceState>) -> Option<&'static str> {
+    (device == Some(DeviceState::Closed)).then_some(
+        "No audio device is running: trying it again, so press Play in a moment, or pick another in the mixer.",
+    )
+}
+
+/// What to say when the transport must stop: the engine died, or the device went and isn't coming back.
 fn cut_off(died: bool, recording: bool, device: Option<DeviceState>) -> Option<&'static str> {
     match (died, recording) {
         (true, true) => Some("The audio engine stopped while you recorded: the take so far is kept."),
         (true, false) => Some("The audio engine stopped: press Play to go on."),
+        (false, false) if device == Some(DeviceState::Closed) => {
+            Some("The audio device stopped, and the song with it: press Play to try it again.")
+        }
         (false, true) if device == Some(DeviceState::Closed) => {
             Some("The audio device stopped while you recorded: the take so far is kept. Pick a device in the mixer.")
         }
@@ -249,7 +259,8 @@ impl JamView {
 
     /// What an upload or download is called: its track's name; a new take has no name yet, only an id.
     pub(super) fn transfer_name(&self, t: &pf_core::jam::vm::TransferVm) -> String {
-        let track = (t.track.as_ref()).and_then(|id| self.song.as_ref()?.tracks.iter().find(|x| &x.id == id));
+        let song = self.song.as_ref().filter(|_| self.song_id.as_ref() == Some(&t.song));
+        let track = (t.track.as_ref()).and_then(|id| song?.tracks.iter().find(|x| &x.id == id));
         match track {
             Some(x) => x.name.clone(),
             None if t.name.len() >= 12 && t.name.chars().all(|c| c.is_ascii_hexdigit() || c == '-') => {
@@ -688,14 +699,17 @@ impl JamView {
 
     /// Stop was pressed while recording: the engine's stop ends the take, its files close.
     pub(super) fn rec_stopped(&mut self) {
-        if let Phase::Recording { takes, .. } = std::mem::take(&mut self.rec.phase) {
-            self.rec.phase = Phase::Stopping {
-                takes,
-                since: Instant::now(),
-            };
-        } else if let Phase::Locking(_) = self.rec.phase {
-            self.send(JamCmd::Unlock);
-            self.rec.phase = Phase::Idle;
+        match std::mem::take(&mut self.rec.phase) {
+            Phase::Recording { takes, .. } => {
+                self.rec.phase = Phase::Stopping {
+                    takes,
+                    since: Instant::now(),
+                };
+            }
+            // a lock granted late would hold the tracks and keep us muted in voice
+            Phase::Locking(_) => self.send(JamCmd::Unlock),
+            // already saving (the song is closing): the tick still lands it and unlocks
+            p => self.rec.phase = p,
         }
     }
 
@@ -707,10 +721,13 @@ impl JamView {
         let Some(why) = cut_off(died, recording, self.player.device_state()) else {
             return;
         };
-        if self.transport.playing() {
+        // a play for everyone goes on with the others, unheard here
+        let theirs = !died && !recording && self.vm.together.play.as_ref().is_some_and(|p| p.joined);
+        if self.transport.playing() && !theirs {
             let at = self.now();
             self.transport.stop(Instant::now(), self.loop_span());
             self.transport.pos = at;
+            self.player.stop(); // the engine doesn't play on by itself once a device opens
             self.status = Some(why.into());
         }
         if recording {
@@ -824,6 +841,41 @@ impl JamView {
         going
     }
 
+    pub(super) fn toggle_metronome(&mut self, cx: &mut Context<Self>) {
+        self.rec.click = !self.rec.click;
+        self.rec_save();
+        cx.notify();
+    }
+
+    /// The armed strip of track `id` and whether it records a dry copy too (none: not armed, or it can't).
+    pub(super) fn dry_of(&self, id: &Value) -> Option<(pf_core::StripId, bool)> {
+        let key = &self.rec.arms.iter().find(|a| a.1.as_ref() == Some(id))?.0;
+        let (_, v) = self.player.strip_vm(key)?;
+        Some((v.id, v.record_dry?))
+    }
+
+    /// The recording offset on this device, as the latency row says it.
+    pub(super) fn offset_ms(&self) -> f64 {
+        let ms = self.player.device().and_then(|d| self.rec.offsets.get(&d).copied());
+        ms.unwrap_or(0.0)
+    }
+
+    /// Opens the click menu on its recording Offset field.
+    pub(super) fn open_offset(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.bars.is_none() {
+            self.toggle_bars(w, cx); // the field is in the click menu
+        }
+        let me = cx.weak_entity();
+        w.on_next_frame(move |w, _| {
+            w.on_next_frame(move |w, cx| {
+                let f = me.upgrade().and_then(|m| m.read(cx).rec.offset_field.get().cloned());
+                if let Some(f) = f {
+                    w.focus(&f.read(cx).focus_handle(cx), cx);
+                }
+            });
+        });
+    }
+
     /// The bar's record controls, in order: Record, Click, Count-in, Punch, then one arm per mixer strip.
     #[allow(clippy::too_many_lines)] // the bar's record controls, one after another
     pub(super) fn render_rec(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
@@ -845,11 +897,7 @@ impl JamView {
                 } else {
                     gpui::Toggled::False
                 })
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.rec.click = !s.rec.click;
-                    s.rec_save();
-                    cx.notify();
-                }))
+                .on_click(cx.listener(|s, _, _, cx| s.toggle_metronome(cx)))
                 .into_any_element(),
         ];
         let n = self.rec.count_in;
@@ -1091,10 +1139,7 @@ impl JamView {
             }
             // today's Record a dry copy (#1121): the strip's input before its rack too, to re-amp later
             // (the strip's own setting, as its DRY chip in the mixer)
-            if let Some((strip, Some(on))) = (s.rec.arms.iter().find(|a| a.1.as_ref() == Some(&id)))
-                .and_then(|a| s.player.strip_vm(&a.0))
-                .map(|(_, v)| (v.id, v.record_dry))
-            {
+            if let Some((strip, on)) = s.dry_of(&id) {
                 let me = cx.weak_entity();
                 items.push(
                     MenuItem::new("Record a dry copy too (re-amp later)", move |_, cx| {
@@ -1209,21 +1254,7 @@ fn late_bang(track: &str, i: usize, why: String, s: &StripVm, cx: &mut Context<J
                 })
             } else {
                 MenuItem::new("Set recording offset", move |w, cx| {
-                    me.update(cx, |s, cx| {
-                        if s.bars.is_none() {
-                            s.toggle_bars(w, cx); // the field is in the click menu
-                        }
-                    })
-                    .ok();
-                    let me = me.clone();
-                    w.on_next_frame(move |w, _| {
-                        w.on_next_frame(move |w, cx| {
-                            let f = me.upgrade().and_then(|m| m.read(cx).rec.offset_field.get().cloned());
-                            if let Some(f) = f {
-                                w.focus(&f.read(cx).focus_handle(cx), cx);
-                            }
-                        });
-                    });
+                    me.update(cx, |s, cx| s.open_offset(w, cx)).ok();
                 })
             };
             s.open_menu("Timing warning", e.position(), vec![fix], w, cx);
@@ -1253,6 +1284,76 @@ fn unroute(arms: &mut [(String, Option<Value>)], there: impl Fn(&Value) -> bool)
 mod tests {
     use std::time::{Duration, Instant};
 
+    use gpui::TestAppContext;
+    use pf_core::Command;
+    use pf_core::jam::state::JamCmd;
+
+    use super::{Phase, Take};
+    use crate::views::harness::{Harness, shell};
+
+    fn sent(h: &mut Harness) -> Vec<&'static str> {
+        std::iter::from_fn(|| h.commands.try_recv().ok())
+            .filter_map(|c| match c {
+                Command::Jam(JamCmd::Unlock) => Some("unlock"),
+                Command::Jam(JamCmd::TakeDone { .. }) => Some("take"),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn leaving_the_song_while_the_record_lock_is_asked_gives_it_up(cx: &mut TestAppContext) {
+        let mut h = shell("jam-close-locking", false, cx);
+        sent(&mut h);
+        h.window
+            .update(cx, |s, _, cx| {
+                s.jam.update(cx, |j, _| {
+                    j.rec.phase = Phase::Locking(Instant::now());
+                    j.close_song();
+                    assert!(matches!(j.rec.phase, Phase::Idle));
+                });
+            })
+            .unwrap();
+        assert_eq!(sent(&mut h), ["unlock"]);
+    }
+
+    #[gpui::test]
+    fn a_take_still_saving_as_the_song_closes_lands_and_unlocks_once(cx: &mut TestAppContext) {
+        let mut h = shell("jam-close-stopping", false, cx);
+        let dir = std::env::temp_dir().join(format!("pf-close-stopping-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("t.flac.done"),
+            r#"{"at":0,"head":0,"frames":4800,"latency":0.0,"cycle":null,"dropped":0,"error":null}"#,
+        )
+        .unwrap();
+        let take = Take {
+            id: "t".into(),
+            key: "mic".into(),
+            path: dir.join("t.flac"),
+            done: false,
+            dry: false,
+        };
+        sent(&mut h);
+        h.window
+            .update(cx, |s, _, cx| {
+                s.jam.update(cx, |j, cx| {
+                    j.rec.phase = Phase::Recording {
+                        takes: vec![take],
+                        until: None,
+                        cut: None,
+                    };
+                    j.close_song(); // stops it
+                    j.close_song(); // and again before the file is closed
+                    assert!(!j.rec_tick(cx));
+                    assert!(!j.rec_tick(cx));
+                });
+            })
+            .unwrap();
+        assert_eq!(sent(&mut h), ["take", "unlock"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn record_needs_a_running_device_and_says_what_is_missing() {
         use super::{DeviceState as D, cant_record};
@@ -1274,17 +1375,25 @@ mod tests {
         assert!(cut_off(true, true, None).unwrap().contains("engine stopped while"));
         assert!(cut_off(true, false, Some(D::Opening)).unwrap().contains("press Play"));
         for d in [Some(D::Opening), Some(D::Running), None] {
-            assert_eq!(
-                cut_off(false, true, d),
-                None,
-                "{d:?}: a reset, or the engine's end not counted yet"
-            );
+            for recording in [true, false] {
+                assert_eq!(
+                    cut_off(false, recording, d),
+                    None,
+                    "{d:?}: a reset, or the engine's end not counted yet"
+                );
+            }
         }
-        assert_eq!(
-            cut_off(false, false, Some(D::Closed)),
-            None,
-            "no take: the playhead runs on the clock"
-        );
+    }
+
+    #[test]
+    fn a_failed_output_stops_the_song_and_says_so_and_play_tries_it_again() {
+        use super::{DeviceState as D, cant_play, cut_off};
+        let stopped = cut_off(false, false, Some(D::Closed)).unwrap();
+        assert!(stopped.contains("press Play to try it again"));
+        assert!(cant_play(Some(D::Closed)).unwrap().contains("trying it again"));
+        for d in [Some(D::Opening), Some(D::Running), None] {
+            assert_eq!(cant_play(d), None, "{d:?}: it plays, or as soon as the device runs");
+        }
     }
 
     #[test]

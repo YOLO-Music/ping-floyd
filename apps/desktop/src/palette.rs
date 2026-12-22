@@ -126,7 +126,7 @@ impl Palette {
             Theme::Contrast => (0x000000, 0x0a0a0a, 0x262626, 0xffffff, 0xffff66, 0x000000, 0xff8a8a),
             Theme::Blurple => (0x2b2d5b, 0x3a3d7a, 0x4a4e94, 0xeef0ff, 0x8f9bff, 0x1a1c3d, 0xffb3c1),
         };
-        let deep = mix(panel, 0x00_0000, 0.3);
+        let deep = mix(panel, 0x00_0000, if t.light() { 0.07 } else { 0.3 });
         Self {
             bg,
             panel,
@@ -145,8 +145,12 @@ impl Palette {
                 .into_iter()
                 .fold(accent, |c, on| reach_contrast(c, on, 3.0, text)),
             hover: mix(bg, 0x00_0000, 0.06),
-            positive: reach_contrast(GREEN, bg, 4.5, text),
-            caution: reach_contrast(AMBER, bg, 4.5, text),
+            positive: [bg, panel, deep]
+                .into_iter()
+                .fold(GREEN, |c, on| reach_contrast(c, on, 4.5, text)),
+            caution: [bg, panel, deep]
+                .into_iter()
+                .fold(AMBER, |c, on| reach_contrast(c, on, 4.5, text)),
         }
     }
 

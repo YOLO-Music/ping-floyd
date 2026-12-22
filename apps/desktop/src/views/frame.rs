@@ -204,13 +204,23 @@ impl Shell {
         });
 
         let mut me_panel = div().flex().flex_col().bg(rgb(p.deep));
+        // the dock has every call control: while it shows, this keeps the status only
+        let dock = self.call_shown();
         if let Some(channel) = self.me_in_voice() {
             let mixer_btn = icon_btn("mixer", "sliders-vertical", "Mixer", None)
                 .debug_selector(|| "mixer-button".into())
                 .on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx)));
             let leave_btn = icon_btn("leave-voice", "phone-off", "Leave voice", Some(true))
                 .on_click(cx.listener(|s, _, _, _| s.send_command(Command::SetVoice(None))));
-            let share = self.render_share_buttons(cx);
+            let controls = (!dock).then(|| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().flex_1().child(self.render_share_buttons(cx)))
+                    .child(mixer_btn)
+                    .child(leave_btn)
+            });
             me_panel = me_panel.child(
                 div()
                     .flex()
@@ -237,6 +247,7 @@ impl Shell {
                                             .role(Role::Status)
                                             .text_color(rgb(GREEN))
                                             .font_weight(gpui::FontWeight::BOLD)
+                                            .truncate()
                                             .child("Voice connected"),
                                     )
                                     .child(
@@ -247,11 +258,9 @@ impl Shell {
                                             .whitespace_nowrap()
                                             .child(channel),
                                     ),
-                            )
-                            .child(mixer_btn)
-                            .child(leave_btn),
+                            ),
                     )
-                    .child(share),
+                    .children(controls),
             );
         }
         let (muted, deafened) = (self.room.call.muted, self.room.call.deafened);
@@ -262,7 +271,7 @@ impl Shell {
             .gap_2()
             .p_1()
             .child(div().flex_1().min_w(px(0.)).child(self.render_me_row(cx)));
-        if self.room.call.voice.is_some() {
+        if self.room.call.voice.is_some() && !dock {
             row = row
                 .child(
                     icon_btn(
@@ -282,8 +291,8 @@ impl Shell {
                     )
                     .on_click(cx.listener(|s, _, _, _| s.toggle_deafen())),
                 );
-        } else {
-            // out of voice the mixer is opened from here (in voice, from the voice panel above)
+        } else if self.room.call.voice.is_none() {
+            // out of voice the mixer is opened from here (in voice, from the voice panel above or the dock)
             row = row.child(
                 icon_btn("mixer", "sliders-vertical", "Mixer", None)
                     .debug_selector(|| "mixer-button".into())

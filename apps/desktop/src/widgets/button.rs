@@ -30,6 +30,34 @@ pub fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div
 
 /// A button that is not the main action.
 pub fn quiet(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
+    pick(id, label, false)
+}
+
+/// One of a set: the accent when picked, under the pointer too; [`quiet`] otherwise.
+pub fn pick(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    on: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let (fill, ink) = if on {
+        (pal().accent, pal().on_accent)
+    } else {
+        (pal().row, pal().text)
+    };
+    filled(id, label, fill, ink)
+}
+
+/// The button that deletes or ends something: red, under the pointer too.
+pub fn danger(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
+    filled(id, label, pal().error, pal().bg)
+}
+
+fn filled(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    fill: u32,
+    ink: u32,
+) -> gpui::Stateful<gpui::Div> {
     let label = label.into();
     focus_ring(
         div()
@@ -41,13 +69,13 @@ pub fn quiet(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString
             .px_3()
             .py_1()
             .rounded(gpui::rems(6. / 16.))
-            .text_color(rgb(pal().text)),
+            .text_color(rgb(ink)),
     )
     .child(label)
     .cursor_pointer()
-    .bg(rgb(pal().row))
-    .hover(|s| s.bg(rgb(away_from(pal().row, pal().text, 0.1))))
-    .active(|s| s.bg(rgb(away_from(pal().row, pal().text, 0.2))))
+    .bg(rgb(fill))
+    .hover(move |s| s.bg(rgb(away_from(fill, ink, 0.1))))
+    .active(move |s| s.bg(rgb(away_from(fill, ink, 0.2))))
 }
 
 /// The small size of `button` and `quiet`, for toolbar rows: `small(quiet(..))`.

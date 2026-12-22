@@ -398,6 +398,8 @@ pub struct JamState {
     /// Downloads that failed, by blob, with why (they wait for the user's Retry).
     fetch_failed: BTreeMap<String, String>,
     retry_at: Option<u64>,
+    /// The uploads for this minute are spent: nothing of the outbox goes before this.
+    out_hold: u64,
     /// Takes landed this run, by id: their blobs, for the pieces that join them (`Sidecar::join`).
     joined: BTreeMap<String, String>,
     /// The last uploads that landed: (`TransferVm::id`, blob).
@@ -842,10 +844,6 @@ impl JamState {
                 self.kept.remove(&id);
                 self.open = None;
                 self.status = Some("This song was deleted.".into());
-            }
-            // the room takes everyone out of a deleted song's jam voice (#1194)
-            if self.voice.as_deref().and_then(|v| v.strip_prefix("jam:")) == Some(id.as_str()) {
-                self.status = Some("This song was deleted, so you left its jam voice.".into());
             }
             self.refresh(now, fx);
             return;

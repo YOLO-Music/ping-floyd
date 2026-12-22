@@ -30,8 +30,8 @@ pub enum TrackSize {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
-    /// Open by default, as in Logic (#958's decision 1).
-    pub inspector: bool,
+    /// The inspector beside the tracks: shown or hidden by you; until then, open in a wide window.
+    pub inspector_open: Option<bool>,
     pub bottom: Option<Bottom>,
     /// The default height (Settings > Jam room); a song with its own choice below overrides it.
     pub size: TrackSize,
@@ -44,7 +44,7 @@ pub struct Layout {
 impl Default for Layout {
     fn default() -> Self {
         Self {
-            inspector: true,
+            inspector_open: None,
             bottom: None,
             size: TrackSize::M,
             sizes: std::collections::BTreeMap::new(),

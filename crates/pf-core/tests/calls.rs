@@ -266,6 +266,78 @@ async fn set_voice(core: &Core, s: &mut ServerEnd, channel: &str) {
     while next_json(s).await["t"] != "voice" {}
 }
 
+/// The next `voice` to the room: the channel, or null.
+async fn next_voice(s: &mut ServerEnd) -> Value {
+    loop {
+        let m = next_json(s).await;
+        if m["t"] == "voice" {
+            return m["channel"].clone();
+        }
+    }
+}
+
+async fn next_notice(core: &mut Core) -> String {
+    loop {
+        if let Event::Notice(n) = core.events.recv().await.unwrap() {
+            return n;
+        }
+    }
+}
+
+fn songs(s: &ServerEnd, ids: &[&str]) {
+    let jams: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({"id":id,"name":"Tune","by":"alice","changed":1,"bpm":120,"beats":4,"ts":1,"trackCount":0}))
+        .collect();
+    s.to_client.send(json!({"t":"jams","jams":jams}).to_string()).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn deleting_a_song_puts_you_out_of_its_jam_voice_and_says_why() {
+    let (mut core, mut net) = start();
+    let mut s = joined(&core, &mut net).await;
+    songs(&s, &["a", "b"]);
+    set_voice(&core, &mut s, "jam:a").await;
+    roster(&s, &[(5, "alice", json!("jam:a"))]);
+    songs(&s, &["a"]); // another song's end is nothing to us
+    songs(&s, &["b"]);
+    assert_eq!(next_voice(&mut s).await, Value::Null);
+    assert_eq!(
+        next_notice(&mut core).await,
+        "The song was deleted, so you left its jam voice."
+    );
+    core.room.wait_for(|r| r.call.voice.is_none()).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_older_server_without_jam_voice_sends_you_back_after_5_s() {
+    let (mut core, mut net) = start();
+    let mut s = joined(&core, &mut net).await;
+    songs(&s, &["a"]);
+    set_voice(&core, &mut s, "lounge").await;
+    roster(&s, &[(5, "alice", json!("lounge"))]);
+    set_voice(&core, &mut s, "jam:a").await; // the roster never has us there
+    assert_eq!(next_voice(&mut s).await, "lounge");
+    assert_eq!(
+        next_notice(&mut core).await,
+        "This room's server doesn't have jam voice yet."
+    );
+
+    // a room that has it keeps us there; Leave jam voice goes back to where we came from, if it's still there
+    set_voice(&core, &mut s, "jam:a").await;
+    roster(&s, &[(5, "alice", json!("jam:a"))]);
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    core.commands.send(Command::LeaveJamVoice).unwrap();
+    assert_eq!(next_voice(&mut s).await, "lounge");
+    set_voice(&core, &mut s, "jam:a").await;
+    s.to_client
+        .send(json!({"t":"voiceChannels","voiceChannels":["stage"]}).to_string())
+        .unwrap();
+    core.room.wait_for(|r| r.voice_channels == ["stage"]).await.unwrap();
+    core.commands.send(Command::LeaveJamVoice).unwrap();
+    assert_eq!(next_voice(&mut s).await, Value::Null);
+}
+
 fn mic(core: &Core, muted: bool, deafened: bool) {
     core.commands.send(Command::SetMic { muted, deafened }).unwrap();
 }

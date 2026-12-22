@@ -188,6 +188,44 @@ fn a_crashed_take_is_placed_from_its_file_and_a_refusal_waits_its_backoff() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// More than the room's 10 uploads a minute at once: all wait one minute, not each its own growing backoff.
+#[test]
+fn takes_over_the_rooms_uploads_a_minute_go_together_a_minute_later() {
+    let d = dir("ration");
+    std::fs::create_dir_all(&d).unwrap();
+    for id in ["r1", "r2", "r3"] {
+        write_sidecar(&d, &sidecar(id, false)).unwrap();
+        wav(&take_file(&d, id, "wav").unwrap(), 24_000);
+    }
+    let (mut a, fx) = launch(&d, 1_000);
+    let mut req = uploads(&fx)[0]["req"].clone();
+    let mut now = 1_100;
+    for _ in 0..3 {
+        // the ration is spent again and again (a friend at the same address): the wait stays a minute
+        let words = "Slow down: too many uploads this minute.";
+        let refusal = json!({ "t": "jamTicket", "req": req, "error": words });
+        assert!(
+            uploads(&a.frame(&refusal.to_string(), now)).is_empty(),
+            "the others would be refused too"
+        );
+        assert_eq!(a.wake_at(), Some(now + 60_000));
+        assert!(uploads(&a.tick(now + 59_999)).is_empty());
+        now += 60_000;
+        req = uploads(&a.tick(now))[0]["req"].clone();
+    }
+    // then one after another, with no wait between them
+    for left in (0..3).rev() {
+        let (out, _) = ticket(&mut a, &req, now);
+        let result = Ok(format!("blob{left}"));
+        let fx = a.command(JamCmd::Uploaded { out, result }, now);
+        assert_eq!(uploads(&fx).len(), usize::from(left > 0));
+        if left > 0 {
+            req = uploads(&fx)[0]["req"].clone();
+        }
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn a_kept_song_opens_offline_read_only_and_says_whats_new_since_you_closed_it() {
     let d = dir("offline");

@@ -698,96 +698,77 @@ impl JamView {
 }
 
 impl JamView {
-    /// The ⋯ button of a narrow window: the right-hand controls as one menu (#1194).
+    /// The ⋯ button: only what the bar and the strip have no room for at this width.
     pub(super) fn more_button(cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        tool_btn(
-            "jam-more",
-            "ellipsis",
-            "More: undo, redo, punch, follow, snap, zoom, height, files, chat, notes, window",
-            false,
-            crate::palette::pal().accent,
-        )
-        .on_click(cx.listener(|s, e: &gpui::ClickEvent, window, cx| {
-            let me = cx.weak_entity();
-            let act = |f: fn(&mut JamView, &mut Window, &mut Context<JamView>)| {
-                let me = me.clone();
-                move |w: &mut Window, cx: &mut gpui::App| {
-                    me.update(cx, |s, cx| f(s, w, cx)).ok();
+        tool_btn("jam-more", "ellipsis", "More", false, crate::palette::pal().accent).on_click(cx.listener(
+            |s, e: &gpui::ClickEvent, window, cx| {
+                let me = cx.weak_entity();
+                let act = |f: fn(&mut JamView, &mut Window, &mut Context<JamView>)| {
+                    let me = me.clone();
+                    move |w: &mut Window, cx: &mut gpui::App| {
+                        me.update(cx, |s, cx| f(s, w, cx)).ok();
+                    }
+                };
+                let on = |b: bool, label: &str| format!("{label}{}", if b { ": on" } else { "" });
+                let (wide, compact) = s.room();
+                let mut items = Vec::new();
+                if s.bar_width() < 760. {
+                    items.push(MenuItem::new("Click settings…", act(JamView::toggle_bars)));
                 }
-            };
-            let on = |b: bool, label: &str| format!("{label}{}", if b { ": on" } else { "" });
-            let mut items = vec![
-                MenuItem::new("Undo", act(|s, _, _| s.send(pf_core::jam::state::JamCmd::Undo))).hint("Ctrl+Z"),
-                MenuItem::new("Redo", act(|s, _, _| s.send(pf_core::jam::state::JamCmd::Redo))),
-                MenuItem::new(
-                    on(s.follow, "Follow the playhead"),
-                    act(|s, _, cx| {
-                        s.follow = !s.follow;
-                        cx.notify();
-                    }),
-                ),
-                MenuItem::new(
-                    on(s.snap, "Snap to beats"),
-                    act(|s, _, cx| {
-                        s.snap = !s.snap;
-                        cx.notify();
-                    }),
-                ),
-            ];
-            if !s.read_only() {
-                items.push(MenuItem::new("Import audio…", act(|s, _, cx| s.import_picked(cx))));
-            }
-            if s.dir.is_some() {
-                items.push(MenuItem::new("Export the song…", act(|s, _, cx| s.toggle_export(cx))));
-            }
-            items.push(MenuItem::new("Song chat", act(JamView::toggle_chat)));
-            items.push(MenuItem::new("Notes and markers", act(JamView::toggle_notes)));
-            items.push(MenuItem::new(
-                if s.mix.on {
-                    "Back to Jam"
-                } else {
-                    "Mix: every track through its rack"
-                },
-                act(|s, _, cx| {
-                    let on = s.mix.on;
-                    s.set_mix(!on, cx);
-                }),
-            ));
-            items.extend([
-                MenuItem::new(
-                    on(s.rec.punch, "Punch"),
-                    act(|s, _, cx| {
-                        s.rec.punch = !s.rec.punch;
-                        s.punch_default();
-                        cx.notify();
-                    }),
-                ),
-                MenuItem::new("Zoom in", act(|s, _, cx| s.zoom(1.5, cx))),
-                MenuItem::new("Zoom out", act(|s, _, cx| s.zoom(1.0 / 1.5, cx))),
-                MenuItem::new("Zoom to fit", act(|s, _, cx| s.fit(cx))).hint("Z"),
-                MenuItem::new("Click settings…", act(JamView::toggle_bars)),
-            ]);
-            for (label, z) in [
-                ("S", pf_core::jam::vm::TrackSize::S),
-                ("M", pf_core::jam::vm::TrackSize::M),
-                ("L", pf_core::jam::vm::TrackSize::L),
-                ("XL", pf_core::jam::vm::TrackSize::Xl),
-            ] {
-                let me = me.clone();
-                items.push(
-                    MenuItem::new(format!("Track height {label}"), move |_, cx| {
-                        me.update(cx, |s, _| s.set_size_to(z)).ok();
-                    })
-                    .checked(s.size() == z),
-                );
-            }
-            if !s.popped {
-                items.push(MenuItem::new(
-                    "Open the song in its own window",
-                    act(|_, _, cx| cx.emit(super::popout::PopOut)),
-                ));
-            }
-            s.open_menu("More", e.position(), items, window, cx);
-        }))
+                if compact {
+                    items.extend([
+                        MenuItem::new(
+                            on(s.follow, "Follow the playhead"),
+                            act(|s, _, cx| {
+                                s.follow = !s.follow;
+                                cx.notify();
+                            }),
+                        ),
+                        MenuItem::new(
+                            on(s.snap, "Snap to beats"),
+                            act(|s, _, cx| {
+                                s.snap = !s.snap;
+                                cx.notify();
+                            }),
+                        ),
+                        MenuItem::new(
+                            on(s.rec.punch, "Punch"),
+                            act(|s, _, cx| {
+                                s.rec.punch = !s.rec.punch;
+                                s.punch_default();
+                                cx.notify();
+                            }),
+                        ),
+                        MenuItem::new("Zoom in", act(|s, _, cx| s.zoom(1.5, cx))),
+                        MenuItem::new("Zoom out", act(|s, _, cx| s.zoom(1.0 / 1.5, cx))),
+                        MenuItem::new("Zoom to fit", act(|s, _, cx| s.fit(cx))).hint("Z"),
+                    ]);
+                }
+                if !wide {
+                    items.push(MenuItem::new("Notes and markers", act(JamView::toggle_notes)));
+                    let heights = [
+                        ("S", pf_core::jam::vm::TrackSize::S),
+                        ("M", pf_core::jam::vm::TrackSize::M),
+                        ("L", pf_core::jam::vm::TrackSize::L),
+                        ("XL", pf_core::jam::vm::TrackSize::Xl),
+                    ]
+                    .map(|(label, z)| {
+                        let me = me.clone();
+                        MenuItem::new(label, move |_, cx| {
+                            me.update(cx, |s, _| s.set_size_to(z)).ok();
+                        })
+                        .checked(s.size() == z)
+                    });
+                    items.push(MenuItem::sub("Track height", heights.into()));
+                }
+                if !s.popped {
+                    items.push(MenuItem::new(
+                        "Open the song in its own window",
+                        act(|_, _, cx| cx.emit(super::popout::PopOut)),
+                    ));
+                }
+                s.open_menu("More", e.position(), items, window, cx);
+            },
+        ))
     }
 }
