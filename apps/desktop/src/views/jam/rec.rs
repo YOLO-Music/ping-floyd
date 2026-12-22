@@ -83,22 +83,22 @@ pub(super) struct Rec {
 /// What `rec.json` in the jam folder keeps across launches: Click, Count-in, each song's arms and
 /// each device's recording offset.
 #[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-struct Kept {
-    pub(super) click: bool,
-    count_in: u32,
+pub(crate) struct Kept {
+    pub(crate) click: bool,
+    pub(crate) count_in: u32,
     /// Song id → its arms (strip key, the track's id or none for a new track).
-    songs: BTreeMap<String, Vec<(String, Option<Value>)>>,
+    pub(crate) songs: BTreeMap<String, Vec<(String, Option<Value>)>>,
     #[serde(default)]
-    offsets: BTreeMap<String, f64>,
+    pub(crate) offsets: BTreeMap<String, f64>,
     #[serde(default)]
-    bt_said: bool,
+    pub(crate) bt_said: bool,
     /// Follow the playhead is off (it starts on).
     #[serde(default)]
-    follow_off: bool,
+    pub(crate) follow_off: bool,
 }
 
 /// Today's offset field's range, in ms.
-const OFFSET_MAX: f64 = 1_000.0;
+pub(crate) const OFFSET_MAX: f64 = 1_000.0;
 
 /// One armed strip's tick: `h` is when it was last heard and whether it says No signal. True when that flips: compared
 /// with what it last showed, not now against now (that never flipped, so No signal waited for some other repaint).
