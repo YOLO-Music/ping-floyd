@@ -1,10 +1,6 @@
 //! The handles other threads hold: the jam room's, the call's audio and friends' voices.
 
 use super::{CallReader, DeviceState, FriendWriter, Friends, JamHandle, lock, send};
-#[cfg(doc)]
-use crate::Client;
-#[cfg(doc)]
-use crate::shm::FRIENDS;
 use crate::shm::{DEVICE_OPENING, DEVICE_RUNNING};
 use crate::wire::Request;
 use pf_audio::Level;
@@ -12,7 +8,7 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed};
 use std::sync::{Arc, PoisonError};
 
 impl JamHandle {
-    /// Sends a request the way [`Client::send`] does (kept for a restart: the last `JamSong` and `JamLoop`).
+    /// Sends a request the way `Client::send` does (kept for a restart: the last `JamSong` and `JamLoop`).
     pub fn send(&self, request: &Request) {
         send(&self.inner, &self.shared, &self.notices, request);
     }
@@ -55,7 +51,7 @@ impl JamHandle {
         (!slots.is_empty()).then(|| crate::Rack::new(Arc::clone(&self.program), slots))
     }
 
-    /// A strip's levels, as [`Client::strip_level`], for the jam Console's meters: from peaks of their own, so the
+    /// A strip's levels, as `Client::strip_level`, for the jam Console's meters: from peaks of their own, so the
     /// Console and the mixer don't take each other's.
     pub fn strip_level(&self, strip: usize) -> Option<Level> {
         self.shared.meters.jam_strip(strip)
@@ -89,7 +85,7 @@ impl CallReader {
 }
 
 impl Friends {
-    /// Claims a free slot for a received track; `None` when all [`FRIENDS`] are taken. It plays silent until
+    /// Claims a free slot for a received track; `None` when all `FRIENDS` are taken. It plays silent until
     /// [`Friends::set_gain`] says otherwise.
     pub fn claim(&self) -> Option<FriendWriter> {
         let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);

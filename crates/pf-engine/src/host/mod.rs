@@ -313,8 +313,6 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
     Ok(())
 }
 
-impl Host {}
-
 /// Mute and Send off, taken straight from the pipe to the running strips: the main thread may be loading a plug-in for
 /// seconds, and someone who has just muted isn't heard meanwhile. A strip that goes on in the next layout keeps its
 /// [`Cut`], so a mute meant for that layout silences it in this one too; one that's gone from it is off at once.

@@ -4,15 +4,13 @@ use super::{
     AuxSource, BackendKind, DeviceSpec, GateSpec, InputPick, JamArmTake, JamRender, JamTrack, MixSpec, OutputSpec,
     SlotSpec, StripSpec,
 };
-#[cfg(doc)]
-use super::{EngineEvent, InputSpec, JamTakeDone};
 use serde::{Deserialize, Serialize};
 
 /// What the app asks of the engine.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "camelCase")]
 pub enum Request {
-    /// Lists one backend's devices; answered by [`EngineEvent::Devices`].
+    /// Lists one backend's devices; answered by `EngineEvent::Devices`.
     Devices {
         /// Which backend.
         backend: BackendKind,
@@ -30,7 +28,7 @@ pub enum Request {
         input: InputPick,
     },
     /// Measures the round trip (#934): an impulse out on `output`, found again on `input` (a loopback cable from
-    /// that output to that input), in frames on the device's clock. Answered by [`EngineEvent::RoundTrip`].
+    /// that output to that input), in frames on the device's clock. Answered by `EngineEvent::RoundTrip`.
     /// The impulse is loud (−6 dBFS): only on a cable, never into speakers.
     Measure {
         /// The output channel.
@@ -199,7 +197,7 @@ pub enum Request {
         level: f64,
     },
     /// The strips a take records (after their inserts, before the fader), each into its own 24-bit FLAC; empty:
-    /// disarmed. Each take's file is written as it records, and `<file>.done` (a [`JamTakeDone`]) once it's closed.
+    /// disarmed. Each take's file is written as it records, and `<file>.done` (a `JamTakeDone`) once it's closed.
     JamArm {
         /// The takes.
         takes: Vec<JamArmTake>,
@@ -222,9 +220,9 @@ pub enum Request {
         from: Option<f64>,
     },
     /// A stereo source beside the device in aux slot `slot` (0 to [`crate::AUX`] − 1), which strips read as
-    /// [`InputSpec::Aux`]: an app's sound (Add app) or another device's input (the DAW strip's virtual cable). It runs
+    /// `InputSpec::Aux`: an app's sound (Add app) or another device's input (the DAW strip's virtual cable). It runs
     /// while a device is open, on a clock of its own (steered into the device's); `None` empties the slot. Answered by
-    /// [`EngineEvent::AuxRunning`], or `Failed { what: "aux", at: Some((slot, 0)) }` in the user's words.
+    /// `EngineEvent::AuxRunning`, or `Failed { what: "aux", at: Some((slot, 0)) }` in the user's words.
     Aux {
         /// The slot.
         slot: usize,
@@ -233,7 +231,7 @@ pub enum Request {
     },
     /// Friends, Hear, the app's sounds and the jam song on another device's output pair instead of the open
     /// device's (`Monitor`'s `first_output` is then unused; `Monitor`'s `on` still holds). `None`: back on the open
-    /// device. It runs while a device is open; answered by [`EngineEvent::OutputRunning`], or
+    /// device. It runs while a device is open; answered by `EngineEvent::OutputRunning`, or
     /// `Failed { what: "output" }`, which plays on the open device meanwhile.
     Output {
         /// Where.
