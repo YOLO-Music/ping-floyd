@@ -152,7 +152,7 @@ impl Shell {
             .px_2()
             .py(gpui::rems(5. / 16.))
             .rounded(gpui::rems(4. / 16.))
-            .when(jam_on, |d| d.bg(rgb(p.row)))
+            .when(jam_on && self.open_song_shown(cx).is_none(), |d| d.bg(rgb(p.row)))
             .hover(move |s| s.bg(rgb(p.row)))
             .text_color(rgb(if jam_on || songs_new { p.text } else { p.muted }))
             .when(songs_new && !jam_on, |d| {
