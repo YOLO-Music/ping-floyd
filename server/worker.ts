@@ -1277,7 +1277,7 @@ export class Room extends DurableObject {
         this.unfile(gone);
         change = add();
       }
-      if (change.error) throw { status: 409, error: change.error };
+      if (change.error) throw { status: 409, error: await this.orDrive(change.error) };
       if (change.entry)
         await this.core().post(change.entry); // a riff or a chat file: its chat message
       else await this.core().jamDone(change, me);
@@ -1290,7 +1290,7 @@ export class Room extends DurableObject {
       await this.ctx.storage.delete(`jamDone:${ticket}`); // nothing landed: a retry asks a new ticket
       if (e.status) return no(e.status, e.error);
       console.error('jam upload failed', e); // e.g. SQLITE_FULL: the account's storage is used up
-      return no(507, 'The room is full: delete a song or some takes, then try again.');
+      return no(507, await this.orDrive('The room is full: delete a song or some takes, then try again.'));
     } finally {
       this.jamUploading--;
       await this.jamReport(ticket); // stored or not, the room's total now; the ticket's reservation ends
