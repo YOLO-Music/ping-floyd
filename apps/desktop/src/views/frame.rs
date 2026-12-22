@@ -206,7 +206,7 @@ impl Shell {
         // the dock has every call control: while it shows, this keeps the status only
         let dock = self.call_shown();
         if let Some(channel) = self.me_in_voice() {
-            let channel = self.voice_name(channel, cx);
+            let channel = self.voice_name(channel);
             let mixer_btn = icon_btn("mixer", "sliders-vertical", "Mixer", None)
                 .debug_selector(|| "mixer-button".into())
                 .on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx)));

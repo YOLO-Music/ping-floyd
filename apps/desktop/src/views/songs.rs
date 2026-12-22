@@ -57,7 +57,7 @@ impl Shell {
     }
 
     /// What the voice panel calls where we are: a song's jam voice by its name.
-    pub(super) fn voice_name(&self, channel: String, _: &Context<Self>) -> String {
+    pub(super) fn voice_name(&self, channel: String) -> String {
         let jam = self.jam_vm.borrow();
         let song = channel.strip_prefix("jam:");
         match jam.songs.iter().find(|s| song == Some(s.id.as_str())) {
@@ -207,6 +207,7 @@ impl Shell {
             .role(Role::TreeItem)
             .aria_label(SharedString::from(label))
             .aria_selected(self.song_ui.cursor == at)
+            .when(matches!(row, Row::Song(_)), |d| d.aria_expanded(song.expanded))
             .relative()
             .flex()
             .items_center()
