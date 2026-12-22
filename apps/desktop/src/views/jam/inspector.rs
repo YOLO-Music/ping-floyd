@@ -32,7 +32,7 @@ impl JamView {
     pub(super) fn picked_track(&self, s: &Song) -> usize {
         let picked = self.track.as_ref();
         picked
-            .and_then(|id| s.tracks.iter().position(|t| t.id.to_string() == *id))
+            .and_then(|id| s.tracks.iter().position(|t| t.id.to_string().as_str() == id.as_str()))
             .unwrap_or(0)
     }
 
