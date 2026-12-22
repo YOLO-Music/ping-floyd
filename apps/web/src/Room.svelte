@@ -3,7 +3,7 @@
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick } from 'svelte';
   import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, stopSounds, share } from './core.svelte.js';
-  import { ui, joinVoice, openEars, channelName } from './page.svelte.js';
+  import { ui, joinVoice, openEars, channelName, voiceIcon } from './page.svelte.js';
   import EarsPop from './EarsPop.svelte';
   import PersonCard from './PersonCard.svelte';
   import { copyLink } from './clip.js';
@@ -238,7 +238,7 @@
           <button class="icon speaker" aria-pressed={speaker.on} aria-label="Speaker" onclick={() => setSpeaker(!speaker.on)}><Icon name={speaker.on ? 'volume-2' : 'ear'} /></button>
         {/if}
         <button class="icon leave" aria-label="Leave voice" onclick={() => send('setVoice', null)}><Icon name="phone-down" /></button>
-        {#if side}<span class="voice-status"><Icon name="volume-2" /> {channelName(here)}</span>{/if}
+        {#if side}<span class="voice-status"><Icon name={voiceIcon(here)} /> {channelName(here)}</span>{/if}
       </div>
 {/snippet}
 
@@ -320,14 +320,14 @@
   <div class="behind" class:calling inert={ui.phone && ui.drawer}>
     <header class="top">
       {#if ui.phone}
-        <button class="icon menu-btn" class:dot={news} bind:this={menuBtn} aria-label="Rooms and channels" aria-expanded={ui.drawer} onclick={openDrawer}>☰</button>
+        <button class="icon menu-btn" class:dot={news} bind:this={menuBtn} aria-label="Rooms and channels" aria-expanded={ui.drawer} onclick={openDrawer}><Icon name="menu" /></button>
       {/if}
-      <h1 class="title" class:muted={roomMuted && !calling}>{#if calling}<Icon name="volume-2" /> {channelName(here ?? ui.preview)}{:else}{title}{/if}</h1>
+      <h1 class="title" class:muted={roomMuted && !calling}>{#if calling}<Icon name={voiceIcon(here ?? ui.preview)} /> {channelName(here ?? ui.preview)}{:else}{#if ui.phone && ui.tab === 'voice' && here?.startsWith('jam:')}<Icon name="music" /> {/if}{title}{/if}</h1>
       {#if calling && here}<span class="connected">Voice connected</span>{/if}
       {#if core.room.phase.kind === 'reconnecting'}<span class="pill" role="status">Reconnecting…</span>{/if}
       {#if !ui.phone || ui.tab === 'chat'}
         <button class="icon" aria-label="Search" onclick={() => (searching = true)}><Icon name="search" /></button>
-        <button class="icon" aria-label="More" onclick={() => (more = 'menu')}>⋯</button>
+        <button class="icon" aria-label="More" onclick={() => (more = 'menu')}><Icon name="ellipsis" /></button>
       {/if}
       {#if core.notice}<p class="toast" role="status">{core.notice}</p>{/if}
     </header>

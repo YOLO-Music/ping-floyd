@@ -6,6 +6,7 @@
   import { setTypedPassword } from './page.svelte.js';
   import { version } from './whats-new.js';
   import { untrack } from 'svelte';
+  import Icon from './Icon.svelte';
 
   // what was typed before an account sign-in reloaded the page
   const card = JSON.parse(sessionStorage.card ?? 'null');
@@ -128,7 +129,7 @@
         {#each saved.rooms as r (r.address)}
           <li>
             <button type="button" class="room-row" onclick={() => pick(r)}>{r.address}</button>
-            <button type="button" class="icon" aria-label={`Forget ${r.address}`} onclick={() => forgetRoom(r.address)}>×</button>
+            <button type="button" class="icon" aria-label={`Forget ${r.address}`} onclick={() => forgetRoom(r.address)}><Icon name="x" /></button>
           </li>
         {/each}
       </ul>

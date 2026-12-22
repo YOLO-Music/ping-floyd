@@ -477,7 +477,7 @@
         {:else if m.delivery === 'pending'}
           <p class="pending">Sending…</p>
         {/if}
-        <button class="tools-toggle icon" aria-label="Message actions" onclick={(e) => open(m, e.currentTarget.closest('li'))}>⋯</button>
+        <button class="tools-toggle icon" aria-label="Message actions" onclick={(e) => open(m, e.currentTarget.closest('li'))}><Icon name="ellipsis" /></button>
       </li>
     {/each}
   </ol>
@@ -519,7 +519,7 @@
       {#if reply || editing}
         <div class="replying">
           <span>{editing ? 'Editing your message' : `Replying to ${reply.name}`}</span>
-          <button type="button" class="icon" aria-label="Cancel" onclick={() => ((text = editing ? '' : text), (reply = editing = null))}>×</button>
+          <button type="button" class="icon" aria-label="Cancel" onclick={() => ((text = editing ? '' : text), (reply = editing = null))}><Icon name="x" /></button>
         </div>
       {/if}
       <!-- Lucide's paperclip (ISC) -->
@@ -579,7 +579,7 @@
     {#if !dm && actions.id != null}
       <div class="msg-reacts" role="group" aria-label="React">
         {#each QUICK as e (e)}<button class="react" onclick={() => act((m) => react(m, e))}>{e}</button>{/each}
-        <button class="react" aria-label="More reactions" aria-expanded={more} onclick={() => (more = !more)}>＋</button>
+        <button class="react" aria-label="More reactions" aria-expanded={more} onclick={() => (more = !more)}><Icon name="plus" /></button>
       </div>
       {#if more}
         <div class="msg-reacts more" role="group" aria-label="More reactions">

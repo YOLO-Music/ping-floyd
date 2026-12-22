@@ -90,7 +90,8 @@ setInterval(checkBuild, 5 * 60 * 1000);
 
 // joining a voice channel (the Voice tab and the drawer's menu): the mic first, in the tap; the preview card is done with
 /** A voice channel's name for people: a song's own voice is the song's. */
-export const channelName = (c) => (c?.startsWith('jam:') ? `♪ ${core.jam.songs.find((s) => `jam:${s.id}` === c)?.name ?? 'Song'}` : c);
+export const channelName = (c) => (c?.startsWith('jam:') ? (core.jam.songs.find((s) => `jam:${s.id}` === c)?.name ?? 'Song') : c);
+export const voiceIcon = (c) => (c?.startsWith('jam:') ? 'music' : 'volume-2');
 
 export async function joinVoice(c) {
   const room = session.address;
