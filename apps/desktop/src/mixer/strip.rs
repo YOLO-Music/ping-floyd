@@ -935,6 +935,7 @@ impl MixerWindow {
         let Some(s) = self.vm.strips.iter().find(|s| s.id == id) else {
             return;
         };
+        window.focus(&self.root, cx); // what opened it is gone until the field is
         let field = Rename::new("Strip name", &s.name, window, cx, |m, keep, _, cx| {
             if keep {
                 m.keep_name(cx);

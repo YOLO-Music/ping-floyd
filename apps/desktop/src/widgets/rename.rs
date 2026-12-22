@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px,
 };
 
 use super::TextInput;
@@ -17,6 +17,8 @@ pub struct Rename {
     input: Entity<TextInput>,
     old: String,
     end: End,
+    /// What had focus before: Enter and Escape give it back.
+    back: Option<FocusHandle>,
     _left: Subscription,
 }
 
@@ -38,10 +40,10 @@ impl Rename {
                 me.update(cx, |v, cx| done(v, keep, window, cx)).ok();
             });
         });
-        let enter = end.clone();
+        let (enter, after) = (end.clone(), back.clone());
         let input = cx.new(|cx| {
             TextInput::new(label, "", cx).on_submit(move |_, window, cx| {
-                if let Some(back) = &back {
+                if let Some(back) = &after {
                     window.focus(back, cx);
                 }
                 enter(true, window, cx);
@@ -56,6 +58,7 @@ impl Rename {
             input,
             old: old.to_owned(),
             end,
+            back,
             _left: blur,
         }
     }
@@ -70,13 +73,19 @@ impl Rename {
     #[must_use]
     pub fn element(&self) -> AnyElement {
         let (escape, outside) = (self.end.clone(), self.end.clone());
+        let back = self.back.clone();
         div()
             .flex_1()
             .min_w(px(0.))
             .on_key_down(move |e, window, cx| {
                 // the list around it moves and opens menus with these
                 match e.keystroke.key.as_str() {
-                    "escape" => escape(false, window, cx),
+                    "escape" => {
+                        escape(false, window, cx);
+                        if let Some(back) = &back {
+                            window.focus(back, cx);
+                        }
+                    }
                     "up" | "down" | "f10" | "menu" => {}
                     _ => return,
                 }

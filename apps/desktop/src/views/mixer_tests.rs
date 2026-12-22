@@ -784,5 +784,7 @@ fn a_strip_with_plug_ins_asks_before_it_goes_a_name_is_kept_as_typed_and_a_long_
         assert!(if kept { named } else { sent.is_empty() }, "{end}: {sent:?}");
         v.simulate_keystrokes("escape"); // the settings
         v.run_until_parked();
+        let closed = mixer.update(&mut v, |m, _, _| m.open.is_none()).unwrap();
+        assert!(closed, "{end}: Escape after the name is done closes the settings");
     }
 }

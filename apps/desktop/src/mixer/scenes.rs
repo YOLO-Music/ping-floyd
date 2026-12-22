@@ -62,6 +62,7 @@ impl MixerWindow {
 
     fn start_rename(&mut self, preset: bool, saved: &SavedVm, window: &mut Window, cx: &mut Context<Self>) {
         let label = if preset { "Strip preset name" } else { "Scene name" };
+        window.focus(&self.root, cx); // what opened it is gone until the field is
         let field = Rename::new(label, &saved.name, window, cx, Self::end_rename);
         if let Some(sc) = self.scenes.as_mut() {
             sc.renaming = Some((preset, saved.id.clone(), field));
