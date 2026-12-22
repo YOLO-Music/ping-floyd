@@ -33,7 +33,7 @@ use notes::{NOTE_COST, instrument_of, is_midi, notes_bad, notes_of, notes_where,
 pub(crate) use room_limits::over_limits;
 use room_limits::{freed_of, mb, segments_of};
 pub use room_limits::{jam_room, jam_used, notes_in};
-use uploads::upload;
+use uploads::{dry, upload};
 
 pub const RATE: f64 = 48000.0;
 pub const SONGS: usize = 20;
@@ -199,16 +199,31 @@ fn or_default(x: Option<f64>, d: f64) -> f64 {
 /// Every file a clip plays, one per blob (a later entry for a blob replaces an earlier one, in the earlier's place).
 pub(crate) fn files_of(c: &Value) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
-    for x in std::iter::once(c).chain(list(c, "lanes")) {
-        if !truthy(get(x, "blob")) {
+    let all = std::iter::once(c)
+        .chain(list(c, "lanes"))
+        .flat_map(|x| [Some(x.clone()), dry_of(x)]);
+    for x in all.flatten() {
+        if !truthy(get(&x, "blob")) {
             continue;
         }
-        match out.iter_mut().find(|o| same(get(o, "blob"), get(x, "blob"))) {
-            Some(o) => *o = x.clone(),
-            None => out.push(x.clone()),
+        match out.iter_mut().find(|o| same(get(o, "blob"), get(&x, "blob"))) {
+            Some(o) => *o = x,
+            None => out.push(x),
         }
     }
     out
+}
+
+/// An uploaded dry take, as a file of its own (`by`: who uploaded it, whoever's clip names it).
+fn dry_of(x: &Value) -> Option<Value> {
+    let d = get(x, "dry").filter(|d| truthy(get(d, "blob")))?;
+    Some(obj([
+        ("blob", get(d, "blob").cloned()),
+        ("ext", get(d, "ext").cloned()),
+        ("size", get(d, "size").cloned()),
+        ("by", get(d, "by").cloned()),
+        ("drive", truthy(get(d, "drive")).then_some(Value::Bool(true))),
+    ]))
 }
 
 pub(crate) fn jam_files(songs: &[Value]) -> Vec<Value> {
