@@ -278,6 +278,8 @@ pub(crate) struct TestInstance {
     class: String,
     latency: u32,
     asked: bool,
+    /// Times it was asked whether it needs setting up again.
+    asks: u32,
     /// The "model" is in.
     ready: bool,
     loaded: std::time::Instant,
@@ -299,7 +301,7 @@ impl TestInstance {
             }
             "slow-load" => std::thread::sleep(std::time::Duration::from_millis(600)), // an amp sim's
             "slower-load" => std::thread::sleep(std::time::Duration::from_millis(2_500)),
-            "abort" | "echo" | "latency" | "hiss" | "late" | "model" | "restless" | "growing" | "fails"
+            "abort" | "echo" | "latency" | "hiss" | "late" | "model" | "restless" | "growing" | "fickle" | "fails"
             | "hang-audio" | "hang-editor" | "modal" => {}
             _ => return Err(format!("no test plug-in {class}")),
         }
@@ -311,6 +313,7 @@ impl TestInstance {
             class: class.into(),
             latency,
             asked: false,
+            asks: 0,
             ready: false,
             loaded: std::time::Instant::now(),
         })
@@ -355,7 +358,12 @@ impl Instance for TestInstance {
         if self.class == "growing" {
             self.latency += 64;
         }
-        if matches!(self.class.as_str(), "restless" | "growing") {
+        // one that is later only once the last run ended: an Export asks twice a run
+        self.asks += 1;
+        if self.class == "fickle" && self.asks == 6 {
+            self.latency += 64;
+        }
+        if matches!(self.class.as_str(), "restless" | "growing" | "fickle") {
             return true;
         }
         std::mem::take(&mut self.asked)
