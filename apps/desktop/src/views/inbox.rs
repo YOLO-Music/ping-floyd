@@ -377,7 +377,7 @@ impl Shell {
             let none = if self.inbox.core.off() {
                 "Direct messages are off (Settings, Notifications)."
             } else {
-                "No conversations yet. Right-click someone and choose Message."
+                "No conversations yet. Click someone, then Message."
             };
             list = list.child(div().px_2().text_color(rgb(p.muted)).child(none));
         }

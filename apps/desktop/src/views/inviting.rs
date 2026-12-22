@@ -134,22 +134,31 @@ impl Shell {
 
     /// Invite to… for someone's card and menu: the rooms you may invite to that they aren't in.
     pub(super) fn invite_items(&self, p: &PersonVm, cx: &mut Context<Self>) -> Option<MenuItem> {
-        // who a hosted room says they are gives them nothing elsewhere
-        if p.is_me || !self.current.as_deref().is_some_and(|c| self.ours(c)) {
+        if p.is_me {
             return None;
         }
-        let near = self.near();
-        let who = p.who.clone()?;
-        let items: Vec<MenuItem> = rooms_for(Some(&who), &near)
+        let items = self.invite_rooms(p.who.as_deref()?, cx);
+        (!items.is_empty()).then(|| MenuItem::sub("Invite to…", items))
+    }
+
+    /// Whether who the room on screen says someone is holds elsewhere: a hosted room's word doesn't.
+    pub(super) fn account_room(&self) -> bool {
+        self.current.as_deref().is_some_and(|c| self.ours(c))
+    }
+
+    pub(super) fn invite_rooms(&self, who: &str, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        if !self.account_room() {
+            return Vec::new();
+        }
+        rooms_for(Some(who), &self.near())
             .into_iter()
             .map(|(room, _)| {
-                let (t, who, label) = (cx.weak_entity(), who.clone(), self.saved.title_at(&room));
+                let (t, who, label) = (cx.weak_entity(), who.to_owned(), self.saved.title_at(&room));
                 MenuItem::new(label, move |_, cx| {
                     t.update(cx, |s, cx| s.invite_to(&who, &room, cx)).ok();
                 })
             })
-            .collect();
-        (!items.is_empty()).then(|| MenuItem::sub("Invite to…", items))
+            .collect()
     }
 
     /// From the card: checked again now, as rosters change while it's open.
@@ -182,7 +191,7 @@ impl Shell {
         if self.inbox.core.hidden(&key) || cards.len() >= WAITING_MAX || cards.iter().any(|c| c.room == room) {
             return;
         }
-        let title = format!("{} invites you to {room}", p.name);
+        let title = format!("{} invites you to {}", p.name, self.saved.title(room));
         cards.push(Invited {
             key,
             name: p.name.clone(),
@@ -206,7 +215,8 @@ impl Shell {
             if self.inbox.core.hidden(&w.by) || cards.len() >= WAITING_MAX || cards.iter().any(|c| c.room == w.room) {
                 continue;
             }
-            self.announcer.say(&format!("{} invites you to {}", w.name, w.room));
+            self.announcer
+                .say(&format!("{} invites you to {}", w.name, self.saved.title(&w.room)));
             cards.push(Invited {
                 key: w.by, // an account's inbox key is its who
                 name: w.name,
@@ -271,7 +281,8 @@ impl Shell {
             return None;
         }
         let c = *self.waiting().first()?;
-        let card = Self::invite_card(0, c, cx)
+        let card = self
+            .invite_card(0, c, cx)
             .occlude()
             .absolute()
             .bottom(gpui::rems(88. / 16.)) // over the message box, not on it
@@ -283,18 +294,19 @@ impl Shell {
     /// Every invite waiting, for the list in direct messages.
     pub(super) fn invite_cards(&self, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
         (self.waiting().into_iter().enumerate())
-            .map(|(i, c)| Self::invite_card(i, c, cx).mb_2())
+            .map(|(i, c)| self.invite_card(i, c, cx).mb_2())
             .collect()
     }
 
-    fn invite_card(i: usize, c: &Invited, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn invite_card(&self, i: usize, c: &Invited, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let (key, name, p) = (c.key.clone(), c.name.clone(), pal());
         let (accept, decline) = (c.room.clone(), c.room.clone());
-        let title = format!("{name} invites you to {}", c.room);
+        let room = self.saved.title(&c.room);
+        let title = format!("{name} invites you to {room}");
         div()
             .id(("invited", i))
             .role(Role::Group)
-            .aria_label(format!("Invite to {}", c.room))
+            .aria_label(format!("Invite to {room}"))
             .p_3()
             .flex()
             .flex_col()
