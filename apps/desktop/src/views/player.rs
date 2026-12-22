@@ -724,6 +724,7 @@ fn tiles(s: &Shell, this: &WeakEntity<Shell>, in_voice: bool) -> AnyElement {
             tile = tile.child(
                 icon_btn(("sound-x", i), "trash-2", "Remove", None)
                     .size(rems(24. / 16.))
+                    .bg(rgb(pal().panel)) // the tile is the sound's own colour
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         let (name, url) = (name.clone(), url.clone());

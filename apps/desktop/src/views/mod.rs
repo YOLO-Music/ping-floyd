@@ -1201,7 +1201,11 @@ impl Render for Shell {
             .flex_col()
             .child(crate::widgets::title_bar::title_bar(bar, window))
             .child(div().flex_1().min_h(px(0.)).child(body));
+        let share = (in_room && !self.adding)
+            .then(|| self.render_share_dialogs(cx).map(IntoElement::into_any_element))
+            .flatten();
         Self::on_shortcut_actions(root, cx)
+            .children(share)
             .children(pill)
             .children(settings)
             .children(self.render_signin_hint(cx))

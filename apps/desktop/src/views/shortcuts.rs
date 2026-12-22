@@ -269,7 +269,7 @@ impl Shell {
             let said = format!("{}, {} unread", c.name, c.unread);
             self.announcer.say(if c.unread > 0 { &said } else { &c.name });
         }
-        self.open_channel(i, cx);
+        self.show_channel(i, cx);
     }
 
     /// Alt + ↑ ↓ (and with Shift, the next with unread): not under a dialog, and not while typing in a non-empty box.
