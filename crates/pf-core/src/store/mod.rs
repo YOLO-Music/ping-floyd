@@ -27,7 +27,8 @@ mod people;
 mod reads;
 mod voice;
 use connection::Link;
-use messages::{blank, pic_ok};
+pub(crate) use messages::blank;
+use messages::pic_ok;
 use people::NO_PROFILE;
 use voice::Told;
 

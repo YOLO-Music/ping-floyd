@@ -241,3 +241,11 @@ impl crate::ReadStore for MemReads {
         }
     }
 }
+
+/// A friend's message, as a room delivered it.
+#[must_use]
+pub fn message(name: &str, text: &str, ts: u64) -> crate::MessageVm {
+    let mut m = crate::store::blank(ts.to_string(), None, name.into(), text.into(), ts);
+    (m.mine, m.delivery) = (false, crate::Delivery::Sent);
+    m
+}

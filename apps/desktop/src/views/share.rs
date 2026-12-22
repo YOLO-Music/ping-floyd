@@ -26,6 +26,7 @@ use crate::platform::Permission;
 use crate::widgets::a11y::FocusRule;
 use crate::widgets::button::{danger, icon_btn, pick, quiet};
 use crate::widgets::modal::{card, scrim};
+use crate::widgets::resets;
 use crate::widgets::switch::switch;
 use crate::widgets::{Slider, slider};
 
@@ -146,7 +147,9 @@ fn row(label: &'static str, items: impl IntoIterator<Item = gpui::Stateful<gpui:
 
 /// A dialog card over the room.
 fn dialog(label: &'static str) -> gpui::Stateful<gpui::Div> {
-    card(660.).id(label).role(Role::Dialog).aria_label(label)
+    let card = card(660.).id(label).role(Role::Dialog).aria_label(label);
+    // a press on the card is not one beside it
+    card.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 /// The reason, and on a Mac that refused a permission the button that opens its pane (the mic notice's wording).
@@ -706,6 +709,19 @@ impl Shell {
             cx,
         )
         .w(px(120.));
+        let full = pf_core::Ears {
+            share_volume: 1.0,
+            share_muted: false,
+            ..ears
+        };
+        let (this, who) = (cx.weak_entity(), name.clone());
+        let fader = resets(fader, move |_, cx| {
+            let c = Command::SetEars {
+                name: who.clone(),
+                ears: full,
+            };
+            this.update(cx, |s, _| s.send_command(c)).ok();
+        });
         Some(
             div()
                 .id("share-sound-level")
@@ -744,6 +760,10 @@ impl Shell {
             scrim()
                 .id("share-overlay")
                 .key_context("Dialog")
+                .on_mouse_down(gpui::MouseButton::Left, {
+                    let close = close.clone();
+                    cx.listener(move |s, _, _, _| s.share_cmd(close.clone()))
+                })
                 .on_action(cx.listener(move |s, _: &CloseDialog, _, _| s.share_cmd(close.clone())))
                 .child(card)
                 .into_any_element(),
@@ -1044,7 +1064,7 @@ mod shell_tests {
     use super::*;
 
     #[gpui::test]
-    fn escape_closes_the_share_picker_and_the_camera_dialog(cx: &mut TestAppContext) {
+    fn escape_and_a_click_outside_close_the_share_picker_and_the_camera_dialog(cx: &mut TestAppContext) {
         let h = shell("share-escape", false, cx);
         cx.update(super::super::shortcuts::bind_keys);
         // the dialogs are drawn in a room only
@@ -1074,6 +1094,11 @@ mod shell_tests {
             assert!(settle(cx, true), "{what} opens");
             cx.simulate_keystrokes(h.window.into(), "escape");
             assert!(settle(cx, false), "Escape closes after {what}");
+            h.window.update(cx, |s, _, _| s.share_cmd(open.clone())).unwrap();
+            assert!(settle(cx, true), "{what} opens again");
+            let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+            v.simulate_click(gpui::point(px(4.), px(300.)), gpui::Modifiers::none());
+            assert!(settle(cx, false), "a click beside it closes after {what}");
         }
     }
 

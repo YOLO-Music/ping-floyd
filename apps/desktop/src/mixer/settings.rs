@@ -7,17 +7,19 @@ use super::strip::compact;
 use super::{AMBER, MixerWindow, Open, RED, chip, face, hex, icon_chip, sends, take_locked};
 use crate::palette::pal;
 use crate::views::{FocusNext, FocusPrev};
+use crate::widgets::Slider;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::chip::radio_chip;
 use crate::widgets::icon;
 use crate::widgets::notice::notice;
+use crate::widgets::rename::Rename;
+use crate::widgets::resets;
 use crate::widgets::slider_capped;
 use crate::widgets::switch::switch;
-use crate::widgets::{Slider, TextInput};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AppContext as _, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Role,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred, div, point, px, rgb,
+    Anchor, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Role, StatefulInteractiveElement,
+    Styled, WeakEntity, Window, anchored, deferred, div, point, px, rgb,
 };
 use pf_core::{AudioDeviceVm, COLORS, MixerCommand as C, NoiseMode, StripVm};
 use std::time::Instant;
@@ -217,23 +219,33 @@ impl MixerWindow {
 
     pub(super) fn open_settings(&mut self, id: pf_core::StripId, cx: &mut Context<Self>) {
         self.toggle(Open::Settings(id), cx);
-        if self.open != Some(Open::Settings(id)) {
-            return;
-        }
+    }
+
+    /// The name field in the strip's settings ([`Rename`]).
+    pub(super) fn rename_strip(&mut self, id: pf_core::StripId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.vm.strips.iter().find(|s| s.id == id) else {
             return;
         };
-        let this = cx.weak_entity();
-        let field = cx.new(|cx| {
-            // as typed, so closing the settings by a click elsewhere loses nothing
-            TextInput::new("Strip name", "Voice, Instrument…", cx).on_change(move |text: &str, _, cx| {
-                let name = text.to_owned();
-                this.update(cx, |m, _| m.send(C::Name { strip: id, name })).ok();
-            })
+        window.focus(&self.root, cx); // what opened it is gone until the field is
+        let field = Rename::new("Strip name", &s.name, window, cx, |m, keep, _, cx| {
+            if keep {
+                m.keep_name(cx);
+            }
+            m.name = None;
+            cx.notify();
         });
-        let name = s.name.clone();
-        field.update(cx, |f, cx| f.set_text(&name, cx));
         self.name = Some((id, field));
+        self.new_field = true;
+        cx.notify();
+    }
+
+    /// Sends what's typed in the name field, and puts the field away.
+    pub(super) fn keep_name(&mut self, cx: &gpui::App) {
+        if let Some((strip, field)) = self.name.take()
+            && let Some(name) = field.value(cx)
+        {
+            self.send(C::Name { strip, name });
+        }
     }
 
     /// The strip's settings, like a popover under its well: name, colour chips, trim, and a mic's gate over its
@@ -261,9 +273,12 @@ impl MixerWindow {
             .flex()
             .flex_col()
             .gap_1();
-        if let Some((_, field)) = self.name.as_ref().filter(|(s, _)| *s == id) {
-            p = p.child(field.clone());
-        }
+        p = p.child(match self.name.as_ref().filter(|(s, _)| *s == id) {
+            Some((_, field)) => field.element(),
+            None => chip(("rename-strip", id.0), format!("Rename input {n}"), s.name.clone())
+                .on_click(cx.listener(move |m, _, w, cx| m.rename_strip(id, w, cx)))
+                .into_any_element(),
+        });
         let t = this.clone();
         let count = self.vm.strips.len();
         p = p.child(
@@ -361,7 +376,7 @@ impl MixerWindow {
             )
             // the live input as the trim leaves it, so its level can be set by eye
             .child(level_bar(input + f64::from(s.trim_db)))
-            .child(
+            .child(resets(
                 slider_capped(
                     ("trim-slider", id.0),
                     &format!("Input {n} trim"),
@@ -386,7 +401,13 @@ impl MixerWindow {
                 )
                 .w_full()
                 .flex_none(),
-            );
+                {
+                    let t = this.clone();
+                    move |_, cx| {
+                        t.update(cx, |m, _| m.send(C::Trim { strip: id, db: 0.0 })).ok();
+                    }
+                },
+            ));
         if let Some(g) = &s.gate {
             let t = this.clone();
             p = p
@@ -439,7 +460,7 @@ impl MixerWindow {
                 )
                 // the live input on the threshold's own scale, like Discord's input sensitivity
                 .child(level_bar(input))
-                .child(
+                .child(resets(
                     slider_capped(
                         ("threshold", id.0),
                         &format!("Input {n} gate threshold"),
@@ -464,7 +485,13 @@ impl MixerWindow {
                     )
                     .w_full()
                     .flex_none(),
-                );
+                    {
+                        let t = this.clone();
+                        move |_, cx| {
+                            t.update(cx, |m, _| m.send(C::Threshold { strip: id, db: -50.0 })).ok();
+                        }
+                    },
+                ));
         }
         if let Some(d) = s.device.as_ref().filter(|_| s.low_latency) {
             p = p.child(device_tools(d, n, self.vm.taking, this, self.help_low));

@@ -6,15 +6,15 @@ use gpui::{
 use pf_core::Command;
 use pf_proto::Voice;
 
-use super::{Confirm, Shell, Then, pal, quiet};
+use super::{Confirm, Shell, Then, pal};
 use crate::invite::{invite_link, invite_of};
 use crate::rooms::{is_room, room_id};
 use crate::settings_nav::Section;
 use crate::widgets::MenuItem;
-use crate::widgets::modal::{card, scrim};
+use crate::widgets::modal::question;
 
 /// The red @mention count on a rail icon's corner (99+ past 99).
-fn mention_badge(n: u32) -> gpui::Div {
+pub(super) fn mention_badge(n: u32) -> gpui::Div {
     div()
         .absolute()
         .right(px(-4.))
@@ -253,7 +253,7 @@ impl Shell {
     }
 
     pub(super) fn open_settings(&mut self, section: Section, cx: &mut Context<Self>) {
-        self.notice = None; // a chat line ("Saved for later…") is not the settings page's
+        self.drop_news(); // a chat line ("Saved for later…") is not the settings page's
         self.settings_ui = Some(super::settings::SettingsUi::new(section, cx));
         self.enter_section(section, cx);
         cx.notify();
@@ -341,7 +341,8 @@ impl Shell {
             .items_center()
             .gap_2()
             .py_3()
-            .bg(rgb(p.deep));
+            .bg(rgb(p.deep))
+            .child(self.render_inbox_button(cx));
         for (i, ((addr, title), icon)) in rooms.iter().zip(titles).zip(icons).enumerate() {
             let pic = self.saved.pic(addr);
             let current = here.as_deref() == Some(room_id(addr).as_str());
@@ -452,47 +453,22 @@ impl Shell {
             c.back = window.focused(cx);
             window.focus(&c.focus, cx);
         }
-        let (text, focus, yes_label, no_label) = (c.text.clone(), c.focus.clone(), c.yes, c.no);
-        let close = |s: &mut Self, w: &mut gpui::Window, cx: &mut Context<Self>| -> Option<Confirm> {
-            let c = s.confirm.take();
-            if let Some(f) = c.as_ref().and_then(|c| c.back.as_ref()) {
+        let (text, focus, yes, no) = (c.text.clone(), c.focus.clone(), c.yes, c.no);
+        let answer = cx.listener(|s, ok: &bool, w, cx| {
+            let Some(c) = s.confirm.take() else { return };
+            if let Some(f) = &c.back {
                 w.focus(f, cx);
             }
             cx.notify();
-            c
-        };
-        let yes = crate::widgets::button::danger("confirm-yes", yes_label).on_click(cx.listener(move |s, _, w, cx| {
-            if let Some(c) = close(s, w, cx) {
+            if *ok {
                 (c.then)(s, cx);
-            }
-        }));
-        let no = quiet("confirm-no", no_label).on_click(cx.listener(move |s, _, w, cx| {
-            if let Some(d) = close(s, w, cx).and_then(|c| c.declined) {
+            } else if let Some(d) = c.declined {
                 d(s, cx);
             }
-        }));
-        Some(
-            scrim()
-                .id("confirm")
-                .role(Role::AlertDialog)
-                .aria_label(text.clone())
-                .track_focus(&focus)
-                .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
-                    if e.keystroke.key == "escape" {
-                        if let Some(d) = close(s, w, cx).and_then(|c| c.declined) {
-                            d(s, cx);
-                        }
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(
-                    card(420.)
-                        // untrusted names arrive as plain text children
-                        .child(text)
-                        .child(div().flex().gap_2().child(no).child(yes)),
-                )
-                .into_any_element(),
-        )
+        });
+        Some(question(text.into(), no, yes, &focus, move |ok, w, cx| {
+            answer(&ok, w, cx);
+        }))
     }
 }
 

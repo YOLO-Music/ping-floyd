@@ -20,7 +20,7 @@ pub(super) fn pic_ok(s: &str) -> bool {
 }
 
 /// A row with nothing but its text: the caller sets what else it has.
-pub(super) fn blank(key: String, from: Option<MemberId>, name: String, text: String, ts: u64) -> MessageVm {
+pub(crate) fn blank(key: String, from: Option<MemberId>, name: String, text: String, ts: u64) -> MessageVm {
     MessageVm {
         key,
         id: None,

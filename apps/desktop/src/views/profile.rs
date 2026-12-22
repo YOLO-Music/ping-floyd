@@ -149,6 +149,9 @@ impl Shell {
         if !p.is_me {
             let id = p.id.clone();
             items.push(act(cx, "Message", move |s, _, cx| s.open_dm(&id, cx)));
+            let id = p.id.clone();
+            let block = if self.is_blocked(&p) { "Unblock" } else { "Block" };
+            items.push(act(cx, block, move |s, _, cx| s.toggle_block(&id, cx)));
         }
         items.extend(self.shared_items(&p, true, cx));
         self.open_menu(p.name.clone(), at, items, w, cx);
@@ -176,7 +179,7 @@ impl Shell {
                     );
                 });
                 s.close_card(cx);
-                s.people_ui.dm = None;
+                s.inbox.shown = false;
                 s.focus = Some(super::Focus::Message);
             }),
             act(cx, "Copy name", move |_, _, cx| {
@@ -229,46 +232,24 @@ impl Shell {
             for ban in [false, true] {
                 let (id, name) = (p.id.clone(), p.name.clone());
                 let label = if ban { "Ban…" } else { "Kick…" };
-                items.push(act(cx, label, move |s, w, cx| s.confirm_remove(&id, &name, ban, w, cx)).danger());
+                items.push(act(cx, label, move |s, _, cx| s.confirm_remove(&id, &name, ban, cx)).danger());
             }
         }
         items
     }
 
-    /// Kick and Ban ask first.
-    fn confirm_remove(&mut self, id: &MemberId, name: &str, ban: bool, w: &mut Window, cx: &mut Context<Self>) {
+    /// Kick and Ban ask first, in Settings' words.
+    fn confirm_remove(&mut self, id: &MemberId, name: &str, ban: bool, cx: &mut Context<Self>) {
         let id = id.clone();
-        let title = format!("{} {name}?", if ban { "Ban" } else { "Kick" });
-        let body = move |_: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
-            let line = if ban {
-                "They can't come back until an admin unbans them."
+        let then = move |s: &mut Self, cx: &mut Context<Self>| {
+            s.send_command(Command::Admin(if ban {
+                AdminReq::Ban { id }
             } else {
-                "They can join again."
-            };
-            let id = id.clone();
-            let go = btn("confirm-go", if ban { "Ban" } else { "Kick" }, true)
-                .bg(rgb(pal().error))
-                .on_click(cx.listener(move |s, _, w, cx| {
-                    let id = id.clone();
-                    s.send_command(Command::Admin(if ban {
-                        AdminReq::Ban { id }
-                    } else {
-                        AdminReq::Kick { id }
-                    }));
-                    s.close_card(cx);
-                    s.close_modal(w, cx);
-                }));
-            let cancel =
-                btn("confirm-cancel", "Cancel", false).on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx)));
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(line)
-                .child(div().flex().justify_end().gap_2().child(cancel).child(go))
-                .into_any_element()
+                AdminReq::Kick { id }
+            }));
+            s.close_card(cx);
         };
-        self.open_modal(title, body, w, cx);
+        self.ask(remove_question(name, ban), if ban { "Ban" } else { "Kick" }, then, cx);
     }
 
     pub(super) fn open_profile(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -404,6 +385,17 @@ impl Shell {
 
     /// The person card: a band in their colour, a bigger picture with its dot, name, status, about me, chips; Message
     /// and ⋯; the voice part (#1011's: delay, Volume, Ring).
+    /// Their ring lasts `RING_MS`: the card says it's ringing for that long, then offers it again.
+    fn said_ringing(&mut self, to: MemberId, cx: &mut Context<Self>) {
+        let ringing = std::time::Duration::from_millis(super::call_model::RING_MS);
+        self.rang = Some((to, std::time::Instant::now() + ringing));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ringing).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
     fn render_card(&mut self, id: &MemberId, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.person(id)?.clone();
         let shown = people::presence_of(p.presence.as_ref());
@@ -423,6 +415,9 @@ impl Shell {
         let t = cx.weak_entity();
         let on: super::call_view::OnAction = Rc::new(move |a, _, cx| {
             t.update(cx, |s, cx| {
+                if let super::call_model::CallAction::Ring(to) = &a {
+                    s.said_ringing(to.clone(), cx);
+                }
                 if let Some(c) = a.command() {
                     s.send_command(c);
                 }
@@ -430,8 +425,11 @@ impl Shell {
             })
             .ok();
         });
-        let voice = super::ears::card_voice(&self.people, &self.voice_ui.feed, &p.id, now_ms())
-            .map(|vm| super::ears::draw_card_voice(&vm, &p.id, &p.name, &on, window, cx));
+        let voice = super::ears::card_voice(&self.people, &self.voice_ui.feed, &p.id, now_ms()).map(|mut vm| {
+            let now = std::time::Instant::now();
+            vm.ringing = (self.rang.as_ref()).is_some_and(|(id, until)| *id == p.id && now < *until);
+            super::ears::draw_card_voice(&vm, &p.id, &p.name, &on, window, cx)
+        });
         let ring = div()
             .p_1()
             .rounded_full()
@@ -472,7 +470,7 @@ impl Shell {
             .border_1()
             .border_color(rgb(pal().row))
             .on_mouse_down_out(cx.listener(|s, _, _, cx| {
-                if s.menu.is_none() && s.modal.is_none() {
+                if s.menu.is_none() && s.modal.is_none() && s.confirm.is_none() {
                     s.close_card(cx);
                 }
             }))
@@ -761,4 +759,13 @@ fn chip(c: people::Chip) -> gpui::Div {
         .text_color(rgb(fg))
         .text_size(gpui::rems(12. / 16.))
         .child(c.text)
+}
+
+/// What Kick and Ban do, said the same way everywhere.
+pub(super) fn remove_question(name: &str, ban: bool) -> String {
+    if ban {
+        format!("Ban {name}? Nobody on their internet connection can join until you let everyone banned back in.")
+    } else {
+        format!("Kick {name}? They can rejoin with the password.")
+    }
 }
