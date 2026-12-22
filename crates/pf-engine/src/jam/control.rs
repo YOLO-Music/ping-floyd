@@ -142,6 +142,7 @@ impl Control {
         aux: impl Fn(usize) -> Option<f64>,
     ) {
         self.finish();
+        self.recording = (false, None); // its own Record starts it, never the last take's
         self.adjust = if adjust.is_finite() { adjust } else { 0.0 };
         let mut taps = Vec::with_capacity(takes.len());
         let mut files = Vec::with_capacity(takes.len());
@@ -411,7 +412,9 @@ impl Control {
     /// Hands decoded songs to the player and drops the ones it gave back; closes a take the callback punched out.
     /// The songs' files that couldn't be read.
     pub(crate) fn tick(&mut self) -> Vec<PathBuf> {
-        if self.writer.is_some() && self.seq > 0 && self.rec.ended.load(Acquire) == self.seq {
+        // one armed since, its Record not sent yet, has nothing to end (#1448)
+        let sent = self.writer.as_ref().is_some_and(|w| w.out.is_some());
+        if sent && self.rec.ended.load(Acquire) == self.seq {
             self.finish();
         }
         let mut unread = Vec::new();

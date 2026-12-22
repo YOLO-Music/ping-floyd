@@ -259,6 +259,20 @@ impl JamView {
     }
 }
 
+/// Removes the `*.tmp` folders a render left in `folder` when the app quit in it: those older than an hour, which no
+/// render lasts (`in_time`), so never one in use.
+pub(super) fn sweep(folder: &Path, now: std::time::SystemTime) {
+    for f in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let old = f.metadata().is_ok_and(|m| {
+            let age = m.modified().ok().and_then(|t| now.duration_since(t).ok());
+            m.is_dir() && age.is_some_and(|a| a > Duration::from_secs(3_600))
+        });
+        if old && f.path().extension().is_some_and(|e| e == "tmp") {
+            let _ = std::fs::remove_dir_all(f.path());
+        }
+    }
+}
+
 /// Tells apart two bounces made within one millisecond.
 static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -315,6 +329,23 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_render_cut_by_a_quit_is_swept_later_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("pf-bounce-sweep-{}", std::process::id()));
+        for d in ["rb-0-1.tmp", "kept"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+            std::fs::write(dir.join(d).join("rack-in.f32"), b"raw").unwrap();
+        }
+        std::fs::write(dir.join("rb-0-1.wav"), b"wav").unwrap();
+        let now = std::time::SystemTime::now();
+        sweep(&dir, now);
+        assert!(dir.join("rb-0-1.tmp").exists(), "it may be rendering");
+        sweep(&dir, now + Duration::from_secs(7_200));
+        let left = ["rb-0-1.tmp", "kept", "rb-0-1.wav"].map(|f| dir.join(f).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(left, [false, true, true]);
+    }
 
     #[test]
     fn a_bounce_renders_the_region_and_its_tail_into_a_wav() {
