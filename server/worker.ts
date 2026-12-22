@@ -27,6 +27,7 @@ import {
 import { plain, str, SEARCH_MAX, searchMatch, searchHit } from '../shared/rules.ts';
 import { LITE_SEND, liteOf } from '../shared/rules.ts'; // lite joins (#542)
 import { readsOf, mentionOf } from '../shared/rules.ts'; // read state (#744)
+import { renameChange } from '../shared/rules.ts';
 import { accountHttp, discordCallback, discordDonePage, accounts, isPrivate, PRIVATE } from './accounts.js'; // optional accounts: sign-in and settings sync
 import { identityOf } from './identity.js'; // signed identities (#541)
 export { Accounts } from './accounts.js';
@@ -69,8 +70,11 @@ const PEEK_SCAN = 100; // a peek's summary reads at most this many unread messag
 const GRANTS = 20; // access given a day per giver in a room (#544)
 const WHO = /^(a:[\w-]{1,64}|g:[0-9a-f]{16})$/; // who (#551): an account's or a guest's
 const WRONG_COST = 10;
+const RENAME_ROWS = 10000; // rows all renames of text channels may rewrite in a room a UTC day, ~3 full channels (RENAME_ROWS var: tests)
+const RENAME_FULL = 'Not renamed: it rewrites every message in the channel, and that is more than can be saved today. Try again after 00:00 UTC.';
 const ROOMS_MADE = 5;
 const WRITES_FULL = 'Slow down: your connection has saved a lot in this room today. Messages and changes work again at 00:00 UTC.';
+const today = (w, day) => (w?.day === day ? w.n : 0); // a socket's writes, if counted today
 // messages that may write, each one of the sender's budget; not a kick or ban (an admin can always remove someone, and
 // each needs a join, which counts), nor opening a song (a read)
 const WRITES = new Set(['chat', 'forward', 'react', 'edit', 'delete', 'pin', 'vote', 'avatar', 'profile', 'event', 'board', 'emoji', 'jam', 'admin', 'read']);
@@ -320,14 +324,39 @@ export class Room extends DurableObject {
   day() {
     return Math.floor(Date.now() / (Number(this.env.WRITES_DAY_MS) || DAY));
   }
-  spend(ws, me, cost = 1) {
+  // the writes an address has spent today in this room
+  spent(ip) {
     const day = this.day(),
-      today = (w) => (w?.day === day ? w.n : 0),
       kept: any = this.ctx.storage.kv.get('writes');
-    const n = (kept?.day === day ? (kept.by[me.ip] ?? 0) : 0) + this.ctx.getWebSockets(me.ip).reduce((s, x) => s + today(x.deserializeAttachment()?.w), 0);
-    if (n >= (Number(this.env.ADDR_WRITES) || ADDR_WRITES)) return WRITES_FULL;
-    me.w = { day, n: today(me.w) + cost };
+    return (kept?.day === day ? (kept.by[ip] ?? 0) : 0) + this.ctx.getWebSockets(ip).reduce((s, x) => s + today(x.deserializeAttachment()?.w, day), 0);
+  }
+  spend(ws, me, cost = 1) {
+    const day = this.day();
+    if (this.spent(me.ip) >= (Number(this.env.ADDR_WRITES) || ADDR_WRITES)) return WRITES_FULL;
+    me.w = { day, n: today(me.w, day) + cost };
     ws.serializeAttachment(me);
+  }
+  // #667: a text rename rewrites every stored message of the channel, so it costs the rows it writes (each row and its
+  // index rows, and the read places), checked before anything changes. A big channel is more than a day's budget: it needs
+  // half a day's left and uses the day up, and the room's own allowance (RENAME_ROWS) caps them all together.
+  renameFits(ws, me, msg) {
+    const { from, to } = me.admin ? renameChange(this.ctx.storage.kv.get('channels') ?? CHANNELS, msg) : ({} as any);
+    if (!to) return true; // not a rename that will happen: the core answers
+    const [{ rows }] = this.sql(
+      `SELECT COALESCE(SUM(2 + (json_extract(msg, '$.pinned') IS 1) + (json_extract(msg, '$.image') IS NOT NULL) + 2 * (${BLOB} IS NOT NULL) + (json_extract(msg, '$.drive') IS NOT NULL)), 0) AS rows FROM chat WHERE channel = ?`,
+      from
+    );
+    const [{ n }] = this.sql('SELECT COUNT(*) AS n FROM reads WHERE channel IN (?, ?)', from, to);
+    const cost = rows + 2 * n + 2; // a read place moves its key (2); the channel list and the topics
+    const day = this.day(),
+      limit = Number(this.env.ADDR_WRITES) || ADDR_WRITES,
+      room: any = this.ctx.storage.kv.get('renamed'),
+      used = room?.day === day ? room.rows : 0;
+    if (used + cost > (Number(this.env.RENAME_ROWS) || RENAME_ROWS) || this.spent(me.ip) + Math.min(cost, Math.ceil(limit / 2)) > limit) return false;
+    this.ctx.storage.kv.put('renamed', { day, rows: used + cost });
+    me.w = { day, n: today(me.w, day) + cost - 1 }; // this message's 1 is spent already
+    ws.serializeAttachment(me);
+    return true;
   }
   fold({ ip, w }) {
     const kv = this.ctx.storage.kv;
@@ -519,6 +548,7 @@ export class Room extends DurableObject {
       if (error)
         return msg.t === 'read' ? undefined : this.send(ws, msg.t === 'jam' && Number.isInteger(msg.req) ? { t: 'jamTicket', req: msg.req, error } : { t: 'notice', text: error, ...nonceOf(msg) }); // a read in the background: no notice
     }
+    if (msg.t === 'admin' && msg.do === 'renamechannel' && !this.renameFits(ws, me, msg)) return this.send(ws, { t: 'notice', text: RENAME_FULL });
     if (msg.t === 'jam' && msg.do === 'uploaded') {
       await this.jamUploaded(ws, me, msg); // a take that went to the room's Drive (the room server's own)
       return this.driveTrash();
