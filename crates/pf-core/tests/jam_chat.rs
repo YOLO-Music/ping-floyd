@@ -39,7 +39,7 @@ async fn next_song_news(s: &mut ServerEnd) -> serde_json::Value {
     };
     tokio::time::timeout(std::time::Duration::from_secs(30), found)
         .await
-        .expect("no songNews sent")
+        .unwrap()
 }
 
 fn msg(id: u32, from: u32, text: &str) -> serde_json::Value {
@@ -149,7 +149,7 @@ async fn a_lite_join_asks_for_the_song_chats_too() {
     let req = JoinRequest {
         url,
         name: "alice".into(),
-        lite: Some(Default::default()),
+        lite: Some(std::collections::BTreeMap::new()),
         ..JoinRequest::default()
     };
     core.commands.send(Command::Join(Box::new(req))).unwrap();

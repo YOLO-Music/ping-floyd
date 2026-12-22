@@ -27,7 +27,7 @@ pub fn save_on_quit(cx: &mut gpui::App) {
 
 /// Writes what every store still holds. For the ways out of the app: a writer thread dies with the process.
 pub fn flush_saves() {
-    let stores = UNSAVED.lock().map(|s| s.clone()).unwrap_or_default();
+    let stores = UNSAVED.lock().map_or_default(|s| s.clone());
     let (done, wait) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         stores.iter().for_each(FileStorage::write_pending);
