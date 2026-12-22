@@ -279,22 +279,10 @@ impl Shell {
             .items_start() // stretched, the page was as tall as the window and its end was out of reach
             .p_4()
             .child(col);
-        let close = crate::widgets::a11y::focus_ring(div().id("close-settings"))
-            .role(Role::Button)
-            .aria_label("Close settings")
-            .focusable()
-            .tab_stop(true)
-            .cursor_pointer()
+        let close = crate::widgets::button::icon_btn("close-settings", "x", "Close settings", None)
             .absolute()
             .top_3()
             .right_4()
-            .size(gpui::rems(32. / 16.))
-            .rounded(gpui::rems(6. / 16.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .hover(move |s| s.bg(rgb(p.row)))
-            .child(crate::widgets::icon("x", 20., rgb(p.muted)))
             .on_click(click(&this, Self::close_settings));
         div()
             .id("settings")

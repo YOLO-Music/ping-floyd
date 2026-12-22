@@ -6,7 +6,33 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, rgb, rgba,
 };
 
+use super::button::icon_btn;
 use crate::palette::current as pal;
+
+/// The dim layer behind a dialog: the card sits in its middle and the room under it takes no input.
+pub fn scrim() -> gpui::Div {
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(0x0000_0099))
+}
+
+/// A dialog's card, `width` pixels at 100% zoom: add its rows as children.
+pub fn card(width: f32) -> gpui::Div {
+    div()
+        .w(gpui::rems(width / 16.))
+        .p(gpui::rems(24. / 16.))
+        .rounded(gpui::rems(12. / 16.))
+        .bg(rgb(pal().panel)) // not `deep`: in a light theme it is the quiet buttons' own grey
+        .text_color(rgb(pal().text))
+        .flex()
+        .flex_col()
+        .gap_3()
+}
 
 /// The scrim and the dialog card on it; `close` runs for the close button, Escape and a click outside.
 pub fn modal(
@@ -17,7 +43,7 @@ pub fn modal(
 ) -> AnyElement {
     let close = Rc::new(close);
     let (esc, x, outside) = (close.clone(), close.clone(), close);
-    let card = div()
+    let card = card(440.)
         .id("dialog")
         .role(Role::Dialog)
         .aria_label(title.clone())
@@ -29,30 +55,13 @@ pub fn modal(
             }
         })
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .w(gpui::rems(440. / 16.))
         .max_h(gpui::relative(0.9))
-        .p(gpui::rems(24. / 16.))
-        .rounded(gpui::rems(12. / 16.))
-        .bg(rgb(pal().deep))
-        .flex()
-        .flex_col()
-        .gap_3()
         .child(
             div()
                 .flex()
                 .items_center()
                 .child(div().flex_1().text_size(gpui::rems(18. / 16.)).child(title))
-                .child(
-                    div()
-                        .id("dialog-x")
-                        .role(Role::Button)
-                        .aria_label("Close")
-                        .focusable()
-                        .tab_stop(true)
-                        .px_2()
-                        .child(crate::widgets::icon("x", 14., gpui::rgb(pal().muted)))
-                        .on_click(move |_, w, cx| x(w, cx)),
-                ),
+                .child(icon_btn("dialog-x", "x", "Close", None).on_click(move |_, w, cx| x(w, cx))),
         )
         .child(crate::widgets::scroll(
             "dialog-bar",
@@ -64,15 +73,8 @@ pub fn modal(
                 .gap_2()
                 .child(body),
         ));
-    div()
+    scrim()
         .id("scrim")
-        .absolute()
-        .inset_0()
-        .occlude()
-        .bg(rgba(0x0000_0099))
-        .flex()
-        .items_center()
-        .justify_center()
         .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| outside(w, cx))
         .child(card)
         .into_any_element()

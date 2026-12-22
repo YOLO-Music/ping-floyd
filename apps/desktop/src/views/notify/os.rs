@@ -6,6 +6,10 @@ use tokio::sync::mpsc::UnboundedSender;
 /// Shows `title` and `body`, silently (the message sound is ours); a click sends `back` on `clicks`.
 pub fn show<T: Send + 'static>(title: &str, body: &str, clicks: &UnboundedSender<T>, back: T) {
     tracing::info!("notification: {title}");
+    // a test copy (`--mute-audio`) never posts to the owner's notification centre
+    if crate::platform::TEST_COPY.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     #[cfg(target_os = "macos")]
     {
         let (title, body, clicks) = (title.to_owned(), body.to_owned(), clicks.clone());

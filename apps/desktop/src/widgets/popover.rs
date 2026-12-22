@@ -7,14 +7,8 @@ use gpui::{
 
 use crate::palette::current as pal;
 
-/// The popover's frame, 240 px wide: add its rows as children.
-pub fn popover(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    close: impl Fn(&mut Window, &mut App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    let close = Rc::new(close);
-    let esc = close.clone();
+/// The popover's look, 240 px wide, with no way to close it: [`popover`] unless you close it by your own rules.
+pub fn popover_frame(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .role(Role::Dialog)
@@ -26,6 +20,17 @@ pub fn popover(
         .bg(rgb(pal().panel))
         .text_color(rgb(pal().text))
         .text_sm()
+}
+
+/// The popover's frame, 240 px wide: add its rows as children.
+pub fn popover(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    close: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let close = Rc::new(close);
+    let esc = close.clone();
+    popover_frame(id, label)
         // stopped here, so a click on what opened it closes it rather than opening it again
         .on_mouse_down_out(move |_, w, cx| {
             close(w, cx);

@@ -6,8 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Point, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, rgb,
+    Point, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, WeakEntity, Window, div, rgb,
 };
 use pf_core::chat::compose::{self, Edit, Mark, Marks};
 use pf_core::chat::drafts::{Drafts, Recall, down_moves, right_edits, slow_down_restores, up_recalls};
@@ -18,6 +17,7 @@ use pf_core::{Command, Phase};
 use super::rich::Rich;
 use super::{Shell, pal};
 use crate::widgets::a11y::focus_ring;
+use crate::widgets::button::face_btn;
 use crate::widgets::{Editor, MenuItem, TextInput};
 
 mod pop;
@@ -648,26 +648,12 @@ impl Shell {
 
 /// A button inside the message box (today's `.composer-btn`): muted until hovered, lit while its panel is open.
 fn box_btn(id: &'static str, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
-    let p = super::pal();
-    focus_ring(div().id(SharedString::from(format!("fmt-{id}"))))
-        .role(Role::Button)
-        .aria_label(label)
+    face_btn(SharedString::from(format!("fmt-{id}")), label, on)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
-        .focusable()
-        .tab_stop(true)
-        .cursor_pointer()
-        .flex_none()
+        .w_auto()
         .min_w(gpui::rems(32. / 16.))
-        .h(gpui::rems(32. / 16.))
         .my(gpui::rems(6. / 16.))
         .px(gpui::rems(6. / 16.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(gpui::rems(6. / 16.))
-        .text_color(rgb(if on { p.text } else { p.muted }))
-        .when(on, |d| d.bg(rgb(p.row)))
-        .hover(move |s| s.bg(rgb(p.row)).text_color(rgb(p.text)))
 }
 
 /// The Aa bar's toggles, every mark on the surface: (mark, label, what it shows, shortcut).
@@ -678,11 +664,11 @@ const BAR: [(Mark, &str, &str, &str); 13] = [
     (Mark::Strike, "Strikethrough", "S", "Shift+X"),
     (Mark::Code, "Code", "</>", "E"),
     (Mark::Link, "Link", "Link", "K"),
-    (Mark::Ul, "Bulleted list", "•", "Shift+8"),
+    (Mark::Ul, "Bulleted list", "list", "Shift+8"),
     (Mark::Ol, "Numbered list", "1.", "Shift+7"),
     (Mark::Block, "Code block", "{ }", "Shift+C"),
-    (Mark::Quote, "Quote", "❝", "Shift+9"),
-    (Mark::Spoiler, "Spoiler", "▒", ""),
+    (Mark::Quote, "Quote", "quote", "Shift+9"),
+    (Mark::Spoiler, "Spoiler", "eye-off", ""),
     (Mark::H1, "Heading 1", "H1", ""),
     (Mark::H2, "Heading 2", "H2", ""),
 ];
@@ -724,17 +710,18 @@ pub(super) fn format_bar(id: &'static str, ed: &Entity<Editor>, active: Marks) -
     bar
 }
 
-/// A small toggle button: one fixed name, its pressed state on the surface.
+/// A small toggle button: one fixed name, its pressed state on the surface. `face` is its text, or an icon's name.
 fn tool(id: &'static str, label: &'static str, face: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
-    focus_ring(div().id(SharedString::from(format!("fmt-{id}"))))
-        .role(Role::Button)
-        .aria_label(label)
+    let p = pal();
+    let b = face_btn(SharedString::from(format!("fmt-{id}")), label, on)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
-        .focusable()
-        .tab_stop(true)
+        .w_auto()
+        .h(gpui::rems(24. / 16.))
+        .min_w(gpui::rems(24. / 16.))
         .px_2()
-        .py(gpui::rems(2. / 16.))
-        .rounded(gpui::rems(4. / 16.))
-        .bg(rgb(if on { pal().row } else { pal().panel }))
-        .child(face)
+        .text_color(rgb(p.text));
+    match face {
+        "list" | "quote" | "eye-off" => b.child(crate::widgets::icon(face, 14., rgb(p.text))),
+        _ => b.child(face),
+    }
 }

@@ -54,8 +54,12 @@ fn dialog(vm: &RingVm, on: &OnAction, first: &gpui::FocusHandle) -> gpui::Statef
     let channel = vm.channel.clone();
     let button =
         |id: &'static str, label: &'static str, primary: bool| crate::widgets::button::pick(id, label, primary);
-    div()
+    crate::widgets::modal::card(W)
         .id("ring-dialog")
+        // no scrim under it: an edge and a shadow set it off from what it floats over
+        .border_1()
+        .border_color(rgb(pal().row))
+        .shadow_lg()
         .role(Role::AlertDialog)
         .aria_label(vm.title.clone())
         .occlude()
@@ -65,14 +69,6 @@ fn dialog(vm: &RingVm, on: &OnAction, first: &gpui::FocusHandle) -> gpui::Statef
                 cx.stop_propagation();
             }
         })
-        .w(px(W))
-        .p(gpui::rems(24. / 16.))
-        .flex()
-        .flex_col()
-        .gap_3()
-        .rounded(gpui::rems(12. / 16.))
-        .bg(rgb(pal().deep))
-        .text_color(rgb(pal().text))
         .child(
             div()
                 .flex()

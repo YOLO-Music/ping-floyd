@@ -23,6 +23,7 @@ use crate::media::{CallMedia, Remote};
 use crate::palette::RED;
 use crate::platform::Permission;
 use crate::widgets::button::{icon_btn, pick, quiet};
+use crate::widgets::modal::{card, scrim};
 use crate::widgets::switch::switch;
 use crate::widgets::{Slider, slider};
 
@@ -126,17 +127,7 @@ fn row(label: &'static str, items: impl IntoIterator<Item = gpui::Stateful<gpui:
 
 /// A dialog card over the room.
 fn dialog(label: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(label)
-        .role(Role::Dialog)
-        .aria_label(label)
-        .w(gpui::rems(660. / 16.))
-        .p(gpui::rems(24. / 16.))
-        .flex()
-        .flex_col()
-        .gap_3()
-        .bg(rgb(pal().deep))
-        .rounded(gpui::rems(12. / 16.))
+    card(660.).id(label).role(Role::Dialog).aria_label(label)
 }
 
 /// The reason, and on a Mac that refused a permission the button that opens its pane (the mic notice's wording).
@@ -724,18 +715,7 @@ impl Shell {
         } else {
             self.render_camera_dialog(cx)?
         };
-        Some(
-            div()
-                .id("share-overlay")
-                .occlude() // the room under it takes no clicks
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(gpui::rgba(0x0000_0099))
-                .child(card),
-        )
+        Some(scrim().id("share-overlay").child(card))
     }
 
     fn render_picker(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
