@@ -316,7 +316,8 @@ impl Shell {
             .px_2()
             .border_r_1()
             .border_color(rgb(p.deep))
-            .child(super::frame::heading("Direct messages"));
+            .child(super::frame::heading("Direct messages"))
+            .children(self.invite_cards(cx));
         let convs = self.inbox.core.list();
         if convs.is_empty() {
             let none = if self.inbox.core.off() {

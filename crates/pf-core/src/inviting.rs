@@ -24,18 +24,28 @@ pub struct Near {
 pub struct NearPerson {
     pub name: String,
     pub who: Option<String>,
+    /// Not online, as the room's list shows them: an invite waits for them (#548).
+    #[serde(default)]
+    pub away: bool,
 }
 
-/// Whom of a room's roster you could invite elsewhere. Someone invisible counts as not there, so nothing here gives away
-/// that they are.
+/// Whom of a room's list you could invite elsewhere. Someone invisible is away like anyone offline, so nothing here gives
+/// them away; a guest has no account an invite could wait on, so an invisible one isn't there.
 #[must_use]
 pub fn near_people(people: &PeopleVm) -> Vec<NearPerson> {
     (people.members.iter())
-        .filter(|p| !p.is_me && !p.ghost && (p.lite || p.presence != Some(Presence::Invisible)))
+        .filter(|p| !p.is_me && !p.ghost)
         .map(|p| NearPerson {
             name: p.name.clone(),
             who: p.who.clone(),
+            away: !p.lite && p.presence == Some(Presence::Invisible),
         })
+        .chain(people.offline.iter().map(|o| NearPerson {
+            name: o.name.clone(),
+            who: Some(o.who.clone()),
+            away: true,
+        }))
+        .filter(|p| !p.away || account(p.who.as_ref()).is_some())
         .collect()
 }
 
@@ -47,8 +57,8 @@ pub struct Plan {
     /// The room they get into.
     pub room: String,
     pub title: String,
-    /// The room we share, which tells them.
-    pub via: String,
+    /// The room we share, which tells them; `None`: they're away, so it waits for them.
+    pub via: Option<String>,
 }
 
 /// Why there's no invite.
@@ -103,7 +113,7 @@ pub fn parse(arg: &str, near: &[Near], here: Option<&str>) -> Result<Plan, No> {
         .map(|(i, _)| i);
     let Some(cut) = std::iter::once(arg.len()).chain(cuts).find(|i| known(arg[..*i].trim())) else {
         // the same words whether or not anyone has that name elsewhere, or is here unseen
-        return Err(No::Say("Nobody by that name is online in a room with you.".into()));
+        return Err(No::Say("Nobody by that name is in a room with you.".into()));
     };
     let (name, room) = (arg[..cut].trim(), arg[cut..].trim());
     let target = if room.is_empty() {
@@ -137,10 +147,13 @@ fn only_admins(n: &Near) -> String {
 
 /// Inviting the account `who` to `room`, or why not.
 pub fn plan(who: &str, room: &str, near: &[Near], here: Option<&str>) -> Result<Plan, String> {
-    let person = |n: &Near| {
+    let find = |n: &Near, away: bool| {
         let mut people = n.people.iter();
-        people.find(|p| p.who.as_deref() == Some(who)).map(|p| p.name.clone())
+        people
+            .find(|p| p.who.as_deref() == Some(who) && p.away == away)
+            .map(|p| p.name.clone())
     };
+    let person = |n: &Near| find(n, false);
     let Some(target) = near.iter().find(|n| n.room == room) else {
         return Err("You aren't in that room now.".into());
     };
@@ -153,7 +166,9 @@ pub fn plan(who: &str, room: &str, near: &[Near], here: Option<&str>) -> Result<
     // the room on screen first: it's where you see them
     let mut shared = near.iter().filter_map(|n| Some((n, person(n)?)));
     let on_screen = shared.clone().find(|(n, _)| here == Some(n.room.as_str()));
-    let Some((via, name)) = on_screen.or_else(|| shared.next()) else {
+    let online = on_screen.or_else(|| shared.next());
+    let away = || Some((None, near.iter().find_map(|n| find(n, true))?));
+    let Some((via, name)) = online.map(|(n, name)| (Some(n.room.clone()), name)).or_else(away) else {
         return Err("They aren't in a room with you now.".into());
     };
     Ok(Plan {
@@ -161,7 +176,7 @@ pub fn plan(who: &str, room: &str, near: &[Near], here: Option<&str>) -> Result<
         name,
         room: target.room.clone(),
         title: target.title.clone(),
-        via: via.room.clone(),
+        via,
     })
 }
 
@@ -172,6 +187,7 @@ pub fn rooms_for(who: Option<&str>, near: &[Near]) -> Vec<(String, String)> {
         return Vec::new();
     };
     (near.iter())
+        .filter(|n| !n.people.iter().any(|p| p.who.as_deref() == Some(who)))
         .filter(|n| plan(who, &n.room, near, None).is_ok())
         .map(|n| (n.room.clone(), n.title.clone()))
         .collect()
@@ -227,7 +243,10 @@ pub struct Inviter {
 impl Inviter {
     /// Access first: an invite must never come before the room lets them in.
     pub fn start(&mut self, plan: Plan) -> Step {
-        let ask = Box::new(Command::GiveAccess { who: plan.who.clone() });
+        let ask = Box::new(Command::GiveAccess {
+            who: plan.who.clone(),
+            later: plan.via.is_none(),
+        });
         let room = plan.room.clone();
         self.now = Some((plan, false));
         Step::Send(room, ask)
@@ -236,8 +255,12 @@ impl Inviter {
     /// `room`'s answer about `who` (`Event::InviteAnswer`); `None` when it isn't to the step we're at.
     pub fn answer(&mut self, room: &str, who: &str, error: Option<&str>) -> Option<Step> {
         let (plan, given) = self.now.take_if(|(p, given)| {
-            let asked = if *given { &p.via } else { &p.room };
-            p.who == who && asked == room
+            let asked = if *given {
+                p.via.as_deref()
+            } else {
+                Some(p.room.as_str())
+            };
+            p.who == who && asked == Some(room)
         })?;
         Some(match (error, given) {
             (Some(why), false) => Step::Failed(why.to_owned()),
@@ -246,12 +269,17 @@ impl Inviter {
                 plan.name, plan.title
             )),
             (None, true) => Step::Done(format!("{} is invited to {}.", plan.name, plan.title)),
+            // the same words whatever becomes of it
+            (None, false) if plan.via.is_none() => Step::Done(format!(
+                "{} is invited to {}. They'll see it when they're back.",
+                plan.name, plan.title
+            )),
             (None, false) => {
                 let invite = Box::new(Command::Invite {
                     who: plan.who.clone(),
                     room: plan.room.clone(),
                 });
-                let via = plan.via.clone();
+                let via = plan.via.clone().unwrap_or_default();
                 self.now = Some((plan, true));
                 Step::Send(via, invite)
             }
@@ -273,6 +301,7 @@ mod tests {
                 .map(|(n, w)| NearPerson {
                     name: (*n).into(),
                     who: Some((*w).into()),
+                    away: false,
                 })
                 .collect(),
         }
@@ -293,7 +322,7 @@ mod tests {
     }
 
     fn got(arg: &str) -> Result<(String, String, String), No> {
-        parse(arg, &rooms(), Some("den")).map(|p| (p.who, p.room, p.via))
+        parse(arg, &rooms(), Some("den")).map(|p| (p.who, p.room, p.via.unwrap()))
     }
 
     #[test]
@@ -338,6 +367,7 @@ mod tests {
         near[1].people.push(NearPerson {
             name: "BOB".into(),
             who: Some("g:3".into()),
+            away: false,
         });
         assert!(matches!(parse("bob attic", &near, None), Err(No::Say(s)) if s.starts_with("More than one")));
     }
@@ -367,7 +397,10 @@ mod tests {
     fn access_first_then_the_invite_and_each_answer_only_from_its_room() {
         let p = parse("cat", &rooms(), Some("den")).unwrap();
         let mut i = Inviter::default();
-        let give = Command::GiveAccess { who: "a:cat".into() };
+        let give = Command::GiveAccess {
+            who: "a:cat".into(),
+            later: false,
+        };
         assert_eq!(i.start(p.clone()), Step::Send("den".into(), Box::new(give)));
         assert_eq!(i.answer("band", "a:cat", None), None);
         assert_eq!(i.answer("den", "a:bob", None), None);
@@ -389,5 +422,38 @@ mod tests {
         i.start(p);
         assert_eq!(i.answer("den", "a:cat", Some("No.")), Some(Step::Failed("No.".into())));
         assert_eq!(i.answer("den", "a:cat", None), None);
+    }
+
+    #[test]
+    fn someone_away_gets_one_that_waits_and_invisible_looks_the_same() {
+        let mut near = rooms();
+        let mut add = |i: usize, name: &str, who: &str| {
+            near[i].people.push(NearPerson {
+                name: name.into(),
+                who: Some(who.into()),
+                away: true,
+            });
+        };
+        add(0, "Dot", "a:dot");
+        add(0, "Cat", "a:cat"); // here before, and online in band
+        let p = parse("dot band", &near, Some("den")).unwrap();
+        assert_eq!((p.who.as_str(), p.via.as_deref()), ("a:dot", None));
+        let titles: Vec<String> = rooms_for(Some("a:dot"), &near).into_iter().map(|r| r.0).collect();
+        assert_eq!(
+            titles,
+            ["band", "attic"],
+            "not where they're listed, nor where you can't"
+        );
+        let live = parse("cat attic", &near, Some("den")).unwrap();
+        assert_eq!(live.via.as_deref(), Some("band"), "told live wherever they're online");
+        let mut i = Inviter::default();
+        let ask = Command::GiveAccess {
+            who: "a:dot".into(),
+            later: true,
+        };
+        assert_eq!(i.start(p), Step::Send("band".into(), Box::new(ask)));
+        let done = "Dot is invited to Band. They'll see it when they're back.";
+        assert_eq!(i.answer("band", "a:dot", None), Some(Step::Done(done.into())));
+        assert_eq!(i.answer("band", "a:dot", None), None);
     }
 }

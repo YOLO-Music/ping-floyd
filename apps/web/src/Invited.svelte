@@ -2,11 +2,11 @@
   // Someone invited you to a room: a card over the page, never a dialog. It comes from someone else, so it takes no focus.
   // And the question for a guest, who needs a link instead.
   import { session } from './core.svelte.js';
-  import { inviting, answered, setBlocked } from './inviting.svelte.js';
+  import { inviting, isIn, answered, setBlocked } from './inviting.svelte.js';
   import { copyInvite } from './invite.svelte.js';
   import Question from './ui/Question.svelte';
   let { onaccept } = $props();
-  const c = $derived(inviting.cards[0]);
+  const c = $derived(inviting.cards.find((c) => !isIn(c.room)));
 </script>
 
 {#if c}

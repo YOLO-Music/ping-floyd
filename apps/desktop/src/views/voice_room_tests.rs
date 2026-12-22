@@ -464,7 +464,10 @@ fn an_invite_asks_the_room_first_then_tells_them_where_you_see_them(cx: &mut Tes
             assert_eq!(s.run_slash("/invite cat room-a", None, cx), Slashed::Done);
         })
         .unwrap();
-    let give = Command::GiveAccess { who: "a:cat".into() };
+    let give = Command::GiveAccess {
+        who: "a:cat".into(),
+        later: false,
+    };
     assert_eq!(
         a.commands.try_recv().unwrap(),
         give,
@@ -494,6 +497,33 @@ fn an_invite_asks_the_room_first_then_tells_them_where_you_see_them(cx: &mut Tes
         })
         .unwrap();
     assert_eq!(sent(&mut h), []);
+}
+
+#[gpui::test]
+fn invites_that_waited_show_once_and_never_from_someone_blocked_or_to_a_room_we_are_in(cx: &mut TestAppContext) {
+    let (h, _a) = apart("vr-waited", cx);
+    let one = |room: &str, by: &str| pf_core::WaitingInvite {
+        room: room.into(),
+        by: by.into(),
+        name: "Dot".into(),
+    };
+    h.window
+        .update(cx, |s, _, cx| {
+            let shown = |s: &Shell, cx: &mut Context<Shell>| s.invite_cards(cx).len();
+            s.inbox.core.block("a:eve", "Eve");
+            s.invites_waited(vec![one("den", "a:eve"), one("room-b", "a:dot")]);
+            assert_eq!(shown(s, cx), 0, "blocked, or a room we're in");
+            for _ in 0..2 {
+                s.invites_waited(vec![one("den", "a:dot"), one("attic", "a:dot")]); // each look finds them again
+            }
+            assert_eq!(shown(s, cx), 2);
+            assert!(s.render_invited(cx).is_some());
+            s.inbox.shown = true;
+            assert!(s.render_invited(cx).is_none(), "in the list there, not twice");
+            s.inbox.core.block("a:dot", "Dot");
+            assert_eq!(shown(s, cx), 0, "blocked after they came");
+        })
+        .unwrap();
 }
 
 #[gpui::test]

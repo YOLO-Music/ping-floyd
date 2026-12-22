@@ -357,28 +357,33 @@ async function inviteByWho() {
   const at = await accountsSite();
   const id = Date.now().toString(36);
   const [shared, den, attic] = [`shr${id}`, `den${id}`, `att${id}`];
-  const device = async (phone) => page(phone, { ...chromes[2], ctx: (await chromes[2].browser('Target.createBrowserContext', {})).result.browserContextId });
-  const [ann, bea] = [await device(false), await device(true)];
+  const fresh = async () => ({ ...chromes[2], ctx: (await chromes[2].browser('Target.createBrowserContext', {})).result.browserContextId });
+  const beas = await fresh();
+  const [ann, bea] = [await page(false, await fresh()), await page(true, beas)];
   const inRoom = (p, room) => p.until(`return !!$('.composer textarea') && localStorage.address === '${room}'`, 20000);
+  const signUp = async (p, user) => {
+    await p.go(at);
+    await p.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
+    await click(p, '#account-open');
+    await p.until(`return $$('.acct-form').length === 1`);
+    await clickText(p, '.sheet .segment button', 'Create account');
+    await fill(p, '[aria-label=Username]', user);
+    await fill(p, '[aria-label=Password]', 'a long enough pw 1');
+    await p.evaluate(`$('.acct-form').requestSubmit()`);
+    await p.until(`return !!$('[data-recovery]')`, 20000);
+    await clickText(p, '.sheet button', 'I saved it');
+    await p.until(`return /this one/.test($('.sheet')?.textContent ?? '')`, 10000);
+    await p.key('Escape');
+    await p.until(`return !$('.sheet')`);
+  };
+  await signUp(ann, `ann${id}`);
   for (const room of [den, attic, shared]) {
     await ann.go(`${at}/?${room}`);
     await ann.until(`return !!$('.join-card')`, 15000);
     await join(ann, room, 'ann');
     await inRoom(ann, room);
   }
-  await bea.go(at);
-  await bea.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
-  await click(bea, '#account-open');
-  await bea.until(`return $$('.acct-form').length === 1`);
-  await clickText(bea, '.sheet .segment button', 'Create account');
-  await fill(bea, '[aria-label=Username]', `bea${id}`);
-  await fill(bea, '[aria-label=Password]', 'a long enough pw 1');
-  await bea.evaluate(`$('.acct-form').requestSubmit()`);
-  await bea.until(`return !!$('[data-recovery]')`, 20000);
-  await clickText(bea, '.sheet button', 'I saved it');
-  await bea.until(`return /this one/.test($('.sheet')?.textContent ?? '')`, 10000);
-  await bea.key('Escape');
-  await bea.until(`return !$('.sheet')`);
+  await signUp(bea, `bea${id}`);
   await join(bea, shared, 'bea');
   await inRoom(bea, shared);
   const gus = client(shared, { port: AWR });
@@ -400,7 +405,7 @@ async function inviteByWho() {
   await ann.shot('web-invite-command');
   await type('/invite zed');
   await go();
-  check('invite: a name nobody here has says nothing about it', await says('Nobody by that name is online in a room with you.'));
+  check('invite: a name nobody here has says nothing about it', await says('Nobody by that name is in a room with you.'));
   await type(`/invite gus ${den}`);
   await go();
   check('invite: a guest gets a link instead, asked first', await ann.until(`return ($('.question')?.textContent ?? '').includes('gus is a guest')`));
@@ -431,8 +436,32 @@ async function inviteByWho() {
   await go();
   await sleep(2500);
   check('invite: blocked, their invites show nothing', await bea.evaluate(`return !$('.invited')`));
+  // one sent while they're away waits on the account server (#548)
+  await bea.close();
+  await ann.until(`return !$$('.people .person').some((x) => x.textContent.includes('bea')) && $('.people').textContent.includes('bea')`, 20000);
+  await type(`/invite bea ${attic}`);
+  await go();
+  check('invite: someone away gets one that waits', await says(`bea is invited to ${attic}. They'll see it when they're back.`), await ann.evaluate(`return $('.toast')?.textContent`));
+  const back = await page(true, beas);
+  const settled = async () => {
+    await back.go(at);
+    await back.until(`return !!$('.join-card') && !$('.join-card button.primary')?.disabled`, 15000);
+  };
+  await settled();
+  await sleep(2500);
+  check('invite: it never shows from someone blocked', await back.evaluate(`return !$('.invited')`));
+  await back.evaluate(`localStorage.inviteBlocks = '{}'`);
+  await settled();
+  check('invite: back again, it is there on the join screen', await back.until(`return $('.invited')?.textContent.includes('ann invites you to ${attic}')`, 10000));
+  await back.shot('web-invite-waited-phone');
+  await clickText(back, '.invited button', 'Accept');
+  check('invite: accepting the one that waited joins with no password', await inRoom(back, attic));
+  await sleep(1000);
+  await settled();
+  await sleep(2500);
+  check('invite: answered, it is gone', await back.evaluate(`return !$('.invited')`));
   gus.ws.close();
-  for (const p of [ann, bea]) await p.close();
+  for (const p of [ann, back]) await p.close();
 }
 async function recording() {
   const room = `rec${Date.now().toString(36)}`;

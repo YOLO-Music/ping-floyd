@@ -1,13 +1,13 @@
 //! Inviting someone by who they are (#547): `/invite`, Invite to… on their card, and the card an invited person sees. Only
 //! rooms on our own room server count, on both sides: a hosted room can say anyone is anyone, and an invite never leads to
-//! another server.
+//! another server. One sent while you were away waits on the account server (#548) and joins the same list.
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement,
     Styled, div, rgb,
 };
 use pf_core::inviting::{Inviter, Near, Plan, Step, near_people, plan, rooms_for};
 use pf_core::notify::Target;
-use pf_core::{Command, PeopleVm, PersonVm, Phase, RoomVm, is_ours};
+use pf_core::{AccountCommand, Command, PeopleVm, PersonVm, Phase, RoomVm, WaitingInvite, is_ours};
 use pf_proto::{MemberId, Presence};
 
 use super::Shell;
@@ -20,7 +20,7 @@ use crate::widgets::button::{button, quiet};
 const WAITING_MAX: usize = 5;
 
 /// Someone gave us access to a room.
-struct Invited {
+pub(super) struct Invited {
     /// Them, as the inbox knows them: Block is the direct messages' one.
     key: String,
     name: String,
@@ -30,7 +30,7 @@ struct Invited {
 #[derive(Default)]
 pub(super) struct InviteUi {
     inviter: Inviter,
-    cards: Vec<Invited>,
+    pub(super) cards: Vec<Invited>,
 }
 
 impl Shell {
@@ -198,8 +198,56 @@ impl Shell {
         cx.notify();
     }
 
+    /// Invites left while we were away: the ones we're not showing yet.
+    pub(super) fn invites_waited(&mut self, waited: Vec<WaitingInvite>) {
+        for w in waited {
+            let cards = &mut self.inviting.cards;
+            // past the most shown, the rest come at the next look: they stay waiting
+            if self.inbox.core.hidden(&w.by) || cards.len() >= WAITING_MAX || cards.iter().any(|c| c.room == w.room) {
+                continue;
+            }
+            self.announcer.say(&format!("{} invites you to {}", w.name, w.room));
+            cards.push(Invited {
+                key: w.by, // an account's inbox key is its who
+                name: w.name,
+                room: w.room,
+            });
+        }
+    }
+
+    /// The invites to show: blocks and rooms may have come after them (at a launch, both do).
+    fn waiting(&self) -> Vec<&Invited> {
+        if self.inviting.cards.is_empty() {
+            return Vec::new();
+        }
+        let near = self.near();
+        (self.inviting.cards.iter())
+            .filter(|c| !self.inbox.core.hidden(&c.key) && near.iter().all(|n| n.room != c.room))
+            .collect()
+    }
+
+    /// Answered, so it stops waiting on the account server too: everyone's to that room, or only `by`'s.
+    fn invite_done(&mut self, room: &str, by: Option<&str>) {
+        self.inviting
+            .cards
+            .retain(|c| c.room != room || by.is_some_and(|b| b != c.key));
+        self.acct.send(AccountCommand::AnswerInvite {
+            room: room.to_owned(),
+            by: by.map(str::to_owned),
+        });
+    }
+
+    fn block_inviter(&mut self, key: &str, name: &str) {
+        // as Block in direct messages, which lists them to unblock
+        self.inbox.core.block(key, name);
+        let theirs = self.inviting.cards.iter().filter(|c| c.key == key);
+        for room in theirs.map(|c| c.room.clone()).collect::<Vec<_>>() {
+            self.invite_done(&room, Some(key));
+        }
+    }
+
     pub(super) fn accept_invite(&mut self, room: &str, cx: &mut Context<Self>) {
-        self.inviting.cards.retain(|c| c.room != room);
+        self.invite_done(room, None);
         if self.saved.find(room).is_some() {
             self.lite.refused.remove(room);
             return self.switch_to(room, cx);
@@ -217,63 +265,70 @@ impl Shell {
     }
 
     /// The oldest invite waiting: a card in the corner, never a dialog. It comes from someone else, so it takes no focus:
-    /// a key meant for the message box can't answer it.
+    /// a key meant for the message box can't answer it. In direct messages they're all in the list instead.
     pub(super) fn render_invited(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let c = self.inviting.cards.first()?;
+        if self.entered && self.inbox.shown {
+            return None;
+        }
+        let c = *self.waiting().first()?;
+        let card = Self::invite_card(0, c, cx)
+            .occlude()
+            .absolute()
+            .bottom(gpui::rems(88. / 16.)) // over the message box, not on it
+            .right_4()
+            .w(gpui::rems(300. / 16.));
+        Some(card.into_any_element())
+    }
+
+    /// Every invite waiting, for the list in direct messages.
+    pub(super) fn invite_cards(&self, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
+        (self.waiting().into_iter().enumerate())
+            .map(|(i, c)| Self::invite_card(i, c, cx).mb_2())
+            .collect()
+    }
+
+    fn invite_card(i: usize, c: &Invited, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let (key, name, p) = (c.key.clone(), c.name.clone(), pal());
-        let (accept, decline, block) = (c.room.clone(), c.room.clone(), c.key.clone());
-        Some(
-            div()
-                .id("invited")
-                .role(Role::Group)
-                .aria_label("Invite")
-                .occlude()
-                .absolute()
-                .bottom(gpui::rems(88. / 16.)) // over the message box, not on it
-                .right_4()
-                .w(gpui::rems(300. / 16.))
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .rounded(gpui::rems(8. / 16.))
-                .bg(rgb(p.panel))
-                .border_1()
-                .border_color(rgb(p.row))
-                .child(
-                    div()
-                        .font_weight(FontWeight::BOLD)
-                        .child(format!("{name} invites you to {}", c.room)),
-                )
-                .child(div().text_color(rgb(p.muted)).child("You can join without a password."))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(
-                            button("invite-accept", "Accept").on_click(cx.listener(move |s, _, _, cx| {
-                                s.accept_invite(&accept, cx);
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            quiet("invite-decline", "Decline").on_click(cx.listener(move |s, _, _, cx| {
-                                s.inviting.cards.retain(|c| c.room != decline);
-                                cx.notify();
-                            })),
-                        )
-                        .child(quiet("invite-block", format!("Block {name}")).on_click(cx.listener(
-                            move |s, _, _, cx| {
-                                // as Block in direct messages, which lists them to unblock
-                                s.inbox.core.block(&block, &name);
-                                s.inviting.cards.retain(|c| c.key != key);
-                                cx.notify();
-                            },
-                        ))),
-                )
-                .into_any_element(),
-        )
+        let (accept, decline) = (c.room.clone(), c.room.clone());
+        let title = format!("{name} invites you to {}", c.room);
+        div()
+            .id(("invited", i))
+            .role(Role::Group)
+            .aria_label(format!("Invite to {}", c.room))
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded(gpui::rems(8. / 16.))
+            .bg(rgb(p.panel))
+            .border_1()
+            .border_color(rgb(p.row))
+            .child(div().font_weight(FontWeight::BOLD).child(title))
+            .child(div().text_color(rgb(p.muted)).child("You can join without a password."))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        button("invite-accept", "Accept").on_click(cx.listener(move |s, _, _, cx| {
+                            s.accept_invite(&accept, cx);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        quiet("invite-decline", "Decline").on_click(cx.listener(move |s, _, _, cx| {
+                            s.invite_done(&decline, None);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        quiet("invite-block", format!("Block {name}")).on_click(cx.listener(move |s, _, _, cx| {
+                            s.block_inviter(&key, &name);
+                            cx.notify();
+                        })),
+                    ),
+            )
     }
 }
 
