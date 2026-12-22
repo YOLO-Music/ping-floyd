@@ -73,9 +73,8 @@ export function showAlerts(a) {
   if (a.sound) ping();
 }
 
-/** The title's count and the icon's badge (where the browser has one). */
+/** The icon's badge (where the browser has one); App.svelte writes the title. */
 export function applyVm(vm) {
-  if (document.title !== vm.title) document.title = vm.title;
   if (!navigator.setAppBadge) return;
   const { count, dot } = vm.badge;
   (count || dot ? navigator.setAppBadge(count || undefined) : navigator.clearAppBadge()).catch(() => {});

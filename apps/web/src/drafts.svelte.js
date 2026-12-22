@@ -25,6 +25,18 @@ export function keepDraft(conv, { text, reply, editing }) {
     if (next === (d ? JSON.stringify({ text: d.text, reply: d.reply, editing: d.editing }) : null)) return;
     if (next) drafts[k] = { ...JSON.parse(next), at: Date.now() };
     else delete drafts[k];
-    put('drafts', JSON.stringify(Object.fromEntries(Object.entries(drafts).filter(([k]) => !k.includes(' dm:')))));
+    save();
+  });
+}
+const save = () => put('drafts', JSON.stringify(Object.fromEntries(Object.entries(drafts).filter(([k]) => !k.includes(' dm:')))));
+
+/** A renamed channel's draft follows it (an earlier channel's under the new name is dropped). */
+export function renameDraft(from, to) {
+  untrack(() => {
+    const d = drafts[key(from)];
+    delete drafts[key(from)];
+    delete drafts[key(to)];
+    if (d) drafts[key(to)] = d;
+    save();
   });
 }

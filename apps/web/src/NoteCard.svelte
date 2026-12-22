@@ -9,7 +9,7 @@
   const song = $derived(open.song);
   const readOnly = $derived(open.offline);
   const time = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-  const where = $derived(`bar ${barOf(song, n.from)}, ${time(n.from / RATE)}${n.len ? ` for ${time(n.len / RATE)}` : ''}`);
+  const where = $derived(`bar ${barOf(song, n.from)}, ${time(n.from / RATE)}${n.len ? ` for ${n.len < RATE ? `${(n.len / RATE).toFixed(1)} s` : time(n.len / RATE)}` : ''}`);
   const track = $derived(n.lane === null ? '' : ` · ${song.tracks[n.lane].name}`);
   const ask = (k, text) => ((noteBox.mode = { k, id: n.id }), (noteBox.text = text), onact('box'));
 </script>
