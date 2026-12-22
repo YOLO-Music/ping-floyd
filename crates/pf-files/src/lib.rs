@@ -9,6 +9,9 @@
     reason = "sample counts and stream offsets are far below 2^31"
 )]
 
+/// The sample rates read: far past any recorder's. A header's number outside them is junk, and buffers are sized from it.
+const RATES: std::ops::RangeInclusive<u32> = 8_000..=384_000;
+
 mod decode;
 mod error;
 mod flac;
