@@ -1,33 +1,54 @@
-//! How many of Your rooms are kept: one limit for the desktop, the web app and the account's union.
+//! How many of Your rooms, and of the forgotten ones, are kept: one limit for the desktop, the web app and the account's
+//! union; and how much of them the account's copy holds.
+use serde_json::value::RawValue;
 
-/// At most this many, newest first: what fits the account sealed ([`ROOMS_BYTES`]) at about 120 bytes a room.
+/// Rooms kept on a device, newest first: about what fits the account ([`SEALED_BYTES`]) at 120 bytes a room.
 pub const ROOMS_MAX: usize = 50;
-/// The list's most bytes as JSON: the server takes 8,000 base64 characters of `rooms` (`server/accounts.ts`), 6,000 bytes
-/// with the cipher's 16. A longer one would be refused whole, so with very long passwords fewer than 50 are kept.
-const ROOMS_BYTES: usize = 8000 / 4 * 3 - 16;
+/// Forgotten rooms kept, newest first: more than `ROOMS_MAX`, since one that falls off the list lets its room come back.
+/// Today's app keeps 30.
+pub const ROOMS_GONE_MAX: usize = 100;
+/// The most bytes of JSON the server takes in `rooms` or `roomsGone`: 8,000 base64 characters (`server/accounts.ts`),
+/// 6,000 bytes with the cipher's 16. It refuses a longer value whole.
+const SEALED_BYTES: usize = 8000 / 4 * 3 - 16;
 
-/// How many of `rooms` (each its JSON, newest first) are kept. The newest always is.
-#[must_use]
-pub fn rooms_kept(rooms: &[impl AsRef<str>]) -> usize {
+/// The items of a list (newest first) the account has room for, and those that stay on this device.
+pub(super) fn fitting(items: &[Box<RawValue>]) -> (Vec<&RawValue>, Vec<&RawValue>) {
     let mut bytes = 1; // the brackets, less the comma the last has none of
-    let fit = rooms.iter().take(ROOMS_MAX).take_while(|r| {
-        bytes += r.as_ref().len() + 1;
-        bytes <= ROOMS_BYTES
-    });
-    fit.count().max(1).min(rooms.len())
+    items.iter().map(|r| &**r).partition(|r| {
+        let fits = bytes + r.get().len() < SEALED_BYTES;
+        if fits {
+            bytes += r.get().len() + 1;
+        }
+        fits
+    })
+}
+
+/// What the person is told about rooms (their addresses) the account has no room for; `None`: it has them all.
+pub(super) fn rooms_unsent(left: &[String]) -> Option<String> {
+    (!left.is_empty()).then(|| {
+        format!(
+            "Your account has no room for all of Your rooms, so these are only on this device: {}.",
+            named(left)
+        )
+    })
+}
+
+/// The first few of `rooms`, and how many more.
+fn named(rooms: &[String]) -> String {
+    const NAMED: usize = 5;
+    let more = rooms.len().saturating_sub(NAMED);
+    let names = rooms[..rooms.len() - more].join(", ");
+    if more > 0 {
+        format!("{names} and {more} more")
+    } else {
+        names
+    }
 }
 
 /// What the person is told when rooms (their addresses) went for room for newer ones; `None`: none did.
 #[must_use]
 pub fn rooms_cut(gone: &[String]) -> Option<String> {
-    const NAMED: usize = 5;
-    let more = gone.len().saturating_sub(NAMED);
-    let names = gone[..gone.len() - more].join(", ");
-    let names = if more > 0 {
-        format!("{names} and {more} more")
-    } else {
-        names
-    };
+    let names = named(gone);
     match gone.len() {
         0 => None,
         1 => Some(format!(
@@ -41,37 +62,32 @@ pub fn rooms_cut(gone: &[String]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ROOMS_MAX, rooms_cut, rooms_kept};
+    use super::{SEALED_BYTES, fitting, rooms_cut};
     use crate::account::seal;
 
     #[test]
-    fn fifty_rooms_are_kept_and_fewer_when_they_would_not_fit_the_account() {
-        let list = |n: usize, pw: usize| -> Vec<String> {
-            let room = |i| {
-                format!(
-                    r#"{{"address":"r{i}","password":"{}","t":1766000000000}}"#,
-                    "p".repeat(pw)
-                )
-            };
-            (0..n).map(room).collect()
+    fn what_fits_the_account_is_what_the_server_takes_sealed() {
+        let room = |i: usize, pw: usize| {
+            let r = format!(r#"{{"address":"r{i}","password":"{}"}}"#, "p".repeat(pw));
+            serde_json::value::RawValue::from_string(r).unwrap_or_default()
         };
-        assert_eq!(rooms_kept(&list(60, 20)), ROOMS_MAX);
-        assert_eq!(rooms_kept(&list(3, 20)), 3);
-        assert_eq!(rooms_kept(&list(0, 0)), 0);
-        assert_eq!(rooms_kept(&list(2, 9000)), 1, "the room just joined always is");
-        // as long as they may be, and sealed: never past the 8,000 characters the server takes
-        let long = list(60, 200);
-        let n = rooms_kept(&long);
-        let sent = |n: usize| {
-            let v = seal::seal(
-                &seal::sync_key("pw", "c2FsdA"),
-                "rooms",
-                &format!("[{}]", long[..n].join(",")),
-            );
+        let sealed = |bytes: usize| {
+            let v = seal::seal(&seal::sync_key("pw", "c2FsdA"), "rooms", &"x".repeat(bytes));
             let v: serde_json::Value = serde_json::from_str(&v.unwrap_or_default()).unwrap_or_default();
             v["ct"].as_str().map_or(0, str::len)
         };
-        assert!(n > 10 && sent(n) <= 8000 && sent(n + 1) > 8000, "{n}");
+        assert_eq!(sealed(SEALED_BYTES), 8000);
+        for pw in [1, 85, 200] {
+            let list: Vec<_> = (0..200).map(|i| room(i, pw)).collect();
+            let (kept, left) = fitting(&list);
+            let bytes = |n: usize| list[..n].iter().map(|r| r.get().len() + 1).sum::<usize>() + 1;
+            assert_eq!(kept.len() + left.len(), 200);
+            assert!(bytes(kept.len()) <= SEALED_BYTES && bytes(kept.len() + 1) > SEALED_BYTES);
+        }
+        // one that can't go doesn't hold back the others
+        let list = [room(0, 9000), room(1, 5)];
+        let (kept, left) = fitting(&list);
+        assert_eq!((kept.len(), left.len()), (1, 1));
     }
 
     #[test]

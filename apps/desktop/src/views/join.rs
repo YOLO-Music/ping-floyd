@@ -278,15 +278,11 @@ impl Shell {
         cx.notify();
     }
 
-    /// Says which saved rooms went for room for newer ones, if any did, wherever the user is (as `not_saved`).
+    /// Says which saved rooms went for newer ones, or stay on this device only, if any.
     pub(super) fn rooms_cut(&mut self, said: Option<String>) {
         if let Some(t) = said {
             self.announcer.say(&t);
-            if self.entered {
-                self.notice = Some(t); // stays until closed, as an error: a saved password went
-            } else {
-                self.info = Some(t);
-            }
+            self.notice = Some(t); // stays until closed, as an error: a room isn't where you expect it
         }
     }
 

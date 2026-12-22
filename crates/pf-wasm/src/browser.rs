@@ -704,17 +704,16 @@ pub fn scenes_from(text: Option<String>) -> String {
     pf_core::presets::Json::Arr(pf_core::presets::scenes_from(text.as_deref())).stringify()
 }
 
-/// How many of Your rooms are kept (pf-core's `rooms_kept`): each room's JSON, newest first.
-#[wasm_bindgen(js_name = roomsKept)]
-#[allow(clippy::needless_pass_by_value)] // wasm-bindgen hands over owned strings
+/// How many of Your rooms are kept, newest first.
+#[wasm_bindgen(js_name = roomsMax)]
 #[must_use]
-pub fn rooms_kept(rooms: Vec<String>) -> usize {
-    pf_core::rooms_kept(&rooms)
+pub fn rooms_max() -> usize {
+    pf_core::ROOMS_MAX
 }
 
 /// What to say about the rooms that went (their addresses), if any (pf-core's `rooms_cut`).
 #[wasm_bindgen(js_name = roomsCut)]
-#[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::needless_pass_by_value)] // wasm-bindgen hands over owned strings
 #[must_use]
 pub fn rooms_cut(gone: Vec<String>) -> Option<String> {
     pf_core::rooms_cut(&gone)
