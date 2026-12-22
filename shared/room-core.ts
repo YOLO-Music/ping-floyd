@@ -1,7 +1,7 @@
 // The room logic both room servers share (#504): server/worker.ts (a Durable Object) and desktop/host.ts (the app's Host)
 // each give createRoom a port: who is in the room, how to reach them, what is stored. The core never touches sockets,
 // SQL or files. Message types move here one group at a time; a type not here yet is still each server's own.
-import { LIMITS, limited, isTyping, ringOf, togetherOf, isJamVoice, plain, searchSounds } from './rules.ts';
+import { LIMITS, limited, isTyping, ringOf, togetherOf, isJamVoice, plain, searchSounds, dragOf } from './rules.ts';
 import { micOf, sameMic, statusOf, clipNotice, nameFrom, renameError } from './rules.ts'; // roster state
 import { CHANNELS, VOICE_CHANNELS, voiceOf, clickBack, dmEntry, forwardEntry, nonceOf, avatarOf, profileOf } from './rules.ts'; // voice, DMs, people
 import { isChat, chatEntry, shown, magicFx, babySeedOf, isMessageChange, messageChange, searchSpec, readsOf, newerReads, str } from './rules.ts'; // chat
@@ -25,6 +25,7 @@ export interface Member {
   lite?: boolean; // a lite join (#542): no resume, no history, never replaces a full one
   st?: object; // the status line, idle/DND, the DAW (rules.js statusOf)
   admin?: boolean;
+  song?: string; // the jam song it last opened: who others' drags in it are told (#697)
   who?: string; // who this is (#551): `a:<account>` signed in, else `g:<per room>`
   profiled?: boolean; // sent a profile already (a member's first is free)
 }
@@ -175,6 +176,12 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     typing(me, msg) {
       if (!isTyping(msg, port.chats(msg.channel)) || ration('typing', me.id, LIMITS.typing)) return;
       for (const m of others(me)) port.send(m, { t: 'typing', id: me.id, channel: msg.channel });
+    },
+    // relayed, never stored: only within a song both have open
+    jamDrag(me, msg) {
+      const d = dragOf(msg);
+      if (!d || d.song !== me.song || ration('jamDrag', me.id, LIMITS.jamDrag)) return;
+      for (const m of others(me)) if (m.song === d.song) port.send(m, { t: 'jamDrag', id: me.id, ...d });
     },
     // ring a friend into voice: to them only, never stored
     ring(me, msg) {
@@ -368,6 +375,22 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
       const error = adminError(me, msg, them) ?? (msg.do === 'ban' && them.ip === me.ip ? 'They share your internet connection: kick them instead.' : null);
       return error ? notice(me, error) : op(me, msg, them);
     },
+    // the song chats' messages since the app last read them (#631), for its unread and @-counts: its own marks or the
+    // account's, else `since`. Reads only, no write; rationed like opening a song
+    songNews(me, msg) {
+      if (limit('news', me, LIMITS.open, me.id)) return;
+      const sent = readsOf(msg.reads, isJamVoice),
+        stored = (me.who && port.reads.get(me.who)) || {},
+        since = Number.isSafeInteger(msg.since) && msg.since > 0 ? msg.since : 0;
+      const news: Record<string, any> = {};
+      for (const { id } of port.jam.songs()) {
+        const c = `jam:${id}`,
+          from = Math.max(sent[c] ?? 0, stored[c] ?? 0) || since;
+        const found = from ? port.chat.after(c, from) : [];
+        if (found.length) news[c] = found;
+      }
+      if (Object.keys(news).length) port.send(me, { t: 'songNews', ...historyFor(news, me) });
+    },
     // the jam room: a song opened (its chat, then the song), an edit (each a save), the record lock, an upload's ticket
     async jam(me, msg) {
       if (typeof msg.do !== 'string') return;
@@ -384,6 +407,7 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
           const { history, mine } = historyFor({ [c]: last.filter((m) => !m.system) }, me);
           port.send(me, { t: 'jamChat', channel: c, msgs: history[c], mine, ...(system.length && { system }) });
         }
+        port.update(me, { song: song?.id } as Partial<M>);
         return port.send(me, { t: 'jamSong', song: song ? jamSongFor(song, me) : { id: str(msg.song).slice(0, 40), deleted: true } });
       }
       const upload = msg.do === 'upload' || msg.do === 'dry' || msg.do === 'riff' || msg.do === 'file'; // a riff: a chat message's audio; a file: a chat file (the room server's)
@@ -687,7 +711,7 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     },
     // a member left: its own counts go (a new id never reuses them)
     forget(id: number) {
-      for (const kind of ['time', 'signal', 'typing', 'open']) times[kind]?.delete(id);
+      for (const kind of ['time', 'signal', 'typing', 'open', 'news', 'jamDrag']) times[kind]?.delete(id);
     },
     types: Object.keys(handlers), // what it answers (test/shared.test.js: with each server's own, the same on both)
     adminOps: Object.keys(admins),

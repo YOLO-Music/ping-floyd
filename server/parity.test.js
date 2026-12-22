@@ -598,6 +598,35 @@ const cases = {
     assert.ok(!a.inbox.some((m) => m.t === 'dm'));
     assert.doesNotMatch(JSON.stringify((await member(s, 'dave')).welcome), /psst/);
   },
+  'jamDrag (#697): relayed to those with the song open, checked, 10 a second, never back': async (s) => {
+    const a = await member(s, 'a'),
+      b = await member(s, 'b'),
+      c = await member(s, 'c');
+    a.send({ t: 'jam', do: 'new', name: 'Boats', bpm: 120, beats: 4 });
+    const song = (await a.next('jamSong')).song.id;
+    for (const m of [a, b]) m.send({ t: 'jam', do: 'open', song });
+    await b.next('jamSong');
+    await a.next('jamSong');
+    const at = [{ track: 1, start: 0, length: 48000 }];
+    a.send({ t: 'jamDrag', song, at: [{ ...at[0], extra: 'x' }] });
+    assert.deepEqual(await b.next('jamDrag'), { t: 'jamDrag', id: a.id, song, at });
+    for (const bad of [
+      { song: 'nope', at },
+      { song, at: 7 },
+      { song, at: [{ ...at[0], start: -1 }] },
+      { song, at: [{ ...at[0], length: 0 }] },
+      { song, at: [{ ...at[0], track: 1.5 }] },
+      { song, at: Array(17).fill(at[0]) }
+    ])
+      a.send({ t: 'jamDrag', ...bad });
+    c.send({ t: 'jamDrag', song, at }); // hasn't opened it
+    a.send({ t: 'jamDrag', song }); // the end
+    assert.deepEqual(await b.next('jamDrag'), { t: 'jamDrag', id: a.id, song, at: [] });
+    for (let i = 0; i < 20; i++) a.send({ t: 'jamDrag', song, at });
+    await nothing(c, 'jamDrag');
+    assert.ok(b.inbox.filter((m) => m.t === 'jamDrag').length <= 10);
+    assert.ok(!a.inbox.some((m) => m.t === 'jamDrag'));
+  },
   'typing: to the others only, known channels, once per 2 s per member': async (s) => {
     const a = await member(s, 'alice');
     const b = await member(s, 'bob');
@@ -893,6 +922,22 @@ const cases = {
     assert.deepEqual(await b.next('jamSong'), { t: 'jamSong', song: { id: song.id, deleted: true }, from: a.id });
     assert.deepEqual((await until(b, 'jams', (m) => !m.jams.length)).jams, []);
     await roster(a, (m) => m.find((x) => x.id === b.id)?.voice === false); // its jam voice went with it
+  },
+  "song news (#631): a song chat's messages since your mark, else since `since`; nothing without either or nothing newer": async (s) => {
+    const a = await member(s, 'alice');
+    a.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const { song } = await a.next('jamSong');
+    const chat = `jam:${song.id}`;
+    a.send({ t: 'chat', channel: chat, text: '@bob listen' });
+    const said = (await until(a, 'chat', (m) => m.msg.text === '@bob listen')).msg;
+    const b = await member(s, 'bob');
+    b.send({ t: 'songNews', reads: {}, since: said.ts - 1 });
+    const news = await b.next('songNews');
+    assert.deepEqual([Object.keys(news.history), news.history[chat].at(-1).text, news.mine], [[chat], '@bob listen', []]);
+    const c = await member(s, 'carol');
+    c.send({ t: 'songNews', reads: {} }); // a new device: quiet
+    c.send({ t: 'songNews', reads: { [chat]: said.ts }, since: 1 }); // the mark wins over since: read
+    await nothing(c, 'songNews');
   },
   "song notes (#708): a note and a reply reach everyone, each with their own mine; a stranger can't delete it (on the host everyone on loopback is an admin)": async (s, D) => {
     const a = await member(s, 'alice');

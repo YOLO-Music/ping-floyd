@@ -8,6 +8,7 @@ import type { Dm } from "./Dm";
 import type { DriveReq } from "./DriveReq";
 import type { EmojiReq } from "./EmojiReq";
 import type { EventReq } from "./EventReq";
+import type { JamDragAt } from "./JamDragAt";
 import type { JamReq } from "./JamReq";
 import type { Join } from "./Join";
 import type { MemberId } from "./MemberId";
@@ -18,14 +19,15 @@ import type { Presence } from "./Presence";
 import type { Profile } from "./Profile";
 import type { Search } from "./Search";
 import type { Signal } from "./Signal";
+import type { SongId } from "./SongId";
 import type { Src } from "./Src";
 import type { StickerReq } from "./StickerReq";
 
 /**
  * A message from a client to a room server, `{t, ...fields}`. Use `parse_client` to skip a `t` we don't know.
  */
-export type ClientMsg = { "t": "join" } & Join | { "t": "chat" } & Chat | { "t": "forward", channel: string, src: Src, } | { "t": "react", channel: string, id: MsgId, emoji: string, } | { "t": "edit", channel: string, id: MsgId, text: string, } | { "t": "delete", channel: string, id: MsgId, } | { "t": "pin", channel: string, id: MsgId, pinned: boolean, } | { "t": "vote", channel: string, id: MsgId, option: number | null, } | { "t": "pins", channel: string, } | { "t": "search" } & Search | { "t": "typing", channel: string, } | { "t": "read", reads: { [key in string]: Ms }, } | { "t": "dm" } & Dm | { "t": "rename", name: string, } | { "t": "avatar", pic: string | null, } | { "t": "profile", profile: Profile, } | { "t": "status", status?: string, emoji?: string, presence?: Presence, activity?: string, } | { "t": "leave" } | { "t": "voice", joined: boolean, channel?: string, click?: ClickState, } | { "t": "mic", muted: boolean, deafened: boolean, } | { "t": "clip", on: boolean, } | { "t": "signal", to: MemberId, data: Signal, } | { "t": "ring", to: MemberId, } | { "t": "sound", url: string, } | { "t": "time", c: number, } | { "t": "click" } & Click | { "t": "play" } & Play | { "t": "sounds", q: string, } | { "t": "board" } & BoardReq | { "t": "emoji" } & EmojiReq | { "t": "sticker" } & StickerReq | { "t": "event" } & EventReq | { "t": "gifs", q: string, pos?: string, 
+export type ClientMsg = { "t": "join" } & Join | { "t": "chat" } & Chat | { "t": "forward", channel: string, src: Src, } | { "t": "react", channel: string, id: MsgId, emoji: string, } | { "t": "edit", channel: string, id: MsgId, text: string, } | { "t": "delete", channel: string, id: MsgId, } | { "t": "pin", channel: string, id: MsgId, pinned: boolean, } | { "t": "vote", channel: string, id: MsgId, option: number | null, } | { "t": "pins", channel: string, } | { "t": "search" } & Search | { "t": "typing", channel: string, } | { "t": "read", reads: { [key in string]: Ms }, } | { "t": "songNews", reads: { [key in string]: Ms }, since?: Ms, } | { "t": "dm" } & Dm | { "t": "rename", name: string, } | { "t": "avatar", pic: string | null, } | { "t": "profile", profile: Profile, } | { "t": "status", status?: string, emoji?: string, presence?: Presence, activity?: string, } | { "t": "leave" } | { "t": "voice", joined: boolean, channel?: string, click?: ClickState, } | { "t": "mic", muted: boolean, deafened: boolean, } | { "t": "clip", on: boolean, } | { "t": "signal", to: MemberId, data: Signal, } | { "t": "ring", to: MemberId, } | { "t": "sound", url: string, } | { "t": "time", c: number, } | { "t": "click" } & Click | { "t": "play" } & Play | { "t": "sounds", q: string, } | { "t": "board" } & BoardReq | { "t": "emoji" } & EmojiReq | { "t": "sticker" } & StickerReq | { "t": "event" } & EventReq | { "t": "gifs", q: string, pos?: string, 
 /**
  * KLIPY stickers, not GIFs (#623).
  */
-stickers?: boolean, } | { "t": "preview", url: string, } | { "t": "grant", who: string, } | { "t": "invite", who: string, room: string, } | { "t": "link" } | { "t": "drive" } & DriveReq | { "t": "admin" } & AdminReq | { "t": "jam" } & JamReq;
+stickers?: boolean, } | { "t": "preview", url: string, } | { "t": "grant", who: string, } | { "t": "invite", who: string, room: string, } | { "t": "link" } | { "t": "drive" } & DriveReq | { "t": "admin" } & AdminReq | { "t": "jam" } & JamReq | { "t": "jamDrag", song: SongId, at: Array<JamDragAt>, };

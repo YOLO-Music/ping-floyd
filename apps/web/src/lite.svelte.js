@@ -6,8 +6,8 @@ import { showAlerts } from './notify.svelte.js';
 import { inviteStep, invited } from './inviting.svelte.js';
 import { wanted } from './lite-rules.js';
 
-// rooms: address -> { unread, mentions, reads }; near: address -> { joined, may, people }, for invites (#547)
-export const lite = $state({ rooms: {}, near: {} });
+// rooms: address -> { unread, mentions, reads }; near: address -> { joined, may, people }, for invites (#547); rev: a roster changed
+export const lite = $state({ rooms: {}, near: {}, rev: 0 });
 const open = new Map(); // address -> the session
 const refused = new Set();
 
@@ -21,6 +21,7 @@ export function syncLite(here, rooms, name) {
     open.delete(address);
     delete lite.rooms[address];
     delete lite.near[address];
+    lite.rev++;
   }
   for (const address of want) {
     if (open.has(address)) continue;
@@ -31,7 +32,7 @@ export function syncLite(here, rooms, name) {
         openLite(address, name, room.password ?? '', (v) => {
           if (!open.has(address)) return;
           const set = (n) => (lite.near[address] = { joined: false, may: false, people: [], ...lite.near[address], ...n });
-          if (v.people) return set({ people: v.people });
+          if (v.people) return lite.rev++, set({ people: v.people });
           if ('joined' in v) return set(v);
           if (v.answer) return inviteStep(address, v.answer);
           if (v.invited) return invited(v.invited);
@@ -61,6 +62,7 @@ export function dropLite(address) {
   open.delete(address);
   delete lite.rooms[address];
   delete lite.near[address];
+  lite.rev++;
 }
 
 /** Ends every session (leaving the room, or the page's end). */

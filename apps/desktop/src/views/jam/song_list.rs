@@ -106,6 +106,9 @@ impl JamView {
             } else {
                 songs.into_any_element()
             })
+            .children(self.render_waiting(cx))
+            // a take the room refused once it was answered: Retry, Save to a file, Discard
+            .children(self.render_transfers(cx))
             .children(self.render_status())
     }
 }

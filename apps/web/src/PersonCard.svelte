@@ -1,8 +1,9 @@
 <script>
   // A person's card: who they are, their connection, your mix of them while they're in voice, their camera (Full screen),
   // Message and Ring.
-  import { core, send, me, myVoice, notice, camera, cameraOf } from './core.svelte.js';
+  import { core, send, me, myVoice, notice, camera, cameraOf, alsoIn, titleOf } from './core.svelte.js';
   import { ui, message } from './page.svelte.js';
+  import { lite } from './lite.svelte.js';
   import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
   import Delay from './Delay.svelte';
@@ -10,7 +11,10 @@
   import Faders from './Faders.svelte';
   import { inviting, roomsFor, inviteTo, setBlocked } from './inviting.svelte.js';
 
+  let { onroom } = $props();
   const card = $derived(ui.card);
+  // asked again as either roster changes, so the line goes when they leave with the card open
+  const rooms = $derived((lite.rev, core.people, card ? alsoIn(card.id) : []));
   const live = $derived(core.people.members.find((m) => m.id === card.id) ?? card); // the roster is replaced on every update
   const inVoice = $derived(!live.isMe && !!live.voice);
   const hasCamera = $derived(!live.isMe && core.room.call.cameras.includes(live.id));
@@ -35,7 +39,7 @@
     notice(`Ringing ${card.name}…`, true);
   }
   const close = () => (ui.card = null);
-  const rooms = $derived(roomsFor(live)); // Invite to… (#547): where you may invite and they aren't
+  const inviteRooms = $derived(card ? roomsFor(live) : []); // Invite to… (#547): where you may invite and they aren't
 </script>
 
 {#if card}
@@ -45,6 +49,14 @@
       <h3>{card.name}</h3>
       {#if card.status}<p>{card.emoji ?? ''} {card.status}</p>{/if}
       {#if card.profile?.about}<p class="about">{card.profile.about}</p>{/if}
+      {#if rooms.length}
+        <div class="chips-row also-in">
+          <span class="hint">Also in:</span>
+          {#each rooms as { room, voice } (room.address)}
+            <button onclick={() => onroom(room)}>{titleOf(room.address)}{voice ? ' (in voice)' : ''}</button>
+          {/each}
+        </div>
+      {/if}
       {#if inVoice}
         <div class="chips-row"><Delay id={card.id} /></div>
         <DelayGraph id={card.id} />
@@ -61,10 +73,10 @@
         {#if inviting.blocked[live.who]}<button onclick={() => setBlocked(live.who, live.name, false)}>Unblock invites</button>{/if}
         <button onclick={close}>Close</button>
       </div>
-      {#if rooms.length}
+      {#if inviteRooms.length}
         <div class="chips-row invite-to" role="group" aria-label="Invite to">
           <span class="hint">Invite to</span>
-          {#each rooms as [room, title] (room)}<button class="chip" title={room} onclick={() => (inviteTo(live, room), close())}>{title}</button>{/each}
+          {#each inviteRooms as [room, title] (room)}<button class="chip" title={room} onclick={() => (inviteTo(live, room), close())}>{title}</button>{/each}
         </div>
       {/if}
     </div>
@@ -72,6 +84,6 @@
 {/if}
 
 <style>
-  .invite-to { align-items: center; justify-content: center; }
+  .also-in, .invite-to { align-items: center; justify-content: center; }
   .invite-to .hint { padding: 0; }
 </style>

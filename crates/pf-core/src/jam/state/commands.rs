@@ -37,6 +37,8 @@ pub enum JamCmd {
         bpm: Option<f64>,
         beats: Option<u32>,
     },
+    /// Where the regions we're dragging in the open song would land, for the others in it (#697); none: let go.
+    Drag(Vec<pf_proto::JamDragAt>),
     Dup(String),
     /// A copy of a track of the open song (#667), made by the room: not undoable, delete it instead.
     DupTrack(Value),
@@ -130,6 +132,11 @@ pub enum JamCmd {
     /// A take the room won't take (its song is gone, over a cap): its file and row go, once the user saved it or chose
     /// Discard. The id is its `TransferVm::id`.
     Discard(i64),
+    /// "Upload takes: ask each time" (#1515): upload, or discard, what one recording made (`WaitingVm::id`).
+    Answer {
+        recording: String,
+        upload: bool,
+    },
     /// Upload again a take the room refused (a Drive was linked since).
     Retry(i64),
     /// Click for everyone in the voice channel: `bpm` and `beats` (a song's jam voice follows the song's; none: the open
@@ -174,6 +181,11 @@ impl JamState {
             }
             JamCmd::Open(id) => self.open_song(&id, &mut fx),
             JamCmd::Close => self.close(now),
+            JamCmd::Drag(at) => {
+                if let Some(o) = self.open.as_ref().filter(|_| self.online) {
+                    fx.send.push(json!({ "t": "jamDrag", "song": o.id, "at": at }));
+                }
+            }
             JamCmd::New { name, bpm, beats } => {
                 let m = json!({ "t": "jam", "do": "new", "name": name, "bpm": bpm, "beats": beats });
                 self.direct(m, now, &mut fx);
@@ -278,6 +290,7 @@ impl JamState {
             JamCmd::MoveToDrive => self.move_to_drive(),
             JamCmd::CancelMove => self.cancel_move(),
             JamCmd::Discard(out) => self.discard(out),
+            JamCmd::Answer { recording, upload } => self.answer(&recording, upload),
             JamCmd::Retry(out) => {
                 self.stuck.remove(&out);
             }
@@ -341,6 +354,7 @@ impl JamState {
         if let Some(o) = self.open.take() {
             self.keep_seen(&o, 0);
         }
+        self.drags.clear();
         // this device's copy shows at once (offline: the only one, read-only); the room's replaces it
         let row = self.db.0.as_ref().map(|d| d.song(&self.room, id));
         let row = self.db_ok(row).flatten();

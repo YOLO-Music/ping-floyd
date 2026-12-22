@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    ChatMessage, DirectMessage, Emoji, Fx, GifResult, Grant, IceServer, JamChat, JamListItem, JamTicket, Loop,
-    MagicWords, Member, MemberId, Ms, MsgId, OfflineMember, Profile, RoomEvent, SearchHit, Signal, SongBody, SongId,
-    Sound,
+    ChatMessage, DirectMessage, Emoji, Fx, GifResult, Grant, IceServer, JamChat, JamDragAt, JamListItem, JamTicket,
+    Loop, MagicWords, Member, MemberId, Ms, MsgId, OfflineMember, Profile, RoomEvent, SearchHit, Signal, SongBody,
+    SongId, Sound,
 };
 
 /// A full welcome: `createRoom().welcome` in `shared/room-core.ts`. Fields marked optional are the ones an older server
@@ -346,6 +346,11 @@ pub enum ServerMsg {
         channel: String,
         msgs: Vec<ChatMessage>,
     },
+    /// The answer to `songNews`: each song chat's newer messages (songs with none are left out).
+    SongNews {
+        history: BTreeMap<String, Vec<ChatMessage>>,
+        mine: Vec<MsgId>,
+    },
     Search(SearchAnswer),
     Typing {
         id: MemberId,
@@ -454,4 +459,10 @@ pub enum ServerMsg {
         created: Option<bool>,
     },
     JamTicket(JamTicket),
+    /// A friend is dragging regions in a song we have open (#697); `at` empty: they let go.
+    JamDrag {
+        id: MemberId,
+        song: SongId,
+        at: Vec<JamDragAt>,
+    },
 }

@@ -521,6 +521,13 @@ export function openLite(address, name, password, onUpdate) {
   return app.openLite((_, json) => onUpdate(JSON.parse(json)), JSON.stringify({ t: 'join', c: body }));
 }
 
+/** The other saved rooms where this member of the open room is too (#550; pf-core decides): `[{room, voice}]`. */
+export const alsoIn = (id) =>
+  JSON.parse(app.alsoIn(JSON.stringify(id), location.origin)).flatMap(([url, voice]) => {
+    const room = saved.rooms.find((r) => url.endsWith(`/room/${r.address}`));
+    return room ? [{ room, voice }] : [];
+  });
+
 /** Joins `address` (a room name); throws the Room box's reason when it can't be joined from a browser. */
 export function join(address, name, password, retry = false) {
   const url = roomUrl(location.origin, address);
