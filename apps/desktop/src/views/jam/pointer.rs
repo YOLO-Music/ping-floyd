@@ -153,6 +153,11 @@ impl JamView {
                     })
                 }
             }
+            // a double click on an instrument track's empty lane: a region to draw notes in
+            Hit::Empty { t } if s.tracks[t].instrument && e.click_count == 2 && !add => {
+                self.new_region(&s.tracks[t].id, self.geo.at(x), window, cx);
+                None
+            }
             Hit::Empty { .. } | Hit::Below => {
                 // an empty lane: a click clears the selection and seeks there (today's); a drag draws a marquee
                 if !add {

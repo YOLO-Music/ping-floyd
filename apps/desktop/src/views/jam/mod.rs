@@ -21,6 +21,7 @@ mod members;
 mod midi;
 pub(super) mod mix;
 mod model;
+mod new_region;
 mod notes;
 mod others;
 pub mod play;
@@ -180,6 +181,7 @@ mod keys {
             ToggleClick,
             OpenKeys,
             EditNotes,
+            NewRegion,
             NoteUp,
             NoteDown,
             OctaveUp,
@@ -294,6 +296,8 @@ pub struct JamView {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     player: play::Player,
     mix: mix::Mix,
+    /// An empty MIDI region asked for: the roll opens on it.
+    making: Option<new_region::Making>,
     bounces: bounce::Bounces,
     keyboard: keyboard::Keyboard,
     roll: roll::Roll,
@@ -463,6 +467,7 @@ impl JamView {
             bounds: Rc::new(Cell::new(Bounds::default())),
             player,
             mix: mix::Mix::default(),
+            making: None,
             bounces: bounce::Bounces::default(),
             keyboard: keyboard::Keyboard::new(cx),
             roll: roll::Roll::new(cx.focus_handle()),
