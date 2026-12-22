@@ -355,9 +355,9 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         }
     }
 
-    /// Before a sign-out: syncs, then counts the messages the account isn't known to hold; `None`: this device has none
-    /// at all. A conversation counts as held only if it's there exactly as this device has it, seen just now.
-    pub(super) async fn dms_only_here(&mut self, user: &str) -> Option<usize> {
+    /// Before a sign-out: syncs, then says which conversations the account holds exactly as this device has them, seen
+    /// just now, and the hash of each.
+    pub(super) async fn dms_held(&mut self, user: &str) -> BTreeMap<String, String> {
         let mut held = BTreeMap::new();
         if let Some((_, key)) = self.dms_of()
             && self.dms_fetch(user, Some(&key)).await.is_ok()
@@ -367,10 +367,24 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             for (s, _) in shared::on_device(&self.api.st, user).shared() {
                 let there = book.known.get(&seal::dm_id(&key, &s.key));
                 if there.is_some_and(|k| k.hash == hash(&s.text())) {
-                    held.insert(s.key, s.lines.len());
+                    held.insert(s.key.clone(), hash(&s.text()));
                 }
             }
         }
-        shared::on_device(&self.api.st, user).only_here(&held)
+        held
+    }
+
+    /// Counts the messages the account isn't known to hold; `None`: `user` has none at all on this device. A conversation
+    /// that isn't as it was when `held` was made (a message came since) counts whole.
+    pub(super) fn dms_only_here(&self, user: &str, held: &BTreeMap<String, String>) -> Option<usize> {
+        if user.is_empty() {
+            return None; // the signed-out inbox is nobody's to remove
+        }
+        let here = shared::on_device(&self.api.st, user);
+        let same = (here.shared().into_iter())
+            .filter(|(s, _)| held.get(&s.key).is_some_and(|h| *h == hash(&s.text())))
+            .map(|(s, _)| (s.key, s.lines.len()))
+            .collect();
+        here.only_here(&same)
     }
 }

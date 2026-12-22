@@ -5,7 +5,7 @@ use super::{Loader, NoteEvent, Piece, STEMS, Song, Track, WHOLE, events, sample}
 use crate::stream::{Pool, Source};
 use crate::wire::JamTrack;
 use pf_audio::Tags;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -45,10 +45,10 @@ impl Song {
 }
 
 impl Loader {
-    /// The song for `tracks`: muted tracks and pieces whose file won't decode are left out (logged; tried again
-    /// with the next song).
+    /// The song for `tracks`: muted tracks and pieces whose file won't decode are left out (told; tried again with
+    /// the next song).
     pub(crate) fn song(&mut self, tracks: &[JamTrack]) -> Song {
-        let (mut files, mut failed) = (HashMap::new(), std::collections::HashSet::new());
+        let (mut files, mut failed) = (HashMap::new(), HashSet::new());
         let mut song = Song::default();
         let mut kept = HashMap::new();
         for t in tracks.iter().filter(|t| !t.mute) {
@@ -112,6 +112,8 @@ impl Loader {
                 rack: t.rack,
             });
         }
+        song.unread = failed.difference(&self.failed).cloned().collect();
+        self.failed = failed;
         self.files = files; // files no song plays now go
         self.notes = kept;
         song
@@ -128,12 +130,19 @@ impl Loader {
 
     /// `path` streamed (from `home` on) when long and there's a reader thread, else decoded whole.
     pub(super) fn open(&self, path: &Path, home: u64) -> Option<Source> {
-        let got = match &self.pool {
-            Some(pool) => pool.open(path, home, u64::MAX),
-            None => pf_files::Reader::open(path)
-                .map_err(|e| e.to_string())
-                .and_then(|mut r| crate::stream::whole(&mut r, u64::MAX)),
+        let open = || {
+            #[cfg(test)]
+            assert!(!path.ends_with("panics.wav"), "a decoder's panic");
+            match &self.pool {
+                Some(pool) => pool.open(path, home, u64::MAX),
+                None => pf_files::Reader::open(path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut r| crate::stream::whole(&mut r, u64::MAX)),
+            }
         };
+        // a decoder panic on a bad file fails that file, not every later song
+        let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(open))
+            .unwrap_or_else(|_| Err("the decoder failed on it".into()));
         got.map_err(|e| eprintln!("jam: {} plays silence: {e}", path.display())) // stderr is engine.log
             .ok()
     }

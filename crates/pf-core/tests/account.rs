@@ -2193,6 +2193,10 @@ struct DmServer {
     off: bool,
     /// Every second answer about messages is lost.
     flaky: bool,
+    /// The session was ended on another device.
+    ended: bool,
+    /// Ann writes to this device while it signs out.
+    late: Option<MemStorage>,
 }
 
 type Dms = Arc<Mutex<DmServer>>;
@@ -2213,6 +2217,19 @@ fn dm_http(s: &Dms, keeps: bool) -> FakeHttp {
         s.asked += usize::from(w == "dms");
         if s.off || s.flaky && w == "dms" && s.asked.is_multiple_of(2) {
             return None;
+        }
+        if s.ended {
+            return Some(HttpAnswer {
+                status: 401,
+                body: json!({"error": "Sign in again."}).to_string(),
+            });
+        }
+        if w == "logout"
+            && let Some(st) = s.late.take()
+        {
+            let mut inbox = pf_core::inbox::Inbox::new(st);
+            inbox.set_owner("sam");
+            inbox.take("a:7", "ann", &[dm(false, "late", 9)]);
         }
         match w.as_str() {
             "refresh" => ok(json!({"user": "sam", "device": "d", "discord": false})),
@@ -2386,16 +2403,17 @@ async fn an_old_server_is_never_asked_and_an_app_without_an_inbox_gets_none() {
     a.inbox.take("a:7", "ann", &[dm(false, "hi", 1)]);
     a.wait(700).await;
     assert_eq!((a.sync(), a.texts("a:7").len()), (pf_core::DmSync::Not, 1));
-    let mut c = start(
-        FakeHttp::new(|url, body| match what(url, body).0.as_str() {
-            "refresh" => ok(json!({"user": "sam", "device": "d", "discord": false})),
-            "settings" => ok(json!({"settings": {}, "ksalt": SALT, "dms": true})),
-            w => panic!("asked for {w}"),
-        }),
-        signed_in(PW),
-    );
+    let http = FakeHttp::new(|url, body| match what(url, body).0.as_str() {
+        "refresh" => ok(json!({"user": "sam", "device": "d", "discord": false})),
+        "settings" => ok(json!({"settings": {}, "ksalt": SALT, "dms": true})),
+        _ => None,
+    });
+    let mut c = start(http.clone(), signed_in(PW));
     until(&mut c.vm, |v| v.ready).await;
     tokio::time::sleep(Duration::from_secs(700)).await;
+    let asked = http.requests();
+    assert!(asked.iter().any(|(url, _)| url.ends_with("/settings")));
+    assert!(!asked.iter().any(|(url, _)| url.ends_with("/dms")), "{asked:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -2580,6 +2598,46 @@ async fn signing_out_offline_counts_them_all_the_account_may_have_lost_its_copy(
         panic!("not asked")
     };
     assert_eq!(dms_lost, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn remove_them_after_the_session_ended_elsewhere_takes_that_persons_inbox_not_the_signed_out_one() {
+    let s = dm_server();
+    let st = signed_in(PW);
+    let mut nobody = pf_core::inbox::Inbox::new(st.clone());
+    nobody.take("one g:1", "guest", &[dm(false, "signed out", 1)]);
+    let mut a = DmDevice::new(&s, true, st.clone()).await;
+    a.inbox.take("a:7", "ann", &[dm(false, "sam's", 1)]);
+    s.lock().unwrap().ended = true;
+    a.core
+        .commands
+        .send(AccountCommand::SignOut { everywhere: false })
+        .unwrap();
+    let AccountEvent::AskRemoveSecrets { dms_lost, .. } = a.event().await else {
+        panic!("not asked")
+    };
+    assert_eq!(dms_lost, 1);
+    a.core.commands.send(AccountCommand::RemoveSecrets(true)).unwrap();
+    assert_eq!(a.event().await, AccountEvent::SignedOut);
+    assert_eq!(st.get("inbox:sam"), None);
+    assert!(st.get("inbox:").unwrap().contains("signed out"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_that_comes_while_signing_out_is_counted() {
+    let s = dm_server();
+    let mut a = DmDevice::new(&s, true, signed_in(PW)).await;
+    a.inbox.take("a:7", "ann", &[dm(false, "hi", 1)]);
+    a.wait(5).await;
+    s.lock().unwrap().late = Some(a.st.clone());
+    a.core
+        .commands
+        .send(AccountCommand::SignOut { everywhere: false })
+        .unwrap();
+    let AccountEvent::AskRemoveSecrets { dms_lost, .. } = a.event().await else {
+        panic!("not asked")
+    };
+    assert_eq!(dms_lost, 2, "its conversation isn't on the account as it is here now");
 }
 
 #[tokio::test(start_paused = true)]

@@ -79,9 +79,15 @@ impl Host {
     pub(super) fn tick(&mut self, full: bool) {
         self.shared.beat.fetch_add(1, Relaxed);
         self.flush();
-        self.jam.tick();
+        for file in self.jam.tick() {
+            self.emit(&EngineEvent::Failed {
+                what: "song".into(),
+                at: None,
+                reason: "it can't be decoded".into(),
+                uid: Some(file.to_string_lossy().into_owned()),
+            });
+        }
         self.backing.tick(&self.shared);
-        self.renders.retain(|r| !r.done());
         let mut events = Vec::new();
         let mut stopped = None;
         if let Some(run) = &mut self.run {
@@ -246,6 +252,7 @@ impl Host {
 
     pub(super) fn emit_state(&mut self, strip: usize, slot: usize, uid: String, state: PluginState) {
         let event = EngineEvent::State {
+            id: self.strips.get(strip).map_or(0, |s| s.id),
             strip,
             slot,
             uid,

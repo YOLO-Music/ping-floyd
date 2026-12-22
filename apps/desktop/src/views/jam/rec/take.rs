@@ -1,9 +1,11 @@
 //! A take from Record to its landing: the lock, the count-in, what the engine heard, Stop and the upload.
 use super::super::JamView;
+use super::super::waiting::clock;
 use super::arm::any_gone;
 use super::unheard;
 use super::{DONE_WAIT, LOCK_WAIT, Next, OFFSET_MAX, Phase, Take, cant_record, cut_off, next};
 use gpui::Context;
+use pf_core::jam::engine::TrackPlan;
 use pf_core::jam::files::{dry_file, take_file};
 use pf_core::jam::pass::Span;
 use pf_core::jam::record::{self, Transport};
@@ -303,6 +305,7 @@ impl JamView {
     /// The engine died and comes back stopped (#1245's leftovers), or a take's device went: the transport stops where
     /// it was, as today's, and a take under way ends with what reached the disk (its `.done`) and lands.
     pub(in crate::views::jam) fn engine_check(&mut self) {
+        self.say_unread(&self.player.unread());
         let recording = matches!(self.rec.phase, Phase::Recording { .. });
         let died = self.player.engine_died();
         // a play for everyone goes on with the others, unheard here
@@ -331,6 +334,27 @@ impl JamView {
         }
     }
 
+    /// Names the tracks with a file the engine couldn't read: they play silence there.
+    pub(in crate::views::jam) fn say_unread(&mut self, files: &[std::path::PathBuf]) {
+        let Some(song) = self.song.as_ref().filter(|_| !files.is_empty()) else {
+            return;
+        };
+        let bad = |t: &&TrackPlan| t.pieces.iter().any(|p| files.iter().any(|f| *f == *p.path));
+        let names: Vec<_> = (self.player.tracks().iter().filter(bad))
+            .filter_map(|t| song.tracks.iter().find(|s| s.id == t.id))
+            .map(|t| format!("“{}”", t.name))
+            .collect();
+        if names.is_empty() {
+            return; // the song changed since
+        }
+        let said = format!("A file on {} can't be read, so it's silent.", names.join(", "));
+        // never over why a take was lost
+        self.status = Some(match self.status.take().filter(|_| self.rec.lost) {
+            Some(lost) => format!("{lost} {said}"),
+            None => said,
+        });
+    }
+
     /// Lands each take whose `<file>.done` the engine wrote (a dry copy only says if it failed).
     pub(super) fn rec_landed(&mut self, takes: &mut [Take]) {
         for t in takes.iter_mut().filter(|t| !t.done) {
@@ -341,10 +365,21 @@ impl JamView {
             let _ = std::fs::remove_file(&f);
             match serde_json::from_slice::<JamTakeDone>(&b) {
                 Ok(d) => {
+                    #[allow(clippy::cast_precision_loss)] // samples
+                    let passes =
+                        |frames: u64| record::passes(d.at as f64, d.head as f64, frames as f64, d.latency, d.cycle);
                     tracing::info!(at = d.at, head = d.head, frames = d.frames, latency = d.latency, cycle = ?d.cycle, dropped = d.dropped, "take landed");
                     if let Some(e) = &d.error {
                         let what = if t.dry { "A take's dry copy" } else { "A take" };
                         self.status = Some(format!("{what} couldn't be saved: {e}"));
+                        self.rec.lost = true;
+                    } else if let Some(gap) = d.gap.and_then(|g| passes(g).pop()).filter(|_| !self.rec.lost) {
+                        // (one in the count-in is never heard)
+                        let what = if t.dry { "this take's dry copy" } else { "this take" };
+                        self.status = Some(format!(
+                            "The disk was too slow for a moment, so {what} has a short silence at {}.",
+                            clock(gap.start + gap.length)
+                        ));
                         self.rec.lost = true;
                     } else if d.moved >= 48.0 && !self.rec.lost {
                         self.status = Some(format!(
@@ -355,8 +390,7 @@ impl JamView {
                     if t.dry {
                         continue;
                     }
-                    #[allow(clippy::cast_precision_loss)] // samples
-                    let passes = record::passes(d.at as f64, d.head as f64, d.frames as f64, d.latency, d.cycle);
+                    let passes = passes(d.frames);
                     self.send(JamCmd::TakeDone {
                         id: t.id.clone(),
                         passes,

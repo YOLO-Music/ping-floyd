@@ -20,6 +20,20 @@ fn under(root: &Path, dir: &str, name: &str, ext: &str) -> Option<PathBuf> {
     (safe_name(name) && safe_name(ext)).then(|| root.join(dir).join(format!("{name}.{ext}")))
 }
 
+/// `bounces/<room>/<song>/`: what's rendered here and waits to upload. Track, clip and song ids count from 1 in every
+/// room and song, so files named by them never share a folder.
+pub fn bounce_dir(dir: &Path, room: &str, song: &str) -> PathBuf {
+    let safe = |s: &str| -> String {
+        let kept = |c: char| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' };
+        s.chars().take(64).map(kept).collect()
+    };
+    // the room is an address: its end (the name) is what tells rooms apart, its start the server
+    let hash = room.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    dir.join("bounces").join(format!("{hash:016x}")).join(safe(song))
+}
+
 /// `cache/<blob>.<ext>`: a downloaded file, never changed (blob ids are never reused).
 pub fn cache_file(root: &Path, blob: &str, ext: &str) -> Option<PathBuf> {
     under(root, "cache", blob, ext)

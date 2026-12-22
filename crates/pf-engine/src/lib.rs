@@ -16,7 +16,6 @@ mod jam;
 mod null;
 mod os;
 mod rack;
-mod render;
 mod shm;
 mod stream;
 mod voices;
@@ -37,7 +36,7 @@ pub use shm::{FRIEND_RING, FRIENDS, PRIME_FRAMES, STALL_FRAMES, VOICES};
 pub use voices::{Kind, Played, Sound, Voices};
 pub use wire::{
     AuxSource, BackendKind, DeviceEntry, DeviceSpec, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec,
-    JamArmTake, JamNote, JamPiece, JamRender, JamTakeDone, JamTrack, MixSpec, OutputSpec, Request, SlotSpec, StripSpec,
+    JamArmTake, JamNote, JamPiece, JamTakeDone, JamTrack, MixSpec, OutputSpec, Request, SlotSpec, StripSpec,
     loopback_pair,
 };
 

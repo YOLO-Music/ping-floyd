@@ -171,8 +171,8 @@ struct Running {
     meter: Window,
     /// The chain's latency now, which the compensation follows.
     latency: usize,
-    /// The latency the core was last told about.
-    reported: usize,
+    /// The latency the core was last told about for this strip's place; `None`: nothing yet, in this layout.
+    reported: Option<usize>,
     /// On the heap, so a graph swap that carries this strip moves a pointer, not 16 KB.
     audio: Vec<f32>,
 }
@@ -222,7 +222,7 @@ impl Strip {
             },
             meter: Window::default(),
             latency: 0,
-            reported: 0,
+            reported: None,
             audio: vec![0.0; 2 * MAX_BLOCK],
         };
         Self {
@@ -380,6 +380,7 @@ impl Strip {
 
     pub(crate) fn take_running(&mut self, from: &mut Self) {
         std::mem::swap(&mut self.run, &mut from.run);
+        self.run.reported = None; // told by its place, which may be another now
         // Strong noise suppression goes on as it was too (its network state carries), taking the new on or off
         if let (Some(new), Some(old)) = (&mut self.denoise, &mut from.denoise) {
             let on = !new.is_bypassed();
@@ -417,12 +418,12 @@ impl Strip {
                 .flatten()
                 .map(|s| s.latency_frames())
                 .sum::<usize>();
-        (self.run.latency != self.run.reported).then_some(self.run.latency)
+        (Some(self.run.latency) != self.run.reported).then_some(self.run.latency)
     }
 
     /// The core was told `latency`.
     pub(crate) fn reported(&mut self, latency: usize) {
-        self.run.reported = latency;
+        self.run.reported = Some(latency);
     }
 
     pub(crate) fn latency(&self) -> usize {

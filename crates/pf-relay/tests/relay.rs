@@ -323,3 +323,15 @@ async fn a_songs_system_lines_survive_a_restart_and_no_one_can_send_one() {
     let chat = next_t(&mut a, "jamChat").await.unwrap();
     assert_eq!((&chat["msgs"], &chat["system"]), (&json!([]), &json!([line])));
 }
+
+/// The app asks before quitting only when someone is in the room it hosts.
+#[tokio::test]
+async fn the_host_knows_how_many_are_in_the_room() {
+    let r = start(&dir("people").join("chat.json")).await;
+    assert_eq!(r.people(), 0);
+    let mut a = open(&r).await;
+    join(&mut a, "alice", "pw").await;
+    assert!(next_t(&mut a, "welcome").await.is_some());
+    assert_eq!(r.people(), 1);
+    r.close().await;
+}
