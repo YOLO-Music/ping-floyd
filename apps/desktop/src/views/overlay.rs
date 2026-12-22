@@ -93,6 +93,13 @@ impl Shell {
         cx.notify();
     }
 
+    /// For a body whose focused control just went away: Escape still reaches the dialog.
+    pub(super) fn focus_modal(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(d) = &self.modal {
+            window.focus(&d.focus, cx);
+        }
+    }
+
     /// The dialog and the menu, drawn last so they sit on top.
     pub(super) fn render_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
