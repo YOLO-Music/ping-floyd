@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use pf_core::jam::export::{Format, Job, MAX, encode, file_name, parts_dry, render, write_new};
 use pf_core::jam::files::{cache_file, dry_file};
 use pf_core::jam::pass::Played;
+use pf_core::jam::pass::uploaded_dry;
 use pf_engine::{MAX_TAIL, Rack};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -181,12 +182,18 @@ fn mix(ask: &Ask, job: &Job, scratch: &Scratch, say: &dyn Fn(String)) -> anyhow:
         ask.from,
         ask.to,
     );
+    let stored = uploaded_dry(&ask.song);
     for piece in parts.iter_mut().flat_map(|(_, v)| v) {
-        // flipped to Dry: its dry copy, where this computer has one (else the take, as it plays)
-        if let Some(key) = &piece.dry_take
-            && dry_file(&ask.dir, key, "flac").is_some_and(|f| f.exists())
-        {
+        // flipped to Dry: its dry copy, where this computer has one, else the uploaded one once downloaded (#476),
+        // else the take as it plays
+        let Some(key) = &piece.dry_take else { continue };
+        if dry_file(&ask.dir, key, "flac").is_some_and(|f| f.exists()) {
             piece.blob = format!("{DRY}{key}");
+        } else if let Some((_, f)) = stored.iter().find(|s| s.0 == *key)
+            && cache_file(&ask.dir, &f.blob, f.ext.as_deref().unwrap_or("flac")).is_some_and(|p| p.exists())
+        {
+            piece.blob.clone_from(&f.blob);
+            piece.ext.clone_from(&f.ext);
         }
     }
     let mut audio: Audio = HashMap::new();
