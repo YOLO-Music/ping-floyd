@@ -4,7 +4,7 @@
   import { core } from './core.svelte.js';
   import { ui, message, openEars } from './page.svelte.js';
   import { longpress } from './longpress.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Delay from './Delay.svelte';
   import LiveTag from './LiveTag.svelte';
 

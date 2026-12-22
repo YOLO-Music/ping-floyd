@@ -1239,6 +1239,8 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
       // anyone: move it (start alone: its lanes with it), trim it (in and/or length, start with them: the
       // window moves over the file, the lanes stay), play another lane, a comp, its gain and fades
       if (!clip) return { error: 'That take is gone.' };
+      // ifv: the notes' version an edit was made on (#676): a list of notes replaces them all, so never a stale one
+      if (msg.ifv !== undefined && msg.ifv !== clip.v) return { error: 'Someone else changed these notes meanwhile: nothing changed. Try again.' };
       let c = { ...clip }; // unknown fields (newer apps') stay
       // the lane first, then a window sent with it: an undo of a lane pick puts back the lane, its window, then its comp
       if (msg.lane !== undefined) {
