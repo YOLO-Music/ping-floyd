@@ -68,20 +68,24 @@ impl Shell {
 
     /// The sidebar: room name and its buttons, channels, voice channels, then the voice panel and your row.
     #[allow(clippy::too_many_lines)]
-    pub(super) fn render_sidebar(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn render_sidebar(&mut self, window: &gpui::Window, narrow: bool, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal();
         let this = cx.weak_entity();
         let room = self.current.clone().unwrap_or_default();
         let t = |cx: &Context<Self>| cx.weak_entity();
         let title = self.saved.title(&room);
         let pic = self.saved.pic(&room).and_then(super::people::pic_image);
+        // the narrow sidebar has no room for the picture (the rail shows it); the name gets a line of its own
+        let pic = pic.filter(|_| !narrow);
         let header = div()
             .flex()
             .items_center()
-            .gap_1()
-            .pl_4()
+            .when(!narrow, gpui::Styled::gap_1)
+            .when(narrow, gpui::Styled::pl_2)
+            .when(!narrow, gpui::Styled::pl_4)
             .pr_2()
-            .h(gpui::rems(48. / 16.))
+            .when(narrow, |d| d.flex_wrap().py_1())
+            .min_h(gpui::rems(48. / 16.))
             .border_b_1()
             .border_color(rgb(p.deep))
             .children(pic.map(|i| {
@@ -92,9 +96,10 @@ impl Shell {
             }))
             .child(
                 div()
-                    .flex_1()
+                    .when(!narrow, gpui::Styled::flex_1)
+                    .when(narrow, gpui::Styled::w_full)
                     .min_w(px(0.))
-                    .truncate()
+                    .line_clamp(2)
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(title),
             )

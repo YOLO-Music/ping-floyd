@@ -127,7 +127,9 @@ pub fn question(
                         )
                         // none when it can't be done just now (only Cancel)
                         .children(yes.into().map(|yes| {
-                            danger("confirm-yes", yes)
+                            // adding this device's rooms to an account loses nothing: not red, as today's app has it
+                            let button = if no == "Keep them here" { quiet } else { danger };
+                            button("confirm-yes", yes)
                                 .debug_selector(|| "confirm-yes".into())
                                 .on_click(move |_, w, cx| answer(true, w, cx))
                         })),

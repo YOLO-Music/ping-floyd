@@ -136,6 +136,8 @@ impl Menu {
         on_close: impl Fn(&mut Window, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
+        let me = cx.weak_entity();
+        cx.set_global(super::tooltip::OpenedMenu(me));
         Self {
             label: label.into(),
             stack: vec![Rc::new(items)],
@@ -205,7 +207,8 @@ impl Focusable for Menu {
 
 /// A menu row's shape and hover, also for lists that live inside a panel (the mixer's Add input and plug-in list).
 pub fn row_face<E: InteractiveElement + Styled>(e: E) -> E {
-    e.h(gpui::rems(32. / 16.))
+    // at least a row high: a long room name wraps onto a second line instead of over its neighbour
+    e.min_h(gpui::rems(32. / 16.))
         .flex_none()
         .px_2()
         .flex()
@@ -254,7 +257,7 @@ impl Render for Menu {
                     ),
                 )
                 .children((it.swatch).map(|c| div().flex_none().size(gpui::rems(0.75)).rounded_sm().bg(rgb(c))))
-                .child(div().flex_1().child(label));
+                .child(div().flex_1().min_w(gpui::px(0.)).child(label));
             if let Some(on) = check {
                 r = r.aria_toggled(on.into());
             }
