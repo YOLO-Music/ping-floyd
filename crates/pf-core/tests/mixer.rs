@@ -2800,7 +2800,32 @@ fn two_mics_with_one_name_are_told_apart_by_id() {
         m.vm().strips.iter().map(|s| s.pick_mic).collect::<Vec<_>>(),
         [true, false]
     );
-    // alone, on a new id: it came back. An open by its name runs on when the list says its id
+    // both moved to other ports and only one is back: whose it is, nobody can tell, and neither id is lost
+    let mut m = load(&["old-1", "old-2"]);
+    m.apply(C::Devices(vec![mic("c")]), &st);
+    let vm = m.vm();
+    assert!(vm.strips.iter().all(|s| s.pick_mic), "both ask");
+    let saved = st.get("inputs").unwrap();
+    assert!(saved.contains("old-1") && saved.contains("old-2"), "{saved}");
+    // picked for one, the other still asks
+    let strip = vm.strips[0].id;
+    m.apply(C::StripDevice { strip, id: "c".into() }, &st);
+    assert_eq!(
+        m.vm().strips.iter().map(|s| s.pick_mic).collect::<Vec<_>>(),
+        [false, true]
+    );
+    // seen together in an earlier run (above): its twin alone at the start is still not it, nor is one on a new id
+    for alone in ["b", "d"] {
+        let mut m = load(&["a"]);
+        m.apply(C::Devices(vec![mic(alone)]), &st);
+        assert!(m.vm().strips[0].pick_mic, "{alone}");
+        assert!(st.get("inputs").unwrap().contains(r#""id":"a""#));
+    }
+    // two strips on one mic follow it to its new port together
+    let mut m = load(&["gone", "gone"]);
+    m.apply(C::Devices(vec![mic("c")]), &st);
+    assert!(m.vm().strips.iter().all(|s| s.source_id.as_deref() == Some("c")));
+    // alone, on a new id, never seen beside another: it came back. An open by its name runs on when the list says its id
     let mut m = load(&["gone"]);
     assert_eq!(opened(&m.apply(C::Devices(vec![mic("c")]), &st)), None);
     assert_eq!(m.vm().strips[0].source_id.as_deref(), Some("c"));
@@ -3099,4 +3124,19 @@ fn a_strip_preset_never_turns_a_mic_into_a_daw_or_back() {
         m.apply(C::Scene(S::LoadPreset { strip: onto_id, id }), &st);
         assert_eq!(m.vm().strips[onto].daw, daw);
     }
+}
+
+#[test]
+fn a_strips_device_is_not_changed_during_a_take() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Devices(vec![device("a", 2, 2, None), device("b", 2, 2, None)]), &st);
+    let strip = m.vm().strips[0].id;
+    m.apply(C::StripDevice { strip, id: "a".into() }, &st);
+    m.apply(C::Taking(true), &st);
+    assert_eq!(m.apply(C::StripDevice { strip, id: "b".into() }, &st), []);
+    assert_eq!(m.vm().strips[0].source_id.as_deref(), Some("a"));
+    m.apply(C::Taking(false), &st);
+    m.apply(C::StripDevice { strip, id: "b".into() }, &st);
+    assert_eq!(m.vm().strips[0].source_id.as_deref(), Some("b"));
 }

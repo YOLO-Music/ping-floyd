@@ -26,7 +26,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, WindowHandle,
     WindowOptions, div, point, px, rgb, size,
 };
-use pf_core::{AddGuess, MixerCommand, MixerVm, SlotAt, StripId};
+use pf_core::{AddGuess, DeviceChoiceVm, MixerCommand, MixerVm, SlotAt, StripId};
 use pf_proto::MemberId;
 use tokio::sync::{mpsc, watch};
 
@@ -94,6 +94,8 @@ pub(crate) enum Open {
     Actions(SlotAt),
     /// The plug-in picker for a slot.
     Picker(SlotAt),
+    /// The list of inputs for a strip's device.
+    Source(StripId),
 }
 
 /// A strip being dragged by its grip.
@@ -589,9 +591,12 @@ impl MixerWindow {
             .collect();
         self.inputs.resize(vm.strips.len(), meter::SILENT_DB);
         if let Some(
-            Open::Settings(id) | Open::Actions(SlotAt { strip: id, .. }) | Open::Picker(SlotAt { strip: id, .. }),
+            Open::Settings(id)
+            | Open::Source(id)
+            | Open::Actions(SlotAt { strip: id, .. })
+            | Open::Picker(SlotAt { strip: id, .. }),
         ) = self.open
-            && !vm.strips.iter().any(|s| s.id == id)
+            && (!vm.strips.iter().any(|s| s.id == id) || (vm.taking && self.open == Some(Open::Source(id))))
         {
             self.open = None;
         }
@@ -884,6 +889,11 @@ where
 
 /// A row of a list inside a panel: a menu row, as a button.
 pub(crate) fn menu_row(id: impl Into<gpui::ElementId>, label: String, text: String) -> gpui::Stateful<gpui::Div> {
+    menu_face(id, label).child(div().flex_1().min_w(px(0.)).truncate().child(text))
+}
+
+/// A `menu_row` with nothing in it yet.
+pub(crate) fn menu_face(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
     let named = label.clone();
     let row = div()
         .id(id)
@@ -892,7 +902,20 @@ pub(crate) fn menu_row(id: impl Into<gpui::ElementId>, label: String, text: Stri
         .aria_label(label)
         .focusable()
         .tab_stop(true);
-    focus_ring(row_face(row)).child(div().flex_1().min_w(px(0.)).truncate().child(text))
+    focus_ring(row_face(row))
+}
+
+/// Which one device `id` is among those with its name (two mics of one model): 1, 2… by id, so it keeps its number
+/// from one listing to the next. `None` for a name of its own.
+pub(crate) fn twin_number(devices: &[DeviceChoiceVm], id: &str) -> Option<usize> {
+    let name = &devices.iter().find(|d| d.id == id)?.name;
+    let mut alike: Vec<&str> = devices
+        .iter()
+        .filter(|d| d.name == *name)
+        .map(|d| d.id.as_str())
+        .collect();
+    alike.sort_unstable();
+    (alike.len() > 1).then(|| alike.iter().position(|a| *a == id).map_or(1, |k| k + 1))
 }
 
 /// `#rrggbb` as a colour; anything else is the console's gray.
@@ -1136,6 +1159,7 @@ impl MixerWindow {
                     .tab_stop(true)
                     .map(|e| face(e, d.picked).gap_1())
                     .child(d.name.clone())
+                    .children(twin_number(&self.vm.devices, &d.id).map(|k| format!("#{k}")))
                     .child(div().text_size(px(10.)).opacity(0.7).child(d.detail.clone()))
                     .on_click(sends(&this, MixerCommand::Device(d.id.clone()))),
             );
@@ -1152,6 +1176,9 @@ impl MixerWindow {
                     .id("moved")
                     .role(Role::Status)
                     .text_color(rgb(pal().muted))
+                    // a long one must not push the devices and Rescan off the window
+                    .min_w(px(0.))
+                    .truncate()
                     .child(t)
             }))
             .children((self.drops.0 > self.drops.2).then(|| {

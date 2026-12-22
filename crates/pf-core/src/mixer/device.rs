@@ -51,10 +51,16 @@ impl Mixer {
     fn devices_listed(&mut self, list: Vec<AudioDevice>, st: &impl Storage) -> Vec<EngineChange> {
         let was: Vec<_> = self.strips.iter().map(|s| self.engine_strip(s).input).collect();
         let inputs: Vec<_> = list.iter().filter(|d| d.inputs > 0).collect();
+        let known = self.twins.len();
         for (a, b) in inputs.iter().flat_map(|a| inputs.iter().map(move |b| (a, b))) {
             if a.id != b.id && a.name == b.name {
                 self.twins.insert(a.id.clone());
             }
+        }
+        if self.twins.len() > known
+            && let Ok(text) = serde_json::to_string(&self.twins)
+        {
+            st.set("twins", &text);
         }
         self.devices = Some(list);
         self.keep_ids(st);
@@ -266,8 +272,11 @@ impl Mixer {
     }
 
     /// Strip `strip` alone on the device `id`, In 1 + 2 of it: another one than the others' plays in an aux slot,
-    /// unless it's the lead (then the engine moves to it).
+    /// unless it's the lead (then the engine moves to it). Refused during a take: its input is being recorded.
     fn pick_strip_device(&mut self, strip: StripId, id: &str, st: &impl Storage) -> Vec<EngineChange> {
+        if self.taking.0 {
+            return vec![];
+        }
         let d = self.listed().iter().find(|d| d.id == id && d.inputs > 0).cloned();
         let i = self.at(strip).filter(|&i| self.strips[i].input.app.is_none());
         let (Some(d), Some(i)) = (d, i) else {
@@ -284,9 +293,10 @@ impl Mixer {
         out
     }
 
-    /// The listed input device `id` or `label` names: by id, else the only one with its name, unless that one is known
-    /// to be another (a strip is saved on it, or it was connected beside one named the same). A replugged mic under
-    /// Windows' new number ("2- …") can't be told from a second one alike: the strip asks ([`Self::pick_mic`]).
+    /// The listed input device `id` or `label` names: by id, else the only one with its name, unless that one may be
+    /// another: a strip is saved on it, another strip's mic has its name too, or `id` or it was connected beside one
+    /// named the same. A replugged mic under Windows' new number ("2- …") can't be told from a second one alike: the
+    /// strip asks ([`Self::pick_mic`]).
     fn find_input(&self, id: &str, label: &str) -> Option<&AudioDevice> {
         let by_id = (self.listed().iter()).find(|d| d.inputs > 0 && !id.is_empty() && d.id == id);
         by_id.or_else(|| {
@@ -295,7 +305,13 @@ impl Mixer {
             let most = named().map(|d| d.name.len()).max()?;
             let mut like = named().filter(|d| d.name.len() == most);
             let another = |d: &AudioDevice| {
-                self.twins.contains(&d.id) || (self.strips.iter()).any(|s| s.aux().is_none() && s.input.id == d.id)
+                self.twins.contains(id)
+                    || self.twins.contains(&d.id)
+                    || (self.strips.iter()).filter(|s| s.aux().is_none()).any(|s| {
+                        let i = &s.input;
+                        let alike = || names(i.label.as_deref().unwrap_or_default(), &d.name);
+                        i.id == d.id || (!i.id.is_empty() && i.id != id && !follows_default(i) && alike())
+                    })
             };
             like.next().filter(|d| like.next().is_none() && !another(d))
         })
