@@ -153,10 +153,7 @@ function onAccount({ t, c }) {
   else if (t === 'roomsCut') reloading ? (sessionStorage.notice = c) : notice(c);
   else if (t === 'askAddRooms') signin.ask = 'addRooms';
   else if (t === 'askRemoveSecrets') (signin.ask = 'removeSecrets'), (signin.someStay = !!c?.someStay), (signin.dms = !!c?.dms), (signin.dmsLost = c?.dmsLost ?? 0);
-  else if (t === 'recovery') {
-    signin.recovery = c.code; // the reload waits for I saved it
-    if (c.reload) settingsCame();
-  }
+  else if (t === 'recovery') signin.recovery = c.code; // the reload waits for I saved it
   else if (t === 'invites') waited(c);
   else if (t === 'signedOut') (signin.dialog = null), (inviting.cards = []), unsent && emptyPage(unsent);
 }

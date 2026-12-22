@@ -76,10 +76,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                     .call::<api::Recovery>("recovery", json!({ "password": password }))
                     .await
                 {
-                    Ok(r) => self.event(AccountEvent::Recovery {
-                        code: r.recovery,
-                        reload: false,
-                    }),
+                    Ok(r) => self.event(AccountEvent::Recovery { code: r.recovery }),
                     Err(e) => self.error(&e),
                 }
             }
@@ -491,13 +488,12 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             ..SignedInVm::default()
         });
         self.paint();
-        let reload = if mode == Mode::New {
+        if mode == Mode::New {
             // this device's settings become the account's
             sync::scan(&st, &mut self.stamps, self.clock.now_ms());
             self.save_stamps();
             st.remove("accountChanging");
             self.push().await;
-            false
         } else {
             let remote = self.settings(json!({})).await?.settings;
             let changed = self.apply_remote(&remote, true, true).await;
@@ -509,13 +505,14 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                 return Ok(());
             };
             st.remove("accountChanging");
+            // at once: an app that still has the old lists would save them over these
+            if changed {
+                self.event(AccountEvent::SettingsChanged);
+            }
             self.push().await;
-            changed
-        };
-        match out.recovery {
-            Some(code) => self.event(AccountEvent::Recovery { code, reload }),
-            None if reload => self.event(AccountEvent::SettingsChanged),
-            None => {}
+        }
+        if let Some(code) = out.recovery {
+            self.event(AccountEvent::Recovery { code });
         }
         self.devices().await;
         Ok(())
@@ -772,17 +769,15 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             }
             .into(),
         ));
-        let mut reload = false;
         if was_keyless && let Ok(a) = self.settings(json!({})).await {
             match self.apply_remote(&a.settings, true, false).await {
-                Some(changed) => reload = changed,
+                Some(true) => self.event(AccountEvent::SettingsChanged),
+                Some(false) => {}
                 None => return self.not_merged(),
             }
         }
-        match out.recovery {
-            Some(code) => self.event(AccountEvent::Recovery { code, reload }),
-            None if reload => self.event(AccountEvent::SettingsChanged),
-            None => {}
+        if let Some(code) = out.recovery {
+            self.event(AccountEvent::Recovery { code });
         }
         self.devices().await;
     }
