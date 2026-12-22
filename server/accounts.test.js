@@ -1168,3 +1168,33 @@ test('a private server (ALLOWED_DISCORD): only allowed Discord accounts make acc
     worker = open;
   }
 });
+
+test('invites waiting (#548): 20 at most, the oldest give way; gone after 30 days; only a room leaves one, and only its own site shows it', async () => {
+  const ip = '10.6.5.1';
+  const [ann, bob] = [await call('signup', { user: 'leaver548', password: 'long enough' }, ip), await call('signup', { user: 'waits548', password: 'long enough' }, ip)];
+  const aud = 'ws://ping.shittydev.com';
+  const identity = (await call('identity', { token: ann.token, aud }, ip)).identity;
+  const who = `a:${JSON.parse(Buffer.from((await call('identity', { token: bob.token, aud }, ip)).identity.split('.').at(-2), 'base64url')).sub}`;
+  const waits = async (more = {}) => (await call('invites', { token: bob.token, ...more }, ip)).invites.map((i) => i.room);
+  const { client } = require('./test-client');
+  for (let i = 0; i < 22; i++) {
+    const c = client(`waits-${i}`, { port: worker.port, ip: `10.6.6.${i}` });
+    await c.send({ t: 'join', v: 2, name: 'ann', password: 'pw', identity });
+    assert.ok(await c.next('welcome'));
+    await c.send({ t: 'grant', who, later: true });
+    assert.equal((await c.next('grant')).error, undefined);
+    c.ws.close();
+  }
+  assert.deepStrictEqual(await waits(), Array.from({ length: 20 }, (_, i) => `waits-${i + 2}`));
+  // no route leaves one, and none without a session
+  for (const what of ['leaveInvite', 'leaveinvite', 'waiting']) assert.equal((await call(what, { token: ann.token, account: who.slice(2) }, ip)).status, 404);
+  assert.equal((await call('invites', { token: 'x'.repeat(43) }, ip)).status, 401);
+  assert.deepStrictEqual((await call('invites', { token: ann.token, answered: ['waits-5'] }, ip)).invites, []);
+  assert.equal((await waits({ answered: ['waits-5'] })).length, 19);
+  await call('peek', { user: 'waits548', site: 'next.shittydev.com' }, ip);
+  assert.deepStrictEqual(await waits({ site: 'next.shittydev.com', answered: ['waits-6'] }), []);
+  await call('peek', { user: 'waits548', site: '127.0.0.1' }, ip); // this Worker's own (DISCORD_REDIRECT above)
+  assert.equal((await waits()).length, 19, 'answering here left the other site alone');
+  await call('peek', { user: 'waits548', age: 31 * 864e5 }, ip);
+  assert.deepStrictEqual(await waits(), []);
+});

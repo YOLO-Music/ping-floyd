@@ -232,6 +232,11 @@ const discordOn = (env) => !!((env.DISCORD_CLIENT_ID && env.DISCORD_CLIENT_SECRE
 const DISCORD_REDIRECT = (env) => env.DISCORD_REDIRECT ?? 'https://ping.shittydev.com/auth/discord'; // registered 2026-12-15
 // The cookie that carries the web proof from the callback to discord/finish (never in a URL: Chrome flagged the callback, #556)
 const PROOF_COOKIE = (proof, age) => `pf_discord=${proof}; Path=/account/discord/finish; Max-Age=${age}; HttpOnly; Secure; SameSite=Lax`;
+// Which room server a Worker is: the test site's rooms use this same Accounts object (wrangler.next.toml), and an invite
+// left on one (#548) must never show on the other, where the same name is another room.
+export const siteOf = (env) => new URL(DISCORD_REDIRECT(env)).host;
+const WAITING = 20, // invites waiting for an account (#548)
+  WAITING_MS = 30 * 864e5;
 const FLOW = /^[\w-]{22}$/; // b64u of 16 random bytes
 const FLOW_MS = 10 * 60000,
   TICKET_MS = 2 * 60000; // a flow waits for Discord 10 minutes, its result for the app 2
@@ -270,7 +275,7 @@ const PRIVATE_SIGNUP = 'This server is private: new accounts are for its develop
 const DNAME = /^[a-z0-9_.]{2,32}$/; // a Discord username as Discord makes them now
 const ADDED_MAX = 200;
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
-const ACTIONS = ['signup', 'login', 'recover', 'refresh', 'logout', 'devices', 'settings', 'password', 'recovery', 'unlock', 'discord/start', 'discord/finish', 'discord/unlink', 'identity', 'access'];
+const ACTIONS = ['signup', 'login', 'recover', 'refresh', 'logout', 'devices', 'settings', 'password', 'recovery', 'unlock', 'discord/start', 'discord/finish', 'discord/unlink', 'identity', 'access', 'invites'];
 const OPEN = ['signup', 'login', 'recover', 'discord/start', 'discord/finish']; // no session needed (discord/start checks its own for a link)
 
 // GET /auth/discord (/oauth/discord for flows started before #556): Discord sends the browser here. A small page (desktop: with the code to type), or on the web back to the app.
@@ -397,6 +402,7 @@ export async function accountHttp(req, env) {
   // the web proof only from the callback's cookie (never the body: no proof in a URL to copy), cleared on use
   const cookie = what === 'discord/finish' && /(?:^|;\s*)pf_discord=([^;]*)/.exec(req.headers.get('Cookie') ?? '');
   if (what === 'discord/finish') body.proof = cookie?.[1];
+  if (what === 'invites') body.site = siteOf(env); // ours to say, never the app's
   try {
     const { status = 200, ...res } = await accounts(env).act(what, body, lockoutKey(req.headers.get('CF-Connecting-IP') ?? 'local'));
     // Discord sends the browser back to this Worker's callback (the same address unless the Accounts object is another Worker's)
@@ -461,6 +467,7 @@ export class Accounts extends DurableObject {
     if (!this.sql("SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'dname'").length) ctx.storage.sql.exec('ALTER TABLE accounts ADD COLUMN dname TEXT');
     ctx.storage.sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS accounts_by_discord ON accounts (discord);
       CREATE TABLE IF NOT EXISTS allowed (name TEXT PRIMARY KEY, by TEXT, at INTEGER);
+      CREATE TABLE IF NOT EXISTS waiting (account TEXT, site TEXT, room TEXT, by TEXT, name TEXT, at INTEGER, PRIMARY KEY (account, site, room, by)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS flows (id TEXT PRIMARY KEY, state TEXT UNIQUE, verifier TEXT, link TEXT, device TEXT, web INTEGER, until INTEGER, done TEXT, proof TEXT, tries INTEGER)`);
   }
   sql(q: string, ...args): any[] {
@@ -473,6 +480,8 @@ export class Accounts extends DurableObject {
       if (body.pass) this.sql('UPDATE accounts SET pass = ?, ksalt = NULL WHERE user = ?', body.pass, body.user);
       if (body.expire) this.sql('UPDATE flows SET until = 0 WHERE id = ?', body.expire); // a Discord flow that ran out
       if (body.stale) this.sql('UPDATE devices SET created = 0 WHERE account = (SELECT id FROM accounts WHERE user = ?)', body.user); // signed in long ago
+      if (body.age) this.sql('UPDATE waiting SET at = at - ? WHERE account = (SELECT id FROM accounts WHERE user = ?)', body.age, body.user); // invites left long ago
+      if (body.site) this.sql('UPDATE waiting SET site = ? WHERE account = (SELECT id FROM accounts WHERE user = ?)', body.site, body.user); // …or on the other site
       if (body.settings) this.sql('UPDATE accounts SET settings = ? WHERE user = ?', JSON.stringify(body.settings), body.user); // an older account's doc
       return { ...this.sql('SELECT pass, ksalt, settings, discord, dname FROM accounts WHERE user = ?', body.user)[0], flows: this.sql('SELECT COUNT(*) AS n FROM flows')[0].n };
     }
@@ -633,6 +642,25 @@ export class Accounts extends DurableObject {
     const now = Date.now();
     this.sql('UPDATE devices SET last = ?, expires = ? WHERE hash = ? AND last < ?', now, now + SESSION_MS, me.hash, now - 864e5);
     return { user: me.user, device: me.device, discord: !!me.discord }; // discord: the join card's mark
+  }
+  // ---------- invites waiting for someone who was away (#548)
+  // RPC, from a room of ours only (never a route: act answers what ACTIONS lists), which checked that by may invite there and
+  // gave this account access first. One per sender and room, the oldest give way. An unknown account is nobody's business:
+  // no error. One write, and one for each that gives way.
+  leaveInvite(account: string, { site, room, by, name }: { site: string; room: string; by: string; name: string }) {
+    if (!this.sql('SELECT 1 FROM accounts WHERE id = ?', account).length) return;
+    const now = Date.now();
+    this.sql('INSERT OR REPLACE INTO waiting VALUES (?, ?, ?, ?, ?, ?)', account, site, room, by, name, now);
+    this.sql('DELETE FROM waiting WHERE account = ? AND at <= ?', account, now - WAITING_MS);
+    const over = this.sql('SELECT site, room, by FROM waiting WHERE account = ? ORDER BY at DESC LIMIT -1 OFFSET ?', account, WAITING);
+    for (const w of over) this.sql('DELETE FROM waiting WHERE account = ? AND site = ? AND room = ? AND by = ?', account, w.site, w.room, w.by);
+  }
+  // The ones waiting for me on this site, oldest first; answered: rooms whose invites go first (accepted, declined or
+  // blocked: nobody is told which). Only reading writes nothing.
+  invites(body: Untrusted, ip, me) {
+    const answered = Array.isArray(body.answered) ? body.answered.slice(0, WAITING) : [];
+    for (const room of answered) if (typeof room === 'string') this.sql('DELETE FROM waiting WHERE account = ? AND site = ? AND room = ?', me.account, body.site, room);
+    return { invites: this.sql('SELECT room, by, name FROM waiting WHERE account = ? AND site = ? AND at > ? ORDER BY at', me.account, body.site, Date.now() - WAITING_MS) };
   }
   // This device (nothing given), another of yours (device: its id), or all of them (all: true)
   logout(body: Untrusted, ip, me) {

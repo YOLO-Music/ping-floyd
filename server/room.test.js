@@ -3795,9 +3795,11 @@ test('access by who (#544): a member gives access at most 20 times a day', async
 });
 
 // Invites by identity (#547). account(user, ip): a signed identity for this room server
+const tokens = new Map(); // user -> their session
 const account = async (user, ip) => {
   const http = (p, body) => fetch(`http://127.0.0.1:${worker.port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: JSON.stringify(body) }).then((r) => r.json());
   const { token } = await http('/account/signup', { user, password: 'correct horse' });
+  tokens.set(user, token);
   return (await http('/account/identity', { token, aud: 'ws://ping.shittydev.com' })).identity;
 };
 const joinAs = async (room, name, ip, identity, password = 'pw') => {
@@ -3881,6 +3883,61 @@ test('invite by who (#547): the welcome says who may invite', async () => {
   a.send({ t: 'admin', do: 'open', on: true });
   await noticeLike(a, /./);
   assert.equal((await joinAs('inv-may', 'eve', '10.3.3.4', null, '')).mayInvite, undefined);
+});
+
+// what waits for the account that identity is of, as its app asks; answered: rooms it answers first
+const waiting = async (token, body = {}) =>
+  (await (await fetch(`http://127.0.0.1:${worker.port}/account/invites`, { method: 'POST', headers: { 'CF-Connecting-IP': '10.4.9.9' }, body: JSON.stringify({ token, ...body }) })).json()).invites;
+
+test('invite someone away (#548): access and an invite that waits for them, once per sender and room, gone when answered', async () => {
+  const [annId, bobId] = [await account('sender548', '10.4.0.1'), await account('away548', '10.4.0.2')];
+  const bob = await joinAs('later-shared', 'bob', '10.4.0.2', bobId);
+  const who = bob.who;
+  bob.ws.close();
+  const ann = await joinAs('later-band', 'ann', '10.4.0.1', annId);
+  const later = async (c, to) => {
+    c.send({ t: 'grant', who: to, later: true });
+    return c.next('grant');
+  };
+  const said = await later(ann, who);
+  assert.deepStrictEqual(said, { t: 'grant', who });
+  assert.deepStrictEqual(await later(ann, who), said, 'again: the newer takes its place');
+  assert.deepStrictEqual(await waiting(tokens.get('away548')), [{ room: 'later-band', by: ann.who, name: 'ann' }]);
+  // what became of it is never said: an account nobody has gets the same answer, and nothing waits for anyone else
+  assert.deepStrictEqual(await later(ann, 'a:nobody-has-this'), { t: 'grant', who: 'a:nobody-has-this' });
+  assert.deepStrictEqual(await waiting(tokens.get('sender548')), []);
+  assert.deepStrictEqual(await waiting(tokens.get('sender548'), { answered: ['later-band'] }), [], "answering someone else's does nothing");
+  assert.equal((await waiting(tokens.get('away548'))).length, 1);
+  assert.ok((await joinAs('later-band', 'bob', '10.4.0.2', bobId, '')).id, 'they get in with no password');
+  assert.deepStrictEqual(await waiting(tokens.get('away548'), { answered: [{ a: 1 }, 'later-band'] }), []);
+});
+
+test("invite someone away (#548): only a signed-in sender who may invite, only an account, 20 a day; a plain grant leaves nothing", async () => {
+  const [annId, bobId] = [await account('rations548', '10.4.1.1'), await account('target548', '10.4.1.2')];
+  const ann = await joinAs('later-no', 'ann', '10.4.1.1', annId);
+  const who = (await joinAs('later-else', 'bob', '10.4.1.2', bobId)).who;
+  const gus = await joinAs('later-no', 'gus', '10.4.1.3');
+  const no = async (c, to, re) => {
+    c.send({ t: 'grant', who: to, later: true });
+    assert.match((await c.next('grant')).error, re);
+  };
+  await no(gus, who, /^Sign in to invite/);
+  await no(ann, gus.who, /guest/);
+  const left = () => waiting(tokens.get('target548'));
+  assert.match((await joinAs('later-no', 'bob', '10.4.1.2', bobId, '')).error, /password/i, 'refused: no access either');
+  ann.send({ t: 'admin', do: 'invites', invites: 'admins' });
+  await noticeLike(ann, /only admins/i);
+  const cat = await joinAs('later-no', 'cat', '10.4.1.4', await account('member548', '10.4.1.4'));
+  await no(cat, who, /Only room admins/);
+  ann.send({ t: 'grant', who, later: 'yes' });
+  assert.equal((await ann.next('grant')).error, undefined);
+  assert.deepStrictEqual(await left(), []);
+  for (let i = 0; i < 20; i++) {
+    ann.send({ t: 'grant', who, later: true });
+    assert.equal((await ann.next('grant')).error, undefined);
+  }
+  await no(ann, who, /lot of invites today/);
+  assert.equal((await left()).length, 1);
 });
 
 // Invite links (#545). inviteRoom(room, port?): join as a friend's app does, answering { id, key, links } or { error }

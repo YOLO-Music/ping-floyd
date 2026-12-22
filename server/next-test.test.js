@@ -110,7 +110,7 @@ async function start(dc, allowed) {
     await gone;
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   };
-  return { base, call, signIn, join, stop };
+  return { base, call, signIn, join, stop, last: () => sockets.at(-1) };
 }
 
 let dc;
@@ -145,6 +145,25 @@ test('the test site: Discord sign-in through it with no keys there; a listed nam
     assert.deepStrictEqual([out.token, out.code], [undefined, 'privateServer']);
     const e = await s.join('next-room', undefined, '10.7.1.2');
     assert.deepStrictEqual([e.t, e.code], ['error', 'privateServer']);
+  } finally {
+    await s.stop();
+  }
+});
+
+test("an invite waiting for someone away (#548) goes through the shared Accounts object as the test site's own", async () => {
+  const s = await start(dc, 'dev.one dev.two');
+  try {
+    const one = await s.signIn('7000000000000011', 'dev.one', '10.7.2.1');
+    const two = await s.signIn('7000000000000012', 'dev.two', '10.7.2.2');
+    const sub = JSON.parse(Buffer.from((await s.call('identity', { token: two.token, aud: 'ws://next.shittydev.com' }, '10.7.2.2')).identity.split('.').at(-2), 'base64url')).sub;
+    const w = await s.join('next-band', one.token, '10.7.3.1');
+    assert.equal(w.t, 'welcome', JSON.stringify(w));
+    const c = s.last();
+    await c.send({ t: 'grant', who: `a:${sub}`, later: true });
+    assert.deepStrictEqual(await c.next('grant'), { t: 'grant', who: `a:${sub}` });
+    // the site is the Worker's to say, whatever the app sends
+    const got = await s.call('invites', { token: two.token, site: 'ping.shittydev.com' }, '10.7.2.2');
+    assert.deepStrictEqual(got.invites.map((i) => i.room), ['next-band'], JSON.stringify(got));
   } finally {
     await s.stop();
   }
