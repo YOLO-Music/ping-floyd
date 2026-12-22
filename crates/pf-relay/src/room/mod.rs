@@ -286,6 +286,12 @@ impl Room {
         self.resumes = take(l, "!resumes")
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
+        let landed: Vec<(String, String)> = take(l, "!landed")
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        for (ticket, blob) in landed {
+            self.mark_landed(&ticket, &blob);
+        }
         let next_id = take(l, "!nextId").and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok());
         // a key this version doesn't know (a newer one's "!…" meta key, or not a message list) is no channel
         l.retain(|k, v| !k.starts_with('!') && v.is_array());
@@ -346,6 +352,12 @@ impl Room {
         // as the room server's `resumes` and `nextId`: a restart still knows who may come back, and gives no id twice
         o.insert("!resumes".into(), json!(self.resumes)); // hashes only
         o.insert("!nextId".into(), json!(self.next_id));
+        // used tickets with their blobs, saved with the takes: a retry after a restart adds nothing (#1589)
+        // shortcut: the newest LANDED_MAX; an older retry uploads again
+        let landed: Vec<(&String, &String)> = (self.landed_order.iter())
+            .filter_map(|t| self.landed.get(t).filter(|b| !b.is_empty()).map(|b| (t, b)))
+            .collect();
+        o.insert("!landed".into(), json!(landed));
         Value::Object(o).to_string()
     }
 

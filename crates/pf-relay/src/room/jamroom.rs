@@ -76,7 +76,7 @@ impl Room {
     }
 
     /// A used ticket's blob; `""` while its upload is under way. Oldest out past `LANDED_MAX`.
-    fn mark_landed(&mut self, ticket: &str, blob: &str) {
+    pub(super) fn mark_landed(&mut self, ticket: &str, blob: &str) {
         if self.landed.insert(ticket.to_string(), blob.to_string()).is_none() {
             self.landed_order.push_back(ticket.to_string());
         }

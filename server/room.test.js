@@ -62,6 +62,30 @@ test('an upload under way when its room is deleted lands nowhere: 410, and the n
   assert.equal(await b.next('chat', 500), undefined);
 });
 
+test('a landed upload is remembered for good, not for an hour: a retry much later adds nothing (#1589)', async () => {
+  const w = await unstable_dev('test-clock.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
+  try {
+    const a = connect('late', { port: w.port });
+    await a.join('ann', 'pw');
+    await a.next('welcome');
+    const riff = async (req) => {
+      a.send({ t: 'jam', do: 'riff', req, channel: 'general', size: 2000, length: 5, peaks: [] });
+      return (await a.next('jamTicket')).ticket;
+    };
+    const post = (ticket) => fetch(`http://127.0.0.1:${w.port}/room/late/jam/${ticket}`, { method: 'POST', body: audio(new Uint8Array(2000), 'mp3') });
+    const ticket = await riff(1);
+    const { blob } = await (await post(ticket)).json();
+    assert.ok(blob);
+    await fetch(`http://127.0.0.1:${w.port}/__ahead?ms=${2 * 3600e3}`);
+    assert.ok(await riff(2)); // the next ask is what throws old tickets out
+    const again = await post(ticket);
+    assert.deepEqual([again.status, await again.json()], [200, { blob }]);
+    a.ws.close();
+  } finally {
+    await w.stop();
+  }
+});
+
 test('scheduled jams: one storage value, to everyone and in a welcome; Going by name; its maker deletes it (by ownerKey), nobody else; rationed; never a byKey (#401)', async () => {
   const raw = []; // everything any client gets
   const listen = (x) => {
