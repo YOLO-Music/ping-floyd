@@ -230,14 +230,17 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         if let Some(s) = self.chat.songs.iter_mut().find(|s| s.name == c.channel) {
             s.messages.retain(|m| m.id.is_none());
         }
+        if let Some(mine) = &c.mine {
+            self.take_mine(c.msgs.iter().flatten(), mine);
+        }
         let msgs = stored(c.msgs.iter().chain(&c.system).flatten());
         self.song_stored(&c.channel, &msgs);
         self.recount(&c.channel);
     }
 
     /// The song chats' newer messages, asked at the join: counted now, replaced by the chat itself when a song opens.
-    pub(super) fn song_news(&mut self, history: BTreeMap<String, Vec<ChatMessage>>, mine: Vec<MsgId>) {
-        self.mine.extend(mine);
+    pub(super) fn song_news(&mut self, history: BTreeMap<String, Vec<ChatMessage>>, mine: &[MsgId]) {
+        self.take_mine(history.values().flatten(), mine);
         for (channel, msgs) in history {
             self.song_stored(&channel, &stored(&msgs));
             self.recount(&channel);
@@ -311,6 +314,17 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             Some(o) => self.send_msg(Chat { nonce: None, ..o.chat }),
             None => self.send_chat(channel, old.text, None),
         }
+    }
+
+    /// The room gives the newest numbers out again once their rows are gone (#1608), so for a batch of its messages what we knew of their
+    /// numbers is dropped for what it says now: `mine`, ours among them (under whichever member id we sent them).
+    pub(super) fn take_mine<'a>(&mut self, msgs: impl IntoIterator<Item = &'a ChatMessage>, mine: &[MsgId]) {
+        for m in msgs {
+            if let ChatMessage::Stored(m) = m {
+                self.mine.remove(&m.id);
+            }
+        }
+        self.mine.extend(mine.iter().cloned());
     }
 
     /// Adds or replaces a stored message. `nonce`: our own pending copy, which the room's replaces (even after it

@@ -120,6 +120,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 nonce,
                 fx,
             } => {
+                self.mine.remove(&m.id); // a new message: whoever had its number before (#1608)
                 // someone who sent a message is no longer typing (an update to it says nothing of that)
                 self.typing.retain(|((i, c), _)| !(*i == m.from && *c == m.channel));
                 self.paint_typing();
@@ -137,7 +138,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             }
             ServerMsg::System {
                 msg: ChatMessage::Stored(m),
-            } => self.put(&m, None, false),
+            } => {
+                self.mine.remove(&m.id);
+                self.put(&m, None, false);
+            }
             ServerMsg::Update { msg } => match msg {
                 // a change to a message we don't hold (older than our history) is ignored, as `messageUpdate` does
                 ChatMessage::Stored(m) => self.put(&m, None, true),
@@ -211,7 +215,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.chat.previews.insert(a.url, v);
             }
             ServerMsg::JamChat(c) => self.song_chat(&c),
-            ServerMsg::SongNews { history, mine } => self.song_news(history, mine),
+            ServerMsg::SongNews { history, mine } => self.song_news(history, &mine),
             ServerMsg::Jams { jams } => {
                 // a deleted song takes its chat with it
                 self.chat.songs.retain(|c| {
@@ -357,7 +361,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.set_look(l.room_name, l.room_pic);
                 self.room.voice_channels = l.voice_channels;
                 self.take_key(l.key);
-                self.mine.extend(l.mine);
+                self.take_mine(l.history.values().flatten(), &l.mine);
                 self.set_channels(&l.channels, &BTreeMap::new());
                 self.history(l.history, false);
                 self.ask_song_news(); // for the rail's count (the room's songs aren't known to a lite join)
@@ -454,7 +458,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.room.baby_seed = f.baby_seed.filter(|_| self.room.babytalk);
         self.ee = f.ee.unwrap_or_default();
         self.room.board = f.board;
-        self.mine.extend(f.mine.unwrap_or_default());
+        if let Some(mine) = &f.mine {
+            self.take_mine(f.history.values().flatten(), mine);
+        }
         self.set_channels(&f.channels, &f.topics);
         self.history(f.history, true);
         self.chat.emoji = f.emoji;
