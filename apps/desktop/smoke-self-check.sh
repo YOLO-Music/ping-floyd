@@ -18,6 +18,10 @@ cat >"$out/steps.json" <<JSON
  {"do": "key", "key": "cmd-a"},
  {"do": "type", "text": "Alex"},
  {"do": "wait", "label": "Your name", "value": "Alex"},
+ {"do": "tap", "label": "Your name", "offset": [2, 10]},
+ {"do": "tap", "label": "Your name", "offset": [200, 10], "mods": "shift"},
+ {"do": "type", "text": "Kim"},
+ {"do": "wait", "label": "Your name", "value": "Kim"},
  {"do": "tap", "window": "mixer", "label": "Input 1 mute"},
  {"do": "wait", "window": "mixer", "label": "Input 1 mute", "on": true},
  {"do": "wait", "window": "mixer", "label": "Input 1 level", "nth": 0, "disabled": true},
@@ -44,4 +48,10 @@ code=0
 HOME="$home" "$app" --mute-audio --open-mixer --server ws://127.0.0.1:9 --smoke "$out/steps.json" >"$out/log" 2>&1 || code=$?
 grep '^smoke:' "$out/log"
 [ "$code" = 1 ] && grep -q '^smoke: FAIL: step .*"Join" is covered' "$out/log" || { echo "self-check FAILED, see $out/log"; exit 1; }
+# a room step in a copy that can't join fails the run instead of hanging it
+echo '[{"do": "voice", "for": 2000}]' >"$out/room.json"
+code=0
+HOME="$home" "$app" --mute-audio --server ws://127.0.0.1:9 --smoke "$out/room.json" >"$out/room.log" 2>&1 || code=$?
+grep '^smoke:' "$out/room.log"
+[ "$code" = 1 ] && grep -q '^smoke: FAIL: step 1 .*not in the room' "$out/room.log" || { echo "self-check FAILED, see $out/room.log"; exit 1; }
 echo "self-check passed; pictures in $out"

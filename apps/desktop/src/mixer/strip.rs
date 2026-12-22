@@ -1189,12 +1189,8 @@ impl MixerWindow {
             .flex_col()
             .gap(gpui::rems(2. / 16.))
             .child(if heard {
-                small("daw-check", GREEN, "Your DAW comes through".into())
-                    .flex()
-                    .flex_wrap() // a strip is narrower than the words and the tick in one line
-                    .items_center()
-                    .gap_1()
-                    .child(icon("check", 12., rgb(look::ink(GREEN))))
+                // the tick is a word of the line, held to the last one, so it wraps with it
+                small("daw-check", GREEN, "Your DAW comes through\u{a0}✓".into())
             } else {
                 small("daw-check", AMBER, "Press play in your DAW…".into())
             })

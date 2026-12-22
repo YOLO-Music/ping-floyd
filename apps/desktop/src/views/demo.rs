@@ -118,6 +118,7 @@ impl Shell {
                 .filter(|st| is_input(st))
                 .map(|_| std::time::Instant::now());
             let mut next = 0;
+            let mut waiting = None; // since when a room step has had no room
             while next < steps.len() {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
                 let st = &steps[next];
@@ -127,6 +128,17 @@ impl Shell {
                         take_input(next, st, cx).await;
                     }
                     continue;
+                }
+                let Ok(phase) = this.read_with(cx, |s, _| s.room.phase.clone()) else {
+                    break;
+                };
+                if phase == Phase::Joined {
+                    waiting = None;
+                } else {
+                    let limit = Duration::from_millis(st["for"].as_u64().unwrap_or(JOIN_PATIENCE));
+                    if waiting.get_or_insert_with(std::time::Instant::now).elapsed() >= limit {
+                        failed(&format!("step {} {st} failed: not in the room ({phase:?})", next + 1));
+                    }
                 }
                 let done = this.update(cx, |s, cx| {
                     if s.room.phase != Phase::Joined {
@@ -248,6 +260,9 @@ impl Shell {
         }
     }
 }
+
+/// How long a room step waits for the room, unless it says (`for`, ms).
+const JOIN_PATIENCE: u64 = 30_000;
 
 fn is_input(st: &serde_json::Value) -> bool {
     matches!(

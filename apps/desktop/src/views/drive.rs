@@ -16,6 +16,7 @@ use gpui::{
 use serde_json::Value;
 
 use super::Shell;
+use super::jam::popout::JamWindow;
 
 /// How long a step waits for its target, unless it says (`for`, ms).
 const PATIENCE: u64 = 3000;
@@ -150,8 +151,8 @@ async fn pause(cx: &AsyncApp, ms: u64) {
     cx.background_executor().timer(Duration::from_millis(ms)).await;
 }
 
-/// The window a step means: `main` (the default), else the first whose title holds the word (`mixer`, `song`, a
-/// sharer's name).
+/// The window a step means: `main` (the default), `song` (the popped-out one, whatever its title), else the first
+/// whose title holds the word (`mixer`, a sharer's name).
 fn window(st: &Value, cx: &mut AsyncApp) -> Result<AnyWindowHandle, String> {
     let want = st["window"].as_str().unwrap_or("main").to_lowercase();
     let mut titles = Vec::new();
@@ -165,7 +166,8 @@ fn window(st: &Value, cx: &mut AsyncApp) -> Result<AnyWindowHandle, String> {
         let Ok(title) = cx.update_window(h, |_, w, _| w.window_title()) else {
             continue;
         };
-        if title.to_lowercase().contains(&want) {
+        // a popped-out song by what it is: its title is the song's
+        if title.to_lowercase().contains(&want) || (want == "song" && h.downcast::<JamWindow>().is_some()) {
             return Ok(h);
         }
         titles.push(title);
