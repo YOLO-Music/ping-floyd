@@ -71,7 +71,7 @@ pub fn peak_readout(id: impl Into<gpui::ElementId>, label: &str, meter: &Meter) 
         .id(id)
         .role(Role::Button)
         .aria_label(format!("{label} peak {peak} dB, click to reset"))
-        .h(px(look::READOUT_H))
+        .h(gpui::rems(look::READOUT_H / 16.)) // rows with words grow with the zoom
         .flex_none()
         .text_color(rgb(readout_color(tone)))
         .child(peak)
@@ -91,7 +91,7 @@ pub fn fader_zone(shrink: f32, height: f32) -> gpui::Div {
 /// The foot under the fader: the same rows at the same heights on every strip and the pinned ones.
 pub fn foot(full: bool) -> gpui::Div {
     div()
-        .h(px(if full { look::FOOT_H } else { look::FOOT_C }))
+        .h(gpui::rems(if full { look::FOOT_H } else { look::FOOT_C } / 16.))
         .flex_none()
         .pt_1()
         .flex()
@@ -103,7 +103,7 @@ pub fn foot(full: bool) -> gpui::Div {
 pub fn fader_value(text: String) -> gpui::Div {
     div()
         .flex_1()
-        .h(px(look::READOUT_H))
+        .h(gpui::rems(look::READOUT_H / 16.))
         .flex()
         .justify_center()
         .text_size(gpui::rems(11. / 16.))

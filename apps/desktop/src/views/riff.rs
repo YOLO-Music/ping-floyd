@@ -643,6 +643,7 @@ mod shell_tests {
                 take(s);
                 s.current = Some("a".into());
                 s.saved.rooms = vec![SavedRoom {
+                    p: None,
                     address: "other".into(),
                     password: "pw".into(),
                     t: 0,

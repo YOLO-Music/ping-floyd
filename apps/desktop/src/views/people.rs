@@ -395,9 +395,9 @@ impl Shell {
         }
     }
 
-    pub(super) fn save_me(&self) {
+    pub(super) fn save_me(&mut self) {
         if let Err(e) = self.people_ui.me.save() {
-            tracing::warn!("saving me.json: {e}");
+            self.not_saved("your profile", &e);
         }
     }
 
@@ -693,18 +693,14 @@ impl Shell {
     /// Our name changed in the roster (a rename, or /nick): keep it for the next launch and the join form, as today.
     pub(super) fn keep_my_name(&mut self, v: &pf_core::PeopleVm, cx: &mut Context<Self>) {
         let mine = |p: &pf_core::PeopleVm| p.members.iter().find(|m| m.is_me).map(|m| m.name.clone());
-        let (Some(old), Some(new), Some(address)) = (mine(&self.people), mine(v), self.current.clone()) else {
+        let (Some(old), Some(new), true) = (mine(&self.people), mine(v), self.current.is_some()) else {
             return;
         };
         if old == new {
             return;
         }
-        let password = self
-            .saved
-            .find(&address)
-            .map_or_else(String::new, |r| r.password.clone());
-        if let Err(e) = self.saved.remember(&address, &password, &new, now_ms()) {
-            tracing::warn!("keeping the new name: {e}");
+        if let Err(e) = self.saved.set_name(&new) {
+            self.not_saved("your new name", &e);
         }
         self.name.update(cx, |t, cx| t.set_text(&new, cx));
     }
