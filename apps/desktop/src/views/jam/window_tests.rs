@@ -1617,4 +1617,19 @@ mod key_map {
         });
         assert!(found);
     }
+
+    /// A choice that can't be written is said, and the file is left as it is.
+    #[gpui::test]
+    fn a_key_that_cant_be_saved_is_said(cx: &mut TestAppContext) {
+        let (_h, mut v) = room("jam-keys-unsaved", cx);
+        let dir = std::env::temp_dir().join(format!("pf-jamkeys-ro-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("jamkeys.json")).unwrap(); // a folder where the file goes
+        v.update(|_, cx| {
+            keymap::load(&dir, &crate::keys::Keys::default(), cx);
+            let said = keymap::assign(cx, Do::Play, "P");
+            assert!(said.starts_with("Couldn't save"), "{said}");
+            assert_eq!(keymap::hint(cx, Do::Play), "P", "used until the app closes");
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
