@@ -22,7 +22,7 @@ mod overlay;
 mod rail;
 mod room;
 mod room_admin;
-mod saved;
+pub(crate) mod saved;
 mod settings;
 mod share;
 mod shortcuts;
@@ -451,10 +451,14 @@ impl Shell {
             }
         };
         let (t1, t2, t3, t6) = (this.clone(), this.clone(), this.clone(), this.clone());
-        let name =
-            cx.new(|cx| TextInput::new("Your name", "what friends see", cx).on_submit(submit(t1, Self::join_another)));
+        let name = cx.new(|cx| {
+            TextInput::new("Your name", "what friends see", cx)
+                .tall()
+                .on_submit(submit(t1, Self::join_another))
+        });
         let address = cx.new(|cx| {
             TextInput::new("Room", "a room name, invite link or host's IP", cx)
+                .tall()
                 .on_submit(submit(t2, Self::join_another))
                 .on_change(move |text, _, cx| {
                     // an invite link pasted in the box fills in the room and its password
@@ -473,6 +477,7 @@ impl Shell {
         });
         let password = cx.new(|cx| {
             TextInput::new("Room password", "a new room: pick one", cx)
+                .tall()
                 .secret()
                 .on_submit(submit(t3, Self::join_another))
         });

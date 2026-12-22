@@ -61,7 +61,7 @@ const NOTIFY: [&str; 13] = [
 ];
 const NOTIFY_PREFIXES: [&str; 3] = ["notify:", "notifyRoom:", "mute:"];
 
-fn is_notify(k: &str) -> bool {
+pub(crate) fn is_notify(k: &str) -> bool {
     NOTIFY.contains(&k) || NOTIFY_PREFIXES.iter().any(|p| k.starts_with(p))
 }
 

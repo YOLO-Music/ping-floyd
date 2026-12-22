@@ -2,13 +2,13 @@
   // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick, untrack } from 'svelte';
-  import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, stopSounds, share } from './core.svelte.js';
+  import { core, session, send, notifyChange, me, myVoice, join, saved, forgetRoom, looks, titleOf, iphone, speaker, setSpeaker, camera, stopSounds, share } from './core.svelte.js';
   import { ui, joinVoice, channelName, voiceIcon } from './page.svelte.js';
   import EarsPop from './EarsPop.svelte';
   import PersonCard from './PersonCard.svelte';
   import { copyLink } from './clip.js';
   import Chat from './Chat.svelte';
-  import { draftOf } from './drafts.svelte.js';
+  import { draftOf, renameDraft } from './drafts.svelte.js';
   import Voice from './Voice.svelte';
   import { colorOf } from './tint.js';
   import { onColor } from './appearance.js';
@@ -30,6 +30,7 @@
   import { lite, dropLite, markRead } from './lite.svelte.js';
   import Ring from './Ring.svelte';
   import SongTree from './SongTree.svelte';
+  import RoomFace from './RoomFace.svelte';
   import VoiceList from './VoiceList.svelte';
   import ShareStage from './ShareStage.svelte';
   import Icon from './Icon.svelte';
@@ -91,6 +92,37 @@
   // its chat view keeps the call's controls in the sidebar; the call view docks them under the tiles
   const side = $derived(!ui.phone && !!here && !calling);
 
+  // an admin's rename (#667): the open channel, its draft and its bell follow it (the core says where it was)
+  let names = [];
+  $effect.pre(() => {
+    const now = channels.map((c) => c.name);
+    for (const { name, was } of channels) {
+      // `was`: every earlier name, oldest first, one per line: the latest we still hold (as the desktop's `moves`)
+      const from = !names.includes(name) && was?.split('\n').findLast((n) => names.includes(n));
+      if (!from) continue;
+      untrack(() => {
+        renameDraft(from, name);
+        notifyChange('rename', { url: session.url, from, to: name });
+        if (ui.view.kind === 'channel' && ui.view.name === from) ui.view = { kind: 'channel', name };
+      });
+    }
+    names = now;
+  });
+  // renaming in place (ADR-027): a field where the name was; Enter or tapping away saves, Escape cancels, empty keeps
+  let renaming = $state(null); // { voice, name }
+  let channelMenu = $state(null); // a text channel's menu (admins)
+  async function rename(voice, name) {
+    channelMenu = voiceMenu = null;
+    await tick(); // the menu hands focus back first
+    renaming = { voice, name };
+  }
+  function renamed(keep, e) {
+    if (!renaming) return;
+    const { voice, name } = renaming,
+      to = e.target.value.trim();
+    renaming = null;
+    if (keep && to && to !== name) send('admin', { do: voice ? 'renamevoice' : 'renamechannel', name, to });
+  }
   // a channel that's gone (or none picked yet): the first one
   let shownDm = null;
   $effect(() => {
@@ -165,7 +197,7 @@
     closeDrawer();
   }
   let asking = $state(null); // { name, go }: you're in a call, so leaving this room asks first (today's)
-  const unlessInCall = (go) => (myVoice() ? (asking = { name: session.address, go }) : go());
+  const unlessInCall = (go) => (myVoice() ? (asking = { name: titleOf(session.address), go }) : go());
   function switchRoom(r) {
     closeDrawer();
     if (r.address === session.address) return;
@@ -264,6 +296,11 @@
       </div>
 {/snippet}
 
+{#snippet field(voice, name)}
+  <input class="rename" aria-label={voice ? 'Voice channel name' : 'Channel name'} value={name} maxlength="24" autocomplete="off" enterkeyhint="done" {@attach (i) => { i.focus(); i.select(); }} onblur={(e) => renamed(true, e)}
+    onkeydown={(e) => (e.key === 'Enter' ? renamed(true, e) : e.key === 'Escape' && (e.preventDefault(), e.stopPropagation(), renamed(false, e)))} />
+{/snippet}
+
 <div class="app" style:height>
   {#if ui.phone && ui.drawer}<div class="scrim drawer-scrim" onclick={closeDrawer} role="presentation"></div>{/if}
   <div class="drawer" class:open={ui.drawer} bind:this={drawer} inert={ui.phone && !ui.drawer} aria-label="Rooms and channels">
@@ -272,25 +309,25 @@
         <button
           class="room-icon"
           class:here={r.address === session.address}
-          aria-label={r.address + (r.address !== session.address && lite.rooms[r.address]?.unread ? ', unread' : '')}
-          title={r.address}
+          aria-label={titleOf(r.address) + (r.address !== session.address && lite.rooms[r.address]?.unread ? ', unread' : '')}
+          title={titleOf(r.address)}
           use:longpress={() => (roomMenu = { room: r, forgetting: false })}
           onclick={() => switchRoom(r)}
-          >{r.address.slice(0, 2).toUpperCase()}{#if r.address !== session.address && lite.rooms[r.address]?.unread}<i class="room-unread" aria-hidden="true"></i>{/if}{#if r.address !== session.address && lite.rooms[r.address]?.mentions}<span class="badge room-mentions">{lite.rooms[r.address].mentions}</span>{/if}</button
+          ><RoomFace address={r.address} />{#if r.address !== session.address && lite.rooms[r.address]?.unread}<i class="room-unread" aria-hidden="true"></i>{/if}{#if r.address !== session.address && lite.rooms[r.address]?.mentions}<span class="badge room-mentions">{lite.rooms[r.address].mentions}</span>{/if}</button
         >
       {/each}
       <button class="room-icon add" aria-label="Join another room" onclick={leaveRoom}>+</button>
     </nav>
     <aside class="sidebar">
-      <h2 class="room-name">{session.address}{#if ui.phone}<button class="icon" aria-label="Settings" onclick={() => (closeDrawer(), (more = 'settings'))}><Icon name="settings" /></button>{/if}</h2>
+      <h2 class="room-name">{#if looks[session.address]?.pic}<img class="room-pic" src={looks[session.address].pic} alt="" />{/if}<span class="room-title">{titleOf(session.address)}</span>{#if ui.phone}<button class="icon" aria-label="Settings" onclick={() => (closeDrawer(), (more = 'settings'))}><Icon name="settings" /></button>{/if}</h2>
       <WhatsNew />
       <h3>Text channels</h3>
       <ul>
         {#each channels as c (c.name)}
           <li>
-            <button class="chan" class:here={!onCall && !inSong && ui.view.kind === 'channel' && ui.view.name === c.name} class:unread={c.unread > 0 && !muted(c.name)} class:muted={muted(c.name)} onclick={() => pickChannel(c.name)}>
+            {#if renaming && !renaming.voice && renaming.name === c.name}{@render field(false, c.name)}{:else}<button class="chan" class:here={!onCall && !inSong && ui.view.kind === 'channel' && ui.view.name === c.name} class:unread={c.unread > 0 && !muted(c.name)} class:muted={muted(c.name)} use:longpress={() => self?.admin && (channelMenu = c.name)} onclick={() => pickChannel(c.name)}>
               # {c.name}{#if draftOf(c.name)}<span class="draft-mark" title="You have an unsent draft here">✎</span>{/if}{#if c.mentions}<span class="badge">{c.mentions}</span>{/if}
-            </button>
+            </button>{/if}
           </li>
         {/each}
       </ul>
@@ -310,14 +347,14 @@
       <ul>
         {#each core.room.voiceChannels as c (c)}
           <li>
-            <button class="chan voice-chan" class:here={onCall && here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}><Icon name="volume-2" /> {c}</button>
+            {#if renaming?.voice && renaming.name === c}{@render field(true, c)}{:else}<button class="chan voice-chan" class:here={onCall && here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}><Icon name="volume-2" /> {c}</button>{/if}
             <VoiceList channel={c} />
           </li>
         {/each}
       </ul>
       {#if !ui.phone || core.jam.songs.length}
         <h3>Jams</h3>
-        {#if !ui.phone}<button class="chan" class:here={inSong} onclick={jamRoom}><Icon name={inSong ? 'chevron-left' : 'guitar'} /> {inSong ? 'Back to chat' : 'Jam room'}</button>{/if}
+        {#if !ui.phone}<button class="chan" onclick={jamRoom}><Icon name={inSong ? 'chevron-left' : 'guitar'} /> {inSong ? 'Back to chat' : 'Jam room'}</button>{/if}
         <SongTree {inSong} onpick={closeDrawer} />
       {/if}
       {#if side}{@render voiceBar(true)}{/if}
@@ -340,7 +377,8 @@
       {#if ui.phone}
         <button class="icon menu-btn" class:dot={news} bind:this={menuBtn} aria-label="Rooms and channels" aria-expanded={ui.drawer} onclick={openDrawer}><Icon name="menu" /></button>
       {/if}
-      {#if !inSong}<h1 class="title" class:muted={roomMuted && !calling}>{#if calling}<Icon name={voiceIcon(here ?? ui.preview)} /> {channelName(here ?? ui.preview)}{:else}{#if ui.phone && ui.tab === 'voice' && here?.startsWith('jam:')}<Icon name="music" /> {/if}{title}{/if}</h1>{/if}
+      {#if ui.phone && looks[session.address]?.pic}<img class="room-pic" src={looks[session.address].pic} alt="" />{/if}
+      {#if !inSong}<h1 class="title" class:muted={roomMuted && !calling}>{#if calling}<Icon name={voiceIcon(here ?? ui.preview)} /> {channelName(here ?? ui.preview)}{:else}{#if ui.phone && ui.tab === 'voice' && here?.startsWith('jam:')}<Icon name="music" /> {/if}{title}{/if}{#if ui.phone && looks[session.address]?.name}<small class="title-room">{looks[session.address].name}</small>{/if}</h1>{/if}
       {#if calling && here}<span class="connected">Voice connected</span>{/if}
       {#if core.room.phase.kind === 'reconnecting'}<span class="pill" role="status">Reconnecting…</span>{/if}
       {#if !inSong && (!ui.phone || ui.tab === 'chat')}
@@ -420,10 +458,11 @@
 {#if roomMenu}
   {@const r = roomMenu?.room ?? { address: "" }} <!-- null while the sheet closes -->
   {@const current = r.address === session.address}
-  <Sheet label={r.address} onclose={() => (roomMenu = null)}>
-    <h2 class="sheet-title">{r.address}</h2>
+  <Sheet label={titleOf(r.address)} onclose={() => (roomMenu = null)}>
+    <h2 class="sheet-title">{titleOf(r.address)}</h2>
+    {#if looks[r.address]?.name}<p class="hint room-address">Address: {r.address}</p>{/if}
     {#if roomMenu.forgetting}
-      <p class="confirm">Forget {r.address}? This device drops it and its saved password{current ? ', and you leave it.' : '.'}</p>
+      <p class="confirm">Forget {titleOf(r.address)}? This device drops it and its saved password{current ? ', and you leave it.' : '.'}</p>
       <div class="rows">
         <button class="danger" onclick={() => forget(r)}>Forget</button>
         <button onclick={() => (roomMenu = null)}>Cancel</button>
@@ -452,6 +491,15 @@
         <button onclick={() => (joinVoice(voiceMenu), (ui.tab = 'voice'), (voiceMenu = null), closeDrawer())}>Join {voiceMenu}</button>
       {/if}
       <button onclick={() => copyLink(voiceMenu)}><Icon name="link" /> Copy link</button>
+      {#if self?.admin}<button onclick={() => rename(true, voiceMenu)}><Icon name="pencil" /> Rename channel</button>{/if}
+    </div>
+  </Sheet>
+{/if}
+
+{#if channelMenu}
+  <Sheet label={`# ${channelMenu}`} onclose={() => (channelMenu = null)}>
+    <div class="rows">
+      <button onclick={() => rename(false, channelMenu)}><Icon name="pencil" /> Rename channel</button>
     </div>
   </Sheet>
 {/if}

@@ -168,3 +168,20 @@ async fn a_songs_system_lines_show_and_are_never_unread_or_yours() {
     assert!(s.messages.iter().all(|m| m.system && !m.mine && !m.mentions_me));
     assert_eq!((s.unread, s.mentions), (0, 0));
 }
+
+#[tokio::test(start_paused = true)]
+async fn two_renames_before_the_app_looks_keep_every_earlier_name() {
+    let (mut core, s) = joined().await;
+    for (from, to) in [("general", "lobby"), ("lobby", "hall")] {
+        let says = |v: serde_json::Value| s.to_client.send(v.to_string()).unwrap();
+        says(json!({"t":"channelRenamed","from":from,"to":to}));
+        says(json!({"t":"channels","channels":[to],"topics":{}}));
+    }
+    let c = core
+        .chat
+        .wait_for(|c| c.channels[0].name == "hall")
+        .await
+        .unwrap()
+        .clone();
+    assert_eq!(c.channels[0].was.as_deref(), Some("general\nlobby"));
+}

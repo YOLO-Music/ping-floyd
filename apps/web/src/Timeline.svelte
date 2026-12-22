@@ -318,7 +318,7 @@
   .fill .ruler-row { position: sticky; top: 0; z-index: 4; background: var(--bg); }
   .rest { flex: 1; min-height: 28px; border-top: 1px solid var(--bg-3); }
   .rest-lane { flex: none; background-image: linear-gradient(90deg, var(--bg-3) 1px, transparent 1px); }
-  .rest .where { position: sticky; left: var(--head); width: max-content; margin: 6px 0; }
+  .rest .where { position: sticky; left: var(--head); width: fit-content; max-width: 100%; margin: 6px 0; }
   @media (pointer: fine) {
     .fill { --brace: 14px; --nums: 22px; --marks: 0px; }
     .fill.marked { --marks: 24px; }
