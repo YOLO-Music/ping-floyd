@@ -338,7 +338,7 @@ Plus the small server PR on main (`req` and `batch`). It can merge and deploy an
 - the control bar: transport, LCD, tempo, signature, count-in, metronome, pane toggles, transfers chip, storage meter;
 - the Inspector;
 - the tracks area: headers with Input/R/meter, regions from peaks, take folders, swipe comping, trims and fades, gain, markers, cycle and punch braces, note flags and bands, what's-new tags;
-- the bottom panes: the Mixer (the shared strip component, ADR-030) and the region editor; the piano roll is display and basic edit only (#676 is its own issue);
+- the bottom panes: the Mixer (the shared strip component, ADR-030) and the region editor; the piano roll is #676 (built: `views/jam/roll/`, maths in pf-core `jam/roll.rs`; an edit is one `clip` op with `ifv`, the version it was made on; an older server ignores `ifv`, so last write wins there);
 - the right side: notes and the file browser;
 - every Logic key command, with today's parity rows updated where the key changes;
 - drag in and out, the pop-out window, and discoverability (2.10).

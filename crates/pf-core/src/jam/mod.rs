@@ -20,6 +20,7 @@ pub mod net;
 pub mod news;
 pub mod pass;
 pub mod record;
+pub mod roll;
 pub mod rules;
 pub mod state;
 pub mod storage;
