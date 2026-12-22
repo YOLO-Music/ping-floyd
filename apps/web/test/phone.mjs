@@ -1679,8 +1679,24 @@ try {
     await a.evaluate(`const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.localDescription.sdp.split('\\r\\n').filter((l) => /fmtp|ptime/.test(l)).join(' | ')`)
   );
   check('web call: one call each (no glare)', (await a.evaluate(`return __pcs.length`)) === 1 && (await b.evaluate(`return __pcs.length`)) === 1);
+  // printed when the ring check fails: what the meter reads (the newest packet's level, polled), what the stats say
+  const HEARD = `return (async () => {
+    const o = { tiles: $$('.tile .avatar').map((x) => x.className), contexts: (globalThis.__ctx ?? []).map((c) => c.state), audio: $$('audio').map((x) => (x.paused ? 'paused' : 'playing') + ' ' + x.volume), receivers: [] };
+    for (const pc of __pcs.filter((p) => p.connectionState === 'connected')) for (const r of pc.getReceivers().filter((x) => x.track.kind === 'audio')) {
+      const seen = [];
+      for (let n = 0; n < 60; n++) {
+        const s = r.getSynchronizationSources()[0];
+        seen.push(s ? Math.round((s.audioLevel ?? -1) * 1000) / 1000 : null);
+        await new Promise((f) => setTimeout(f, 50));
+      }
+      const s = r.getSynchronizationSources()[0];
+      const stats = [...(await r.getStats()).values()].find((x) => x.type === 'inbound-rtp');
+      o.receivers.push({ track: r.track.readyState + (r.track.muted ? ' muted' : ''), over: seen.filter((x) => x > 0.02).length + '/' + seen.length, max: Math.max(...seen), levels: seen.slice(0, 30).join(' '), age: s && [Math.round(performance.now() - s.timestamp), Math.round(Date.now() - s.timestamp)], packets: stats?.packetsReceived, energy: stats?.totalAudioEnergy, seconds: stats?.totalSamplesDuration });
+    }
+    return JSON.stringify(o);
+  })()`;
   // the fake mic beeps, so the friend's ring lights (CallVm.speaking) and no tile still says Connecting…
-  check("a friend's tile lights the speaking ring (the fake mic's beep)", await b.until(`return $$('.tile .avatar.speaking').length === 1`, 8000));
+  check("a friend's tile lights the speaking ring (the fake mic's beep)", await b.until(`return $$('.tile .avatar.speaking').length === 1`, 8000), await b.evaluate(HEARD));
   check('a connected friend no longer says Connecting…', await b.evaluate(`return !$$('.tile').some((t) => t.textContent.includes('Connecting'))`));
   // the packet-loss hint (pf-core's rule on pf-wasm's getStats feed): a fake report says every friend's receiver lost 20%
   // of our audio; five polls (10 s) later the quiet chip suggests High, and one good poll clears it
