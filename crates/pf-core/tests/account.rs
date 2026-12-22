@@ -1213,3 +1213,32 @@ async fn racks_count_as_saved_only_once_the_server_has_them() {
         assert_eq!(e, AccountEvent::ListsChanged);
     }
 }
+
+/// A damaged, deleted or unreadable `rooms.json` or `admin-keys.json` is a loss, never a delete: nothing on this
+/// computer removes these on purpose (a forgotten room goes by `roomsGone`).
+#[tokio::test(start_paused = true)]
+async fn lost_rooms_and_keys_are_never_removed_from_the_account() {
+    let pw = "pw pw pw pw";
+    let k = key(pw);
+    let entry = |name: &str, v: &str| json!({"v": seal(&k, name, v), "t": 5});
+    let (http, doc, sets) = keeping(json!({
+        "rooms": entry("rooms", r#"[{"address":"jam","password":"","t":1}]"#),
+        "adminKey:jam": entry("adminKey:jam", "made-up-admin"),
+        "ownerKey": entry("ownerKey", "made-up-owner"),
+    }));
+    let st = signed_in(pw);
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    for k in ["rooms", "adminKey:jam", "ownerKey"] {
+        assert!(st.get(k).is_some(), "{k} came down");
+        st.remove(k);
+    }
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert!(sets.lock().unwrap().is_empty(), "{:?}", sets.lock().unwrap());
+    assert!(doc.lock().unwrap()["adminKey:jam"]["v"].is_string());
+    // and the next launch takes them back
+    let mut core = start(keeping(doc.lock().unwrap().clone()).0, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    assert_eq!(st.get("adminKey:jam"), Some("made-up-admin".into()));
+    assert!(st.get("rooms").unwrap().contains("jam"));
+}
