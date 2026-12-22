@@ -842,7 +842,9 @@ pub(crate) fn picked_chip(
 
 /// A chip with the Lucide `x` (remove, delete).
 pub(crate) fn x_chip(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
-    face(chip_of(id, label), false).child(crate::widgets::icon("x", 12., rgb(pal().muted)))
+    face(chip_of(id, label), false)
+        .px_1()
+        .child(crate::widgets::icon("x", 12., rgb(pal().muted)))
 }
 
 fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {

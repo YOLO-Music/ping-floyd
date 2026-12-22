@@ -86,7 +86,6 @@ impl MixerWindow {
             .focusable()
             .tab_stop(true)
             .map(focus_ring)
-            .px_1()
             .text_color(rgb(pal().muted))
             .child("⠿")
             .on_drag(DragStrip(id, s.name.clone().into(), i, hex(&s.color)), |d, _, _, cx| {
@@ -101,7 +100,7 @@ impl MixerWindow {
                 t.update(cx, |m, cx| m.move_strip(id, to, cx)).ok();
                 cx.stop_propagation();
             });
-        let mut head = div().flex().items_center().gap_1();
+        let mut head = div().flex().items_center().gap(gpui::rems(3. / 16.));
         // the grip stays on a compact strip: drag reorder needs no open settings
         if s.removable {
             head = head.child(grip);
@@ -1279,7 +1278,7 @@ fn channel_chips(s: &StripVm, this: &WeakEntity<MixerWindow>) -> impl IntoElemen
                 })
                 .focusable()
                 .tab_stop(true)
-                .map(|e| face(e, c.picked))
+                .map(|e| face(e, c.picked).px_1())
                 .child(c.text.clone())
                 .on_click(sends(
                     this,
@@ -1366,7 +1365,7 @@ fn device_tools(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, hel
                         .aria_toggled(if on { accesskit::Toggled::True } else { accesskit::Toggled::False })
                         .focusable()
                         .tab_stop(true)
-                        .map(|e| face(e, on))
+                        .map(|e| face(e, on).px_1())
                         .child(b.to_string())
                         .on_click(sends(this, C::Buffer(b)))
                 }))
@@ -1562,19 +1561,21 @@ fn set_slot(
         .whitespace_nowrap()
         .flex()
         .flex_col()
-        .p(gpui::rems(2. / 16.))
+        .p(gpui::rems(1. / 16.))
         .bg(rgb(pal().bg))
         .text_size(gpui::rems(10. / 16.))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(gpui::rems(3. / 16.))
-                .child(div().size(gpui::rems(6. / 16.)).rounded_full().bg(rgb(if lit {
-                    look::ink(LIT)
-                } else {
-                    pal().row
-                })))
+                .gap(gpui::rems(2. / 16.))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(gpui::rems(6. / 16.))
+                        .rounded_full()
+                        .bg(rgb(if lit { look::ink(LIT) } else { pal().row })),
+                )
                 .child(name),
         )
         // the unit is the label's: "−50", not "−50 dB", so three fit a strip
