@@ -1608,7 +1608,8 @@ const SPY = `{ window.__streams = []; const gum = navigator.mediaDevices.getUser
   const AC = AudioContext; window.AudioContext = class extends AC { constructor(...a) { super(...a); if (a[0]?.latencyHint === 'interactive') window.__mix = this; } };
   window.__wake = 0; if (navigator.wakeLock) navigator.wakeLock.request = async () => { __wake++; const l = new EventTarget(); l.release = async () => { __wake--; }; return l; };
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' }); // headless on a Mac may call the window hidden
-  const lock = navigator.locks.request.bind(navigator.locks); navigator.locks.request = (...a) => (window.__gate ? __gate.then(() => lock(...a)) : lock(...a)); }`;
+  const lock = navigator.locks.request.bind(navigator.locks); navigator.locks.request = (...a) => (window.__gate ? __gate.then(() => lock(...a)) : lock(...a));
+  window.__locks = []; const say = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { const m = typeof d === 'string' && d.match(/"do":"((un)?lock)"/); if (m) __locks.push(m[1]); return say.call(this, d); }; }`;
 const live = `__streams.flatMap((s) => s.getTracks()).filter((t) => t.readyState === 'live').map((t) => t.kind)`;
 async function waysOut() {
   const room = `out${Date.now().toString(36)}`;
@@ -1742,8 +1743,8 @@ async function waysOut() {
   await song();
   const state = await rec.evaluate(`const db = await new Promise((r) => { const o = indexedDB.open('pf-takes'); o.onsuccess = () => r(o.result); });
     const kept = await new Promise((r) => { const q = db.transaction('takes').objectStore('takes').count(); q.onsuccess = () => r(q.result); });
-    return JSON.stringify([$('.rec-button')?.textContent.trim(), /song was closed/.test($('.recorder')?.textContent), kept, __streams.length, ${live}])`);
-  check('record: the song left while Record starts: no take runs, none is kept, the mic is closed', /^\["Record",true,0,/.test(state) && state.endsWith('[]]'), state);
+    return JSON.stringify([$('.rec-button')?.textContent.trim(), /song was closed/.test($('.recorder')?.textContent), kept, __locks.slice(-2), ${live}])`);
+  check("record: the song left while Record starts: no take runs, none is kept, the mic is closed, the room's lock let go", state === JSON.stringify(['Record', true, 0, ['lock', 'unlock'], []]), state);
   await sharedComputer();
 }
 
