@@ -17,6 +17,7 @@ mod midi;
 pub(super) mod mix;
 mod model;
 mod notes;
+mod others;
 pub mod play;
 pub mod popout;
 pub mod rec;
@@ -238,6 +239,8 @@ pub struct JamView {
     /// Where the drag's pointer last was (and Alt), and what keeps scrolling while it's held at an edge.
     drag_at: (f64, f32, bool),
     drag_tick: Option<gpui::Task<()>>,
+    /// The outline of our drag last sent to the others, and when (`others.rs`).
+    shared_drag: Option<(Vec<pf_proto::JamDragAt>, std::time::Instant)>,
     free: bool,
     moved: bool,
     /// A track header lifted for reordering: its id, the pointer's y in the tracks, and where on the header it was grabbed.
@@ -403,6 +406,7 @@ impl JamView {
             drag: None,
             drag_at: (0.0, 0.0, false),
             drag_tick: None,
+            shared_drag: None,
             free: false,
             moved: false,
             reorder: None,

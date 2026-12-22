@@ -11,7 +11,7 @@ use pf_core::jam::news::Change;
 use pf_core::jam::state::JamCmd;
 use pf_core::jam::storage::Meter;
 use pf_core::jam::together::{PlayVm, TogetherEvent};
-use pf_core::jam::vm::{JamVm, SongRowVm, SongVm, TransferVm};
+use pf_core::jam::vm::{DragVm, JamVm, SongRowVm, SongVm, TransferVm};
 use pf_core::{Command, JamStripVm, Phase, StripId};
 use serde_json::{Value, json};
 
@@ -1729,4 +1729,51 @@ fn deleting_a_chat_message_or_a_marker_asks_and_escape_drops_a_reply(cx: &mut Te
     draw(&mut v);
     v.simulate_keystrokes("escape");
     assert!(jam(&h, &mut v, |j, _, _| matches!(j.sc.compose, Compose::New)));
+}
+
+/// #697: our moved region's outline goes to the others and ends with the drag; theirs is drawn with their name.
+#[gpui::test]
+fn a_drag_is_shared_with_the_others_and_theirs_is_drawn(cx: &mut TestAppContext) {
+    let (mut h, mut v, from, at) = drag_room("jam-drag-shared", cx);
+    sent(&mut h);
+    let none = Modifiers::none();
+    let shared = |h: &mut Harness, v: &mut VisualTestContext| {
+        // a frame of the drag's ticker, and past the send gap
+        v.executor().advance_clock(Duration::from_millis(200));
+        v.run_until_parked();
+        sent(h)
+            .into_iter()
+            .filter_map(|c| match c {
+                Command::Jam(JamCmd::Drag(at)) => Some(at.iter().map(|r| (r.track, r.start, r.length)).collect()),
+                _ => None,
+            })
+            .collect::<Vec<Vec<_>>>()
+    };
+    v.simulate_mouse_down(from, MouseButton::Left, none);
+    v.simulate_mouse_move(at(122., 1), MouseButton::Left, none);
+    assert_eq!(shared(&mut h, &mut v), [vec![(2, 120_000, 48_000)]]);
+    assert!(shared(&mut h, &mut v).is_empty(), "held still: not again yet");
+    v.simulate_keystrokes("escape");
+    assert_eq!(shared(&mut h, &mut v), [Vec::new()], "over");
+    v.simulate_mouse_up(at(122., 1), MouseButton::Left, none);
+    assert!(shared(&mut h, &mut v).is_empty());
+
+    let mut vm = h.window.update(&mut v, |s, _, cx| s.jam.read(cx).vm.clone()).unwrap();
+    vm.drags = vec![DragVm {
+        name: "Robin".into(),
+        at: vec![pf_proto::JamDragAt {
+            track: 2,
+            start: 48_000,
+            length: 48_000,
+        }],
+    }];
+    h.window
+        .update(&mut v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(vm, cx)))
+        .unwrap();
+    draw(&mut v);
+    let drawn = jam(&h, &mut v, |j, _, _| {
+        let s = j.song.clone().unwrap();
+        j.others(&s).iter().map(|o| (o.row, o.name.clone())).collect::<Vec<_>>()
+    });
+    assert_eq!(drawn, [(1, "Robin".to_owned())]);
 }

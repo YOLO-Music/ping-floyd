@@ -101,6 +101,7 @@ impl JamView {
 
     /// One frame of a drag held still at an edge; false once it's let go.
     pub(super) fn drag_scroll(&mut self, cx: &mut Context<Self>) -> bool {
+        self.share_drag(cx);
         let (true, Some(s)) = (self.drag.is_some(), self.song.clone()) else {
             return false;
         };
