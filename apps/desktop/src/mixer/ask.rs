@@ -44,6 +44,7 @@ impl MixerWindow {
             q.text.clone(),
             "Cancel",
             q.yes,
+            true,
             &self.asked_focus,
             move |ok, w, cx| answer(&ok, w, cx),
         ))

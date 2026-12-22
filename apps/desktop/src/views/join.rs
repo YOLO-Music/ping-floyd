@@ -211,6 +211,7 @@ impl Shell {
                 );
                 if let Some(c) = self.confirm.as_mut() {
                     c.no = "Keep them here";
+                    c.calm = true;
                 }
             }
             AccountEvent::AskRemoveSecrets {
@@ -328,7 +329,7 @@ impl Shell {
         };
         self.ask_or(text, "I saved it", |_, _| {}, Some(Box::new(closed)), cx);
         if let Some(c) = self.confirm.as_mut() {
-            c.no = "Close";
+            (c.no, c.calm) = ("Close", true);
         }
     }
 
@@ -509,6 +510,7 @@ impl Shell {
                 t.update(cx, Self::press_update).ok();
             })
             .items_center()
+            .text_center()
         };
         let backdrop = gpui::linear_gradient(
             180.,
@@ -1268,6 +1270,25 @@ mod shell_tests {
                 assert!(s.confirm.is_none(), "closed on purpose");
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_long_update_failure_stays_inside_the_card(cx: &mut TestAppContext) {
+        let h = shell("update-wrap", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.update = crate::update::UpdateState::Failed {
+                    reason: "Couldn't reach the update server. Check your internet connection and try again.".into(),
+                    download: None,
+                };
+                cx.notify();
+            })
+            .unwrap();
+        let mut window = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        window.run_until_parked();
+        let text = window.debug_bounds("update-status").unwrap();
+        assert!(text.size.width <= gpui::px(420. - 2. * 24.), "{text:?}");
     }
 
     #[gpui::test]
