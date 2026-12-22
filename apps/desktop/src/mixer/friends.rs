@@ -14,7 +14,7 @@ use pf_proto::Voice;
 use tokio::sync::{mpsc, watch};
 
 use super::meter::{Meter, SILENT_DB};
-use super::{AMBER, MixerWindow, face, lamp, look, picked_chip, sends, strip};
+use super::{AMBER, MixerWindow, face, lamp, look, picked_chip, sends, strip, take_locked};
 use crate::call::FriendLevels;
 use crate::palette::pal;
 use crate::views::call_model::CallFeed;
@@ -331,9 +331,11 @@ impl MixerWindow {
         let devices = group("output-devices", "Which device you hear friends on").children(
             self.vm.output_devices.iter().enumerate().map(|(i, d)| {
                 let pick = Some(d.id.clone()).filter(|id| !id.is_empty());
-                radio(("output-device", i), d.label.clone(), d.picked)
-                    .child(choice_text(d.name.clone()))
-                    .on_click(sends(&this, MixerCommand::OutputDevice(pick)))
+                take_locked(
+                    radio(("output-device", i), d.label.clone(), d.picked).child(choice_text(d.name.clone())),
+                    self.vm.taking,
+                    sends(&this, MixerCommand::OutputDevice(pick)),
+                )
             }),
         );
         // today's Hear on row: with a mic heard back (a DAW strip's cable is its own sound), the song bleeds in from speakers

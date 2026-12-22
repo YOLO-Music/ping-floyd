@@ -65,6 +65,10 @@ sha2 = "0.11"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 sysinfo = { version = "0.37", default-features = false, features = ["system", "network"] }
 
+[features]
+# `--smoke`'s input steps and pictures (views/drive.rs), for test builds only: a release is built without it
+smoke = ["gpui/test-support", "gpui_platform/test-support"]
+
 [lints]
 workspace = true
 
