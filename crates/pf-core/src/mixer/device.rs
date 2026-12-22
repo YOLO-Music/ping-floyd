@@ -722,6 +722,13 @@ fn unnumbered(name: &str) -> String {
     numbered.unwrap_or_else(|| name.to_owned())
 }
 
+/// The saved id of a choice that names one thing: a Windows audio endpoint or an ASIO driver. Asked for even before
+/// the list arrives, so the engine can't take another that only the name matches; any other id finds by name.
+pub(super) fn chosen_id(i: &super::Input) -> String {
+    let chosen = (i.id.starts_with("{0.0.") || is_driver(&i.id)) && !follows_default(i);
+    if chosen { i.id.clone() } else { String::new() }
+}
+
 /// Saved on the system's default input (today's "default"), so it follows it.
 pub(super) fn follows_default(i: &super::Input) -> bool {
     let label = i.label.as_deref().unwrap_or_default().to_lowercase();

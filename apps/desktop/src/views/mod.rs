@@ -12,6 +12,7 @@ mod frame;
 #[cfg(test)]
 pub(crate) mod harness;
 mod host;
+mod inbox;
 pub mod jam;
 mod join;
 mod lite;
@@ -31,7 +32,6 @@ mod toast;
 mod voice;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod composer;
-mod dms;
 mod effects;
 mod events;
 mod files;
@@ -435,6 +435,7 @@ pub struct Shell {
     people_ui: people::PeopleUi,
     /// Notifications, the unread look and the room effects (#998).
     notify_ui: notify::NotifyUi,
+    inbox: inbox::InboxUi,
     events_ui: events::EventsUi,
     /// The tray and the close button, once the window exists (#1082).
     tray_ui: Option<tray::TrayUi>,
@@ -668,6 +669,7 @@ impl Shell {
         let share = share::ShareView::start(w.share, w.previews, cx);
         let launch = saved.launch().cloned();
         let notify_store = w.account_store.notify_store();
+        let dm_store = w.account_store.dm_store();
         let returning = !saved.rooms.is_empty() || !saved.name.is_empty();
         let mut shell = Self {
             commands: w.commands,
@@ -759,6 +761,7 @@ impl Shell {
             riffs: riff::Riffs::default(),
             people_ui: people::PeopleUi::new(&w.settings, cx),
             notify_ui: notify::NotifyUi::new(notify_store, cx),
+            inbox: inbox::InboxUi::new(dm_store),
             events_ui: events::EventsUi::default(),
             tray_ui: None,
             files_ui: files::FilesUi::default(),
@@ -852,9 +855,13 @@ impl Shell {
             let to = moved.iter().find(|(from, _)| *from == c.name);
             to.map_or(&c.name, |(_, to)| to).clone()
         });
-        self.chat = Rc::new(v.clone());
+        let mut v = v.clone();
+        let (session, people) = (self.current.as_deref().map(crate::rooms::room_id), self.people.clone());
+        self.inbox_take(&session.unwrap_or_default(), &people, &mut v.dms, cx);
+        self.chat = Rc::new(v);
         self.notify_chat(cx);
         self.dms_changed();
+        self.inbox_flush(cx);
         let now = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         if now.is_none() || now != was {
             // the channel went (deleted) or the list arrived: show the first, or the same one at its new place
@@ -911,6 +918,7 @@ impl Shell {
             self.left_voice();
         }
         self.people = Rc::new(v);
+        self.inbox_flush(cx);
         self.space_sync(cx);
         cx.notify();
     }

@@ -77,6 +77,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.room.lite = req.lite.is_some();
         self.reads = self.saved_reads.load(&req.url);
         self.ears_load();
+        self.people.room = Some(req.url.clone());
         self.req = Some(req);
         self.connect();
     }
