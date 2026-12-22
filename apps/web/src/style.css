@@ -54,7 +54,11 @@ h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); padding: 1
 .room-icon.here { border-radius: 16px; background: var(--accent); color: var(--on-accent, #fff); }
 .sidebar { width: 240px; background: var(--bg-2); overflow-y: auto; padding: 8px; display: flex; flex-direction: column; }
 .sidebar > * { flex: none; }
-.room-name { font-size: 16px; padding: 8px; }
+.room-name { font-size: 16px; padding: 8px; gap: 8px; }
+.room-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.room-pic { flex: none; width: 28px; height: 28px; border-radius: 8px; object-fit: cover; }
+.title-room { display: block; font-size: 12px; font-weight: 400; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.room-address { padding: 0 8px; overflow-wrap: anywhere; }
 .chan { width: 100%; text-align: left; background: none; color: var(--muted); display: flex; align-items: center; gap: 6px; }
 .chan.here { background: var(--raised); color: var(--fg); }
 .chan.unread { color: var(--fg); font-weight: 600; }
@@ -211,6 +215,7 @@ input[type='range'] { accent-color: var(--accent); }
 .rows { display: grid; }
 .rows button { text-align: left; background: none; min-height: var(--tap); }
 .rows button:hover { background: var(--raised); }
+.rename { width: 100%; min-height: var(--tap); font-size: 16px; }
 .msg-reacts { display: flex; flex-wrap: wrap; justify-content: space-around; padding: 4px 0; }
 .react { background: var(--bg-3); border-radius: 50%; width: 48px; height: 48px; padding: 0; font-size: 22px; }
 .sheet-title { font-size: 16px; padding: 8px; }

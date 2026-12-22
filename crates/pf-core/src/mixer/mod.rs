@@ -404,5 +404,3 @@ struct Sent {
     track_send: bool,
     song: (f32, bool),
 }
-
-impl Mixer {}

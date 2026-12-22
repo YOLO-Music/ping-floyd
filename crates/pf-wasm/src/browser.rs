@@ -358,13 +358,18 @@ impl App {
                 tell(&cb, "lite", &v);
             }
         });
-        // a room that refused a lite join (a changed password, a ban) goes back to being a plain saved room
+        // its name and picture, for the rail; and a room that refused a lite join (a changed password, a ban) goes back
+        // to being a plain saved room
         spawn_local(async move {
             while room.changed().await.is_ok() {
-                if matches!(
-                    room.borrow_and_update().phase,
-                    pf_core::Phase::Failed(_) | pf_core::Phase::Removed(_)
-                ) {
+                let (phase, look) = {
+                    let v = room.borrow_and_update();
+                    (v.phase.clone(), serde_json::json!({ "name": v.name, "pic": v.pic }))
+                };
+                if matches!(phase, pf_core::Phase::Joined) {
+                    tell(&on_update, "lite", &serde_json::json!({ "look": look }));
+                }
+                if matches!(phase, pf_core::Phase::Failed(_) | pf_core::Phase::Removed(_)) {
                     tell(
                         &on_update,
                         "lite",

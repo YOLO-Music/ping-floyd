@@ -117,7 +117,10 @@
   .notes .segment, .confirm-bar { margin-inline: 12px; }
   /* in a computer's side panel the box stays at the bottom while the notes scroll */
   :global(.side) .notes-title { font-size: 12px; margin-block: 4px; }
-  @container (max-width: 899px) { :global(.side) .notes-title { display: none; } }
+  @media (max-width: 999px) { :global(.side) .notes-title { display: none; } }
+  /* a 280 px panel: the four filters fit */
+  :global(.side) .notes .segment { max-width: calc(100% - 24px); }
+  :global(body:not(.phone) .side) .notes .segment button { padding-inline: 8px; }
   :global(.side) .notes .search { position: sticky; bottom: 0; background: var(--bg); padding-block: 8px; }
   .notes .search { padding-inline: 12px; }
   .note-list { list-style: none; margin: 0; padding: 0 12px; display: grid; gap: 8px; }

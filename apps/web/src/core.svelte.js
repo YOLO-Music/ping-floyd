@@ -524,7 +524,33 @@ export const saved = $state({ rooms: stored() });
 const keep = (rooms) => {
   saved.rooms = rooms;
   put('rooms', JSON.stringify(rooms));
+  for (const a of Object.keys(looks)) if (!rooms.some((r) => r.address === a)) delete looks[a];
+  put('roomLooks', JSON.stringify(looks));
 };
+
+// What each saved room last said it looks like (#621, #622), for the rail and the join screen before connecting. Apart from
+// `rooms`, which is synced and keeps today's shape (as the desktop app's room-looks.json). Only checked text and picture
+// data is kept or read back.
+const look = (name, pic) => ({
+  ...(typeof name === 'string' && name && { name: [...name].slice(0, 40).join('') }),
+  ...(typeof pic === 'string' && pic.length <= 65536 && /^data:image\/(png|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(pic) && { pic })
+});
+const storedLooks = () => {
+  try {
+    return Object.fromEntries(Object.entries(JSON.parse(localStorage.roomLooks ?? '{}')).map(([a, l]) => [a, look(l?.name, l?.pic)]));
+  } catch {
+    return {};
+  }
+};
+export const looks = $state(storedLooks()); // address -> { name?, pic? }
+export const titleOf = (address) => looks[address]?.name ?? address;
+export function setLook(address, name, pic) {
+  const next = look(name, pic),
+    was = looks[address] ?? {};
+  if (!saved.rooms.some((r) => r.address === address) || (next.name === was.name && next.pic === was.pic)) return;
+  looks[address] = next;
+  put('roomLooks', JSON.stringify(looks));
+}
 export const saveRoom = (address, password) => keep(joined(saved.rooms, address, password, Date.now()));
 export const forgetRoom = (address) => keep(saved.rooms.filter((r) => r.address !== address));
 

@@ -2,11 +2,12 @@
   // The join card: a room name, your name and the room's password, and the rooms joined on this device as rows. On a
   // private server, signed out, Sign in with Discord leads and the rest folds under "Join a room another way" (today's #who,
   // #694); signed in, "Signed in as" with Sign out. Names are text, never markup.
-  import { core, signin, join, saved, forgetRoom, account, discordSignIn, put } from './core.svelte.js';
+  import { core, signin, join, saved, forgetRoom, looks, titleOf, account, discordSignIn, put } from './core.svelte.js';
   import { setTypedPassword } from './page.svelte.js';
   import { version } from './whats-new.js';
   import { untrack } from 'svelte';
   import Icon from './Icon.svelte';
+  import RoomFace from './RoomFace.svelte';
 
   // what was typed before an account sign-in reloaded the page
   const card = JSON.parse(sessionStorage.card ?? 'null');
@@ -90,6 +91,7 @@
 <main class="join">
   <form class="join-card" onsubmit={go}>
     <h1>Ping Floyd</h1>
+    {#if looks[address.trim().toLowerCase()]?.pic}<img class="join-pic" src={looks[address.trim().toLowerCase()].pic} alt="" />{/if}
     {#if who}
       <div class="who">
         {@render discordButton(false)}
@@ -128,8 +130,11 @@
       <ul class="rooms">
         {#each saved.rooms as r (r.address)}
           <li>
-            <button type="button" class="room-row" onclick={() => pick(r)}>{r.address}</button>
-            <button type="button" class="icon" aria-label={`Forget ${r.address}`} onclick={() => forgetRoom(r.address)}><Icon name="x" /></button>
+            <button type="button" class="room-row" onclick={() => pick(r)}>
+              <span class="face" aria-hidden="true"><RoomFace address={r.address} /></span>
+              <span class="row-name">{titleOf(r.address)}{#if looks[r.address]?.name}<small>{r.address}</small>{/if}</span>
+            </button>
+            <button type="button" class="icon" aria-label={`Forget ${titleOf(r.address)}`} onclick={() => forgetRoom(r.address)}><Icon name="x" /></button>
           </li>
         {/each}
       </ul>
@@ -139,6 +144,11 @@
 </main>
 
 <style>
+  .join-pic { width: 64px; height: 64px; border-radius: 16px; justify-self: center; align-self: center; }
+  .room-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .face { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--on-accent, #fff); font-size: 12px; font-weight: 700; }
+  .row-name { min-width: 0; overflow-wrap: anywhere; }
+  .row-name small { display: block; color: var(--muted); font-size: 12px; }
   /* Discord's blurple, the largest thing on the card (today's .discord-btn) */
   .discord-btn { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 52px; background: #5865f2; color: #fff; font-weight: 600; font-size: 16px; }
   .discord-btn .mark { width: 24px; height: 24px; color: #fff; }

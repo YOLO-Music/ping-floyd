@@ -180,7 +180,9 @@ function load() {
     for (let i = 0; i < wanted.length && mine === gen; i += 3)
       await Promise.all(
         wanted.slice(i, i + 3).map(async (blob) => {
-          const r = await fetch(urlOf.replace('{blob}', encodeURIComponent(blob)));
+          const url = urlOf.replace('{blob}', encodeURIComponent(blob));
+          let r = await fetch(url);
+          if (r.status >= 500) r = await (await new Promise((done) => setTimeout(done, 500)), fetch(url)); // one more try
           if (!r.ok) throw new Error(`A take didn't download (${r.status}).`);
           const bytes = await r.arrayBuffer();
           await (turn = turn.then(async () => {
