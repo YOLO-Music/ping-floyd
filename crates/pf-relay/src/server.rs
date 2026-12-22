@@ -1,10 +1,11 @@
 //! The listener: one port for the WebSocket relay and the jam audio HTTP. Every socket is a pair of tasks (read, write);
 //! the room actor owns all state. A socket's error ends that socket only.
 use std::{
+    collections::HashMap,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -24,19 +25,27 @@ use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use serde_json::Value;
 use tokio::{
     net::TcpListener,
-    sync::{Semaphore, mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
 use crate::{
     jamhttp::{self, HttpEvent},
-    room::{Config, Out, Room},
+    room::{Config, Line, Out, Room, line},
     rules::chat::{JOIN_WAIT_MS, MESSAGE_MAX, lockout_key},
     store::{self, Saver},
 };
 
 const MAX_CONNECTIONS: usize = 512;
+/// Of them, one address's: a house of ten people with three devices each, every old socket still lingering as the new one
+/// comes, and room for song files on top. Four addresses are needed to fill the host.
+const MAX_PER_ADDRESS: usize = 128;
+/// A peer that takes nothing for this long ends; a big message gets the time a slow phone needs on top.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The slowest peer waited for, bytes a second (a bad mobile connection).
+const SLOWEST: u64 = 32 * 1024;
+/// The most a socket may send before it is let in: a join is well under 4 KB.
+const JOIN_MAX: usize = 16 * 1024;
 
 /// What the actor is told.
 pub enum Event {
@@ -44,11 +53,14 @@ pub enum Event {
         conn: u64,
         ip: String,
         host: String,
-        tx: mpsc::UnboundedSender<Out>,
+        tx: Line,
     },
     Frame {
         conn: u64,
         text: String,
+        /// Answered once the room is done with it (is the socket a member's?): its reader waits, so at most one message
+        /// a socket is ever in the queue and a flood waits in its sender's own TCP buffers.
+        done: oneshot::Sender<bool>,
     },
     Closed {
         conn: u64,
@@ -81,6 +93,7 @@ pub struct Relay {
     tx: mpsc::UnboundedSender<Event>,
     actor: JoinHandle<()>,
     listeners: Vec<JoinHandle<()>>,
+    save_failed: watch::Receiver<bool>,
     people: Arc<AtomicUsize>,
 }
 
@@ -142,6 +155,7 @@ impl Relay {
             .data_file
             .parent()
             .map_or_else(|| PathBuf::from("jam"), |p| p.join("jam"));
+        store::drop_parts(&jam_dir);
         let room = Room::new(
             &Config {
                 password: opts.password,
@@ -156,9 +170,10 @@ impl Relay {
             jam_dir: Arc::new(jam_dir.clone()),
         };
         let saver = Saver::start(opts.data_file);
+        let save_failed = saver.failed();
         let people = Arc::new(AtomicUsize::new(0));
         let actor = tokio::spawn(run(room, rx, saver, tx.clone(), jam_dir, people.clone()));
-        let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        let slots = Slots::default();
         let listeners = std::iter::once(primary)
             .chain(second)
             .map(|l| tokio::spawn(accept(l, shared.clone(), slots.clone())))
@@ -168,8 +183,14 @@ impl Relay {
             tx,
             actor,
             listeners,
+            save_failed,
             people,
         })
+    }
+
+    /// Whether the chat can't be saved just now (a full disk): it is tried again every few seconds.
+    pub fn save_failed(&self) -> watch::Receiver<bool> {
+        self.save_failed.clone()
     }
 
     /// How many are in the room now.
@@ -216,8 +237,11 @@ async fn run(
                 let Some(ev) = ev else { break };
                 match ev {
                     Event::Open { conn, ip, host, tx } => room.open_conn(conn, ip, host, tx),
-                    Event::Frame { conn, text } => room.frame(conn, &text),
-                    Event::Closed { conn } => { room.close_conn(conn); room.dirty = true; }
+                    Event::Frame { conn, text, done } => {
+                        room.frame(conn, &text);
+                        let _ = done.send(room.is_in(conn));
+                    }
+                    Event::Closed { conn } => { room.close_conn(conn); }
                     Event::Password(p) => room.password_set(p),
                     Event::Sounds { id, q, found } => room.sounds_answer(id, &q, found),
                     Event::Http(h) => jamhttp::on_event(&mut room, h),
@@ -243,7 +267,11 @@ async fn run(
                     let _ = tokio::fs::remove_dir_all(&jam_dir).await;
                 }
             }
-            _ = sweep.tick() => room.sweep(),
+            _ = sweep.tick() => {
+                room.sweep();
+                // a save that failed is tried again, whether or not anyone says more
+                room.dirty |= saver.as_ref().is_some_and(|s| *s.failed().borrow());
+            }
             _ = save.tick() => if room.dirty {
                 room.dirty = false;
                 if let Some(s) = &saver { s.save(room.snapshot()); }
@@ -256,24 +284,68 @@ async fn run(
     }
 }
 
-async fn accept(listener: TcpListener, shared: Shared, slots: Arc<Semaphore>) {
+/// The open connections, counted by address from the moment they are accepted.
+#[derive(Clone, Default)]
+struct Slots(Arc<Mutex<HashMap<String, usize>>>);
+
+struct Slot {
+    all: Slots,
+    ip: String,
+}
+
+impl Slots {
+    /// None: this address, or the host, has no room for one more. This computer's own connections are counted apart, so
+    /// the host's app always gets in.
+    fn take(&self, ip: IpAddr) -> Option<Slot> {
+        let local = |ip: &str| ip == "127.0.0.1" || ip == "::1";
+        let ip = lockout_key(ip);
+        let mut by = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mine = by.get(&ip).copied().unwrap_or(0);
+        let others: usize = by.iter().filter(|(k, _)| !local(k)).map(|(_, n)| n).sum();
+        let full = if local(&ip) {
+            mine >= MAX_CONNECTIONS
+        } else {
+            mine >= MAX_PER_ADDRESS || others >= MAX_CONNECTIONS
+        };
+        if full {
+            return None;
+        }
+        by.insert(ip.clone(), mine + 1);
+        Some(Slot { all: self.clone(), ip })
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut by = self.all.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(n) = by.get_mut(&self.ip) {
+            *n -= 1;
+            if *n == 0 {
+                by.remove(&self.ip);
+            }
+        }
+    }
+}
+
+async fn accept(listener: TcpListener, shared: Shared, slots: Slots) {
     loop {
         let Ok((stream, peer)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         };
-        // at most MAX_CONNECTIONS in all: the rest are refused until one ends
-        let Ok(permit) = slots.clone().try_acquire_owned() else {
+        // the rest are refused until one ends
+        let Some(slot) = slots.take(peer.ip()) else {
             continue;
         };
         let shared = shared.clone();
         tokio::spawn(async move {
-            let _permit = permit;
+            let slot = Arc::new(slot);
             let app = Router::new().fallback(any).with_state(shared);
             let svc = TowerToHyperService::new(tower::ServiceExt::map_request(
                 app,
                 move |mut r: Request<hyper::body::Incoming>| {
                     r.extensions_mut().insert(ConnectInfo(peer));
+                    r.extensions_mut().insert(slot.clone());
                     r
                 },
             ));
@@ -307,6 +379,7 @@ async fn any(
         if origin.is_some_and(|o| o != b"file://") {
             return StatusCode::FORBIDDEN.into_response();
         }
+        let slot = req.extensions().get::<Arc<Slot>>().cloned();
         let ip = lockout_key(match peer.ip() {
             IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
             v4 => v4,
@@ -314,15 +387,15 @@ async fn any(
         return ws
             .max_message_size(MESSAGE_MAX)
             .max_frame_size(MESSAGE_MAX)
-            .on_upgrade(move |socket| socket_task(socket, ip, host, shared));
+            .on_upgrade(move |socket| socket_task(socket, ip, host, shared, slot));
     }
     jamhttp::handle(req, shared).await
 }
 
-async fn socket_task(socket: WebSocket, ip: String, host: String, shared: Shared) {
+async fn socket_task(socket: WebSocket, ip: String, host: String, shared: Shared, slot: Option<Arc<Slot>>) {
     let conn = shared.next_conn.fetch_add(1, Ordering::Relaxed);
     let (mut sink, mut stream) = socket.split();
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Out>();
+    let (out_tx, mut out_rx) = line();
     if shared
         .tx
         .send(Event::Open {
@@ -336,22 +409,28 @@ async fn socket_task(socket: WebSocket, ip: String, host: String, shared: Shared
         return;
     }
     let writer = tokio::spawn(async move {
+        let _slot = slot; // an upgraded connection counts until its last write is done
         while let Some(o) = out_rx.recv().await {
-            let msg = match o {
-                Out::Text(t) => Message::Text(t.into()),
-                Out::Close => {
-                    let _ = tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Close(None))).await;
-                    break;
-                }
+            let (msg, last) = match o {
+                Out::Text(t) => (Message::Text(t.into()), false),
+                Out::Close => (Message::Close(None), true),
                 Out::Kill => break,
             };
+            let size = if let Message::Text(t) = &msg { t.len() as u64 } else { 0 };
+            let wait = WRITE_TIMEOUT + Duration::from_secs(size / SLOWEST);
             // a peer that stopped reading ends here, not in memory
-            if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(msg)).await, Ok(Ok(()))) {
+            let sent = tokio::select! {
+                biased;
+                () = out_rx.dead() => false,
+                r = tokio::time::timeout(wait, sink.send(msg)) => matches!(r, Ok(Ok(()))),
+            };
+            if last || !sent {
                 break;
             }
         }
     });
     let reader = async {
+        let mut joined = false;
         while let Some(Ok(m)) = stream.next().await {
             let text = match m {
                 Message::Text(t) => t.as_str().to_string(),
@@ -362,7 +441,20 @@ async fn socket_task(socket: WebSocket, ip: String, host: String, shared: Shared
                 Message::Close(_) => break,
                 _ => continue,
             };
-            if shared.tx.send(Event::Frame { conn, text }).is_err() {
+            if !joined && text.len() > JOIN_MAX {
+                break;
+            }
+            let ping = text == "ping";
+            let (done, wait) = oneshot::channel();
+            if shared.tx.send(Event::Frame { conn, text, done }).is_err() {
+                break;
+            }
+            // one message to get in with: a refused join has its answer on the way out already
+            match wait.await {
+                Ok(is) => joined = is,
+                Err(_) => break,
+            }
+            if !joined && !ping {
                 break;
             }
         }
@@ -373,4 +465,39 @@ async fn socket_task(socket: WebSocket, ip: String, host: String, shared: Shared
         _ = writer => {}
     }
     let _ = shared.tx.send(Event::Closed { conn });
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn one_address_never_takes_every_connection() {
+        let slots = Slots::default();
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let mut held: Vec<Slot> = (0..MAX_PER_ADDRESS)
+            .map(|_| slots.take(ip("10.0.0.1")).unwrap())
+            .collect();
+        assert!(slots.take(ip("10.0.0.1")).is_none());
+        assert!(
+            slots.take(ip("::ffff:10.0.0.1")).is_none(),
+            "the same address, as IPv6 writes it"
+        );
+        for n in 0..MAX_PER_ADDRESS {
+            held.push(slots.take(ip(&format!("2001:db8:0:1::{n:x}"))).unwrap());
+        }
+        assert!(
+            slots.take(ip("2001:db8:0:1:ffff::1")).is_none(),
+            "one /64 is one address"
+        );
+        for n in 0..MAX_CONNECTIONS - 2 * MAX_PER_ADDRESS {
+            held.push(slots.take(ip(&format!("10.1.{}.{}", n / 250, n % 250))).unwrap());
+        }
+        assert!(slots.take(ip("10.9.9.9")).is_none(), "full");
+        let host = slots.take(ip("127.0.0.1"));
+        assert!(host.is_some(), "the host's own app still gets in");
+        held.remove(0);
+        assert!(slots.take(ip("10.0.0.1")).is_some(), "one ended: room for another");
+    }
 }

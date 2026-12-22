@@ -5,11 +5,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pf_relay::{
-    room::{ADDR_WRITES, Config, Out, ROOM_IDLE_MS, Room, WRITES_FULL},
+    room::{ADDR_WRITES, Config, LineRx, Out, ROOM_IDLE_MS, Room, WRITES_FULL, line},
     rules::chat::lockout_key,
 };
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 
 const DAY: u64 = 86_400_000;
 
@@ -32,17 +31,17 @@ fn room(clock: fn() -> u64) -> Room {
     r
 }
 
-type Rx = mpsc::UnboundedReceiver<Out>;
+type Rx = LineRx;
 
 fn conn(r: &mut Room, n: u64, ip: &str) -> Rx {
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = line();
     r.open_conn(n, ip.into(), "h:1".into(), tx);
     rx
 }
 
 fn drain(rx: &mut Rx) -> Vec<Value> {
     let mut v = vec![];
-    while let Ok(o) = rx.try_recv() {
+    while let Some(o) = rx.try_recv() {
         if let Out::Text(t) = o {
             v.push(serde_json::from_str(&t).unwrap());
         }
@@ -52,7 +51,7 @@ fn drain(rx: &mut Rx) -> Vec<Value> {
 
 fn closed(rx: &mut Rx) -> bool {
     let mut c = false;
-    while let Ok(o) = rx.try_recv() {
+    while let Some(o) = rx.try_recv() {
         c |= matches!(o, Out::Close | Out::Kill);
     }
     c

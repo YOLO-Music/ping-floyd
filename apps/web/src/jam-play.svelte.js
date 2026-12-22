@@ -2,7 +2,7 @@
 // pieces with their windows, gain and fades, in samples at 48 kHz); this downloads and decodes the takes, lays them on one
 // context and keeps the playhead, the loop and the click. Solo, loop and click are your own; gain, pan and mute are the
 // song's. A take (record.svelte.js) plays along through `playTake`. No editing.
-import { jamPlan } from './pkg/pf_wasm.js';
+import { jamEnd, jamPlan } from './pkg/pf_wasm.js';
 import { put } from './core.svelte.js';
 import { takeSeconds } from './take-length.js';
 
@@ -36,8 +36,6 @@ let fetching = null;
 let spb = 2; // seconds per bar
 let beats = 4;
 
-/** The end of the last piece, in seconds (what the playhead runs to). */
-export const lengthOf = (pieces) => Math.max(0, ...pieces.flat().map((p) => (p.start + p.length) / RATE));
 /** The pieces that play on the `i`th track (the waveforms draw them). */
 export const piecesOf = (i) => plan[i] ?? [];
 
@@ -95,12 +93,14 @@ export function use(song, blobUrl) {
   beats = song.beats || 4;
   spb = (beats * 60) / (song.bpm || 120);
   if (!player.loop && song.loop) player.loop = [song.loop.from * spb, song.loop.to * spb]; // the song's default (#629), off until you turn it on
-  const planned = jamPlan(JSON.stringify(song));
-  const now = planned + JSON.stringify([tracks.map((t) => [t.gain, t.pan, t.mute]), song.bpm, beats]);
+  const json = JSON.stringify(song);
+  const planned = jamPlan(json);
+  const len = jamEnd(json) / RATE; // the plan has only what can play
+  const now = planned + JSON.stringify([tracks.map((t) => [t.gain, t.pan, t.mute]), song.bpm, beats, len]);
   if (now === key) return;
   key = now;
   plan = JSON.parse(planned);
-  player.len = lengthOf(plan);
+  player.len = len;
   if (player.pos > end()) player.pos = 0;
   load()
     .then(() => player.playing && !player.take && restart(here())) // an edit or a new take while playing: the mix follows (after your own take)

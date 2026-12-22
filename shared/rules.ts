@@ -80,7 +80,8 @@ const roomReaction = (e, custom = []) => typeof e === 'string' && /^:[a-z0-9_]{2
 const MAX_PINS = 50; // per channel
 const okId = (id) => Number.isInteger(id) && id > 0;
 // a reply's quote is shown as sent: only trimmed (it is the sender's own excerpt of a message they can see)
-const replyOf = (r) => (r && okId(r.id) ? { reply: { id: r.id, name: plain(r.name, 32), text: str(r.text).slice(0, 100) } } : {});
+// ids fit 32 bits: the Rust apps read them so, and a larger one is no message of ours
+const replyOf = (r) => (r && okId(r.id) && r.id <= 0xffffffff ? { reply: { id: r.id, name: plain(r.name, 32), text: str(r.text).slice(0, 100) } } : {});
 // ---------- polls (renderer/chat.js, /poll): a chat message with poll: { question, options, votes: { name: option index },
 // ends? (ms) }; one vote per member name (like reactions), last vote wins. Older apps show the text (pollText).
 const POLL = { OPTIONS: 10, OPTION_MAX: 80, QUESTION_MAX: 200, VOTERS: 100, MAX_HOURS: 168 };
@@ -224,7 +225,7 @@ function renameError(me, name, members) {
 // so also across a sign-in that replaced the ownerKey; a reload or relaunch before the room saw that socket close), or
 // one from the same address (ip: its lockout key; a sign-out wipes the ownerKey, and a dead socket may linger unseen),
 // which gives way: at worst the one replaced comes back by its resume, two of one name as before names were checked.
-// A seamless reconnect (a valid resume) isn't checked: it is that member, coming back under its own id.
+// A seamless reconnect (a valid resume) keeps the name it still has here; any other is checked (room-core.ts clash).
 function joinName(name, members, keys, ip) {
   const m = members.find((x) => x.name.toLowerCase() === name.toLowerCase());
   const mine = m && ((ip && m.ip === ip) || [m.byKey, ...(m.byKeys ?? [])].some((k) => k && keys.includes(k)));

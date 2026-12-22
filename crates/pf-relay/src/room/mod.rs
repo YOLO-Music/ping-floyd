@@ -6,8 +6,6 @@ use pf_proto::ServerMsg;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use tokio::sync::mpsc::UnboundedSender;
-
 use crate::rules::{
     Who,
     chat::{self, *},
@@ -24,7 +22,8 @@ pub enum Out {
     Kill,
 }
 
-const WAITING_MAX: usize = 16;
+/// Sockets of one address that haven't joined yet: a house full of devices coming back at once, not a flood.
+const WAITING_MAX: usize = 32;
 const IDLE_MS: u64 = 75_000;
 const HOSTED_ACCESS: &str = "A hosted room uses its password: share it to invite someone.";
 /// A room nobody joins for 90 days is deleted (its chat, songs and settings), as the room server's (worker.ts IDLE_MS).
@@ -71,13 +70,13 @@ struct Conn {
     seen: u64,
     joined: bool,
     member: Option<u32>,
-    tx: UnboundedSender<Out>,
+    tx: Line,
 }
 
 struct Member {
     id: u32,
     conn: u64,
-    tx: UnboundedSender<Out>,
+    tx: Line,
     name: String,
     voice: Option<String>,
     click: Option<Value>,
@@ -119,7 +118,7 @@ impl Member {
     }
     fn text(&self, s: Option<String>) {
         if let Some(s) = s {
-            let _ = self.tx.send(Out::Text(s));
+            self.tx.text(s);
         }
     }
 }
@@ -160,6 +159,8 @@ pub struct Room {
     fails: HashMap<String, (u32, u64)>,
     times: HashMap<&'static str, HashMap<String, Vec<u64>>>,
     pub(crate) tickets: HashMap<String, Value>,
+    /// Tickets whose bytes are on their way: what each announced.
+    underway: HashMap<String, Value>,
     landed: HashMap<String, String>,
     landed_order: std::collections::VecDeque<String>,
     pending_sounds: Vec<(u32, String)>,
@@ -210,6 +211,7 @@ impl Room {
             fails: HashMap::new(),
             times: HashMap::new(),
             tickets: HashMap::new(),
+            underway: HashMap::new(),
             landed: HashMap::new(),
             landed_order: std::collections::VecDeque::new(),
             pending_sounds: vec![],
@@ -471,6 +473,8 @@ pub use jamroom::{HttpEvent, TicketAnswer};
 
 mod history;
 mod join;
+mod line;
+pub use line::{BACKLOG_MAX, Line, LineRx, line};
 mod messages;
 mod moderation;
 mod sockets;
@@ -482,7 +486,7 @@ impl Room {
     /// Quitting: sockets closed.
     pub fn shutdown(&mut self) {
         for c in self.conns.values() {
-            let _ = c.tx.send(Out::Kill);
+            c.tx.kill();
         }
         self.members.clear();
     }
@@ -494,6 +498,9 @@ impl Room {
     }
     /// Blobs freed once no other message lists them (a forward still does).
     fn free_blobs(&mut self, blobs: &[String]) {
+        if blobs.is_empty() {
+            return; // every message without audio comes by here
+        }
         let listed: Vec<Value> = jam::riffs_in(
             &self
                 .history

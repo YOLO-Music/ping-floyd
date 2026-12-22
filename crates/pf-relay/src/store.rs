@@ -237,23 +237,40 @@ fn write_diff(c: &mut rusqlite::Connection, disk: &mut Disk, state: &Value) -> r
     Ok(())
 }
 
+/// A file that doesn't start as an SQLite database does, or one cut short (or gone) with its log still there.
+fn other_file(db: &Path) -> bool {
+    let mut head = [0; 16];
+    match std::fs::File::open(db).and_then(|mut f| io::Read::read_exact(&mut f, &mut head)) {
+        Ok(()) => head != *b"SQLite format 3\0",
+        Err(e) => {
+            matches!(e.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::NotFound) && sibling(db, "-wal").exists()
+        }
+    }
+}
+
 /// Reads the saved state, or `None` when there is none. A first start imports chat.json.
 pub fn load(data_file: &Path) -> Result<Option<Value>, Busy> {
     let db = db_path(data_file);
     let attempt = || -> rusqlite::Result<Option<Value>> { read(&open(&db)?) };
-    match attempt() {
-        Ok(Some(v)) => return Ok(Some(v)),
-        Ok(None) => {}
-        Err(e) if corrupt(&e) => {
+    // looked at before SQLite is: it throws away the log beside a file whose first page is damaged
+    let found = if other_file(&db) { None } else { Some(attempt()) };
+    match found {
+        Some(Ok(Some(v))) => return Ok(Some(v)),
+        Some(Ok(None)) => {}
+        Some(Err(e)) if !corrupt(&e) => return Err(Busy(e.to_string())),
+        _ => {
             // corrupt (a disk that lost a write): kept aside under its own name, so an older .bad is never replaced
             let bad = sibling(&db, &format!(".bad-{}", now_ms()));
             tracing::error!("chat history unreadable, kept as {}", bad.display());
-            std::fs::rename(&db, bad).map_err(|e| Busy(e.to_string()))?;
+            match std::fs::rename(&db, &bad) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(Busy(e.to_string())),
+                _ => {}
+            }
+            // the newest messages may still be in its log: kept with it, under the names SQLite looks for
             for x in ["-wal", "-shm"] {
-                let _ = std::fs::remove_file(sibling(&db, x));
+                let _ = std::fs::rename(sibling(&db, x), sibling(&bad, x));
             }
         }
-        Err(e) => return Err(Busy(e.to_string())),
     }
     // no chat.db yet: chat.json from before is imported once, all saved in one go (it stays, renamed, for good)
     let legacy = legacy_load(data_file)?;
@@ -265,6 +282,19 @@ pub fn load(data_file: &Path) -> Result<Option<Value>, Busy> {
         let _ = std::fs::rename(data_file, sibling(data_file, ".imported"));
     }
     Ok(legacy)
+}
+
+/// What an upload under way is called: its bytes get their own name once they are all here, before any song can name them.
+pub const PART: &str = ".part";
+
+/// Uploads the last run never finished go. Only files called [`PART`], so no recording can, whatever became of chat.db.
+pub fn drop_parts(jam_dir: &Path) {
+    let Ok(files) = std::fs::read_dir(jam_dir) else { return };
+    for f in files.flatten() {
+        if f.file_name().as_encoded_bytes().ends_with(PART.as_bytes()) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
 }
 
 /// The open database and what it holds, kept between saves; a failed save drops it, so the next one reads it afresh.
@@ -290,12 +320,14 @@ pub struct Saver {
     path: PathBuf,
     tx: watch::Sender<Option<Arc<String>>>,
     task: tokio::task::JoinHandle<Conn>,
+    failed: watch::Receiver<bool>,
 }
 
 impl Saver {
     pub fn start(data_file: PathBuf) -> Self {
         let path = db_path(&data_file);
         let (tx, mut rx) = watch::channel(None::<Arc<String>>);
+        let (fail, failed) = watch::channel(false);
         let p = path.clone();
         let task = tokio::spawn(async move {
             let mut conn: Conn = None;
@@ -315,10 +347,16 @@ impl Saver {
                 if !ok {
                     tracing::error!("chat save failed");
                 }
+                fail.send_if_modified(|f| std::mem::replace(f, !ok) == ok);
             }
             conn
         });
-        Self { path, tx, task }
+        Self { path, tx, task, failed }
+    }
+
+    /// Whether the last save failed.
+    pub fn failed(&self) -> watch::Receiver<bool> {
+        self.failed.clone()
     }
 
     pub fn save(&self, text: String) {
@@ -353,6 +391,27 @@ mod tests {
             r.get(0)
         })
         .unwrap()
+    }
+
+    /// A damaged chat.db keeps its log beside it: the newest messages may be in it alone.
+    #[test]
+    fn a_corrupt_database_is_put_aside_with_its_log() {
+        let dir = std::env::temp_dir().join(format!("pf-relay-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("chat.db"),
+            "not a database, but long enough to be looked at as one".repeat(100),
+        )
+        .unwrap();
+        std::fs::write(dir.join("chat.db-wal"), "the log").unwrap();
+        assert!(load(&dir.join("chat.json")).unwrap().is_none());
+        let kept = std::fs::read_dir(&dir).unwrap().flatten().find(|f| {
+            let n = f.file_name().into_string().unwrap();
+            n.contains(".bad-") && n.ends_with("-wal")
+        });
+        assert_eq!(std::fs::read_to_string(kept.expect("kept").path()).unwrap(), "the log");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A save writes only what changed: kept messages keep their row; trims, edits, deletes, appends, keys and a gone

@@ -206,9 +206,21 @@ impl Room {
         // an upload's ticket: its bytes come over HTTP
         self.tickets
             .retain(|_, t| t.get("until").and_then(Value::as_u64).is_some_and(|u| now <= u));
+        // an upload whose request vanished before it began never says it failed
+        let late = |t: &Value| t.get("until").and_then(Value::as_u64).is_none_or(|u| now > u);
+        let gone: Vec<String> = self
+            .underway
+            .iter()
+            .filter(|(_, t)| late(t))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for t in gone {
+            self.forget_landed(&t);
+        }
         let open = self
             .tickets
             .values()
+            .chain(self.underway.values())
             .filter(|t| int_of(t.get("id")) == Some(i64::from(id)))
             .count();
         if open >= jam::JAM_TICKETS {
@@ -216,6 +228,13 @@ impl Room {
                 self,
                 &format!("You have {} uploads going: wait for one to finish.", jam::JAM_TICKETS),
             );
+        }
+        // what others are sending counts too: each fits the room alone, all of them together may not
+        let size = |t: &Value| t.get("size").and_then(Value::as_f64).unwrap_or(0.0);
+        let coming: f64 = self.tickets.values().chain(self.underway.values()).map(size).sum();
+        let new = change.get("upload").map_or(0.0, size);
+        if coming > 0.0 && jam::jam_used(&self.jams, None, &self.riffs(), false) + coming + new > jam::JAM_ROOM_MAX {
+            return fail(self, "The uploads going fill the room: wait for them to finish.");
         }
         let ticket = uuid::Uuid::new_v4().to_string();
         let mut t = change
@@ -322,6 +341,11 @@ impl Room {
                     }
                     Some(up) => {
                         self.mark_landed(&ticket, ""); // under way: a retry meanwhile waits (409)
+                        let size = up.get("size").and_then(Value::as_f64).unwrap_or(0.0);
+                        let time = crate::jamhttp::upload_time(size).as_millis() as u64 + jam::JAM_TICKET_MS;
+                        let mut going = up.clone();
+                        going["until"] = (now_ms() + time).into();
+                        self.underway.insert(ticket.clone(), going);
                         Ok(TicketAnswer::Fresh(up, self.jam_gen))
                     }
                 };
@@ -337,6 +361,7 @@ impl Room {
                 generation,
                 reply,
             } => {
+                self.underway.remove(&ticket);
                 let r = self.landed(&up, &blob, generation);
                 match &r {
                     Ok(()) => self.mark_landed(&ticket, &blob),
@@ -348,6 +373,7 @@ impl Room {
     }
 
     fn forget_landed(&mut self, ticket: &str) {
+        self.underway.remove(ticket);
         if self.landed.remove(ticket).is_some() {
             self.landed_order.retain(|t| t != ticket);
         }
@@ -406,6 +432,37 @@ impl Room {
 mod tests {
     use super::*;
     use crate::room::Config;
+
+    #[test]
+    fn an_upload_that_vanished_gives_its_place_back() {
+        let cfg = Config {
+            password: "pw".into(),
+            data_file: std::env::temp_dir().join("pf-vanished-unused").join("chat.json"),
+        };
+        let mut r = Room::new(&cfg, None);
+        let (tx, mut rx) = crate::room::line();
+        r.open_conn(1, "127.0.0.1".into(), "h:1".into(), tx);
+        r.frame(1, r#"{"t":"join","name":"ann","password":"pw"}"#);
+        let id = *r.members.keys().next().unwrap();
+        for (n, until) in [now_ms() + 60_000, now_ms() + 60_000, now_ms() + 60_000, now_ms() - 1]
+            .iter()
+            .enumerate()
+        {
+            r.mark_landed(&format!("t{n}"), "");
+            r.underway
+                .insert(format!("t{n}"), json!({"id": id, "size": 1, "until": until}));
+        }
+        while rx.try_recv().is_some() {}
+        r.frame(
+            1,
+            r#"{"t":"jam","do":"riff","req":1,"channel":"general","size":2000,"length":2.5,"peaks":[0.5]}"#,
+        );
+        assert_eq!(
+            (r.underway.len(), r.tickets.len(), r.landed.len()),
+            (3, 1, 3),
+            "three going, one new"
+        );
+    }
 
     #[test]
     fn used_tickets_are_capped_oldest_first_and_forgotten_cleanly() {

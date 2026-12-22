@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{HOSTED_ACCESS, Out, Room, loopback, out_of_voice, wire};
+use super::{HOSTED_ACCESS, Room, loopback, out_of_voice, wire};
 use crate::rules::{Who, chat::*, str_of, text};
 
 impl Room {
@@ -195,7 +195,7 @@ impl Room {
     pub(super) fn remove(&mut self, id: u32, why: &str) {
         if let Some(m) = self.members.remove(&id) {
             m.text(wire(&json!({"t": "error", "msg": why})));
-            let _ = m.tx.send(Out::Close);
+            m.tx.close();
             self.resumes.retain(|(i, _)| *i != id);
             self.forget(id);
         }
@@ -260,7 +260,7 @@ impl Room {
         let v = json!({"t": "error", "msg": why, "code": "deleted"});
         for m in self.members.values() {
             m.text(wire(&v));
-            let _ = m.tx.send(Out::Close);
+            m.tx.close();
         }
         self.members.clear();
         None
@@ -277,6 +277,7 @@ impl Room {
         self.topics.clear();
         self.board.clear();
         self.emoji.clear();
+        self.stickers.clear();
         self.title.clear();
         self.icon.clear();
         self.events.clear();
