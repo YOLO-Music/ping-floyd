@@ -145,6 +145,9 @@ pub struct SettingsAnswer {
     pub ksalt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped: Option<Vec<String>>,
+    /// This server keeps effect racks (#1093); absent from one that doesn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub racks: Option<bool>,
 }
 
 /// `POST /account/identity`: `aud` is a room's `ws:` or `wss:` origin.

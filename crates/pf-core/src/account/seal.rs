@@ -24,7 +24,7 @@ const B64: GeneralPurpose = GeneralPurpose::new(
 
 /// Whether a synced key holds a secret, sent only sealed (`isSecret`).
 pub(crate) fn is_secret(k: &str) -> bool {
-    matches!(k, "rooms" | "roomsGone" | "ownerKey") || k.starts_with("adminKey:")
+    matches!(k, "rooms" | "roomsGone" | "ownerKey" | "racks") || k.starts_with("adminKey:")
 }
 
 /// The sync key for a password or passphrase on the account's salt (`syncKey`), as base64url. ~0.3 s: once per sign-in.

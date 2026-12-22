@@ -3355,3 +3355,72 @@ fn an_output_chip_never_moves_the_output_pair_you_hear_on() {
     m.apply(C::OutputDevice(Some("other".into())), &st);
     assert_eq!(pair(&m), Some(2));
 }
+
+#[test]
+fn racks_saved_to_the_account_start_another_computer_and_keep_what_it_lacks() {
+    use pf_core::SceneCommand as S;
+    let scene = |m: &mut Mixer, c, st: &MemStorage| m.apply(C::Scene(c), st);
+    let a = MemStorage::default();
+    let mut m = Mixer::load(&a);
+    let fuzz = fx("VST3-fuzz", "Fuzz", "Acme");
+    let amp = fx("VST3-amp", "Big Amp", "Acme");
+    m.apply(C::Plugins(vec![fuzz.clone(), amp]), &a);
+    for (slot, uid, size) in [(0, "VST3-fuzz", 1_000), (1, "VST3-amp", 100_000)] {
+        m.apply(
+            C::Place {
+                at: at(0, slot),
+                uid: Some(uid.into()),
+            },
+            &a,
+        );
+        m.apply(
+            C::SlotState {
+                strip: 0,
+                slot,
+                uid: uid.into(),
+                state: "x".repeat(size),
+            },
+            &a,
+        );
+    }
+    scene(&mut m, S::SaveRacks, &a);
+    assert_eq!(a.get("racks"), None, "not offered: nothing is kept");
+    assert_eq!(m.vm().account_racks, None);
+
+    a.set("racksOffered", "1");
+    scene(&mut m, S::Look, &a);
+    assert_eq!(m.vm().account_racks.unwrap().from, None);
+    scene(&mut m, S::SaveRacks, &a);
+    let saved = a.get("racks").unwrap();
+    assert!(saved.len() <= 96 * 1024);
+    let status = m.vm().scene_status.unwrap();
+    assert!(
+        status.contains("Too large to save") && status.ends_with(": Big Amp"),
+        "{status}"
+    );
+
+    // the other computer has no plug-ins at all
+    let b = MemStorage::default();
+    b.set("racks", &saved);
+    b.set("racksOffered", "1");
+    let mut other = Mixer::load(&b);
+    other.apply(C::Plugins(vec![]), &b);
+    let before = b.get("inputs");
+    assert!(other.vm().account_racks.unwrap().from.is_some());
+    assert_eq!(b.get("inputs"), before, "nothing changes until asked");
+    scene(&mut other, S::LoadRacks, &b);
+    let strip = &other.vm().strips[0];
+    assert_eq!(strip.slots[0].name.as_deref(), Some("Fuzz"));
+    assert_eq!(strip.slots[1].name.as_deref(), Some("Big Amp"));
+    let status = other.vm().scene_status.unwrap();
+    assert!(status.starts_with("Loaded the racks from your "), "{status}");
+    assert!(!status.contains("on the computer that saved it"), "{status}");
+    let key = b.keys().into_iter().find(|k| k.starts_with("rack:")).unwrap();
+    let rack: serde_json::Value = serde_json::from_str(&b.get(&key).unwrap()).unwrap();
+    assert_eq!(
+        rack["slots"][0]["state"],
+        json!("x".repeat(1_000)),
+        "kept for when it's installed"
+    );
+    assert_eq!(rack["slots"][1].get("state"), None);
+}
