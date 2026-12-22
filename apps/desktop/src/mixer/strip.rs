@@ -1191,6 +1191,7 @@ impl MixerWindow {
             .child(if heard {
                 small("daw-check", GREEN, "Your DAW comes through".into())
                     .flex()
+                    .flex_wrap() // a strip is narrower than the words and the tick in one line
                     .items_center()
                     .gap_1()
                     .child(icon("check", 12., rgb(look::ink(GREEN))))

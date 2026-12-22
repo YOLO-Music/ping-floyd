@@ -94,7 +94,10 @@ pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
             } else {
                 Need::There
             };
-            find(st, need, cx).await?;
+            // a window that closed is gone with all it held
+            if !(need == Need::Gone && window(st, cx).is_err()) {
+                find(st, need, cx).await?;
+            }
         }
         "shot" => shot(st, cx).await?,
         other => return Err(format!("unknown step {other}")),
