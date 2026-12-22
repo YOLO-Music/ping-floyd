@@ -109,6 +109,6 @@ impl JamView {
 }
 
 /// A length in design pixels as real pixels (the avatar takes plain pixels).
-fn u_px(v: f32) -> f32 {
+pub(super) fn u_px(v: f32) -> f32 {
     f32::from(super::u(v))
 }

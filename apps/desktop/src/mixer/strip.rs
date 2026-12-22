@@ -1,11 +1,13 @@
-//! One channel strip, top to bottom as today: head (grip, name, ×), source, the Low latency lamp, the processing
+//! One channel strip, top to bottom: head (grip, name, ×), source, the Low latency lamp, the processing
 //! well (Trim, Gate), the 15 insert slots (Logic-style), pan, the fader with its meter, the lamps, the note.
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred, div, px, rgb,
+    Anchor, AnyElement, AppContext as _, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Role,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred, div, point, px, rgb,
 };
 use pf_core::{AudioDeviceVm, COLORS, MixerCommand as C, NoiseMode, SlotAt, SlotVm, StripVm};
 
@@ -20,9 +22,10 @@ use crate::widgets::a11y::{disclosure, focus_ring};
 use crate::widgets::fader::{fader, scale};
 use crate::widgets::icon;
 use crate::widgets::notice::notice;
+use crate::widgets::slider_capped;
 pub(super) use crate::widgets::strip::{fader_value, fader_zone, foot, frame, head_name, pan_row, peak_readout, plate};
 use crate::widgets::switch::switch;
-use crate::widgets::{Slider, TextInput, slider};
+use crate::widgets::{Slider, TextInput};
 
 /// A strip's width: every strip is this wide, so they line up.
 pub(super) const WIDTH: f32 = 116.0;
@@ -30,10 +33,88 @@ pub(super) const WIDTH: f32 = 116.0;
 pub(super) const WIDEST: f32 = 140.0;
 /// A compact strip's width (the fader, its scale and the meter take 80 of it).
 pub(super) const COMPACT_W: f32 = 92.0;
-/// Below this window height strips go compact: the surface keeps the fader, meter, name, Mute and Hear, with small
-/// lamps for the rest; everything else shows while the strip's settings are open (640x440 fits without scrolling).
+/// Below this window height strips go narrow and their foot short: the fader, meter, name, Mute and Hear, with
+/// small lamps for Send and Solo.
 const COMPACT_BELOW: f32 = 600.0;
+/// What a strip shows besides its rows and fader, at 100%: title bar, toolbar, head, peak and foot.
+const AROUND: f32 = 256.0;
+/// The same for a compact strip.
+const AROUND_C: f32 = 214.0;
+/// The settings panel's width: Off, Standard and Strong side by side with room.
+const SETTINGS_W: f32 = 280.0;
 
+/// How many of a strip's rows fit a window `height` (at 100% zoom), most important first (mic, noise and gate,
+/// effects, pan, channels, Low latency, track, the status line), and the height of everything but the fader then.
+/// The same rule at every height, and for every strip, so their faders line up.
+pub(super) fn fit_rows(height: f32, compact: bool, slots: usize, channels: usize) -> (usize, f32) {
+    // the fader's height a row has to leave
+    let (mut taken, fader) = if compact { (AROUND_C, 100.) } else { (AROUND, 130.) };
+    #[allow(clippy::cast_precision_loss)] // a few
+    let (effects, chips) = (8. + 28. * slots as f32, 26. * channels.div_ceil(2) as f32);
+    // four values go two by two
+    let well = if compact { 40. } else { 76. };
+    let shown = [28., well, effects, 38., chips, 30., 22., 22.]
+        .iter()
+        .take_while(|&&row| {
+            let fits = taken + row + fader <= height;
+            if fits {
+                taken += row;
+            }
+            fits
+        })
+        .count();
+    (shown, taken)
+}
+
+/// Which of a strip's parts are drawn here: on the strip, or (the others) in its settings.
+#[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // independent parts, each shown here or not
+struct Rows {
+    mic: bool,
+    noise: bool,
+    effects: bool,
+    pan: bool,
+    channels: bool,
+    latency: bool,
+    track: bool,
+    /// One line of what the strip has to say; the whole of it is in the settings.
+    say: bool,
+    /// Here are the settings: everything said, in full.
+    settings: bool,
+    /// The well holds every value (else Gate and Noise); in the settings: Auto isn't on the strip.
+    all_values: bool,
+}
+
+impl Rows {
+    fn others(self) -> Self {
+        Self {
+            mic: !self.mic,
+            noise: !self.noise,
+            effects: !self.effects,
+            pan: !self.pan,
+            channels: !self.channels,
+            latency: !self.latency,
+            track: !self.track,
+            say: false,
+            settings: true,
+            all_values: !(self.noise && self.all_values),
+        }
+    }
+}
+
+/// Keeps `at` where its parent is drawn, for what opens beside it. `redraw`: it's open, so follow a move.
+fn mark(at: Rc<Cell<Bounds<Pixels>>>, redraw: bool) -> impl IntoElement {
+    let keep = move |b, window: &mut Window, _: &mut gpui::App| {
+        if at.replace(b) != b && redraw {
+            window.request_animation_frame();
+        }
+    };
+    // inset: without it an absolute child starts where it would have flowed, not over its parent (#1442)
+    gpui::canvas(keep, |_, (), _, _| {}).absolute().inset_0().size_full()
+}
+
+/// Why a lone plain input's fader is off.
+const LONE: &str = "One input goes to the call as it is. Add an input to mix";
 /// What a muted Low latency strip says (today's).
 const MUTED: &str = "Muted: friends can't hear your guitar";
 /// With Send off too, Unmute alone wouldn't be heard.
@@ -82,7 +163,23 @@ impl MixerWindow {
         let count = self.vm.strips.len();
         // compact: the rows below the surface show only while the strip's settings are open
         let compact = compact(window);
-        let full = !compact || matches!(self.open, Some(Open::Settings(o) | Open::Source(o)) if o == id);
+        let full = !compact;
+        let open = self.open == Some(Open::Settings(id));
+        // a slot's menu or picker shows in the rack, and the mic list under its button, whatever fits
+        let slot_open = matches!(self.open, Some(Open::Actions(at) | Open::Picker(at)) if at.strip == id);
+        let fit = self.fit(window).0;
+        let rows = Rows {
+            mic: fit > 0 || self.open == Some(Open::Source(id)),
+            noise: fit > 1,
+            effects: fit > 2 || slot_open,
+            pan: fit > 3,
+            channels: fit > 4,
+            latency: fit > 5,
+            track: fit > 6,
+            say: fit > 7,
+            settings: false,
+            all_values: full,
+        };
 
         let t = this.clone();
         let grip = div()
@@ -144,13 +241,14 @@ impl MixerWindow {
             .map(focus_ring)
             .map(head_name)
             .child(s.name.clone())
+            .when(open, |d| d.relative().child(mark(self.opener_at.clone(), false)))
             // the name drags the strip too (#697); a click still opens its settings
             .when(s.removable && !self.vm.taking, |d| {
                 d.on_drag(DragStrip(id, s.name.clone().into(), i, hex(&s.color)), |d, _, _, cx| {
                     cx.new(|_| Ghost(d.1.clone(), d.3))
                 })
             });
-        head = head.child(disclosure(name, self.open == Some(Open::Settings(id)), move |_, cx| {
+        head = head.child(disclosure(name, open, move |_, cx| {
             t.update(cx, |m, cx| m.open_settings(id, cx)).ok();
         }));
         if s.removable && full && !self.vm.taking {
@@ -168,8 +266,8 @@ impl MixerWindow {
             .role(Role::Group)
             .aria_label(format!("Input {n}: {}", s.name))
             // spare room in the lane goes to the strips, so a device's name shows whole
-            .flex_basis(px(if full { WIDTH } else { COMPACT_W } * zoom(window)))
-            .max_w(px(if full { WIDEST } else { COMPACT_W } * zoom(window)))
+            .flex_basis(px(if full || slot_open { WIDTH } else { COMPACT_W } * zoom(window)))
+            .max_w(px(if full || slot_open { WIDEST } else { COMPACT_W } * zoom(window)))
             .flex_grow(1.)
             .group(gpui::SharedString::from(format!("strip-{}", id.0)))
             // the others make room: a gap opens on the side the dragged strip will land
@@ -184,331 +282,14 @@ impl MixerWindow {
             })
             .on_drop(cx.listener(move |m, d: &DragStrip, _, cx| m.move_strip(d.0, i, cx)))
             .child(head);
-        // the secondary rows: hidden on a compact strip until its settings open
-        let mut mid = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .when(!full, gpui::Styled::hidden)
-            .child(self.source(&s, this));
-        if self.open == Some(Open::Source(id)) {
-            // over the strip, not in it: the lamps stay where they are, and in the window
-            let t = this.clone();
-            let button = self.source_at.clone();
-            let list = self
-                .source_list(&s, this)
-                // Tab stays inside, as it's drawn after everything else
-                .on_action(cx.listener(|m, _: &FocusNext, w, cx| walk(&m.focus.first, false, w, cx)))
-                .on_action(cx.listener(|m, _: &FocusPrev, w, cx| walk(&m.focus.first, true, w, cx)))
-                .on_mouse_down_out(move |e, _, cx| {
-                    if button.get().contains(&e.position) {
-                        cx.stop_propagation(); // else the name's own button opens it again
-                    }
-                    t.update(cx, |m, cx| m.toggle(Open::Source(id), cx)).ok();
-                });
-            // from an empty line under the button (taking back its gap), so the button stays in sight
-            let list = deferred(anchored().snap_to_window_with_margin(px(8.)).child(list));
-            mid = mid.child(div().h_0().mt(gpui::rems(-4. / 16.)).child(list));
-        }
-        if !s.channels.is_empty() {
-            mid = mid.child(channel_chips(&s, self.vm.taking, this));
-        }
-        if s.daw {
-            mid = mid.child(self.daw_help(&s, i));
-        }
-        if s.can_low_latency {
-            let lamp = lamp(
-                ("ll", id.0),
-                format!("Input {n} low latency"),
-                "Low latency",
-                s.low_latency,
-                pal().accent,
-            )
-            .flex_none();
-            let click = sends(
-                this,
-                C::LowLatency {
-                    strip: id,
-                    on: !s.low_latency,
-                },
-            );
-            mid = mid.child(take_locked(lamp, self.vm.taking, click));
-        }
-        // its track, and Direct for a lone plain mic (today's chip where the readout was)
-        mid = mid.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .text_size(gpui::rems(10. / 16.))
-                .text_color(rgb(pal().muted))
-                .child(s.track_text.clone())
-                .when(s.direct, |r| {
-                    r.child(
-                        div()
-                            .id(("direct", id.0))
-                            .role(Role::Status)
-                            .aria_label(format!("Input {n}: sent direct, no mixing. Add an input to mix"))
-                            .px_1()
-                            .rounded(px(4.))
-                            .bg(rgb(look::mix(pal().panel, pal().accent, 0.25)))
-                            .text_color(rgb(pal().text))
-                            .child("Direct"),
-                    )
-                })
-                // DRY (today's #639): lit while its jam takes also keep a dry copy; one click toggles it
-                .children(s.record_dry.map(|on| {
-                    div()
-                        .id(("dry", id.0))
-                        .role(Role::Switch)
-                        .aria_label(format!(
-                            "Input {n} dry copy: jam takes also record the input before the rack, to re-amp later"
-                        ))
-                        .aria_toggled(if on {
-                            accesskit::Toggled::True
-                        } else {
-                            accesskit::Toggled::False
-                        })
-                        .focusable()
-                        .tab_stop(true)
-                        .map(focus_ring)
-                        .px_1()
-                        .rounded(px(4.))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .bg(if on {
-                            look::tint(GREEN, 0.35)
-                        } else {
-                            rgb(pal().row).into()
-                        })
-                        .text_color(rgb(if on { pal().text } else { pal().muted }))
-                        .child("DRY")
-                        .on_click(sends(this, C::RecordDry { strip: id, on: !on }))
-                })),
-        );
-
-        // the processing well: Trim and (mic strips) Gate, each an LED and a value that opens the settings; Trim
-        // goes red saying Clipping while the interface clips before it (its popover says what to turn down)
-        let clip = self.clipping(id, Instant::now());
-        let hot = !clip && self.hot(id, Instant::now());
-        let trim = if clip { "Clipping" } else { s.trim_text.as_str() };
-        let mut well = div().flex().gap(px(1.)).child(
-            set_slot(
-                ("trim", id.0),
-                format!("Input {n} trim: {trim}{}", if hot { ", running hot" } else { "" }),
-                "Trim",
-                s.trim_db.abs() > 0.0,
-                trim,
-            )
-            .when(clip, |d| d.bg(look::tint(RED, 0.35)))
-            .when(hot, |d| d.bg(look::tint(AMBER, 0.35)))
-            .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
-        );
-        if let Some(g) = &s.gate {
-            well = well.child(
-                set_slot(
-                    ("gate", id.0),
-                    format!("Input {n} gate: {}", if g.on { "on" } else { "off" }),
-                    "Gate",
-                    g.on,
-                    &g.text,
-                )
-                .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
-            );
-            // Auto level: a toggle right here, showing the gain it applies now
-            let on = g.auto_level;
-            let db = if on {
-                self.auto_db.get(i).copied().unwrap_or(0.0).round()
-            } else {
-                0.0
-            };
-            let sign = if db > 0.0 {
-                "+"
-            } else if db < 0.0 {
-                "−"
-            } else {
-                ""
-            };
-            let value = if on {
-                format!("{sign}{:.0} dB", db.abs())
-            } else {
-                "Off".to_owned()
-            };
-            well = well.child(
-                set_slot(
-                    ("auto", id.0),
-                    format!("Input {n} auto level: {value}"),
-                    "Auto",
-                    on,
-                    &value,
-                )
-                .role(Role::Switch)
-                .aria_toggled(if on {
-                    accesskit::Toggled::True
-                } else {
-                    accesskit::Toggled::False
-                })
-                .on_click(sends(this, C::AutoLevel { strip: id, on: !on })),
-            );
-        }
-        if let Some(g) = &s.gate {
-            let (value, short) = match g.noise {
-                NoiseMode::Off => ("off", "Off"),
-                NoiseMode::Standard => ("Standard", "Std"),
-                NoiseMode::Strong => ("Strong", "Strong"),
-            };
-            well = well.child(
-                set_slot(
-                    ("noise-slot", id.0),
-                    format!("Input {n} noise: {value}"),
-                    "Noise",
-                    g.noise != NoiseMode::Off,
-                    short,
-                )
-                .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
-            );
-        }
-        // a Low latency strip's buffer and how late you hear yourself, as slots (today's); their chips in settings
-        if let Some(d) = s.device.as_ref().filter(|_| s.low_latency) {
-            well = well
-                .child(
-                    set_slot(
-                        ("buffer-slot", id.0),
-                        format!("Input {n} buffer: {} frames", d.buffer),
-                        "Buffer",
-                        d.buffer_note.is_some(),
-                        &d.buffer.to_string(),
-                    )
-                    .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
-                )
-                .child(
-                    set_slot(
-                        ("late", id.0),
-                        d.latency
-                            .clone()
-                            .unwrap_or_else(|| format!("Input {n}: how late you hear yourself")),
-                        "Late",
-                        d.late.is_some(),
-                        d.late.as_deref().unwrap_or("–"),
-                    )
-                    .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
-                );
-        }
-        mid = mid.child(well);
-        if self.open == Some(Open::Settings(id)) {
-            mid = mid.child(self.settings(&s, i, this, window, cx));
-            if let Some(d) = s.device.as_ref().filter(|_| s.low_latency) {
-                mid = mid.child(device_tools(d, n, self.vm.taking, this, self.help_low));
-            }
-        }
-
-        // the rack: filled slots and one empty below, Logic-style
-        let mut rack = look::well()
-            .p(px(2.))
-            .id(("rack", id.0))
-            .role(Role::List)
-            .aria_label(format!("Input {n} inserts"))
-            .flex()
-            .flex_col()
-            .gap(gpui::rems(2. / 16.));
-        for slot in s.slots.iter().take(s.slots_shown) {
-            let at = SlotAt {
-                strip: id,
-                slot: slot.index,
-            };
-            rack = rack.child(self.slot_row(&s, slot, at, this, cx));
-            // why it's red: a crash or a failed load changes the sound
-            if let Some(p) = &slot.problem {
-                rack = rack.child(
-                    div()
-                        .text_size(gpui::rems(10. / 16.))
-                        .text_color(rgb(look::ink(RED)))
-                        .line_clamp(2)
-                        .child(p.clone()),
-                );
-            }
-            match self.open {
-                Some(Open::Actions(o)) if o == at => rack = rack.child(actions(slot, at, n, this, &self.focus.first)),
-                Some(Open::Picker(o)) if o == at => rack = rack.child(self.picker(at, n, this)),
-                _ => {}
-            }
-        }
-        // the lower half sits on the strip's foot, so every fader lines up whatever each rack holds
-        mid = mid.child(rack);
-        if let Some(t) = &s.status {
-            mid = mid.child(
-                div()
-                    .id(("rack-status", id.0))
-                    .role(Role::Status)
-                    .aria_label(format!("Input {n}: {t}"))
-                    .text_size(gpui::rems(10. / 16.))
-                    .text_color(rgb(pal().muted))
-                    .child(t.clone()),
-            );
-        }
-        if let Some(note) = &s.note {
-            mid = mid.child(
-                div()
-                    .id(("note", id.0))
-                    .role(Role::Status)
-                    .text_size(gpui::rems(11. / 16.))
-                    .text_color(rgb(look::ink(AMBER)))
-                    .child(note.clone()),
-            );
-        }
-        if let Some(d) = &s.device {
-            mid = mid.child(device_line(d, id, n, this));
-        }
-        if s.low_latency && s.mute {
-            let muted = if s.send { MUTED } else { MUTED_AND_OFF };
-            mid = mid
-                .child(
-                    div()
-                        .id(("muted", id.0))
-                        .role(Role::Status)
-                        .aria_label(format!("Input {n}: {muted}"))
-                        .text_size(gpui::rems(11. / 16.))
-                        .text_color(rgb(look::ink(AMBER)))
-                        .child(muted),
-                )
-                .child(
-                    chip(("unmute", id.0), format!("Unmute input {n}"), "Unmute".into())
-                        .on_click(sends(this, C::Mute { strip: id, on: false })),
-                );
-        }
-        col = col.child(mid);
-        col = col.child(div().flex_1());
+        // the rows take what's left: the pan, fader and foot under them sit at the same height on every strip
+        let upper = div().flex_1().flex().flex_col().child(self.rows(&s, i, rows, this, cx));
+        col = col.child(upper.when(!self.grows(), |d| d.min_h(px(0.)).overflow_hidden()));
 
         // pan, then the fader with its meter on the same scale
-        let t = this.clone();
-        col = col.child(
-            pan_row()
-                .when(!full, gpui::Styled::hidden) // after .flex(), which would undo it
-                .child(super::knob::knob(
-                    ("pan", id.0),
-                    &format!("Input {n} pan"),
-                    f64::from(s.pan),
-                    move |v, _, cx| {
-                        t.update(cx, |m, _| {
-                            m.send(C::Pan {
-                                strip: id,
-                                pan: v as f32,
-                            });
-                        })
-                        .ok();
-                    },
-                    true,
-                    window,
-                    cx,
-                ))
-                .child(
-                    div()
-                        .w(px(46.))
-                        .text_size(gpui::rems(11. / 16.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(pal().muted))
-                        .child(s.pan_text.clone()),
-                ),
-        );
+        if rows.pan {
+            col = col.child(Self::pan(&s, this, window, cx));
+        }
         let height = self.fader_height(window);
         let meter = &self.meters[i];
         let now = Instant::now();
@@ -533,11 +314,10 @@ impl MixerWindow {
                 })),
             )
             .child(
-                fader_zone(if self.open.is_some() { 0. } else { look::FADER_YIELDS }, height)
+                fader_zone(0., height)
                     .debug_selector(move || format!("fader-{}", id.0))
-                    // no fader of its own while it's the only plain input: pf-core keeps it at 0 dB
-                    .when(s.lone, |d| d.opacity(0.4))
                     .child(
+                        // no fader of its own while it's the only plain input: pf-core keeps it at 0 dB
                         fader(
                             ("fader", id.0),
                             &format!("Input {n} level"),
@@ -558,7 +338,11 @@ impl MixerWindow {
                             window,
                             cx,
                         )
-                        .when(s.lone, |d| d.aria_disabled(true)),
+                        .when(s.lone, |d| {
+                            d.opacity(0.4)
+                                .aria_disabled(true)
+                                .tooltip(crate::widgets::tooltip::tip(LONE))
+                        }),
                     )
                     // the scale sits between them, so it reads for both
                     .child(scale(f64::from(s.fader_max_db)))
@@ -618,7 +402,9 @@ impl MixerWindow {
         let solo = lamp(("solo", id.0), format!("Input {n} solo"), "Solo", s.solo, pal().accent)
             .on_click(sends(this, C::Solo { strip: id, on: !s.solo }));
         let row = |a: gpui::Stateful<gpui::Div>, b: gpui::Stateful<gpui::Div>| div().flex().gap_1().child(a).child(b);
-        let mut foot = foot(full).child(div().flex().child(fader_value(s.fader_text.clone())));
+        let mut foot = foot(full)
+            .debug_selector(move || format!("foot-{}", id.0))
+            .child(div().flex().child(fader_value(s.fader_text.clone())));
         foot = if full {
             // the lamps: Send and Mute (friends), Hear and Solo (you), then the name plate in the strip's colour
             foot.child(row(send, mute))
@@ -683,7 +469,465 @@ impl MixerWindow {
             foot.child(row(mute, ear)).child(tags)
         };
         col = col.child(foot);
+        // its settings open beside it, over the console: the strip doesn't move, and its level stays in sight
+        let at = window
+            .use_keyed_state(("strip-at", id.0), cx, |_, _| Rc::new(Cell::new(Bounds::default())))
+            .read(cx)
+            .clone();
+        col = col.relative().child(mark(at.clone(), open));
+        if open {
+            col = col.child(self.settings_panel(&s, i, rows.others(), at.get(), this, window, cx));
+        }
         col.into_any_element()
+    }
+
+    /// How many rows the strips show in this window, and the height at 100% of all but their faders.
+    pub(super) fn fit(&self, window: &Window) -> (usize, f32) {
+        let slots = self.vm.strips.iter().map(|s| s.slots_shown).max().unwrap_or(1);
+        let channels = self.vm.strips.iter().map(|s| s.channels.len()).max().unwrap_or(0);
+        let height = f32::from(window.viewport_size().height) / zoom(window);
+        fit_rows(height, compact(window), slots, channels)
+    }
+
+    #[allow(clippy::too_many_arguments)] // one overlay
+    fn settings_panel(
+        &self,
+        s: &StripVm,
+        i: usize,
+        rows: Rows,
+        strip: Bounds<Pixels>,
+        this: &WeakEntity<MixerWindow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let id = s.id;
+        let (t, button) = (this.clone(), self.opener_at.clone());
+        let panel = self
+            .settings(s, i, rows, this, window, cx)
+            .on_mouse_down_out(move |e, _, cx| {
+                if button.get().contains(&e.position) {
+                    cx.stop_propagation(); // else the name's own button opens it again
+                }
+                t.update(cx, |m, cx| m.toggle(Open::Settings(id), cx)).ok();
+            })
+            .w(gpui::rems(SETTINGS_W / 16.))
+            .max_h(window.viewport_size().height - px(16.))
+            .overflow_y_scroll()
+            .accessibility_id(crate::widgets::SCROLLS)
+            .occlude()
+            .p_2()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(look::line()))
+            .shadow(vec![look::shadow(4., 16., 0.35, false)])
+            .bg(rgb(pal().bg));
+        // right of the strip, or left where there's no room
+        deferred(
+            anchored()
+                .attach(strip, Anchor::TopRight)
+                .offset(point(px(4.), px(0.)))
+                .snap_to_window_with_margin(px(8.))
+                .child(panel),
+        )
+    }
+
+    /// A strip's rows between its head and pan. `show`: which of them; on the strip those that fit, in its settings
+    /// the others.
+    #[allow(clippy::too_many_lines)] // one column's element tree, top to bottom
+    fn rows(
+        &self,
+        s: &StripVm,
+        i: usize,
+        show: Rows,
+        this: &WeakEntity<MixerWindow>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let (id, n) = (s.id, s.number);
+        let mut mid = div().flex().flex_col().gap_1();
+        if show.mic {
+            mid = mid.child(self.source(s, this));
+        }
+        if show.mic && self.open == Some(Open::Source(id)) {
+            // over the strip, not in it: the lamps stay where they are, and in the window
+            let t = this.clone();
+            let button = self.opener_at.clone();
+            let list = self
+                .source_list(s, this)
+                // Tab stays inside, as it's drawn after everything else
+                .on_action(cx.listener(|m, _: &FocusNext, w, cx| walk(&m.focus.first, false, w, cx)))
+                .on_action(cx.listener(|m, _: &FocusPrev, w, cx| walk(&m.focus.first, true, w, cx)))
+                .on_mouse_down_out(move |e, _, cx| {
+                    if button.get().contains(&e.position) {
+                        cx.stop_propagation(); // else the name's own button opens it again
+                    }
+                    t.update(cx, |m, cx| m.toggle(Open::Source(id), cx)).ok();
+                });
+            // from an empty line under the button (taking back its gap), so the button stays in sight
+            let list = deferred(anchored().snap_to_window_with_margin(px(8.)).child(list));
+            mid = mid.child(div().h_0().mt(gpui::rems(-4. / 16.)).child(list));
+        }
+        if show.channels && !s.channels.is_empty() {
+            mid = mid.child(channel_chips(s, self.vm.taking, this));
+        }
+        if show.settings && s.daw {
+            mid = mid.child(self.daw_help(s, i));
+        }
+        if show.latency && s.can_low_latency {
+            let lamp = lamp(
+                ("ll", id.0),
+                format!("Input {n} low latency"),
+                "Low latency",
+                s.low_latency,
+                pal().accent,
+            )
+            .flex_none();
+            let click = sends(
+                this,
+                C::LowLatency {
+                    strip: id,
+                    on: !s.low_latency,
+                },
+            );
+            mid = mid.child(take_locked(lamp, self.vm.taking, click));
+        }
+        // its track, and Direct for a lone plain mic (today's chip where the readout was)
+        if show.track {
+            mid = mid.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(gpui::rems(10. / 16.))
+                    .text_color(rgb(pal().muted))
+                    .child(s.track_text.clone())
+                    .when(s.direct, |r| {
+                        r.child(
+                            div()
+                                .id(("direct", id.0))
+                                .role(Role::Status)
+                                .aria_label(format!("Input {n}: sent direct, no mixing. Add an input to mix"))
+                                .px_1()
+                                .rounded(px(4.))
+                                .bg(rgb(look::mix(pal().panel, pal().accent, 0.25)))
+                                .text_color(rgb(pal().text))
+                                .child("Direct"),
+                        )
+                    })
+                    // DRY (today's #639): lit while its jam takes also keep a dry copy; one click toggles it
+                    .children(s.record_dry.map(|on| {
+                        div()
+                            .id(("dry", id.0))
+                            .role(Role::Switch)
+                            .aria_label(format!(
+                                "Input {n} dry copy: jam takes also record the input before the rack, to re-amp later"
+                            ))
+                            .aria_toggled(if on {
+                                accesskit::Toggled::True
+                            } else {
+                                accesskit::Toggled::False
+                            })
+                            .focusable()
+                            .tab_stop(true)
+                            .map(focus_ring)
+                            .px_1()
+                            .rounded(px(4.))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .bg(if on {
+                                look::tint(GREEN, 0.35)
+                            } else {
+                                rgb(pal().row).into()
+                            })
+                            .text_color(rgb(if on { pal().text } else { pal().muted }))
+                            .child("DRY")
+                            .on_click(sends(this, C::RecordDry { strip: id, on: !on }))
+                    })),
+            );
+        }
+
+        // the processing well: Trim and (mic strips) Gate, each an LED and a value that opens the settings (a compact
+        // strip has room for Gate and Noise); Trim goes red saying Clipping while the interface clips before it (its
+        // popover says what to turn down). The settings have their own slider, switch and chips, so only Auto there.
+        let strip = !show.settings && show.noise;
+        let all = strip && show.all_values;
+        let auto = if show.settings { show.all_values } else { all };
+        if strip || auto {
+            let clip = self.clipping(id, Instant::now());
+            let hot = !clip && self.hot(id, Instant::now());
+            let trim = if clip { "Clipping" } else { s.trim_text.as_str() };
+            let mut well = div()
+                .debug_selector(move || format!("well-{}", id.0))
+                .flex()
+                .flex_wrap() // four go two by two
+                .gap(px(1.));
+            // (an input with no gate keeps Trim on a compact strip: it's all its well has)
+            if all || (strip && s.gate.is_none()) {
+                well = well.child(
+                    set_slot(
+                        ("trim", id.0),
+                        format!("Input {n} trim: {trim}{}", if hot { ", running hot" } else { "" }),
+                        "Trim",
+                        s.trim_db.abs() > 0.0,
+                        trim,
+                    )
+                    .when(clip, |d| d.bg(look::tint(RED, 0.35)))
+                    .when(hot, |d| d.bg(look::tint(AMBER, 0.35)))
+                    .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
+                );
+            }
+            if let Some(g) = s.gate.as_ref().filter(|_| strip) {
+                well = well.child(
+                    set_slot(
+                        ("gate", id.0),
+                        format!("Input {n} gate: {}", if g.on { "on" } else { "off" }),
+                        "Gate",
+                        g.on,
+                        &g.text,
+                    )
+                    .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
+                );
+            }
+            if let Some(g) = s.gate.as_ref().filter(|_| auto) {
+                // Auto level: a toggle right here, showing the gain it applies now
+                let on = g.auto_level;
+                let db = if on {
+                    self.auto_db.get(i).copied().unwrap_or(0.0).round()
+                } else {
+                    0.0
+                };
+                let sign = if db > 0.0 {
+                    "+"
+                } else if db < 0.0 {
+                    "−"
+                } else {
+                    ""
+                };
+                let value = if on {
+                    format!("{sign}{:.0} dB", db.abs())
+                } else {
+                    "Off".to_owned()
+                };
+                well = well.child(
+                    set_slot(
+                        ("auto", id.0),
+                        format!("Input {n} auto level: {value}"),
+                        "Auto",
+                        on,
+                        &value,
+                    )
+                    .role(Role::Switch)
+                    .aria_toggled(if on {
+                        accesskit::Toggled::True
+                    } else {
+                        accesskit::Toggled::False
+                    })
+                    .on_click(sends(this, C::AutoLevel { strip: id, on: !on })),
+                );
+            }
+            if let Some(g) = s.gate.as_ref().filter(|_| strip) {
+                let (value, short) = match g.noise {
+                    NoiseMode::Off => ("off", "Off"),
+                    NoiseMode::Standard => ("Standard", "Std"),
+                    NoiseMode::Strong => ("Strong", "Strong"),
+                };
+                well = well.child(
+                    set_slot(
+                        ("noise-slot", id.0),
+                        format!("Input {n} noise: {value}"),
+                        "Noise",
+                        g.noise != NoiseMode::Off,
+                        short,
+                    )
+                    .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
+                );
+            }
+            // a Low latency strip's buffer and how late you hear yourself, as slots (today's); their chips in settings
+            if let Some(d) = s.device.as_ref().filter(|_| s.low_latency && all) {
+                well = well
+                    .child(
+                        set_slot(
+                            ("buffer-slot", id.0),
+                            format!("Input {n} buffer: {} frames", d.buffer),
+                            "Buffer",
+                            d.buffer_note.is_some(),
+                            &d.buffer.to_string(),
+                        )
+                        .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
+                    )
+                    .child(
+                        set_slot(
+                            ("late", id.0),
+                            d.latency
+                                .clone()
+                                .unwrap_or_else(|| format!("Input {n}: how late you hear yourself")),
+                            "Late",
+                            d.late.is_some(),
+                            d.late.as_deref().unwrap_or("–"),
+                        )
+                        .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
+                    );
+            }
+            mid = mid.child(well);
+        }
+
+        if show.effects {
+            // the rack: filled slots and one empty below, Logic-style
+            let mut rack = look::well()
+                .p(px(2.))
+                .id(("rack", id.0))
+                .debug_selector(move || format!("rack-{}", id.0))
+                .role(Role::List)
+                .aria_label(format!("Input {n} inserts"))
+                .flex()
+                .flex_col()
+                .gap(gpui::rems(2. / 16.));
+            for slot in s.slots.iter().take(s.slots_shown) {
+                let at = SlotAt {
+                    strip: id,
+                    slot: slot.index,
+                };
+                rack = rack.child(self.slot_row(s, slot, at, this, cx));
+                match self.open {
+                    Some(Open::Actions(o)) if o == at => {
+                        rack = rack.child(actions(slot, at, n, this, &self.focus.first));
+                    }
+                    Some(Open::Picker(o)) if o == at => rack = rack.child(self.picker(at, n, this)),
+                    _ => {}
+                }
+            }
+            // the lower half sits on the strip's foot, so every fader lines up whatever each rack holds
+            mid = mid.child(rack);
+        }
+        if show.say {
+            mid = mid.children(self.say_line(s, i, cx));
+        }
+        if !show.settings {
+            return mid;
+        }
+        // why a slot is red: a crash or a failed load changes the sound
+        for slot in s.slots.iter().take(s.slots_shown) {
+            if let Some(p) = &slot.problem {
+                mid = mid.child(notice(("slot-problem", n * 100 + slot.index), RED, p.clone()));
+            }
+        }
+        if let Some(t) = &s.status {
+            mid = mid.child(
+                div()
+                    .id(("rack-status", id.0))
+                    .role(Role::Status)
+                    .aria_label(format!("Input {n}: {t}"))
+                    .text_size(gpui::rems(10. / 16.))
+                    .text_color(rgb(pal().muted))
+                    .child(t.clone()),
+            );
+        }
+        if s.lone {
+            mid = mid.child(notice(("lone", n), pal().muted, LONE.into()));
+        }
+        if let Some(note) = &s.note {
+            mid = mid.child(
+                div()
+                    .id(("note", id.0))
+                    .role(Role::Status)
+                    .text_size(gpui::rems(11. / 16.))
+                    .text_color(rgb(look::ink(AMBER)))
+                    .child(note.clone()),
+            );
+        }
+        if let Some(d) = &s.device {
+            mid = mid.child(device_line(d, id, n, this));
+        }
+        if s.low_latency && s.mute {
+            let muted = if s.send { MUTED } else { MUTED_AND_OFF };
+            mid = mid
+                .child(
+                    div()
+                        .id(("muted", id.0))
+                        .role(Role::Status)
+                        .aria_label(format!("Input {n}: {muted}"))
+                        .text_size(gpui::rems(11. / 16.))
+                        .text_color(rgb(look::ink(AMBER)))
+                        .child(muted),
+                )
+                .child(
+                    chip(("unmute", id.0), format!("Unmute input {n}"), "Unmute".into())
+                        .on_click(sends(this, C::Mute { strip: id, on: false })),
+                );
+        }
+        mid
+    }
+
+    /// The one line a strip has room for: what matters most of what it has to say. A press opens the settings,
+    /// where all of it is.
+    fn say_line(&self, s: &StripVm, i: usize, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        let (id, n) = (s.id, s.number);
+        let device = s.device.as_ref();
+        let heard = self.meters.get(i).is_some_and(|m| m.max_db > -50.0);
+        let slot = s.slots.iter().take(s.slots_shown).find_map(|x| x.problem.clone());
+        let muted = (s.low_latency && s.mute).then(|| if s.send { MUTED } else { MUTED_AND_OFF }.to_owned());
+        let warn = (s.note.clone())
+            .or_else(|| device.and_then(|d| d.problem.clone()))
+            .or(muted)
+            .or(slot)
+            .or_else(|| s.hear_warning.clone())
+            .or_else(|| device.and_then(|d| d.buffer_note.clone()))
+            .or_else(|| (s.daw && !heard).then(|| "Press play in your DAW…".to_owned()));
+        let color = if warn.is_some() { look::ink(AMBER) } else { pal().muted };
+        let text = warn
+            .or_else(|| s.status.clone())
+            .or_else(|| s.daw.then(|| "Your DAW comes through\u{a0}✓".to_owned()))
+            .or_else(|| device.map(|d| d.text.clone()).filter(|t| !t.is_empty()))?;
+        Some(
+            div()
+                .id(("say", id.0))
+                .role(Role::Button)
+                .aria_label(format!("Input {n}: {text}"))
+                .focusable()
+                .tab_stop(true)
+                .map(focus_ring)
+                .flex_none()
+                .truncate()
+                .text_size(gpui::rems(11. / 16.))
+                .text_color(rgb(color))
+                .child(text.clone())
+                .tooltip(crate::widgets::tooltip::tip(text))
+                .on_click(cx.listener(move |m, _, _, cx| {
+                    if m.open != Some(Open::Settings(id)) {
+                        m.open_settings(id, cx);
+                    }
+                })),
+        )
+    }
+
+    fn pan(s: &StripVm, this: &WeakEntity<MixerWindow>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let (id, n) = (s.id, s.number);
+        let t = this.clone();
+        pan_row()
+            .debug_selector(move || format!("pan-{}", id.0))
+            .child(super::knob::knob(
+                ("pan", id.0),
+                &format!("Input {n} pan"),
+                f64::from(s.pan),
+                move |v, _, cx| {
+                    t.update(cx, |m, _| {
+                        m.send(C::Pan {
+                            strip: id,
+                            pan: v as f32,
+                        });
+                    })
+                    .ok();
+                },
+                true,
+                window,
+                cx,
+            ))
+            .child(
+                div()
+                    .w(px(46.))
+                    .text_size(gpui::rems(11. / 16.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(pal().muted))
+                    .child(s.pan_text.clone()),
+            )
     }
 
     fn open_settings(&mut self, id: pf_core::StripId, cx: &mut Context<Self>) {
@@ -713,13 +957,15 @@ impl MixerWindow {
         &self,
         s: &StripVm,
         i: usize,
+        hidden: Rows,
         this: &WeakEntity<MixerWindow>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::Stateful<gpui::Div> {
         let (id, n) = (s.id, s.number);
         let mut p = div()
             .id(("settings", id.0))
+            .debug_selector(move || format!("settings-{}", id.0))
             .role(Role::Dialog)
             .aria_label(format!("Input {n} settings"))
             .track_focus(&self.focus.first)
@@ -728,9 +974,7 @@ impl MixerWindow {
             .on_action(cx.listener(|m, _: &FocusPrev, w, cx| walk(&m.focus.first, true, w, cx)))
             .flex()
             .flex_col()
-            .gap_1()
-            .p_1()
-            .bg(rgb(pal().bg));
+            .gap_1();
         if let Some((_, field)) = self.name.as_ref().filter(|(s, _)| *s == id) {
             p = p.child(field.clone());
         }
@@ -829,34 +1073,33 @@ impl MixerWindow {
                     .text_size(gpui::rems(11. / 16.))
                     .child(format!("Trim {}", s.trim_text)),
             )
-            // over the live input as the trim leaves it, so its level can be set by eye
+            // the live input as the trim leaves it, so its level can be set by eye
+            .child(level_bar(input + f64::from(s.trim_db)))
             .child(
-                level_behind(input + f64::from(s.trim_db)).child(
-                    slider(
-                        ("trim-slider", id.0),
-                        &format!("Input {n} trim"),
-                        f64::from(s.trim_db),
-                        Slider {
-                            min: -24.0,
-                            max: 24.0,
-                            step: 0.5,
-                        },
-                        move |v, _, cx| {
-                            t.update(cx, |m, _| {
-                                m.send(C::Trim {
-                                    strip: id,
-                                    db: v as f32,
-                                });
-                            })
-                            .ok();
-                        },
-                        window,
-                        cx,
-                    )
-                    .w_full()
-                    .h(gpui::rems(12. / 16.))
-                    .opacity(0.7),
-                ),
+                slider_capped(
+                    ("trim-slider", id.0),
+                    &format!("Input {n} trim"),
+                    f64::from(s.trim_db),
+                    Slider {
+                        min: -24.0,
+                        max: 24.0,
+                        step: 0.5,
+                    },
+                    move |v, _, cx| {
+                        t.update(cx, |m, _| {
+                            m.send(C::Trim {
+                                strip: id,
+                                db: v as f32,
+                            });
+                        })
+                        .ok();
+                    },
+                    window,
+                    cx,
+                    pal().accent,
+                )
+                .w_full()
+                .flex_none(),
             );
         if let Some(g) = &s.gate {
             let t = this.clone();
@@ -908,56 +1151,43 @@ impl MixerWindow {
                         .text_size(gpui::rems(11. / 16.))
                         .child(format!("Threshold {}", g.threshold_text)),
                 )
-                // the threshold over the live input level, like Discord's input sensitivity
+                // the live input on the threshold's own scale, like Discord's input sensitivity
+                .child(level_bar(input))
                 .child(
-                    level_behind(input).child(
-                        slider(
-                            ("threshold", id.0),
-                            &format!("Input {n} gate threshold"),
-                            f64::from(g.threshold_db),
-                            Slider {
-                                min: -100.0,
-                                max: 0.0,
-                                step: 1.0,
-                            },
-                            move |v, _, cx| {
-                                t.update(cx, |m, _| {
-                                    m.send(C::Threshold {
-                                        strip: id,
-                                        db: v as f32,
-                                    });
-                                })
-                                .ok();
-                            },
-                            window,
-                            cx,
-                        )
-                        .w_full()
-                        .h(gpui::rems(12. / 16.))
-                        .opacity(0.7),
-                    ),
+                    slider_capped(
+                        ("threshold", id.0),
+                        &format!("Input {n} gate threshold"),
+                        f64::from(g.threshold_db),
+                        Slider {
+                            min: -100.0,
+                            max: 0.0,
+                            step: 1.0,
+                        },
+                        move |v, _, cx| {
+                            t.update(cx, |m, _| {
+                                m.send(C::Threshold {
+                                    strip: id,
+                                    db: v as f32,
+                                });
+                            })
+                            .ok();
+                        },
+                        window,
+                        cx,
+                        pal().accent,
+                    )
+                    .w_full()
+                    .flex_none(),
                 );
         }
-        let more = self.more;
-        let t = this.clone();
-        p = p.child(disclosure(
-            icon_chip(
-                ("more", id.0),
-                format!("Input {n} more: presets and reset"),
-                "ellipsis",
-                "",
-            )
-            .debug_selector(move || format!("more-{}", id.0)),
-            more,
-            move |_, cx| {
-                t.update(cx, |m, cx| {
-                    m.more = !m.more;
-                    cx.notify();
-                })
-                .ok();
-            },
-        ));
-        if more {
+        if let Some(d) = s.device.as_ref().filter(|_| s.low_latency) {
+            p = p.child(device_tools(d, n, self.vm.taking, this, self.help_low));
+        }
+        p = p.child(self.rows(s, i, hidden, this, cx));
+        if hidden.pan {
+            p = p.child(Self::pan(s, this, window, cx));
+        }
+        {
             let t = this.clone();
             let fx = s.slots.iter().any(|x| x.uid.is_some()); // they go with it
             p = p.child(self.strip_presets(s, this)).child(
@@ -1004,6 +1234,13 @@ impl MixerWindow {
                         .child("Stop the take first"),
                 )
             });
+        }
+        // a compact strip has no room for its ×
+        if compact(window) && s.removable && !self.vm.taking {
+            p = p.child(
+                chip(("remove-in", id.0), format!("Remove input {n}"), "Remove input".into())
+                    .on_click(sends(this, C::Remove(id))),
+            );
         }
         p
     }
@@ -1097,12 +1334,8 @@ impl MixerWindow {
         }
         let t = this.clone();
         let open = self.open == Some(Open::Source(id));
-        let at = self.source_at.clone();
-        let button = button.when(open, |d| {
-            let mark = move |b, _: &mut Window, _: &mut gpui::App| at.set(b);
-            d.relative()
-                .child(gpui::canvas(mark, |_, (), _, _| {}).absolute().size_full())
-        });
+        let at = self.opener_at.clone();
+        let button = button.when(open, |d| d.relative().child(mark(at, false)));
         disclosure(button, open, move |_, cx| {
             t.update(cx, |m, cx| m.toggle(Open::Source(id), cx)).ok();
         })
@@ -1764,19 +1997,18 @@ fn actions(
     row
 }
 
-/// A box with a live level (dBFS, −100 at the left) behind what goes in it, like Discord's input sensitivity.
-fn level_behind(db: f64) -> gpui::Div {
+/// A live level on its own bar over a slider, on a −100 to 0 dB scale: neither covers the other.
+fn level_bar(db: f64) -> gpui::Div {
     #[allow(clippy::cast_possible_truncation)] // a width
     let w = ((db + 100.0) / 100.0).clamp(0.0, 1.0) as f32;
-    div().relative().child(
-        div()
-            .absolute()
-            .left_0()
-            .top_0()
-            .h(gpui::rems(12. / 16.))
-            .w(gpui::relative(w))
-            .bg(rgb(0x0040_a02b)),
-    )
+    let color = if db < -6.0 { look::LED_GREEN } else { look::LED_AMBER };
+    div()
+        .h(gpui::rems(6. / 16.))
+        .flex_none()
+        .rounded_full()
+        .overflow_hidden()
+        .bg(rgb(look::well_color()))
+        .child(div().h_full().w(gpui::relative(w)).bg(rgb(color)))
 }
 
 /// A processing-well slot: an LED and a value (mixer.js `.set-slot`).
@@ -1794,13 +2026,15 @@ fn set_slot(
         .focusable()
         .tab_stop(true)
         .map(focus_ring)
-        .flex_auto() // by their words: "Noise" is wider than "Gate"
+        .flex_basis(gpui::relative(0.4)) // two to a row, whatever the strip's width; a lone one takes it all
+        .flex_grow(1.)
         .min_w(px(0.))
         .overflow_hidden()
         .whitespace_nowrap()
         .flex()
         .flex_col()
-        .p(gpui::rems(1. / 16.))
+        .px(gpui::rems(3. / 16.))
+        .py(gpui::rems(2. / 16.))
         .bg(rgb(pal().bg))
         .text_size(gpui::rems(10. / 16.))
         .child(

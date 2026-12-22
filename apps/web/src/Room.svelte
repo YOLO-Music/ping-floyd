@@ -3,7 +3,7 @@
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick, untrack } from 'svelte';
   import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, stopSounds, share } from './core.svelte.js';
-  import { ui, joinVoice, openEars, channelName, voiceIcon } from './page.svelte.js';
+  import { ui, joinVoice, channelName, voiceIcon } from './page.svelte.js';
   import EarsPop from './EarsPop.svelte';
   import PersonCard from './PersonCard.svelte';
   import { copyLink } from './clip.js';
@@ -11,6 +11,7 @@
   import { draftOf } from './drafts.svelte.js';
   import Voice from './Voice.svelte';
   import { colorOf } from './tint.js';
+  import { onColor } from './appearance.js';
   import People from './People.svelte';
   import Sheet from './Sheet.svelte';
   import Mixer from './Mixer.svelte';
@@ -28,8 +29,8 @@
   import WhatsNew from './WhatsNew.svelte';
   import { lite, dropLite, markRead } from './lite.svelte.js';
   import Ring from './Ring.svelte';
-  import Delay from './Delay.svelte';
-  import LiveTag from './LiveTag.svelte';
+  import SongTree from './SongTree.svelte';
+  import VoiceList from './VoiceList.svelte';
   import ShareStage from './ShareStage.svelte';
   import Icon from './Icon.svelte';
   import { longpress } from './longpress.js';
@@ -310,23 +311,19 @@
         {#each core.room.voiceChannels as c (c)}
           <li>
             <button class="chan voice-chan" class:here={onCall && here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}><Icon name="volume-2" /> {c}</button>
-            <ul class="in-voice-list">
-              {#each core.people.members.filter((m) => m.voice === c) as m (m.id)}
-                <li>
-                  {#if m.isMe}{m.name}{:else}<button class="voice-row" aria-haspopup="dialog" onclick={(e) => openEars(m, e.currentTarget)}>{m.name}</button><Delay id={m.id} />{/if}
-                  {#if !m.isMe && m.ears.muted}<span class="ears-muted" role="img" aria-label="Muted for you" title="Muted for you"><Icon name="volume-x" /></span>{/if}
-                  <LiveTag member={m} />
-                </li>
-              {/each}
-            </ul>
+            <VoiceList channel={c} />
           </li>
         {/each}
       </ul>
-      {#if !ui.phone}<h3>Jams</h3><button class="chan" class:here={inSong} onclick={jamRoom}><Icon name={inSong ? 'chevron-left' : 'guitar'} /> {inSong ? 'Back to chat' : 'Jam room'}</button>{/if}
+      {#if !ui.phone || core.jam.songs.length}
+        <h3>Jams</h3>
+        {#if !ui.phone}<button class="chan" class:here={inSong} onclick={jamRoom}><Icon name={inSong ? 'chevron-left' : 'guitar'} /> {inSong ? 'Back to chat' : 'Jam room'}</button>{/if}
+        <SongTree {inSong} onpick={closeDrawer} />
+      {/if}
       {#if side}{@render voiceBar(true)}{/if}
       {#if !ui.phone && self}
         <div class="me-row" class:alone={!side} role="group" aria-label="You">
-          <span class="avatar" style:background={colorOf(self)}>{self.name.slice(0, 1).toUpperCase()}</span>
+          <span class="avatar" style:background={colorOf(self)} style:color={onColor(colorOf(self))}>{self.name.slice(0, 1).toUpperCase()}</span>
           <span class="me-name">{self.name}</span>
           {#if !here || side}
             <button class="icon" aria-pressed={self.muted} aria-label={self.muted ? 'Unmute' : 'Mute'} onclick={() => mic(!self.muted, self.deafened)}><Icon name={self.muted ? 'mic-off' : 'mic'} /></button>

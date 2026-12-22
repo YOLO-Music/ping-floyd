@@ -13,6 +13,8 @@ use crate::{Clock, Http, Storage};
 
 /// The web polls a Discord sign-in this often, for 10 minutes at most.
 const POLL: Duration = Duration::from_millis(1500);
+/// Longer than a shell takes to write a setting to the disk (the desktop's `SETTLE`, 400 ms).
+const MARKED: Duration = Duration::from_millis(700);
 const POLL_FOR_MS: u64 = 10 * 60_000;
 
 /// How a sign-in came.
@@ -26,6 +28,23 @@ enum Mode {
 
 impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
     pub(super) async fn command(&mut self, c: AccountCommand) {
+        use AccountCommand as C;
+        // these merge or seal what's here, so all of it has to be readable
+        let merges = matches!(
+            c,
+            C::SignIn { .. }
+                | C::SignUp { .. }
+                | C::Recover { .. }
+                | C::ChangePassword { .. }
+                | C::Unlock(_)
+                | C::DiscordStart { .. }
+                | C::DiscordCode(_)
+        );
+        if merges && self.api.st.unsure() {
+            return self.event(AccountEvent::Error(
+                "Couldn't read your settings files. Try again, or restart the app.".into(),
+            ));
+        }
         match c {
             AccountCommand::SignIn { user, password } => {
                 let body = json!({ "user": user.trim(), "password": password, "device": self.device });
@@ -75,11 +94,6 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                 }
                 Err(e) => self.error(&e),
             },
-            AccountCommand::Flush => {
-                if self.api.st.get("account").is_some() {
-                    self.send_waiting().await;
-                }
-            }
         }
     }
 
@@ -99,6 +113,14 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         if self.api.st.get("account").is_none() {
             return;
         }
+        // the app quit while the password was changing: the key here may be the old one, and would seal what comes next.
+        // Or during a sign-in, before the account's settings were merged: everything here would go over them
+        if self.api.st.get("accountChanging").is_some() {
+            self.forget();
+            return self.event(AccountEvent::Error(
+                "Your last sign-in or password change didn't finish. Sign in again.".into(),
+            ));
+        }
         let Ok(me) = self.call::<api::Refresh>("refresh", json!({})).await else {
             return;
         };
@@ -107,7 +129,11 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             s.user = me.user;
             s.discord = me.discord;
         }
+        if self.api.st.unsure() {
+            return; // the ticks go on once everything can be read; what's newer waits for the next launch
+        }
         // changes made while offline
+        sync::relaunched(&self.api.st, &mut self.stamps);
         sync::scan(&self.api.st, &mut self.stamps, self.clock.now_ms());
         self.save_stamps();
         let remote = match self.push().await {
@@ -115,7 +141,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             None => self.settings(json!({})).await.ok().map(|a| a.settings),
         };
         if let Some(remote) = remote
-            && self.apply_remote(&remote, false, false).await
+            && self.apply_remote(&remote, false, false).await == Some(true)
         {
             self.event(AccountEvent::SettingsChanged);
         }
@@ -133,7 +159,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
     }
 
     /// Whether a save of the racks is only here, so forgetting the session would lose it.
-    fn racks_unsaved(&self) -> bool {
+    pub(super) fn racks_unsaved(&self) -> bool {
         self.api.st.get("racks").is_some()
             && (self.stamps.get("racks").is_some_and(|s| s.up)
                 || (self.vm.signed_in.as_ref()).is_some_and(|s| s.full.iter().any(|k| k == "racks")))
@@ -141,7 +167,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
 
     /// Where the last save of the racks stands, for the mixer (`racksSaving`): "saved", "lost" (another computer's is
     /// newer), "full", or why it hasn't gone up yet.
-    fn racks_said(&self, said: &str) {
+    pub(super) fn racks_said(&self, said: &str) {
         if self.api.st.get("racksSaving").is_some_and(|was| was != said) {
             self.api.st.set("racksSaving", said);
             self.event(AccountEvent::ListsChanged);
@@ -150,7 +176,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
 
     pub(super) fn settle_racks(&self) {
         let said = self.api.st.get("racksSaving");
-        if said.is_none_or(|s| matches!(s.as_str(), "saved" | "lost" | "full")) {
+        if said.is_none_or(|s| sync::racks_settled(&s)) {
             return;
         }
         let here = self.api.st.get("racks").map(|v| sync::sync_hash(&v));
@@ -171,11 +197,16 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         let now = self.clock.now_ms();
         sync::scan(&st, &mut self.stamps, now);
         let mut changed = sync::unite(&st, &mut self.stamps, remote, now);
+        changed |= self.unite_rooms(remote, now);
         if let Some(e) = remote.get("racks")
             && self.stamps.get("racks").is_none_or(|s| e.t.0 > s.t)
             && let Some(key) = st.get("accountKey")
             && let Some(v) = e.v.as_deref().and_then(|v| seal::open(&key, "racks", v))
         {
+            // saved here and not yet up: theirs is newer, so ours was not saved
+            if self.stamps.get("racks").is_some_and(|s| s.up) {
+                self.racks_said("lost");
+            }
             st.set("racks", &v);
             let stamp = sync::Stamp {
                 t: e.t.0,
@@ -191,26 +222,48 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         }
     }
 
+    /// The account's rooms into this device's. One this device can't open is left as it is: ours never goes over it.
+    fn unite_rooms(&mut self, remote: &Doc, now: u64) -> bool {
+        let key = self.api.st.get("accountKey");
+        let (doc, _) = sync::open_secrets(key.as_deref(), remote);
+        let changed = sync::unite_rooms(&self.api.st, &mut self.stamps, &doc, now);
+        for k in ["rooms", "roomsGone"] {
+            if !doc.contains_key(k)
+                && remote.get(k).is_some_and(|e| e.v.is_some())
+                && let Some(s) = self.stamps.get_mut(k)
+            {
+                s.up = false;
+            }
+        }
+        changed
+    }
+
     /// Sends what waits; the answer is the account's whole doc. A failure waits 30 s.
     pub(super) async fn push(&mut self) -> Option<Doc> {
-        if self.api.st.get("account").is_none() || !self.stamps.values().any(|s| s.up) {
+        if self.api.st.get("account").is_none() || !self.stamps.values().any(|s| s.up) || self.api.st.unsure() {
             return None;
         }
         // a list replaces the account's whole: what it holds now is united into ours first, so nothing unseen is lost
         let mut doc = None;
-        if sync::LISTS.iter().any(|k| self.stamps.get(*k).is_some_and(|s| s.up)) {
+        let united = sync::LISTS.iter().chain(&["rooms", "roomsGone"]);
+        if { united }.any(|k| self.stamps.get(*k).is_some_and(|s| s.up)) {
             let a = match self.settings(json!({})).await {
                 Ok(a) => a,
                 Err(e) => return self.not_sent(&e),
             };
-            if sync::unite(&self.api.st, &mut self.stamps, &a.settings, self.clock.now_ms()) {
+            let now = self.clock.now_ms();
+            let lists = sync::unite(&self.api.st, &mut self.stamps, &a.settings, now);
+            if self.unite_rooms(&a.settings, now) || lists {
                 self.event(AccountEvent::ListsChanged);
             }
             self.save_stamps();
             doc = Some(a.settings);
         }
-        let mut set = sync::waiting(&self.api.st, &self.stamps);
-        if set.is_empty() && doc.is_some() {
+        let (mut set, held_back) = sync::waiting(&self.api.st, &self.stamps);
+        if held_back {
+            self.wait = RETRY_TICKS; // a write here failed: not asked again every 2 s
+        }
+        if set.is_empty() {
             return doc;
         }
         // the racks in a write of their own, next tick: beside 64 KB of settings they'd pass the server's body limit
@@ -233,6 +286,12 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                         && s.t == e.t.0
                     {
                         s.up = false;
+                        // the server stamps no later than its own time: with ours ahead, newer ones would look old
+                        if !skipped.contains(k)
+                            && let Some(kept) = out.settings.get(k)
+                        {
+                            s.t = s.t.min(kept.t.0);
+                        }
                     }
                 }
                 if let Some(s) = &mut self.vm.signed_in {
@@ -264,7 +323,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
     /// The account's doc as it comes: secrets opened with this device's key (one it can't open is left out, so this
     /// device keeps its own), then applied. `ask`: a first sign-in asks before this device's rooms go up. True when
     /// anything here changed.
-    async fn apply_remote(&mut self, remote: &Doc, first: bool, ask: bool) -> bool {
+    async fn apply_remote(&mut self, remote: &Doc, first: bool, ask: bool) -> Option<bool> {
         let key = self.api.st.get("accountKey");
         let (doc, plain) = sync::open_secrets(key.as_deref(), remote);
         if ask {
@@ -276,7 +335,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             .filter(|k| !doc.contains_key(*k))
             .map(|k| (k.clone(), self.stamps.get(k).cloned()))
             .collect();
-        let changed = sync::apply(&self.api.st, &mut self.stamps, &doc, first, now);
+        let changed = sync::apply(&self.api.st, &mut self.stamps, &doc, first, now)?;
         for (k, was) in shut {
             let here = self.api.st.get(&k).map(|v| sync::Stamp {
                 t: remote[&k].t.0,
@@ -299,7 +358,16 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             }
         }
         self.save_stamps();
-        changed
+        Some(changed)
+    }
+
+    /// The merge of a first sign-in (or a first key) stopped at a settings file: signed out, so that nothing here goes
+    /// over the account's.
+    fn not_merged(&mut self) {
+        self.forget();
+        self.event(AccountEvent::Error(
+            "Couldn't read or save your settings files, so you're signed out. Sign in again.".into(),
+        ));
     }
 
     /// A first sign-in would send this device's rooms (with their passwords) and admin keys up: asked first. No keeps
@@ -375,6 +443,8 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             _ => st.remove("accountKey"),
         }
         st.set("accountKsalt", &out.ksalt);
+        // until the merge is done: cut off before, the next launch signs out (`launch`)
+        st.set("accountChanging", "1");
         st.set("account", &out.token);
         st.remove("accountSync");
         self.stamps.clear();
@@ -388,11 +458,20 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             // this device's settings become the account's
             sync::scan(&st, &mut self.stamps, self.clock.now_ms());
             self.save_stamps();
+            st.remove("accountChanging");
             self.push().await;
             false
         } else {
             let remote = self.settings(json!({})).await?.settings;
             let changed = self.apply_remote(&remote, true, true).await;
+            if self.cmds.is_closed() {
+                return Ok(()); // the app closed under the question: that wasn't an answer
+            }
+            let Some(changed) = changed else {
+                self.not_merged();
+                return Ok(());
+            };
+            st.remove("accountChanging");
             self.push().await;
             changed
         };
@@ -474,6 +553,12 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             })
             .cloned()
             .collect();
+        // another account signing in here must not lose what this one forgot or deleted (the account has them now)
+        for k in ["roomsGone", "presetsGone"] {
+            if self.stamps.get(k).is_some_and(|s| !s.up) {
+                st.remove(k);
+            }
+        }
         let body = if everywhere { json!({ "all": true }) } else { json!({}) };
         // signed out here either way
         let _ = self.api.call::<Value>("logout", body).await;
@@ -507,6 +592,48 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         self.devices().await;
     }
 
+    /// The account's secrets (`doc`) sealed under `key`, opened with `old`; a change waiting here goes in instead of
+    /// the account's value. Also which did, to mark as sent.
+    fn resealed(
+        &self,
+        doc: &Doc,
+        old: Option<&str>,
+        key: Option<&str>,
+    ) -> (BTreeMap<String, SettingEntry>, Vec<(String, String)>) {
+        let st = &self.api.st;
+        let mut set = BTreeMap::new();
+        // what went in from here, not yet on the account: marked sent once the change is through
+        let mut mine = Vec::new();
+        if let Some(key) = key {
+            for (k, e) in doc {
+                let Some(v) = e.v.as_deref().filter(|_| seal::is_secret(k)) else {
+                    continue;
+                };
+                // as `sync::waiting`: only the value that was stamped
+                let waiting = (self.stamps.get(k).filter(|s| s.up && s.t >= e.t.0))
+                    .and_then(|s| st.get(k).filter(|v| s.hash == Some(sync::sync_hash(v))));
+                let plain = if let Some(here) = waiting {
+                    mine.push((k.clone(), here.clone()));
+                    Some(here)
+                } else if seal::is_envelope(k, v) {
+                    old.and_then(|old| seal::open(old, k, v))
+                } else {
+                    Some(v.to_owned())
+                };
+                if let Some(sealed) = plain.and_then(|p| seal::seal(key, k, &p)) {
+                    set.insert(
+                        k.clone(),
+                        SettingEntry {
+                            v: Some(sealed),
+                            t: Ms(self.clock.now_ms()),
+                        },
+                    );
+                }
+            }
+        }
+        (set, mine)
+    }
+
     /// A new password: the account's secrets sealed again under its key (opened with this device's key, or the old
     /// password's), sent with the change; the server can't. A Discord-only account sets its first one with no current.
     async fn change_password(&mut self, current: &str, next: &str) {
@@ -538,36 +665,14 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                 .filter(|_| !current.is_empty())
                 .map(|s| seal::sync_key(current, s))
         });
-        let mut set = BTreeMap::new();
-        // what went in from here, not yet on the account: marked sent once the change is through
-        let mut mine = Vec::new();
-        if let Some(key) = &key {
-            for (k, e) in &a.settings {
-                let Some(v) = e.v.as_deref().filter(|_| seal::is_secret(k)) else {
-                    continue;
-                };
-                let waiting = (self.stamps.get(k).filter(|s| s.up && s.t >= e.t.0)).and_then(|_| st.get(k));
-                let plain = if let Some(here) = waiting {
-                    mine.push((k.clone(), here.clone()));
-                    Some(here)
-                } else if seal::is_envelope(k, v) {
-                    old.as_deref().and_then(|old| seal::open(old, k, v))
-                } else {
-                    Some(v.to_owned())
-                };
-                if let Some(sealed) = plain.and_then(|p| seal::seal(key, k, &p)) {
-                    set.insert(
-                        k.clone(),
-                        SettingEntry {
-                            v: Some(sealed),
-                            t: Ms(self.clock.now_ms()),
-                        },
-                    );
-                }
-            }
-        }
+        self.unite_rooms(&a.settings, self.clock.now_ms());
+        let (set, mine) = self.resealed(&a.settings, old.as_deref(), key.as_deref());
         let body = json!({ "password": current, "next": next, "set": set });
-        let out = match self.call::<api::Password>("password", body).await {
+        st.set("accountChanging", "1");
+        // on the disk before the change can go through (the desktop writes a moment later)
+        self.clock.sleep(MARKED).await;
+        let answer = self.call::<api::Password>("password", body).await;
+        let out = match answer {
             Ok(o) => o,
             Err(Fail::Offline) => {
                 // the answer was lost: the change may have gone through, and then this device's key is the old one's
@@ -576,10 +681,14 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                     "Couldn't confirm the password change. Sign in again.".into(),
                 ));
             }
-            Err(e) => return self.error(&e),
+            Err(e) => {
+                st.remove("accountChanging");
+                return self.error(&e);
+            }
         };
         st.set("accountKey", &key.unwrap_or_else(|| seal::sync_key(next, &out.ksalt)));
         st.set("accountKsalt", &out.ksalt);
+        st.remove("accountChanging");
         for (k, v) in mine {
             let stamp = sync::Stamp {
                 t: self.clock.now_ms(),
@@ -599,7 +708,10 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         ));
         let mut reload = false;
         if was_keyless && let Ok(a) = self.settings(json!({})).await {
-            reload = self.apply_remote(&a.settings, true, false).await;
+            match self.apply_remote(&a.settings, true, false).await {
+                Some(changed) => reload = changed,
+                None => return self.not_merged(),
+            }
         }
         match out.recovery {
             Some(code) => self.event(AccountEvent::Recovery { code, reload }),
@@ -651,8 +763,10 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         }
         self.api.st.set("accountKey", &key);
         self.paint();
-        if self.apply_remote(&a.settings, true, false).await {
-            self.event(AccountEvent::SettingsChanged);
+        match self.apply_remote(&a.settings, true, false).await {
+            Some(true) => self.event(AccountEvent::SettingsChanged),
+            Some(false) => {}
+            None => self.not_merged(),
         }
     }
 

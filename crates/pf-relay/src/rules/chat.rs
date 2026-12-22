@@ -64,6 +64,7 @@ pub const LIM_SOUND: Limit = lim(1, 2000, "Wait a moment between sounds.");
 pub const LIM_AVATAR: Limit = lim(1, 2000, "too many");
 pub const LIM_PROFILE: Limit = lim(1, 2000, "too many");
 pub const LIM_EE: Limit = lim(5, 10_000, "Slow down: too many changes at once.");
+pub const LIM_LOOK: Limit = lim(5, 10_000, "Slow down: too many changes at once.");
 pub const LIM_MAGIC: Limit = lim(10, 10_000, "Slow down: too many changes at once.");
 pub const LIM_TYPING: Limit = lim(1, 2000, "too many");
 pub const LIM_SEARCH: Limit = lim(10, 60_000, "Slow down a little: too many searches this minute.");
@@ -1184,6 +1185,7 @@ pub fn events_for(events: Option<&Value>, me: &Who) -> (Vec<Value>, Vec<Value>) 
 const BOARD_MAX: usize = 48;
 const EMOJI_MAX: usize = 50;
 const EMOJI_PIC_MAX: usize = 8192;
+const ROOM_PIC_MAX: usize = 65536;
 
 fn sound_url_ok(u: &str) -> bool {
     u.strip_prefix("https://www.myinstants.com/media/sounds/")
@@ -1229,13 +1231,39 @@ pub fn emoji_of(e: &Value) -> Option<Value> {
     let pic = e
         .get("pic")
         .and_then(Value::as_str)
-        .filter(|p| js_len(p) <= EMOJI_PIC_MAX)?;
-    let body = pic
+        .filter(|p| pic_ok(p, EMOJI_PIC_MAX))?;
+    Some(json!({"name": name, "pic": pic}))
+}
+
+/// A room's display name (#621): cleaned like other text, up to 40 characters; empty clears it.
+pub fn room_name_change(msg: &Value) -> Result<String, String> {
+    if !msg.get("name").is_some_and(Value::is_string) {
+        return Err("A room name is up to 40 characters.".into());
+    }
+    Ok(plain(msg.get("name"), 40))
+}
+
+/// A room's picture (#622): a PNG or GIF data URL up to 64 KB; null removes it (empty).
+pub fn room_pic_change(msg: &Value) -> Result<String, String> {
+    match msg.get("pic") {
+        Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(p)) if pic_ok(p, ROOM_PIC_MAX) => Ok(p.clone()),
+        _ => Err("A room picture is a PNG or GIF up to 64 KB.".into()),
+    }
+}
+
+/// A PNG's or GIF's own first bytes, as a data URL of at most `max` characters.
+fn pic_ok(pic: &str, max: usize) -> bool {
+    let Some(body) = pic
         .strip_prefix("data:image/png;base64,iVBORw0KGgo")
-        .or_else(|| pic.strip_prefix("data:image/gif;base64,R0lGOD"))?;
+        .or_else(|| pic.strip_prefix("data:image/gif;base64,R0lGOD"))
+    else {
+        return false;
+    };
     let t = body.trim_end_matches('=');
-    (body.len() - t.len() <= 2 && t.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/'))
-        .then(|| json!({"name": name, "pic": pic}))
+    js_len(pic) <= max
+        && body.len() - t.len() <= 2
+        && t.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/')
 }
 
 pub fn emoji_change(list: &[Value], msg: &Value, admin: bool) -> Result<Vec<Value>, String> {

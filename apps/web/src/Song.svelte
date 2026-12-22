@@ -1,11 +1,13 @@
 <script>
   // An open song (#1134): the mix with a playhead, its tracks and takes, who is recording, and the song's chat.
   // Everything is pf-core's `JamVm.open` (the song as the room will have it); the page only draws it and plays it.
-  import { untrack, onDestroy } from 'svelte';
+  import { untrack, onDestroy, tick } from 'svelte';
   import { core, send, myVoice } from './core.svelte.js';
   import { player, use, play, pause, release, seek, want, toggleLoop, toggleClick } from './jam-play.svelte.js';
   import Timeline from './Timeline.svelte';
   import { ui, joinVoice } from './page.svelte.js';
+  import { rec, stop as stopTake } from './record.svelte.js';
+  import Recorder from './Recorder.svelte';
   import Icon from './Icon.svelte';
   import Linked from './Linked.svelte';
   import SongNotes from './SongNotes.svelte';
@@ -35,6 +37,17 @@
 
   $effect(() => {
     if (chat?.unread && ui.visible) send('markRead', { channel: chat.name });
+  });
+
+  // the sidebar's Chat row: down to the song's chat (a computer types there at once; a phone's keyboard waits for a tap)
+  let chatBox = $state();
+  $effect(() => {
+    if (!chatBox || ui.songChat !== open?.id) return;
+    ui.songChat = '';
+    tick().then(() => {
+      chatBox?.scrollIntoView();
+      if (!ui.phone) chatBox?.querySelector('input').focus({ preventScroll: true });
+    });
   });
 
   // the song's own voice channel: talk while you listen (core's `voices` says who's in it)
@@ -69,7 +82,7 @@
   {:else}
     <div class="transport" role="group" aria-label="Transport">
       <button class="icon to-start" aria-label="Back to the start" onclick={() => seek(player.loopOn && player.loop ? player.loop[0] : 0)}><Icon name="skip-back" /></button>
-      <button class="primary round" aria-label={player.playing || player.loading ? 'Pause' : 'Play'} onclick={() => (player.playing || player.loading ? pause() : play())}>
+      <button class="primary round" aria-label={player.playing || player.loading ? 'Pause' : 'Play'} onclick={() => (rec.state === 'recording' ? stopTake() : player.playing || player.loading ? pause() : play())}>
         <Icon name={player.playing || player.loading ? 'pause' : 'play'} />
       </button>
       <div class="lcd">
@@ -81,6 +94,7 @@
       <button class="icon mode" aria-label="Loop" title="Loop the cycle on the ruler" aria-pressed={player.loopOn} onclick={toggleLoop}><Icon name="repeat" /></button>
       <button class="icon mode" aria-label="Click" title="The metronome: only you hear it" aria-pressed={player.click} onclick={toggleClick}><Icon name="metronome" /></button>
     </div>
+    <Recorder {open} />
     {#if player.loading}<p class="hint" role="status">Loading the takes…</p>{/if}
     {#if player.error}<p class="hint warn" role="alert">{player.error}</p>{/if}
 
@@ -99,7 +113,7 @@
 
     <SongNotes {open} />
 
-    <section class="song-chat" aria-label="Song chat">
+    <section class="song-chat" aria-label="Song chat" bind:this={chatBox}>
       <h3><Icon name="message-square" /> Song chat</h3>
       <ul class="found">
         {#each chat?.messages ?? [] as m (m.key)}<li><b>{m.name}</b> <Linked text={m.text} /></li>{:else}<li class="empty">No messages about this song yet.</li>{/each}

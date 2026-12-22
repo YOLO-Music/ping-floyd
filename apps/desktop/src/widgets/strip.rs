@@ -30,15 +30,22 @@ pub fn frame(id: impl Into<gpui::ElementId>, color: u32) -> gpui::Stateful<gpui:
             false,
         )])
         .child(
-            div()
-                .h(px(4.))
+            top_bar(rgb(color))
                 .mt(px(-4.))
                 .mx(px(-4.))
                 .mb(px(1.))
-                .rounded_t(px(10.))
-                .bg(rgb(color))
                 .shadow(vec![look::glow(color, 12., 0.55)]),
         )
+}
+
+/// The 4 px bar along a strip's top: the top of a rounded slab, so its corners follow the strip's and don't stick
+/// out (a 4 px element can't round that far itself).
+pub fn top_bar(fill: impl Into<gpui::Fill>) -> gpui::Div {
+    div()
+        .h(px(4.))
+        .flex_none()
+        .overflow_hidden()
+        .child(div().h(px(20.)).rounded(px(9.)).bg(fill))
 }
 
 /// The name in a strip's head: one line, ending in … when it doesn't fit.
@@ -64,7 +71,7 @@ pub fn peak_readout(id: impl Into<gpui::ElementId>, label: &str, meter: &Meter) 
         .id(id)
         .role(Role::Button)
         .aria_label(format!("{label} peak {peak} dB, click to reset"))
-        .h(px(look::READOUT_H))
+        .h(gpui::rems(look::READOUT_H / 16.)) // rows with words grow with the zoom
         .flex_none()
         .text_color(rgb(readout_color(tone)))
         .child(peak)
@@ -84,7 +91,7 @@ pub fn fader_zone(shrink: f32, height: f32) -> gpui::Div {
 /// The foot under the fader: the same rows at the same heights on every strip and the pinned ones.
 pub fn foot(full: bool) -> gpui::Div {
     div()
-        .h(px(if full { look::FOOT_H } else { look::FOOT_C }))
+        .h(gpui::rems(if full { look::FOOT_H } else { look::FOOT_C } / 16.))
         .flex_none()
         .pt_1()
         .flex()
@@ -96,7 +103,7 @@ pub fn foot(full: bool) -> gpui::Div {
 pub fn fader_value(text: String) -> gpui::Div {
     div()
         .flex_1()
-        .h(px(look::READOUT_H))
+        .h(gpui::rems(look::READOUT_H / 16.))
         .flex()
         .justify_center()
         .text_size(gpui::rems(11. / 16.))

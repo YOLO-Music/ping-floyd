@@ -117,6 +117,7 @@ A full welcome (`createRoom().welcome` in room-core.ts):
 | `jamKey` | string (uuid) | lets this socket download the room's audio over HTTP while it's connected |
 | `open` | `true`, or absent | anyone may join without the password (#483) |
 | `babytalk`, `babySeed` | `true` and a positive integer, or absent | baby talk is on (#683) |
+| `roomName`, `roomPic` | string, or absent | the display name (#621, up to 40 characters) and picture (#622, a PNG or GIF data URL up to 64 KB). In a lite welcome too |
 | `iceServers` | RTCIceServer[] | **worker only**, and only when someone else is here or the room is over a day old: Cloudflare TURN logins valid an hour. Without them the app uses its default STUN servers (`rtc.iceServers` in rtc.ts) |
 | `offline` | `{who, name, pic?, seen}[]` | **worker only:** signed-in accounts not here, last seen first, at most `OFFLINE_MAX` (100) |
 | `fileMax` | number | **worker only:** chat files up to this size (`CHAT_FILE.MAX`, 25 MiB) are stored in the room; without it every file goes peer to peer |
@@ -152,6 +153,7 @@ A **lite welcome** has `v`, `id`, `lite: true`, `channels`, `voiceChannels`, `hi
 | `offline` | `who, name, pic?, seen` | **worker only:** a signed-in account's last device left (not by `leave`) |
 | `moved` | | your account joined voice on another device (#560): this socket is out of voice now, still in the room |
 | `open` | `open: boolean` | an admin opened or closed the room |
+| `roomLook` | `name?`, `pic?` | the display name or picture changed: both as they are now, an absent one unset. Older apps skip it |
 | `babytalk` | `on`, `seed?` | baby talk turned on (a new seed each time) or off |
 | `ee` | `ee: string[]` | the room's extra surprise phrases, to everyone after each change (`eeChange`); the answer to `admin ee` |
 | `channels` | `channels, topics` | text channels or topics changed |
@@ -246,6 +248,8 @@ Unknown `do`: notice "Unknown command." Not an admin: "Only room admins can do t
 | `magic` | `op: 'get' \| 'toggle' \| 'all' \| 'save' \| 'remove'` (`magicChange`) | the list `{t:'magic', magic}` goes to admins only; `LIMITS.magic` (10 per 10 s), exempt |
 | `babytalk` | `on: boolean` | `{t:'babytalk'}` and a notice to everyone; `LIMITS.babytalk` (5 per 10 s), exempt |
 | `ee` | `op: 'add' \| 'remove'`, `phrase` (2 to 60 letters, numbers and spaces) | `{t:'ee', ee}` to everyone and a notice to the sender; `LIMITS.ee` (`room-core.ts` `ee`) |
+| `roomname` | `name` (cleaned, cut to 40 characters; empty clears) | `{t:'roomLook'}` to everyone and a "renamed the room" notice; `LIMITS.roomLook` (5 per 10 s), exempt |
+| `roompic` | `pic` (a PNG or GIF data URL up to `ROOM_PIC_MAX`, 65536; `null` removes) | `{t:'roomLook'}` to everyone; `LIMITS.roomLook` |
 | `claim` | | **worker:** a room with no admin makes a member who joined by password (not only through open) its admin. **Host:** "The host is the admin here." |
 | `password` | `password` (`''` removes it: invite-only) | **worker:** stored hashed; everyone gets a new `peek`. **Host:** "Change a hosted room's password in the host's app." |
 | `access` | | **worker:** `{t:'access', grants: {who, by, at}[], invites}`. **Host:** notice |

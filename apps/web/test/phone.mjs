@@ -17,7 +17,7 @@ import { rules } from './rules.mjs';
 const ROOT = path.resolve(import.meta.dirname, '../../..');
 const DIST = path.join(ROOT, 'apps/web/dist');
 const OFF = Number(process.env.PF_PORT_OFFSET ?? 0);
-const [WR, INSP, CDP, KLIPY, NWR, NINSP, GOOG, CDP2] = [8987, 8988, 9581, 8989, 8993, 8994, 8992, 9582].map((p) => p + OFF);
+const [WR, INSP, CDP, KLIPY, NWR, NINSP, GOOG, CDP2, CDP3] = [8987, 8988, 9581, 8989, 8993, 8994, 8992, 9582, 9583].map((p) => p + OFF);
 const SITE = `http://127.0.0.1:${WR}`;
 const CHROME = process.env.CHROME ?? { darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe' }[process.platform] ?? 'google-chrome';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -132,7 +132,7 @@ async function chrome(port) {
     });
   return { port, browser };
 }
-const chromes = [await chrome(CDP), await chrome(CDP2)];
+const chromes = [await chrome(CDP), await chrome(CDP2), await chrome(CDP3)]; // each its own profile: the account's stored settings stay the account's
 
 // A page over the DevTools protocol: evaluate(expr) runs an async body in it and returns its value.
 // phone: true (390 px touch), 'tablet' (834 px touch), false (a computer)
@@ -225,6 +225,458 @@ const join = (p, room, name) =>
 const click = (p, sel) => p.evaluate(`$(${JSON.stringify(sel)}).click()`);
 const clickText = (p, sel, text) => p.evaluate(`const el = $$(${JSON.stringify(sel)}).find((e) => e.textContent.includes(${JSON.stringify(text)})); if (!el) throw new Error('no ' + ${JSON.stringify(text)}); el.click()`);
 const fill = (p, sel, v) => p.evaluate(`const el = $(${JSON.stringify(sel)}); el.value = ${JSON.stringify(v)}; el.dispatchEvent(new Event('input', { bubbles: true }))`);
+const { client } = createRequire(import.meta.url)('../../../server/test-client.js');
+// --- A take recorded in the browser (#868). No mic and no sound: the "mic" is the page's own output, delayed by 80 ms
+// inside its audio graph, so what the take must hold is known to the sample. (Through a MediaStream instead, Chrome
+// buffers each open a little differently: 0 to 9 ms of error that is the loopback's, not the app's.) ---
+const LOOPBACK = `const connect = AudioNode.prototype.connect;
+  AudioNode.prototype.connect = function (to, ...a) { if (this.context.__loop && to === this.context.destination) connect.call(this, this.context.__loop); return connect.call(this, to, ...a); };
+  const on = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'onmessage');
+  Object.defineProperty(WebSocket.prototype, 'onmessage', { get: on.get, set(f) { on.set.call(this, f && ((e) => (window.__lag && String(e.data).includes('"muted":true') ? setTimeout(() => f.call(this, e), __lag) : f.call(this, e)))); } });
+  const realGum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia = async (k) => { if (window.__call || k?.audio?.channelCount !== 1 || k.audio.echoCancellation !== false) return realGum(k); window.__gum = k; const c = new AudioContext(); const out = c.createMediaStreamDestination().stream; c.close(); out.__loop = true; window.__take = out; return out; };
+  const realSource = AudioContext.prototype.createMediaStreamSource;
+  AudioContext.prototype.createMediaStreamSource = function (stream) { if (!stream.__loop) return realSource.call(this, stream); this.__loop ??= new DelayNode(this, { delayTime: 0.08 }); const g = new GainNode(this); connect.call(this.__loop, g); return g; };`;
+async function recording() {
+  const room = `rec${Date.now().toString(36)}`;
+  const r = await page(false, chromes[2]);
+  await r.send('Page.addScriptToEvaluateOnNewDocument', { source: LOOPBACK });
+  await r.go(SITE);
+  await join(r, room, 'rio');
+  await r.until(`return !!$('.composer textarea')`, 15000);
+  const sam = client(room, { port: WR });
+  await sam.join('sam', 'pf-web-test-pw');
+  const { jamKey } = await sam.next('welcome');
+  await sam.send({ t: 'jam', do: 'new', name: 'Demo tape', bpm: 120 });
+  const id = (await sam.next('jamSong')).song.id;
+  await sam.send({ t: 'jam', do: 'open', song: id });
+  await sam.next('jamSong');
+  await clickText(r, '.sidebar .chan', 'Jam room');
+  await r.until(`return /Demo tape/.test($('.songs')?.textContent)`, 10000);
+  await clickText(r, '.song-row', 'Demo tape');
+  await r.until(`return !!$('.main .song .transport')`, 10000);
+  const button = (name) => clickText(r, '.recorder .chip', name);
+  const status = () => r.evaluate(`return $('.recorder')?.textContent`);
+  await button('Record a new track');
+  check('record: the first arm asks for headphones, once', await r.until(`return /Wear headphones/.test($('dialog')?.textContent ?? '')`), await status());
+  await clickText(r, 'dialog button', 'Got it');
+  await r.until(`return !$('dialog[open]')`);
+  await button('Measure latency');
+  const measured = await r.until(`return +localStorage.jamWebLatency || 0`, 10000);
+  check('record: tap-to-measure hears its clicks back (80 ms of loop)', measured > 0.079 && measured < 0.082, `${measured} ${await status()}`);
+  await click(r, '.transport [aria-label="Click"]');
+  const take = async () => {
+    await button('Record');
+    check('record: recording after the count-in starts, on the record lock', await r.until(`return /Stop/.test($('.rec-button').textContent)`, 10000), await status());
+    await sleep(5000); // a 2 s bar of count-in, then 3 s
+    await button('Stop');
+  };
+  await take();
+  const gum = await r.evaluate(`return JSON.stringify(__gum.audio)`);
+  check('record: the mic is asked with echo cancellation, noise suppression and AGC off', /"echoCancellation":false,"noiseSuppression":false,"autoGainControl":false/.test(gum), gum);
+  // the room's clip: what sam gets
+  const clipsNow = async (test) => {
+    for (;;) {
+      const { song } = await sam.next('jamSong');
+      const c = song.tracks.flatMap((t) => t.clips);
+      if (test(c)) return { song, clip: c[0] };
+    }
+  };
+  const first = await clipsNow((c) => c.length === 1);
+  const { clip } = first;
+  check('record: the take lands on a new track at bar 1 for everyone, about 3 s long', clip.start === 0 && clip.length > 96000 && clip.length < 240000, JSON.stringify(clip));
+  // where each metronome click sits in the take against the beat it was played on (a beat is 24000 samples)
+  const off = async (c) => {
+    const wav = Buffer.from(await (await fetch(`${SITE}/room/${room}/jam/blob/${c.blob}?key=${jamKey}`)).arrayBuffer());
+    const out = [];
+    for (let i = c.in, last = -Infinity; i < Math.min(c.in + c.length, (wav.length - 44) / 3); i++) {
+      if (Math.abs(wav.readIntLE(44 + i * 3, 3)) < 0.02 * 8388607) continue;
+      const at = c.start + i - c.in;
+      if (i - last > 12000 && i - c.in > 100) out.push((at - Math.round(at / 24000) * 24000) / 48);
+      last = i;
+    }
+    return out;
+  };
+  const errors = await off(clip);
+  const worst = Math.max(...errors.map(Math.abs));
+  check('record: every click lands within 1 ms of its beat (measured latency)', errors.length >= 4 && worst < 1, `${errors.length} clicks, ms: ${errors.map((e) => e.toFixed(2)).join(' ')}`);
+  console.log(`     placement error: ${errors.length} clicks, worst ${worst.toFixed(2)} ms, mean ${(errors.reduce((x, y) => x + y, 0) / errors.length).toFixed(2)} ms; measured round trip ${(measured * 1000).toFixed(1)} ms`);
+
+  await r.shot('web-record-take');
+  // letters on the accent (avatars, the room's tile), in every theme and with every accent
+  await click(r, '.me-row [aria-label="Settings"]');
+  await r.until(`return !!$('dialog .theme-chip')`);
+  const low = await r.evaluate(`const lum = (c) => { const [r, g, b] = c.match(/[0-9.]+/g).slice(0, 3).map((n) => n / 255).map((n) => (n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+    const tick = () => new Promise((f) => setTimeout(f, 250)), out = [];
+    const accents = () => $$('dialog [aria-label="Accent colour"] button');
+    for (let t = 0; t < $$('dialog .theme-chip').length; t++) for (let a = 0; a < accents().length; a++) {
+      $$('dialog .theme-chip')[t].click(); accents()[a].click(); await tick();
+      for (const s of ['.avatar', '.room-icon.here']) { const e = getComputedStyle($(s)), x = lum(e.color), y = lum(e.backgroundColor), n = (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); if (n < 4.5) out.push($$('dialog .theme-chip')[t].textContent.trim() + '/' + a + ' ' + s + ' ' + n.toFixed(2)); }
+    }
+    accents()[0].click(); $$('dialog .theme-chip').find((b) => b.textContent.trim() === 'Light').click(); await tick();
+    return out.join(', ');`);
+  check('letters on the accent read at 4.5:1 or more in every theme and with every accent', low === '', low);
+  await r.key('Escape');
+  await r.until(`return !$('dialog[open]')`);
+  await r.shot('web-record-take-light');
+  await click(r, '.me-row [aria-label="Settings"]');
+  await r.until(`return !!$('dialog .theme-chip')`);
+  await r.evaluate(`$$('dialog .theme-chip')[0].click()`);
+  await r.key('Escape');
+  await r.until(`return !$('dialog[open]')`);
+  // never lose a take: the upload fails, the page reloads, and it is still there to send
+  const intoSong = async (p) => {
+    await p.until(`return !!$('.composer textarea')`, 15000);
+    await clickText(p, '.sidebar .chan', 'Jam room');
+    await p.until(`return /Demo tape/.test($('.songs')?.textContent)`, 10000);
+    await clickText(p, '.song-row', 'Demo tape');
+    await p.until(`return !!$('.main .song .transport')`, 10000);
+  };
+  const arm = (p) => p.evaluate(`$('.track .lamp.arm').click()`);
+  const pending = (p) => p.evaluate(`return [...$$('.recorder .pending')].map((e) => e.textContent).join()`);
+  await arm(r);
+  await r.evaluate(`const f = fetch; window.fetch = (u, o) => (o?.method === 'POST' && String(u).includes('/jam/') ? Promise.reject(new TypeError('offline')) : f(u, o))`);
+  await take();
+  check('record: a failed upload keeps the take, with Try again, Save and Discard', await r.until(`return /isn't in the room yet: Couldn't reach the room/.test($('.pending')?.textContent ?? '') && ['Try again', 'Save file', 'Discard'].every((w) => $$('.pending .chip').some((c) => c.textContent.trim() === w))`, 10000), await status());
+  await r.shot('web-record-failed');
+  await r.go(SITE);
+  await join(r, room, 'rio');
+  await intoSong(r);
+  check('…and it is still there after a reload', /isn't in the room yet/.test((await r.until(`return $('.pending')?.textContent`, 10000)) ?? ''), await pending(r));
+  await r.evaluate(`window.__dl = []; const c = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.download) return void __dl.push(this.download); return c.call(this); }`);
+  await clickText(r, '.pending .chip', 'Save file');
+  const saved = await r.until(`return __dl[0]`);
+  check('…Save file gives it as a WAV', /^Demo tape .*\.wav$/.test(saved), saved);
+  await clickText(r, '.pending .chip', 'Try again');
+  const second = await clipsNow((c) => c.some((x) => x.lanes?.length === 2));
+  check('…Try again lands it over the first take, in its take folder, and the card goes', second.song.tracks[0].clips.length === 1 && (await r.until(`return !$('.pending')`, 10000)), JSON.stringify(second.clip));
+  // the page closes in the middle of a take
+  await arm(r);
+  await button('Record');
+  await r.until(`return /Stop/.test($('.rec-button')?.textContent)`, 10000);
+  await sleep(4000);
+  await r.close();
+  const back = await page(false, chromes[2]);
+  await back.go(SITE);
+  await join(back, room, 'rio');
+  await intoSong(back);
+  check('record: a page closed mid-take still has what was recorded', await back.until(`return /isn't in the room yet/.test($('.pending')?.textContent ?? '')`, 10000), await pending(back));
+  await clickText(back, '.pending .chip', 'Try again');
+  const third = await clipsNow((c) => c.some((x) => x.lanes?.length === 3));
+  check('…and it lands', third.clip.lanes[2].length > 24000, JSON.stringify(third.clip.lanes));
+  await back.shot('web-record-takes');
+  // leaving the song mid-take keeps it too
+  await arm(back);
+  await clickText(back, '.recorder .chip', 'Record');
+  await back.until(`return /Stop/.test($('.rec-button')?.textContent)`, 10000);
+  await sleep(3500);
+  await click(back, '[aria-label="Back to songs"]');
+  await clipsNow((c) => c.some((x) => x.lanes?.length === 4));
+  check('record: leaving the song mid-take stops it and sends it', true);
+  // starting and failing: in a call, with takes that can be made slow or not come at all
+  const q = await page(false, chromes[2]);
+  await q.send('Page.addScriptToEvaluateOnNewDocument', { source: LOOPBACK });
+  const fresh = async (blobs) => {
+    await q.go(SITE);
+    await join(q, room, 'max');
+    await q.until(`return !!$('.composer textarea')`, 15000);
+    await q.evaluate(`const f = fetch; window.__post = 1; window.fetch = async (u, o) => {
+      if (String(u).includes('/jam/blob/')) { if (${JSON.stringify(blobs)} === 'fail') return new Response('', { status: 500 }); if (${JSON.stringify(blobs)} === 'slow') { window.__slow = (window.__slow || 0) + 1; await new Promise((r) => setTimeout(r, 4000)); window.__slow--; } }
+      if (o?.method === 'POST' && String(u).includes('/jam/') && !window.__post) throw new TypeError('offline');
+      return f(u, o); }`);
+    await q.evaluate(`window.__call = 1`); // the call's mic is Chrome's fake device
+    await clickText(q, '.sidebar .chan', 'lounge');
+    await q.until(`return $$('.main button').some((b) => b.textContent.includes('Join'))`, 5000);
+    await clickText(q, '.main button', 'Join');
+    check('record: (fixture) in the call', await q.until(`return !!$('.voice-bar')`, 10000), await q.evaluate(`return $('.sidebar').textContent`));
+    await sleep(1500);
+    await q.evaluate(`window.__call = 0`);
+    await clickText(q, '.sidebar .chan', 'Jam room');
+    await q.until(`return /Demo tape/.test($('.songs')?.textContent)`, 10000);
+    await clickText(q, '.song-row', 'Demo tape');
+    await q.until(`return !!$('.track .lamp.arm')`, 10000);
+    await arm(q);
+  };
+  const muted = () => q.evaluate(`return !!$('.me-row [aria-label="Unmute"]')`);
+  const recording_ = () => q.until(`return /Stop/.test($('.rec-button')?.textContent)`, 10000);
+  await fresh('fail');
+  await q.evaluate(`window.__lag = 1500`);
+  await clickText(q, '.recorder .chip', 'Record');
+  await q.until(`return /didn't download/.test($('.recorder')?.textContent)`, 10000);
+  await sleep(1500);
+  check('record: a start that fails leaves your mic in the call as it was', !(await muted()), await q.evaluate(`return $('.recorder')?.textContent`));
+  await fresh('');
+  await q.evaluate(`window.__lag = 1500`);
+  await clickText(q, '.recorder .chip', 'Record');
+  await recording_();
+  check('record: a take mutes you in the call', await q.until(`return !!$('.me-row [aria-label="Unmute"]')`, 5000));
+  await sleep(3500);
+  await clickText(q, '.recorder .chip', 'Stop');
+  check('…and its end unmutes you', await q.until(`return !!$('.me-row [aria-label="Mute"]')`, 5000));
+  await q.until(`return !$('.pending') && !$('.rec-button')?.disabled`, 10000);
+  await clickText(q, '.recorder .chip', 'Record');
+  await recording_();
+  await q.until(`return !!$('.me-row [aria-label="Unmute"]')`, 5000);
+  await q.evaluate(`$('.me-row [aria-label="Unmute"]').click()`);
+  await q.until(`return !!$('.me-row [aria-label="Mute"]')`, 5000);
+  await q.evaluate(`$('.me-row [aria-label="Mute"]').click()`);
+  await sleep(3000);
+  await clickText(q, '.recorder .chip', 'Stop');
+  await sleep(1500);
+  check('record: unmuted and muted again by hand mid-take, you stay muted after it', await muted());
+  await q.evaluate(`$('.me-row [aria-label="Unmute"]').click()`);
+  // out of the call mid-take, and back in
+  await q.until(`return !$('.pending') && !$('.rec-button')?.disabled`, 10000);
+  await clickText(q, '.recorder .chip', 'Record');
+  await recording_();
+  await sleep(3000);
+  await q.evaluate(`$('[aria-label="Leave voice"]').click()`);
+  await sleep(1000);
+  await clickText(q, '.recorder .chip', 'Stop');
+  await sleep(1500);
+  await q.evaluate(`window.__call = 1`);
+  await clickText(q, '.sidebar .chan', 'lounge');
+  await q.until(`return $$('.main button').some((b) => b.textContent.includes('Join'))`, 5000);
+  await clickText(q, '.main button', 'Join');
+  await q.until(`return !!$('.voice-bar')`, 10000);
+  await sleep(2500);
+  check('record: leaving the call mid-take and joining again, you are not left muted', !(await muted()));
+  // the mic goes away while the takes are still coming
+  await fresh('slow');
+  await clickText(q, '.recorder .chip', 'Record');
+  await q.until(`return !!window.__take && $('.rec-button')?.disabled`, 5000);
+  await sleep(1000);
+  await q.evaluate(`__take.getAudioTracks()[0].dispatchEvent(new Event('ended'))`);
+  await q.until(`return window.__slow === 0`, 30000);
+  await sleep(3000);
+  const loop = await q.evaluate(`const b = $('.transport [aria-label="Loop"]'), was = b.getAttribute('aria-pressed'); b.click(); await new Promise((r) => setTimeout(r, 200)); const now = b.getAttribute('aria-pressed'); b.click(); return was !== now`);
+  check('record: a take stopped while it starts leaves the song stopped and the transport working', loop && (await q.evaluate(`return !!$('.transport [aria-label="Play"]') && /mic went away/.test($('.recorder').textContent)`)), `loop toggles: ${loop}, ${await q.evaluate(`return $('.recorder').textContent`)}, ${await q.evaluate(`return $('.transport .primary').getAttribute('aria-label') + ' at ' + $('.clock').textContent`)}`);
+  // one chunk the browser won't keep: what is kept ends there, with no hole
+  await fresh('');
+  await q.evaluate(`window.__post = 0; window.__failed = 0; const put = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function (v, ...a) { if (this.name === 'chunks' && v.n === 12 && !__failed++) throw new DOMException('full', 'QuotaExceededError'); return put.call(this, v, ...a); }`);
+  await clickText(q, '.recorder .chip', 'Record');
+  await q.until(`return __failed && /Couldn't reach the room/.test($('.pending')?.textContent ?? '')`, 15000);
+  const kept = await q.evaluate(`const db = await new Promise((r) => { const o = indexedDB.open('pf-takes'); o.onsuccess = () => r(o.result); });
+    const all = (s) => new Promise((r) => { const q = db.transaction(s).objectStore(s).getAll(); q.onsuccess = () => r(q.result); });
+    const take = (await all('takes')).at(-1), c = (await all('chunks')).filter((x) => x.id === take.id);
+    return { ns: c.map((x) => x.n).join(), stored: c.reduce((n, x) => n + x.pcm.length, 0), frames: take.frames };`);
+  check('record: after a chunk fails to be kept nothing more is stored, and the take counts only what is', kept.ns === [...Array(12).keys()].join() && kept.frames === kept.stored, JSON.stringify(kept));
+  await clickText(q, '.pending .chip', 'Discard');
+  await clickText(q, '.pending .chip', 'Discard for good?');
+  await q.close();
+  // a phone: the same R and Record, finger-sized
+  const ph = await page(true, chromes[2]);
+  await ph.go(SITE);
+  await join(ph, room, 'pip');
+  await ph.until(`return !!$('.tabs')`, 15000);
+  await ph.tap('.tabs .tab:nth-child(3)');
+  await ph.until(`return /Demo tape/.test($('.songs')?.textContent)`, 10000);
+  await clickText(ph, '.song-row', 'Demo tape');
+  await ph.until(`return !!$('.track .lamp.arm')`, 10000);
+  await click(ph, '.track .lamp.arm');
+  check('record: a phone has the R and the Record strip, finger-sized, without sideways scroll', await ph.until(`const b = (s) => $(s).getBoundingClientRect(); return b('.track .lamp.arm').height >= 44 && b('.track .lamp.arm').width >= 44 && b('.track .keys .solo').right <= b('.track .head').right && $$('.recorder .chip').every((x) => x.getBoundingClientRect().height >= 44) && document.documentElement.scrollWidth <= innerWidth`), await ph.evaluate(`return $('.recorder')?.textContent`));
+  await ph.shot('web-record-phone');
+  await ph.evaluate(`localStorage.theme = 'light'`);
+  await ph.go(SITE);
+  await ph.until(`return !!$('.tabs') || !!$('.join-card')`, 15000);
+  if (await ph.evaluate(`return !!$('.join-card')`)) await join(ph, room, 'pip');
+  await ph.until(`return !!$('.tabs')`, 15000);
+  await ph.tap('.tabs .tab:nth-child(3)');
+  await ph.until(`return /Demo tape/.test($('.songs')?.textContent)`, 10000);
+  await clickText(ph, '.song-row', 'Demo tape');
+  await ph.until(`return !!$('.track .lamp.arm')`, 10000);
+  await click(ph, '.track .lamp.arm');
+  await ph.shot('web-record-phone-light');
+  await ph.close();
+  await back.close();
+}
+// --- A song's chat and jam voice under it (#631), and notes pinned to a track (#836) ---
+async function songsAndNotes() {
+  const room = `tree${Date.now().toString(36)}`;
+  const enter = async (p, name, theme) => {
+    await p.go(SITE);
+    await p.evaluate(theme ? `localStorage.theme = ${JSON.stringify(theme)}` : `delete localStorage.theme`);
+    await p.go(SITE);
+    await p.until(`return !!$('.join-card') || !!$('.composer textarea')`, 15000);
+    if (await p.evaluate(`return !!$('.join-card')`)) await join(p, room, name);
+    await p.until(`return !!$('.composer textarea')`, 15000);
+  };
+  const r = await page(false, chromes[2]);
+  await enter(r, 'rio');
+  const sam = client(room, { port: WR });
+  await sam.join('sam', 'pf-web-test-pw');
+  await sam.next('welcome');
+  const made = async (name) => {
+    await sam.send({ t: 'jam', do: 'new', name, bpm: 120 });
+    return (await sam.next('jamSong')).song.id;
+  };
+  const demo = await made('Demo tape'),
+    night = await made('Night drive'),
+    sunday = await made('Sunday set');
+  // a 2 s take that starts at 2 s on Demo tape
+  await sam.send({ t: 'jam', do: 'open', song: demo });
+  await sam.next('jamSong');
+  const wav = Buffer.alloc(44 + 192000);
+  wav.write('RIFF');
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(48000, 24);
+  wav.writeUInt32LE(96000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(192000, 40);
+  await sam.send({ t: 'jam', do: 'upload', song: demo, ext: 'wav', size: wav.length, name: 'Keys', start: 96000, in: 0, length: 96000, req: 1 });
+  const { ticket } = await sam.next('jamTicket');
+  await fetch(`${SITE}/room/${room}/jam/${ticket}`, { method: 'POST', body: wav });
+  let song;
+  do song = (await sam.next('jamSong')).song;
+  while (!song.tracks[0]?.clips.length);
+  const [track] = song.tracks,
+    [clip] = track.clips;
+  await sam.send({ t: 'voice', joined: true, channel: `jam:${night}` });
+  await sam.send({ t: 'chat', channel: `jam:${sunday}`, text: 'set list is up @rio' });
+
+  const row = (kind, id) => `$('[data-row="${kind}:${id}"]')`;
+  const open = (p, id) => p.evaluate(`return ${row('song', id)}?.getAttribute('aria-expanded')`);
+  const setOpen = async (p, id, want) => ((await open(p, id)) !== String(want) && (await click(p, `[data-node="${id}"] .fold`)), sleep(100));
+  await r.until(`return ${row('voice', night)} && $('[data-node="${night}"] .in-voice-list li')`, 15000);
+  check('song tree: the songs are under Jams, with a song somebody is jamming in open and the others closed', (await open(r, night)) === 'true' && (await open(r, demo)) === 'false' && (await open(r, sunday)) === 'false', await r.evaluate(`return $('.song-tree')?.textContent ?? 'no tree'`));
+  check('song tree: who is in a song’s voice is listed under it', await r.evaluate(`return /sam/.test($('[data-node="${night}"] .song-people')?.textContent ?? '')`));
+  check('song tree: a closed song with an unread chat shows your @-count', await r.until(`return ${row('song', sunday)}.querySelector('.badge')?.textContent === '1' && ${row('song', sunday)}.classList.contains('unread')`, 10000), await r.evaluate(`return ${row('song', sunday)}.outerHTML`));
+  // the keyboard: one Tab stop, the arrows as a tree
+  const press = (k) => r.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: '${k}', bubbles: true, cancelable: true }))`);
+  const focused = () => r.evaluate(`return document.activeElement.dataset.row`);
+  check('song tree: it is one Tab stop', (await r.evaluate(`return $$('.song-tree [role=treeitem][tabindex="0"]').length === 1 && $$('.song-tree .fold').every((b) => b.tabIndex === -1)`)) === true);
+  const first = await r.evaluate(`return $('.song-tree [role=treeitem]').dataset.row.split(':')[1]`);
+  await r.evaluate(`$('.song-tree [role=treeitem]').focus()`);
+  const walked = [];
+  const step = async (k) => (await press(k), await sleep(150), walked.push(`${k}:${await focused()}:${await open(r, first)}`));
+  const before = await open(r, first);
+  if (before === 'true') await step('ArrowLeft');
+  walked.length = 0;
+  for (const k of ['ArrowRight', 'ArrowRight', 'ArrowLeft', 'ArrowLeft', 'ArrowDown', 'ArrowUp']) await step(k);
+  const [s0, c0] = [`song:${first}`, `chat:${first}`];
+  check('song tree: Right opens a song then goes into it, Left goes back up then closes it, Up and Down move', walked[0] === `ArrowRight:${s0}:true` && walked[1] === `ArrowRight:${c0}:true` && walked[2] === `ArrowLeft:${s0}:true` && walked[3] === `ArrowLeft:${s0}:false` && !walked[4].includes(s0) && walked[5] === `ArrowUp:${s0}:false`, walked.join(' '));
+  // closed by hand stays closed, on this device
+  await click(r, `[data-node="${night}"] .fold`);
+  await enter(r, 'rio');
+  await r.until(`return !!${row('song', night)}`, 15000);
+  await sleep(500);
+  check('song tree: a song closed by hand stays closed after a reload, and says how many are in its voice', (await open(r, night)) === 'false' && (await r.evaluate(`return ${row('song', night)}.querySelector('.in-count')?.textContent.trim()`)) === '1', await r.evaluate(`return ${row('song', night)}.outerHTML`));
+  await click(r, `[data-node="${night}"] .fold`);
+  await click(r, `[data-node="${demo}"] .fold`);
+  await r.until(`return !!${row('voice', demo)}`);
+  await r.evaluate(`${row('voice', demo)}.click()`);
+  check('song tree: Jam voice joins the song’s voice from the sidebar, without opening the song', await r.until(`return /rio/.test($('[data-node="${demo}"] .song-people')?.textContent ?? '') && ${row('voice', demo)}.getAttribute('aria-label') === 'Leave Demo tape jam voice' && !$('.main .song')`, 10000), await r.evaluate(`return $('[data-node="${demo}"]').textContent`));
+  await r.evaluate(`${row('voice', demo)}.click()`);
+  check('song tree: …and leaves it', await r.until(`return !/rio/.test($('[data-node="${demo}"] .song-people')?.textContent ?? '') && !$('.voice-bar')`, 10000));
+  // notes: on the region, on the track, on the whole song, a range on the track, and two close together
+  const note = (n) => sam.send({ t: 'jam', do: 'comment', song: demo, ...n });
+  await note({ at: 144000, track: track.id, clip: clip.id, text: 'late on the two' });
+  await note({ at: 24000, track: track.id, len: 24000, text: 'quiet here' });
+  await note({ at: 288000, text: 'ending drags' });
+  await note({ at: 240000, track: track.id, text: 'nice fill' });
+  await note({ at: 240500, track: track.id, text: 'agreed @rio' });
+  await setOpen(r, sunday, true);
+  await r.until(`return !!${row('chat', sunday)}`);
+  await r.evaluate(`${row('chat', sunday)}.click()`);
+  check('song tree: Chat opens the song at its chat, ready to type, and reads it', await r.until(`return $('.main .song h2')?.textContent === 'Sunday set' && document.activeElement === $('.song-chat input') && /set list is up/.test($('.song-chat').textContent) && !${row('chat', sunday)}.querySelector('.badge, .song-dot')`, 10000), await r.evaluate(`return [$('.main .song h2')?.textContent, document.activeElement.outerHTML.slice(0, 80), ${row('chat', sunday)}.outerHTML].join(' | ')`));
+  await r.evaluate(`${row('song', demo)}.click()`);
+  await r.until(`return $('.main .song h2')?.textContent === 'Demo tape' && $$('.lane .pin').length === 3`, 15000);
+  const marks = () =>
+    r.evaluate(`const lane = $('.lane').getBoundingClientRect(), px = $('.region').getBoundingClientRect(), at = (e) => e.getBoundingClientRect();
+      return { pins: $$('.lane .pin').map((p) => ({ x: at(p).x + at(p).width / 2 - lane.x, w: at(p).width, h: at(p).height, label: p.getAttribute('aria-label') })), per: (px.x - lane.x) / 2, flags: $$('.flag').map((f) => f.getAttribute('aria-label')), laneBands: $$('.lane-band').length, bands: $$('.band').length }`);
+  const drawnAs = await marks();
+  const late = drawnAs.pins.find((p) => /late on the two/.test(p.label));
+  check('notes: a region’s and a track’s notes are pins in the lane at their time; one for the whole song stays a ruler flag', Math.abs(late.x - 3 * drawnAs.per) < 2 && /on Keys at bar 2/.test(late.label) && drawnAs.flags.length === 1 && /ending drags/.test(drawnAs.flags[0]), JSON.stringify(drawnAs));
+  check('notes: a range note shades its own lane, and pins too close are one with a count, 44 px', drawnAs.laneBands === 1 && drawnAs.bands === 0 && drawnAs.pins.some((p) => p.label.startsWith('2 notes on Keys')) && drawnAs.pins.every((p) => p.w >= 44 && p.h >= 44), JSON.stringify(drawnAs));
+  check('notes: the list names the track', await r.evaluate(`return $$('.note').some((n) => /late on the two/.test(n.textContent) && /· Keys/.test(n.textContent)) && $$('.note').some((n) => /ending drags/.test(n.textContent) && !/· Keys/.test(n.textContent))`));
+  // the region moves: its note goes with it, the track's notes stay
+  await sam.send({ t: 'jam', do: 'clip', song: demo, track: track.id, clip: clip.id, start: 48000 });
+  const moved = await r.until(`const lane = $('.lane').getBoundingClientRect(), p = $('.pin[aria-label*="late on the two"]')?.getBoundingClientRect(), g = $('.region').getBoundingClientRect(); return !!p && Math.abs((p.x + p.width / 2 - lane.x) - (g.x - lane.x) * 2) < 2`, 10000);
+  check('notes: a region’s note follows the region', moved, JSON.stringify(await marks()));
+  await click(r, '.pin[aria-label*="late on the two"]');
+  check('notes: a tap on a pin opens its note with its actions', await r.until(`const d = $('dialog'); return !!d && /late on the two/.test(d.textContent) && ['Jump', 'Reply', 'Resolve', 'Share', 'Edit', 'Delete'].every((w) => [...d.querySelectorAll('.chip')].some((b) => b.textContent.trim() === w))`), await r.evaluate(`return $('dialog')?.textContent ?? 'no sheet'`));
+  await clickText(r, 'dialog .chip', 'Reply');
+  check('notes: Reply from a pin goes to the note box', await r.until(`return !$('dialog') && document.activeElement === $('.notes form input') && $('.notes form input').placeholder === 'Reply to the note'`), await r.evaluate(`return document.activeElement.outerHTML.slice(0, 120)`));
+  await fill(r, '.notes form input', 'on it');
+  await r.evaluate(`$('.notes form').requestSubmit()`);
+  check('notes: …and the reply lands on that note', await r.until(`return $('.pin[aria-label*="late on the two"]').getAttribute('aria-label').includes('1 reply')`, 10000));
+  await setOpen(r, night, false);
+  await setOpen(r, sunday, false);
+  await sam.send({ t: 'chat', channel: `jam:${sunday}`, text: 'bring the capo @rio' });
+  await r.until(`return !!${row('song', sunday)}.querySelector('.badge')`);
+  await r.evaluate(`$('.main .song-head').scrollIntoView()`);
+  await r.shot('web-631-desktop-dark');
+  await setOpen(r, night, true);
+  // Show notes off: nothing on the timeline but a note that names you; the count still says there are notes
+  await click(r, '.show-notes');
+  const hidden = await marks();
+  check('show notes off: no pins, flags or shading but the note that names you, and the count stays', hidden.pins.length === 1 && /agreed @rio/.test(hidden.pins[0].label) && !hidden.flags.length && !hidden.laneBands && (await r.evaluate(`return $('.show-notes').textContent.trim() === 'Notes hidden · 5' && $('.show-notes').getAttribute('aria-pressed') === 'false'`)), JSON.stringify(hidden));
+  await enter(r, 'rio');
+  await r.until(`return !!${row('song', demo)}`, 15000);
+  await r.evaluate(`${row('song', demo)}.click()`);
+  await r.until(`return !!$('.main .show-notes') && !!$('.lane .pin')`, 15000);
+  check('show notes off is remembered on this device', (await marks()).pins.length === 1);
+  await sam.send({ t: 'chat', channel: 'general', text: `listen jam:${demo}@2` });
+  await clickText(r, '.sidebar .chan', '# general');
+  await r.until(`return $$('.msg .chip').some((c) => c.textContent.trim() === 'Open at bar 2')`, 10000);
+  await r.evaluate(`$$('.msg .chip').find((c) => c.textContent.trim() === 'Open at bar 2').click()`);
+  check('show notes off: a chat link to a bar still shows that bar’s notes', await r.until(`return $$('.lane .pin').some((p) => /late on the two/.test(p.getAttribute('aria-label')))`, 15000), JSON.stringify(await marks()));
+  await click(r, '.show-notes');
+  // pictures: the same, light
+  await enter(r, 'rio', 'light');
+  await r.until(`return !!${row('song', demo)}`, 15000);
+  await r.evaluate(`${row('song', demo)}.click()`);
+  await r.until(`return !!$('.main .lane .pin')`, 15000);
+  await r.shot('web-631-desktop-light');
+  await click(r, '.pin[aria-label^="2 notes"]');
+  check('notes: a stack of pins opens them all', await r.until(`return $$('dialog .pin-note').length === 2`));
+  await r.shot('web-836-desktop-light-stack');
+  await r.close();
+  // phones: the drawer and the pins, at 390 and 320 px, dark and light
+  const ph = await page(true, chromes[2]);
+  const fits = () => ph.evaluate(`const small = [...$$('.song-tree button, .pin, .show-notes'), ...$$('dialog button')].filter((b) => { const q = b.getBoundingClientRect(); return q.width && (q.height < 44 || q.width < 44); }).map((b) => b.className + ' ' + Math.round(b.getBoundingClientRect().width) + 'x' + Math.round(b.getBoundingClientRect().height));
+    const over = [...$$('.song-tree [role=treeitem]')].filter((e) => [...e.children].some((c) => c.getBoundingClientRect().right > e.getBoundingClientRect().right + 1)).length;
+    return { small, over, wide: document.documentElement.scrollWidth - innerWidth }`);
+  for (const [width, theme] of [[390, ''], [390, 'light'], [320, ''], [320, 'light']]) {
+    const tag = `${width}-${theme || 'dark'}`;
+    await ph.send('Emulation.setDeviceMetricsOverride', { width, height: width === 320 ? 640 : 844, deviceScaleFactor: 2, mobile: true });
+    await enter(ph, 'pip', theme);
+    await click(ph, '.menu-btn');
+    await ph.until(`return !!${row('song', demo)}`, 15000);
+    await setOpen(ph, demo, true);
+    await setOpen(ph, night, false);
+    await setOpen(ph, sunday, false);
+    await sam.send({ t: 'chat', channel: `jam:${sunday}`, text: `bring the capo, ${tag} @pip` });
+    await ph.until(`return !!${row('song', sunday)}.querySelector('.badge')`);
+    await ph.evaluate(`$('.song-tree').scrollIntoView({ block: 'end' })`);
+    const drawer = await fits();
+    check(`phone ${tag}: the drawer nests chat and voice under each song, 44 px rows, nothing off the side`, !drawer.small.length && !drawer.over && drawer.wide <= 0 && (await ph.evaluate(`return !!${row('chat', demo)} && !!${row('voice', demo)}`)), JSON.stringify(drawer));
+    await ph.shot(`web-631-phone-drawer-${tag}`);
+    await ph.evaluate(`${row('song', demo)}.click()`);
+    await ph.until(`return !!$('.song .lane .pin') && !$('.drawer.open')`, 15000);
+    await ph.evaluate(`$('.zoom').scrollIntoView()`);
+    await sleep(400);
+    const lanes = await fits();
+    check(`phone ${tag}: pins and Show notes are finger-sized and the page doesn't scroll sideways`, !lanes.small.length && lanes.wide <= 0, JSON.stringify(lanes));
+    await ph.shot(`web-836-phone-pins-${tag}`);
+    await ph.tap('.pin');
+    await ph.until(`return !!$('dialog.sheet .pin-note')`);
+    await sleep(400);
+    const sheet = await fits();
+    check(`phone ${tag}: a tap on a pin opens its note in a bottom sheet with 44 px actions`, !sheet.small.length && sheet.wide <= 0 && (await ph.evaluate(`return $('dialog.sheet').getBoundingClientRect().bottom >= innerHeight - 1`)), JSON.stringify(sheet));
+    await ph.shot(`web-836-phone-note-${tag}`);
+    await ph.key('Escape');
+    await ph.until(`return !$('dialog')`);
+  }
+  await ph.close();
+  await sam.send({ t: 'voice', joined: false });
+}
 // Accounts and Sign in with Discord: they need the room server up and nothing from the two main pages
 async function accountAndDiscord(room) {
   // --- The account on the web (accounts.md): username and password, the recovery code, Manage, sign out, sign in again.
@@ -444,6 +896,8 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
+  const takesDone = recording().then(songsAndNotes); // their own rooms, in the third Chrome
+  takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 
   // --- Phones ---
@@ -1104,7 +1558,6 @@ try {
   check('an unplugged mic mid-call: another one is opened and it says so', await a.until(`return __mics.length === 2 && __mics[1].getTracks()[0].readyState === 'live' && /isn't plugged in/.test(document.body.textContent)`, 10000), await a.evaluate(`return __mics.length + ' ' + ($('.toast')?.textContent ?? '')`));
 
   // --- Jams (#1125): songs, scheduled jams, a song's mix; Room settings for an admin ---
-  const { client } = createRequire(import.meta.url)('../../../server/test-client.js');
   await a.evaluate(`window.__toasts = []; new MutationObserver(() => { const t = $('.toast')?.textContent; if (t && window.__toasts.at(-1) !== t) window.__toasts.push(t); }).observe(document.body, { childList: true, subtree: true, characterData: true })`);
   await a.tap('.tabs .tab:nth-child(3)');
   check('Jams tab (phone): Scheduled jams, Songs; an empty room says so', await a.until(`return !!$('.jams .schedule') && /No songs yet/.test($('.jams').textContent) && /No jams scheduled/.test($('.jams').textContent)`));
@@ -1213,7 +1666,7 @@ try {
   check('the song says who is recording', await a.until(`return /kim is recording/.test($('.song .chip.rec')?.textContent ?? '')`, 10000));
   await kim.send({ t: 'jam', do: 'unlock' });
   check('…and stops saying it', await a.until(`return !$('.song .chip.rec')`, 10000));
-  check('timeline: nothing to record with, and the page is no wider than the phone', await a.evaluate(`return !$$('.song button').some((x) => /^(Record|Import|Export|Punch)/.test(x.getAttribute('aria-label') ?? x.textContent.trim())) && document.documentElement.scrollWidth <= innerWidth`));
+  check('timeline: an R to record a track, nothing to import or export with, and no wider than the phone', await a.evaluate(`return !!$('.track .lamp.arm') && !$$('.song button').some((x) => /^(Import|Export|Punch)/.test(x.getAttribute('aria-label') ?? x.textContent.trim())) && document.documentElement.scrollWidth <= innerWidth`));
   // you were in a voice channel: Leave song voice goes back there; so does a room that never puts you in the song's voice
   const voiceTitle = async () => (await a.tap('.tabs .tab:nth-child(2)'), await sleep(200), await a.evaluate(`return $('.top .title').textContent.trim()`));
   const toSong = async () => (await a.tap('.tabs .tab:nth-child(3)'), await a.until(`return !!$('.jam-voice')`));
@@ -1393,7 +1846,7 @@ try {
   await clickText(b, 'dialog .event .segment button', 'Maybe');
   check('RSVP: Maybe is the answer shown on this device', await b.until(`return $('dialog .event .segment [aria-pressed=true]')?.textContent === 'Maybe'`, 10000));
   await b.evaluate(`$$('dialog .song-li').find((l) => l.textContent.includes('Fixture')).querySelector('.song-row').click()`);
-  check('jam (web): a browser on a computer has no Record, import, Export, pop-out, Punch or Mix', await b.until(`return !!$('.song .transport') && !$$('.song button, .song input[type=file]').some((x) => x.type === 'file' || /^(Record|Import|Export|Punch|Pop|Mix)/.test(x.getAttribute('aria-label') ?? x.textContent.trim()))`, 10000), await b.evaluate(`return $$('.song button').map((x) => x.getAttribute('aria-label') ?? x.textContent.trim()).join()`));
+  check('jam (web): a browser on a computer records with R, and has no import, Export, pop-out, Punch or Mix', await b.until(`return !!$('.song .track .lamp.arm') && !$$('.song button, .song input[type=file]').some((x) => x.type === 'file' || /^(Import|Export|Punch|Pop|Mix)/.test(x.getAttribute('aria-label') ?? x.textContent.trim()))`, 10000), await b.evaluate(`return $$('.song button').map((x) => x.getAttribute('aria-label') ?? x.textContent.trim()).join()`));
   await b.shot('web-computer-song');
   await clickText(b, '.sidebar .chan', 'Back to chat');
   await b.send('Emulation.setDeviceMetricsOverride', { width: 701, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -2058,6 +2511,7 @@ try {
   check('other rooms: opening it joins it (the pill is gone, the second room is now the live one)', await c.until(`return $('.room-icon.here')?.getAttribute('aria-label') === ${JSON.stringify(room)} && !$('.room-unread')`, 20000), await c.evaluate(`return $$('.room-icon').map((x) => x.getAttribute('aria-label') + (x.classList.contains('here') ? '*' : '') + '|' + x.textContent).join(' ; ') + ' || ' + ($('.toast')?.textContent ?? '') + ' || ' + ($('.pill')?.textContent ?? '')`));
   await c.key('Escape');
 
+  await takesDone;
   await aside; // before anything below rewrites the built page or restarts the room server
   // staying on the deployed version: A is in a call (the green button), B isn't (reloads and rejoins)
   fs.writeFileSync(path.join(DIST, 'index.html'), fs.readFileSync(path.join(DIST, 'index.html'), 'utf8').replace('content="one"', 'content="two"'));

@@ -19,7 +19,7 @@ use crate::mixer::meter::{Meter, SILENT_DB};
 use crate::mixer::{DragSlot, Ghost};
 use crate::palette::pal;
 use crate::widgets::button::tool_btn;
-use crate::widgets::fader::{FADER_H, fader, scale_at};
+use crate::widgets::fader::{FADER_H, fader, scale};
 use crate::widgets::lamp::lamp;
 use crate::widgets::strip::{fader_value, fader_zone, foot, frame, head_name, pan_row, peak_readout, plate};
 use crate::widgets::{MenuItem, icon};
@@ -821,8 +821,7 @@ impl JamView {
                 fader_zone(look::FADER_YIELDS, FADER_H)
                     .mt(px(CAP_CLEAR))
                     .child(level)
-                    // the Console's fader gets what its strip's other rows leave of it
-                    .child(scale_at(TOP_DB, if insp { FADER_H } else { console_h(window) - 264. }))
+                    .child(scale(TOP_DB))
                     .children(rack_at.map(|_| bar)),
             )
             .child(

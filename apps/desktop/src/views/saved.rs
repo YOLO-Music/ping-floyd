@@ -105,16 +105,15 @@ fn take_due(list: &mut [SavedMsg], now: u64) -> Vec<SavedMsg> {
 
 impl Shell {
     pub(super) fn load_saved(settings: &std::path::Path) -> Vec<SavedMsg> {
-        std::fs::read_to_string(settings.join("saved.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .map_or_else(Vec::new, clean)
+        clean(crate::rooms::read_json(&settings.join("saved.json")))
     }
 
-    fn write_saved(&self) {
-        let file = self.settings.join("saved.json");
-        if let Err(e) = serde_json::to_string(&self.saved_msgs).map(|s| std::fs::write(file, s)) {
-            tracing::warn!("saving Saved: {e}");
+    fn write_saved(&mut self) {
+        let done = serde_json::to_vec(&self.saved_msgs)
+            .map_err(std::io::Error::other)
+            .and_then(|b| crate::rooms::write_atomic(&self.settings.join("saved.json"), &b));
+        if let Err(e) = done {
+            self.not_saved("Saved", &e);
         }
     }
 

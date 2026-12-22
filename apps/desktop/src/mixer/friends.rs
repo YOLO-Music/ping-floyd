@@ -175,7 +175,7 @@ impl MixerWindow {
         let (mut titles, mut peaks, mut zone, mut values, mut mutes) = (
             strip::pan_row().gap_0(),
             div().flex().flex_none(),
-            strip::fader_zone(look::FADER_YIELDS, height).gap_0(),
+            strip::fader_zone(0., height).gap_0(),
             div().flex(),
             div().flex(),
         );

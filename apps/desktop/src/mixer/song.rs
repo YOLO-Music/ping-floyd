@@ -270,10 +270,9 @@ impl MixerWindow {
         let height = self.fader_height(window);
         let level = div()
             .flex()
-            .flex_shrink(super::look::FADER_YIELDS)
+            .flex_none()
             .gap(px(look::FADER_GAP))
             .h(px(height))
-            .min_h(px(crate::widgets::fader::FADER_MIN))
             .child(fader(
                 "backing-fader",
                 "Backing track volume",

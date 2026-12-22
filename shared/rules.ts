@@ -245,6 +245,7 @@ const LIMITS: Record<string, any> = {
   rename: { n: 1, ms: 5000, error: 'Wait a few seconds before changing your name again.' },
   change: { n: 10, ms: 2000, error: 'Slow down: too many changes at once.' }, // reactions, edits, deletes, pins
   emoji: { n: 5, ms: 10000, error: 'Slow down: too many emoji changes at once.' }, // room emoji: each is a write of the whole list
+  roomLook: { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }, // the room's name and picture: a write and a broadcast of up to 64 KB
   state: { n: 30, ms: 10000, error: 'Slow down: too many changes at once.' }, // room server: voice, the clip buffer, status, Mute and Deafen
   // opening a song, per member: each open reads its chat's history (~220 rows; the free plan counts rows read a day)
   open: { n: 10, ms: 60000, error: 'too many' }, // never said: the song still comes, its chat as {t:'jamChat', rationed: true} (no history)
@@ -510,6 +511,18 @@ function emojiChange(list, msg, me) {
   return { emoji: [...list, e] };
 }
 export { EMOJI_MAX, EMOJI_PIC_MAX, emojiOf, emojiChange };
+
+// ---------- a room's display name and picture (#621, #622), set by admins. The address stays the room's id.
+const ROOM_NAME_MAX = 40; // characters
+const ROOM_PIC_MAX = 65536; // characters of its data: URL (a PNG or GIF, as a room emoji's)
+// { t: 'admin', do: 'roomname', name } ('' clears): { name } cleaned, or { error }
+const roomNameChange = (msg) => (typeof msg.name === 'string' ? { name: plain(msg.name, ROOM_NAME_MAX) } : { error: 'A room name is up to 40 characters.' });
+// { t: 'admin', do: 'roompic', pic } (null removes): { pic } ('' none), or { error }
+const roomPicChange = (msg) =>
+  msg.pic === null || (typeof msg.pic === 'string' && msg.pic.length <= ROOM_PIC_MAX && EMOJI_PIC.test(msg.pic))
+    ? { pic: msg.pic ?? '' }
+    : { error: 'A room picture is a PNG or GIF up to 64 KB.' };
+export { ROOM_NAME_MAX, ROOM_PIC_MAX, roomNameChange, roomPicChange };
 
 // ---------- /ee (admins): extra phrases for the surprise in renderer/beth.ts (.claude/notes/chat.md). One list per room,
 // in every welcome and to everyone on a change ({ t: 'ee', ee }), so each app matches live messages itself.

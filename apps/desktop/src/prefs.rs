@@ -1,7 +1,7 @@
 //! What User settings keep on this device: `settings.json` in Next's settings folder (ADR-040). Not secrets: saved room
 //! passwords live in `rooms.json` (see `rooms.rs`).
+use std::io;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
@@ -117,15 +117,14 @@ pub fn load(dir: &Path) -> Prefs {
 
 /// Writes the settings through a temp file and a rename.
 pub fn save(dir: &Path, p: &Prefs) -> io::Result<()> {
-    let f = path(dir);
-    let tmp = f.with_extension("tmp");
-    fs::write(&tmp, serde_json::to_string_pretty(p)?)?;
-    fs::rename(&tmp, f)
+    crate::rooms::write_atomic(&path(dir), serde_json::to_string_pretty(p)?.as_bytes())
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

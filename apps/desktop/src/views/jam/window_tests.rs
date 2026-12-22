@@ -1114,3 +1114,507 @@ fn a_drag_within_a_beat_rebuilds_nothing(cx: &mut TestAppContext) {
     v.run_until_parked();
     assert_eq!(count.get(), before + 1);
 }
+
+/// Draws, then clicks what has this debug selector.
+fn press(v: &mut VisualTestContext, selector: &'static str) {
+    draw(v);
+    let at = v
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("no {selector}"))
+        .center();
+    v.simulate_click(at, Modifiers::none());
+    draw(v);
+}
+
+fn shows(v: &mut VisualTestContext, selector: &'static str) -> bool {
+    draw(v);
+    v.debug_bounds(selector).is_some()
+}
+
+/// The song of `drag_room` with these notes.
+fn noted(h: &Harness, v: &mut VisualTestContext, tracks: &Value, comments: &Value) {
+    let mut vm = open(tracks);
+    vm.me = "Ann".into();
+    vm.open.as_mut().unwrap().song = Some(Arc::new(
+        json!({ "id": "s1", "name": "Blue", "bpm": 120, "tracks": tracks, "comments": comments }),
+    ));
+    h.window
+        .update(v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(vm, cx)))
+        .unwrap();
+    draw(v);
+}
+
+fn lanes() -> Value {
+    json!([
+        { "id": 1, "name": "Guitar", "clips": [region(1, 96_000)] },
+        { "id": 2, "name": "Bass", "clips": [] },
+    ])
+}
+
+fn note(id: u32, at: u32, track: Option<u32>, text: &str) -> Value {
+    let mut n = json!({ "id": id, "by": "Bo", "ts": 1, "at": at, "text": text });
+    if let Some(t) = track {
+        n["track"] = json!(t);
+    }
+    n
+}
+
+/// #836: a note with a track is a pin in its lane; without one (an old note, a server that dropped the field, a
+/// deleted track) it is a flag on the ruler. A region's note follows its region.
+#[gpui::test]
+fn a_note_is_a_pin_on_its_track_and_else_a_flag(cx: &mut TestAppContext) {
+    let (h, mut v) = jam_window("jam-pin-or-flag", &lanes(), cx);
+    let mut on_region = note(3, 100, Some(2), "on the take");
+    on_region["clip"] = json!(1);
+    let notes = json!([
+        note(1, 48_000, Some(2), "on bass"),
+        note(2, 48_000, None, "old"),
+        on_region,
+        note(4, 0, Some(9), "gone")
+    ]);
+    noted(&h, &mut v, &lanes(), &notes);
+    let has = |v: &mut VisualTestContext, a: &'static str| shows(v, a);
+    assert!(has(&mut v, "jam-pin-n0") && !has(&mut v, "jam-flag-n0"));
+    assert!(has(&mut v, "jam-flag-n1") && !has(&mut v, "jam-pin-n1"));
+    assert!(has(&mut v, "jam-flag-n3") && !has(&mut v, "jam-pin-n3"));
+    jam(&h, &mut v, |j, _, _| {
+        let s = j.song.clone().unwrap();
+        // the region's track (Guitar), not the one the note still names, from the region's start
+        assert_eq!(s.pin_of(&s.notes[2]), Some((0, 96_100.0)));
+        assert_eq!(s.pin_of(&s.notes[0]), Some((1, 48_000.0)));
+    });
+}
+
+/// #836: Show notes is this device's; a note naming you and a followed chat link still show.
+#[gpui::test]
+fn hidden_notes_show_no_pin_or_flag_until_named_or_linked(cx: &mut TestAppContext) {
+    let (mut h, mut v) = jam_window("jam-notes-hidden", &lanes(), cx);
+    let notes = json!([
+        note(1, 0, Some(2), "plain"),
+        note(2, 96_000 * 3, None, "later"),
+        note(3, 96_000, Some(2), "@Ann look")
+    ]);
+    noted(&h, &mut v, &lanes(), &notes);
+    sent(&mut h);
+    jam(&h, &mut v, |j, _, cx| j.toggle_show_notes(cx));
+    let layouts = sent(&mut h);
+    assert!(
+        layouts
+            .iter()
+            .any(|c| matches!(c, Command::Jam(JamCmd::Layout(l)) if l.hide_notes))
+    );
+    assert_eq!(
+        layouts
+            .iter()
+            .filter(|c| matches!(c, Command::Jam(JamCmd::Op(_))))
+            .count(),
+        0,
+        "never synced"
+    );
+    assert!(!shows(&mut v, "jam-pin-n0") && !shows(&mut v, "jam-flag-n1") && shows(&mut v, "jam-pin-n2"));
+    // the note at bar 4
+    jam(&h, &mut v, |j, _, cx| {
+        j.vm.songs = vec![SongRowVm {
+            id: "s1".into(),
+            name: "Blue".into(),
+            by: "Bo".into(),
+            changed: 0.0,
+            tracks: 2,
+            news: false,
+            kept: false,
+        }];
+        j.open_at("s1", 4, cx);
+    });
+    assert!(shows(&mut v, "jam-flag-n1") && !shows(&mut v, "jam-pin-n0"));
+}
+
+/// #836: N notes the picked track; a right-click on a lane or a region notes the point there.
+#[gpui::test]
+fn a_note_lands_on_the_picked_or_clicked_track(cx: &mut TestAppContext) {
+    let (mut h, mut v, _, at) = drag_room("jam-pin-place", cx);
+    let write = |h: &mut Harness, v: &mut VisualTestContext| {
+        sent(h);
+        jam(h, v, |j, _, cx| j.note_submit("hi", cx));
+        jam_ops(h, v)
+    };
+    jam(&h, &mut v, |j, w, cx| {
+        j.track = Some("2".into());
+        j.compose_note(super::notes::Mode::New, w, cx);
+    });
+    assert_eq!(
+        write(&mut h, &mut v),
+        [json!({ "do": "comment", "at": 0.0, "text": "hi", "track": 2 })]
+    );
+    // an empty stretch of the Keys lane, then the take on Guitar
+    for (x, row, menu, want) in [
+        (
+            40.,
+            2,
+            "menu-row-Add note here",
+            json!({ "do": "comment", "at": 48_000.0, "text": "hi", "track": 3 }),
+        ),
+        (
+            100.,
+            0,
+            "menu-row-Add note here",
+            json!({ "do": "comment", "at": 120_000.0, "text": "hi", "track": 1, "clip": 1 }),
+        ),
+    ] {
+        v.simulate_mouse_down(at(x, row), MouseButton::Right, Modifiers::none());
+        press(&mut v, menu);
+        assert_eq!(write(&mut h, &mut v), [want]);
+    }
+}
+
+/// #836: pins that would overlap are one, and it lists them.
+#[gpui::test]
+fn close_pins_stack_into_one(cx: &mut TestAppContext) {
+    let (h, mut v) = jam_window("jam-pin-stack", &lanes(), cx);
+    let notes = json!([
+        note(1, 48_000, Some(2), "a"),
+        note(2, 49_000, Some(2), "b"),
+        note(3, 96_000 * 2, Some(2), "c")
+    ]);
+    noted(&h, &mut v, &lanes(), &notes);
+    assert!(shows(&mut v, "jam-pin-n0") && !shows(&mut v, "jam-pin-n1") && shows(&mut v, "jam-pin-n2"));
+    press(&mut v, "jam-pin-n0");
+    press(&mut v, "menu-row-Bo: b");
+    let open = jam(&h, &mut v, |j, _, _| j.nt.open.as_ref().map(|o| o.0.clone()));
+    assert_eq!(open, Some(json!(2)));
+}
+
+/// A key down and up, as a button needs it: it clicks on the release.
+fn hit(v: &mut VisualTestContext, key: &'static str) {
+    v.simulate_keystrokes(key);
+    v.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse(key).unwrap(),
+    });
+    draw(v);
+}
+
+/// #836: the pin opens its popover by click and by keyboard, Escape closes it, and a region let go over a pin is
+/// still a drop.
+#[gpui::test]
+fn a_pin_opens_by_click_and_key_and_never_eats_a_region_drop(cx: &mut TestAppContext) {
+    let (mut h, mut v, from, _) = drag_room("jam-pin-open", cx);
+    let tracks = json!([
+        { "id": 1, "name": "Guitar", "clips": [region(1, 96_000)] },
+        { "id": 2, "name": "Bass", "clips": [] },
+    ]);
+    noted(&h, &mut v, &tracks, &json!([note(1, 240_000, Some(2), "here")]));
+    press(&mut v, "jam-pin-n0");
+    assert!(shows(&mut v, "jam-pin-popover"));
+    v.simulate_keystrokes("escape");
+    assert!(!shows(&mut v, "jam-pin-popover"));
+    // by keyboard alone: Tab to the pin; Enter and Space open it, and Tab goes on to its actions. Every button on
+    // the way answers Enter too, so how far the pin is comes from a fresh room each try.
+    let steps = (1..60).find(|n| {
+        let (h, mut v) = jam_window("jam-pin-tab", &tracks, cx);
+        noted(&h, &mut v, &tracks, &json!([note(1, 240_000, Some(2), "here")]));
+        jam(&h, &mut v, |j, w, cx| w.focus(&j.focus, cx));
+        for _ in 0..*n {
+            v.simulate_keystrokes("shift-tab");
+            draw(&mut v);
+        }
+        hit(&mut v, "enter");
+        shows(&mut v, "jam-pin-popover")
+    });
+    let steps = steps.expect("Tab reaches the pin and Enter opens it");
+    jam(&h, &mut v, |j, w, cx| w.focus(&j.focus, cx));
+    for _ in 0..steps {
+        v.simulate_keystrokes("shift-tab");
+        draw(&mut v);
+    }
+    hit(&mut v, "enter");
+    assert!(shows(&mut v, "jam-pin-popover"), "in the first room too");
+    v.simulate_keystrokes("escape");
+    for key in ["enter", "space"] {
+        hit(&mut v, key);
+        assert!(shows(&mut v, "jam-pin-popover"), "{key} on the pin");
+        v.simulate_keystrokes("escape");
+    }
+    sent(&mut h);
+    hit(&mut v, "enter");
+    draw(&mut v);
+    // Jump, Reply, Resolve; a button clicks on the key's release
+    for _ in 0..3 {
+        v.simulate_keystrokes("tab");
+        draw(&mut v);
+    }
+    hit(&mut v, "enter");
+    assert_eq!(
+        jam_ops(&mut h, &mut v),
+        [json!({ "do": "comment", "comment": 1, "done": true })]
+    );
+    v.simulate_keystrokes("escape");
+
+    sent(&mut h);
+    let over = v.debug_bounds("jam-pin-n0").unwrap().center();
+    v.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    v.simulate_mouse_move(over, MouseButton::Left, Modifiers::none());
+    v.simulate_mouse_up(over, MouseButton::Left, Modifiers::none());
+    assert_eq!(jam_ops(&mut h, &mut v).len(), 1, "the region moved");
+    assert!(!shows(&mut v, "jam-pin-popover"));
+}
+
+/// #697's leftover: a region held still at the edge keeps the view scrolling; a press that never moved doesn't.
+#[gpui::test]
+fn a_region_held_at_an_edge_keeps_scrolling(cx: &mut TestAppContext) {
+    let (h, mut v, from, _) = drag_room("jam-drag-held", cx);
+    let x0 = |h: &Harness, v: &mut VisualTestContext| jam(h, v, |j, _, _| j.geo.x0);
+    let wait = |v: &mut VisualTestContext| {
+        for _ in 0..5 {
+            v.executor().advance_clock(Duration::from_millis(16));
+            v.run_until_parked();
+        }
+    };
+    let (origin, width) = jam(&h, &mut v, |j, _, _| (j.bounds.get().origin, j.geo.width));
+    #[allow(clippy::cast_possible_truncation)] // a window's width
+    let edge = point(origin.x + px(width as f32 - 2.), from.y);
+    v.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    v.simulate_mouse_move(edge, MouseButton::Left, Modifiers::none());
+    let once = x0(&h, &mut v);
+    wait(&mut v);
+    assert!(x0(&h, &mut v) > once, "it went on scrolling");
+    v.simulate_mouse_up(edge, MouseButton::Left, Modifiers::none());
+    let done = x0(&h, &mut v);
+    wait(&mut v);
+    assert!((x0(&h, &mut v) - done).abs() < f64::EPSILON, "let go: it stops");
+}
+
+/// #697's leftover: "To track…" and the take menu's two submenus by click; with nowhere to go it says why.
+#[gpui::test]
+fn to_track_and_the_menus_submenus_move_and_copy(cx: &mut TestAppContext) {
+    let (mut h, mut v, from, _) = drag_room("jam-to-track", cx);
+    jam(&h, &mut v, |j, _, cx| {
+        j.sel = [j.song.as_ref().unwrap().tracks[0].clips[0].key.clone()].into();
+        cx.notify();
+    });
+    let moved = json!({ "do": "clip", "track": 1, "clip": 1, "start": 96_000.0, "to": 2 });
+    let copied = json!({ "do": "copy", "track": 1, "clip": 1, "start": 96_000.0, "to": 2 });
+    sent(&mut h);
+    press(&mut v, "jam-to-track");
+    press(&mut v, "menu-row-Move to track");
+    press(&mut v, "menu-row-Bass");
+    assert_eq!(jam_ops(&mut h, &mut v), std::slice::from_ref(&moved));
+    for (sub, want) in [("menu-row-Move to track", moved), ("menu-row-Copy to track", copied)] {
+        v.simulate_mouse_down(from, MouseButton::Right, Modifiers::none());
+        press(&mut v, sub);
+        press(&mut v, "menu-row-Bass");
+        assert_eq!(jam_ops(&mut h, &mut v), [want]);
+    }
+    noted(
+        &h,
+        &mut v,
+        &json!([{ "id": 1, "name": "Guitar", "clips": [region(1, 96_000)] }]),
+        &json!([]),
+    );
+    press(&mut v, "jam-to-track");
+    assert_eq!(
+        jam(&h, &mut v, |j, _, _| j.status.clone()).as_deref(),
+        Some("No other audio track to take this: add one first.")
+    );
+}
+
+/// #836: its writer drags a pin along its lane, as they could the flag.
+#[gpui::test]
+fn your_own_pin_drags_in_time(cx: &mut TestAppContext) {
+    let (mut h, mut v) = jam_window("jam-pin-drag", &lanes(), cx);
+    let mut vm = open(&lanes());
+    let song = json!({ "id": "s1", "bpm": 120, "tracks": lanes(), "comments": [note(1, 48_000, Some(2), "mine")], "mine": [1] });
+    vm.open.as_mut().unwrap().song = Some(Arc::new(song));
+    set(&h, vm, cx);
+    draw(&mut v);
+    sent(&mut h);
+    let from = v.debug_bounds("jam-pin-n0").unwrap().center();
+    let to = from + point(px(40.), px(0.)); // a second at 40 px a second
+    v.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    v.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    draw(&mut v);
+    v.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    assert_eq!(
+        jam_ops(&mut h, &mut v),
+        [json!({ "do": "comment", "comment": 1, "at": 96_000 })]
+    );
+    assert!(!shows(&mut v, "jam-pin-popover"), "a drag is not a click");
+}
+
+/// #1445: a key map of your own.
+mod key_map {
+    use super::*;
+    use crate::views::jam::keymap::{self, DEFS, Do};
+
+    /// A room with a note on it, the text boxes' keys bound and the room focused.
+    fn room(name: &str, cx: &mut TestAppContext) -> (Harness, VisualTestContext) {
+        let (h, mut v) = jam_window(name, &lanes(), cx);
+        v.update(|_, cx| keymap::reset_all(cx));
+        jam(&h, &mut v, |j, w, cx| w.focus(&j.focus, cx));
+        draw(&mut v);
+        (h, v)
+    }
+
+    fn mixing(h: &Harness, v: &mut VisualTestContext) -> bool {
+        draw(v);
+        jam(h, v, |j, _, _| j.mix.on)
+    }
+
+    #[gpui::test]
+    fn every_action_of_the_room_is_in_the_table(cx: &mut TestAppContext) {
+        let (_h, mut v) = room("jam-keys-table", cx);
+        v.update(|_, cx| {
+            // each row binds an action of its own, and the room has no other but Escape
+            let bound: std::collections::BTreeSet<&str> = cx
+                .key_bindings()
+                .borrow()
+                .bindings()
+                .map(|b| b.action().name())
+                .filter(|n| n.starts_with("jam::"))
+                .collect();
+            let all = cx.all_action_names().iter().filter(|n| n.starts_with("jam::")).count();
+            assert_eq!(all, DEFS.len() + 1);
+            assert_eq!(bound.len(), DEFS.len() + 1);
+        });
+    }
+
+    #[gpui::test]
+    fn a_new_key_works_at_once_and_the_old_one_is_gone_but_never_while_typing(cx: &mut TestAppContext) {
+        let (h, mut v) = room("jam-keys-rebind", cx);
+        v.update(|_, cx| keymap::assign(cx, Do::Mix, "Q"));
+        v.simulate_keystrokes("x");
+        assert!(!mixing(&h, &mut v), "the old key");
+        v.simulate_keystrokes("q");
+        assert!(mixing(&h, &mut v), "the new one");
+        v.simulate_keystrokes("q");
+        assert!(!mixing(&h, &mut v));
+        // in a note's box, whatever the action is on: a letter, or a key with ⌘ the box has no use for
+        v.simulate_keystrokes("n");
+        draw(&mut v);
+        v.simulate_keystrokes("q");
+        v.update(|_, cx| keymap::assign(cx, Do::Mix, "CommandOrControl+J"));
+        draw(&mut v);
+        v.simulate_keystrokes("secondary-j");
+        assert!(!mixing(&h, &mut v), "typing");
+    }
+
+    #[gpui::test]
+    fn the_hints_and_the_buttons_say_your_key(cx: &mut TestAppContext) {
+        let (_h, mut v) = room("jam-keys-hint", cx);
+        v.update(|_, cx| {
+            assert_eq!(keymap::tip(cx, "Zoom to fit", Do::Fit), "Zoom to fit (Z)");
+            keymap::assign(cx, Do::Fit, "F5");
+            assert_eq!(keymap::tip(cx, "Zoom to fit", Do::Fit), "Zoom to fit (F5)");
+            keymap::assign(cx, Do::Mix, "F5");
+            assert_eq!(
+                keymap::tip(cx, "Zoom to fit", Do::Fit),
+                "Zoom to fit",
+                "no key left: none said"
+            );
+        });
+    }
+
+    /// After a restart: the file is read again, and a damaged one is set aside, not lost.
+    #[gpui::test]
+    fn your_keys_survive_a_restart_and_a_damaged_file_is_kept(cx: &mut TestAppContext) {
+        let (_h, mut v) = room("jam-keys-restart", cx);
+        let dir = std::env::temp_dir().join(format!("pf-jamkeys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        v.update(|_, cx| {
+            keymap::load(&dir, &crate::keys::Keys::default(), cx);
+            keymap::assign(cx, Do::Play, "P");
+            keymap::load(&dir, &crate::keys::Keys::default(), cx);
+            assert_eq!(keymap::hint(cx, Do::Play), "P");
+            std::fs::write(dir.join("jamkeys.json"), "{nope").unwrap();
+            keymap::load(&dir, &crate::keys::Keys::default(), cx);
+            assert_eq!(keymap::hint(cx, Do::Play), "Space");
+        });
+        let kept = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|f| f.file_name().to_string_lossy().contains(".bad-"))
+            .expect("the damaged file is still there");
+        assert_eq!(std::fs::read_to_string(kept.path()).unwrap(), "{nope");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The panel: `?` opens and closes it; the next press is recorded, not acted on; a taken key asks first.
+    #[gpui::test]
+    fn the_panel_records_a_key_and_asks_before_taking_one(cx: &mut TestAppContext) {
+        let (h, mut v) = room("jam-keys-panel", cx);
+        let open = |h: &Harness, v: &mut VisualTestContext| {
+            draw(v);
+            jam(h, v, |j, _, _| j.keys_ui.is_some())
+        };
+        v.simulate_keystrokes("?");
+        assert!(open(&h, &mut v));
+        v.simulate_keystrokes("x");
+        assert!(!mixing(&h, &mut v), "the room's keys wait under the map");
+        v.simulate_keystrokes("?");
+        assert!(!open(&h, &mut v));
+        v.simulate_keystrokes("?");
+        draw(&mut v);
+        // Record waits for a key: X (Mix's) is taken down, and neither mixes nor records
+        jam(&h, &mut v, |j, w, cx| j.keys_wait(Do::Record, w, cx));
+        v.simulate_keystrokes("x");
+        draw(&mut v);
+        assert!(!mixing(&h, &mut v));
+        v.update(|_, cx| assert_eq!(keymap::hint(cx, Do::Record), "R", "it asks first"));
+        press(&mut v, "key-ask-yes");
+        v.update(|_, cx| {
+            assert_eq!(keymap::hint(cx, Do::Record), "X");
+            assert_eq!(keymap::hint(cx, Do::Mix), "");
+        });
+        // Escape while waiting changes nothing; a reserved key is refused
+        jam(&h, &mut v, |j, w, cx| j.keys_wait(Do::Play, w, cx));
+        v.simulate_keystrokes("escape");
+        assert!(open(&h, &mut v), "it cancelled the wait, not the map");
+        jam(&h, &mut v, |j, w, cx| j.keys_wait(Do::Play, w, cx));
+        v.simulate_keystrokes("secondary-k");
+        v.update(|_, cx| assert_eq!(keymap::hint(cx, Do::Play), "Space"));
+        v.simulate_keystrokes("escape");
+        assert!(!open(&h, &mut v));
+    }
+
+    /// Enter and Space press the button Tab is on; after a click they are the room's again.
+    #[gpui::test]
+    fn space_presses_the_control_tab_is_on_and_plays_after_a_click(cx: &mut TestAppContext) {
+        let (h, mut v) = room("jam-keys-tab", cx);
+        let state = |v: &mut VisualTestContext| {
+            draw(v);
+            jam(&h, v, |j, _, _| (j.follow, j.transport.playing()))
+        };
+        let was = state(&mut v);
+        press(&mut v, "jam-follow");
+        let clicked = state(&mut v).0;
+        assert_ne!(clicked, was.0);
+        hit(&mut v, "space");
+        assert_eq!(state(&mut v), (clicked, true), "clicked: Space is play");
+        hit(&mut v, "space");
+        // the keyboard goes away and comes back to it
+        v.simulate_keystrokes("tab");
+        draw(&mut v);
+        v.simulate_keystrokes("shift-tab");
+        draw(&mut v);
+        hit(&mut v, "space");
+        assert_eq!(state(&mut v), (!clicked, false), "Tab is on it: Space presses it");
+        hit(&mut v, "enter");
+        assert_eq!(state(&mut v), (clicked, false), "Enter too");
+    }
+
+    /// The ruler's note flags are a Tab stop, and Enter opens the notes.
+    #[gpui::test]
+    fn a_note_flag_opens_the_notes_by_keyboard(cx: &mut TestAppContext) {
+        // every button on the way answers Enter, so how far the flag is comes from a fresh room each try
+        let found = (1..60).any(|n| {
+            let (h, mut v) = room("jam-keys-flag", cx);
+            noted(&h, &mut v, &lanes(), &json!([note(1, 48_000, None, "here")]));
+            for _ in 0..n {
+                v.simulate_keystrokes("shift-tab");
+                draw(&mut v);
+            }
+            let on_flag = jam(&h, &mut v, |j, _, _| j.side) != super::super::side::Side::Notes;
+            hit(&mut v, "enter");
+            on_flag && jam(&h, &mut v, |j, _, _| j.side) == super::super::side::Side::Notes
+        });
+        assert!(found);
+    }
+}

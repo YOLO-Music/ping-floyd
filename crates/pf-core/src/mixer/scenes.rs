@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::{EngineChange, Input, Mixer, StripId, new_key};
+use crate::account::as_kept;
 use crate::helpers::presets::{
     GONE_MAX, Json, PRESETS_CHARS, PRESETS_MAX, Recall, SCENES_CHARS, SCENES_MAX, gone_from, low_of, mix_sig,
     preset_fits, preset_from, preset_onto, presets_from, recall_scene, scene_inputs, scene_name, scenes_from,
@@ -292,7 +293,7 @@ impl Mixer {
         }
         // stored only if all of them still fit: `list_text` would drop the last scene
         let text = Json::Arr(self.scenes.clone()).stringify();
-        if named && text.encode_utf16().count() <= SCENES_CHARS {
+        if named && as_kept(&text).encode_utf16().count() <= SCENES_CHARS {
             st.set("scenes", &text);
         }
     }
@@ -316,7 +317,7 @@ impl Mixer {
             ("protect", Json::Bool(self.protect)),
         ]));
         let text = list_text(&list);
-        if text.encode_utf16().count() > SCENES_CHARS {
+        if as_kept(&text).encode_utf16().count() > SCENES_CHARS {
             self.scene_status = Some("Too much to keep: delete a scene first".into());
             return;
         }
@@ -586,7 +587,7 @@ impl Mixer {
             ("strip", preset_from(&json_of(&s.input), looks)),
         ]));
         let text = list_text(&list);
-        if text.encode_utf16().count() > PRESETS_CHARS {
+        if as_kept(&text).encode_utf16().count() > PRESETS_CHARS {
             self.scene_status = Some("Too much to keep: delete a strip preset first".into());
             return;
         }

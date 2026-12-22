@@ -6,14 +6,16 @@ use gpui::{
     rgb,
 };
 
-use super::{Shell, pal};
+use super::jam::keymap;
+use super::{Pane, Shell, pal};
 use crate::keys::{
-    HOTKEYS, Mods, PEDAL, Ptt, Talker, chord_of, combo_text, midi_action, midi_event, midi_text,
-    ptt_ignored_while_typing, ptt_released, rank, step_channel,
+    HOTKEYS, Mods, PEDAL, Ptt, Talker, combo_text, midi_action, midi_event, midi_text, ptt_ignored_while_typing,
+    ptt_released, rank, step_channel,
 };
 use crate::platform::hotkeys::{HotEvent, Hotkeys};
 use crate::widgets::TextInput;
-use crate::widgets::button::icon_btn;
+use crate::widgets::button::{icon_btn, quiet, small};
+use crate::widgets::keybind::{self, Capture, Pressed};
 use crate::widgets::modal::{card, scrim};
 
 #[allow(missing_docs)] // the macro writes the types
@@ -30,8 +32,7 @@ mod acts {
             ChannelPrev,
             ChannelNext,
             UnreadPrev,
-            UnreadNext,
-            CancelRecord
+            UnreadNext
         ]
     );
 }
@@ -55,9 +56,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", CloseDialog, Some("Dialog")),
         KeyBinding::new("down", SwitcherNext, Some("Switcher")),
         KeyBinding::new("up", SwitcherPrev, Some("Switcher")),
-        // while a key button waits for keys, Tab and Escape cancel it (they would otherwise move focus or close)
-        KeyBinding::new("tab", CancelRecord, Some("Recording")),
-        KeyBinding::new("escape", CancelRecord, Some("Recording")),
     ]);
 }
 
@@ -117,6 +115,10 @@ fn heading(text: &'static str) -> gpui::Div {
 pub(super) struct Shortcuts {
     recording: Option<Recording>,
     status: String,
+    /// Held while a button waits for a key.
+    capture: Option<Capture>,
+    /// A key something else has: the question before it is taken over.
+    taking: Option<(Recording, String, String)>,
 }
 
 const SHORTCUTS: [(&str, &str); 8] = [
@@ -214,7 +216,7 @@ impl Shell {
                 }),
         );
         all.extend(self.saved.rooms.iter().enumerate().map(|(i, r)| Found {
-            label: r.address.clone(),
+            label: self.saved.title(&r.address),
             kind: "Room",
             place: Place::Room(i),
         }));
@@ -289,32 +291,79 @@ impl Shell {
         }
     }
 
-    fn record(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+    /// A key button was chosen: it waits for the key (or the pedal), Escape or Tab cancels.
+    fn start_recording(&mut self, rec: Recording, window: &Window, cx: &mut Context<Self>) {
+        let me = cx.weak_entity();
+        let capture = keybind::capture(window, cx, move |p, _, cx| {
+            me.update(cx, |s, cx| s.recorded(p, cx)).ok();
+        });
+        if let Some(sc) = &mut self.shortcuts {
+            (sc.recording, sc.capture, sc.taking) = (Some(rec), Some(capture), None);
+            sc.status.clear();
+        }
+        cx.notify();
+    }
+
+    fn recorded(&mut self, pressed: Pressed, cx: &mut Context<Self>) {
         let Some(sc) = &mut self.shortcuts else { return };
         let Some(rec) = sc.recording.clone() else { return };
-        if matches!(rec, Recording::Midi(_)) {
-            return; // the pedal answers this one; Escape still cancels
+        let acc = match pressed {
+            Pressed::Key(acc) if !matches!(rec, Recording::Midi(_)) => Some(acc),
+            Pressed::Cancel => None,
+            // the pedal answers this one; a key with no name: go on waiting
+            _ => return,
+        };
+        (sc.recording, sc.capture) = (None, None);
+        let Some(acc) = acc else { return cx.notify() };
+        let others = self.others_with(&rec, &acc, cx);
+        if others.is_empty() {
+            return self.set_key(&rec, acc, cx);
         }
-        let k = &ev.keystroke;
-        let m = Mods {
-            ctrl: k.modifiers.control,
-            meta: k.modifiers.platform,
-            alt: k.modifiers.alt,
-            shift: k.modifiers.shift,
-        };
-        let Some(acc) = chord_of(&k.key, m, MAC) else {
-            return; // a modifier alone: wait for the key
-        };
-        sc.recording = None;
-        sc.status.clear();
+        if let Some(sc) = &mut self.shortcuts {
+            let text = format!(
+                "{} is {}. Use it here instead?",
+                combo_text(Some(&acc), MAC),
+                others.join(" and ")
+            );
+            sc.taking = Some((rec, acc, text));
+        }
+        cx.notify();
+    }
+
+    /// What else has `acc`, in words.
+    fn others_with(&self, rec: &Recording, acc: &str, cx: &App) -> Vec<String> {
+        let mut out: Vec<String> = HOTKEYS
+            .iter()
+            .filter(|(a, _)| *rec != Recording::Global(a) && self.keys.global.get(*a).is_some_and(|k| k == acc))
+            .map(|(_, label)| (*label).to_owned())
+            .collect();
+        if *rec != Recording::Ptt && self.keys.ptt.as_deref() == Some(acc) {
+            out.push("Hold to talk".into());
+        }
+        out.extend(
+            keymap::users(cx, acc)
+                .into_iter()
+                .map(|w| format!("{w} in the jam room")),
+        );
+        out
+    }
+
+    /// Sets the key, taking it from whatever hotkey had it. A jam room key stays: the app's wins over it.
+    fn set_key(&mut self, rec: &Recording, acc: String, cx: &mut Context<Self>) {
+        let before = self.keys.clone();
+        self.keys.global.retain(|_, k| *k != acc);
+        if self.keys.ptt.as_ref() == Some(&acc) {
+            self.keys.ptt = None;
+        }
         match rec {
             Recording::Ptt => self.keys.ptt = Some(acc),
             Recording::Midi(_) => {}
             Recording::Global(action) => {
-                if let Err(why) = self.keys.set_global(action, Some(acc))
-                    && let Some(sc) = &mut self.shortcuts
-                {
-                    sc.status = why.into();
+                if let Err(why) = self.keys.set_global(action, Some(acc)) {
+                    self.keys = before;
+                    if let Some(sc) = &mut self.shortcuts {
+                        sc.status = why.into();
+                    }
                 }
             }
         }
@@ -327,6 +376,7 @@ impl Shell {
         }
         self.sync_hotkeys();
         self.show_key_problems();
+        keymap::set_app_keys(cx, &self.keys);
         cx.notify();
     }
 
@@ -474,7 +524,7 @@ impl Shell {
             if let Some((id, true)) = midi_event(data) {
                 self.keys.bind_midi(action, id);
                 if let Some(sc) = &mut self.shortcuts {
-                    sc.recording = None;
+                    (sc.recording, sc.capture) = (None, None);
                     sc.status.clear();
                 }
                 self.save_keys(cx);
@@ -504,15 +554,10 @@ impl Shell {
     /// focus, and a plain key is ignored while typing.
     /// `typing`: a text field has the focus (the main window's or the mixer's).
     pub(crate) fn ptt_down(&mut self, e: &KeyDownEvent, typing: bool) {
-        let Some(acc) = self.keys.ptt.clone() else { return };
-        let k = &e.keystroke;
-        let m = Mods {
-            ctrl: k.modifiers.control,
-            meta: k.modifiers.platform,
-            alt: k.modifiers.alt,
-            shift: k.modifiers.shift,
+        let Some(acc) = self.keys.ptt.clone().filter(|_| !keybind::recording()) else {
+            return;
         };
-        if e.is_held || chord_of(&k.key, m, MAC).as_deref() != Some(&acc) {
+        if e.is_held || keybind::combo(&e.keystroke, MAC).as_deref() != Some(&acc) {
             return;
         }
         if typing && ptt_ignored_while_typing(&acc) {
@@ -563,6 +608,23 @@ impl Shell {
         }
     }
 
+    /// The dialog's "Jam room keys": the room's key map, in the song's window when it is out in one.
+    fn open_jam_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dialog(cx);
+        if let Some(song) = self.jam_window {
+            let jam = self.jam.clone();
+            song.update(cx, |_, w, cx| {
+                w.activate_window();
+                jam.update(cx, |j, cx| j.open_keys(w, cx));
+            })
+            .ok();
+        } else {
+            self.pane = Pane::Jam;
+            self.jam.update(cx, |j, cx| j.open_keys(window, cx));
+        }
+        cx.notify();
+    }
+
     /// Wires the actions onto the window's root element.
     pub(super) fn on_shortcut_actions(root: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         root.on_action(cx.listener(|s, _: &OpenSwitcher, w, cx| s.open_switcher(w, cx)))
@@ -571,6 +633,8 @@ impl Shell {
                 s.shortcuts = Some(Shortcuts {
                     recording: None,
                     status: String::new(),
+                    capture: None,
+                    taking: None,
                 });
                 s.open_dialog(w, cx);
                 s.save_keys(cx);
@@ -589,12 +653,6 @@ impl Shell {
             .on_action(cx.listener(|s, _: &SwitcherPrev, _, cx| {
                 if let Some(sw) = &mut s.switcher {
                     sw.pick = sw.pick.saturating_sub(1);
-                }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|s, _: &CancelRecord, _, cx| {
-                if let Some(sc) = &mut s.shortcuts {
-                    sc.recording = None;
                 }
                 cx.notify();
             }))
@@ -738,48 +796,24 @@ impl Shell {
     ) -> gpui::Div {
         let recording = self.shortcuts.as_ref().and_then(|s| s.recording.as_ref()) == Some(&rec);
         let pedal = matches!(rec, Recording::Midi(_));
-        let shown = if recording {
-            if pedal {
-                "Press the pedal… (Esc cancels)"
-            } else {
-                "Press keys… (Esc cancels)"
-            }
-            .to_string()
-        } else {
-            text.clone()
-        };
-        let name = if recording {
-            format!(
-                "{label}: press {}, Escape cancels",
-                if pedal { "the pedal" } else { "the new keys" }
-            )
-        } else {
-            format!("{label}: {text}. Change")
-        };
         let t = cx.weak_entity();
         let rec2 = rec.clone();
-        let set = div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(name)
-            .focusable()
-            .tab_stop(true)
-            .focus_visible(|s| s.border_2().border_color(rgb(pal().focus)))
-            .px_2()
-            .bg(rgb(pal().row))
-            .child(shown)
-            .on_click(move |_, w, cx| {
-                t.update(cx, |s, cx| {
-                    if pedal && s.keys.midi_device.is_none() {
-                        s.say_midi("Choose a MIDI input first.");
-                    } else if let Some(sc) = &mut s.shortcuts {
-                        sc.recording = Some(rec2.clone());
-                    }
+        let mut set = keybind::key_button(id, label, &text, recording && !pedal);
+        if recording && pedal {
+            set = keybind::key_button(id, label, "Press the pedal… (Esc cancels)", false)
+                .aria_label(SharedString::from(format!("{label}: press the pedal, Escape cancels")));
+        }
+        let set = set.on_click(move |_, w, cx| {
+            t.update(cx, |s, cx| {
+                if pedal && s.keys.midi_device.is_none() {
+                    s.say_midi("Choose a MIDI input first.");
                     cx.notify();
-                })
-                .ok();
-                let _ = w;
-            });
+                } else {
+                    s.start_recording(rec2.clone(), w, cx);
+                }
+            })
+            .ok();
+        });
         let mut row = div()
             .flex()
             .gap_2()
@@ -893,11 +927,9 @@ impl Shell {
         self.open_menu("MIDI input", at, items, window, cx);
     }
 
+    #[allow(clippy::too_many_lines)] // the dialog, row by row
     fn render_shortcuts(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let (recording, status) = self
-            .shortcuts
-            .as_ref()
-            .map(|s| (s.recording.is_some(), s.status.clone()))?;
+        let (status, taking) = self.shortcuts.as_ref().map(|s| (s.status.clone(), s.taking.clone()))?;
         let t = cx.weak_entity();
         let close = icon_btn("shortcuts-close", "x", "Close", None)
             .track_focus(&self.dialog.first)
@@ -908,9 +940,8 @@ impl Shell {
             .id("shortcuts")
             .role(Role::Dialog)
             .aria_label("Keyboard shortcuts")
-            .key_context(if recording { "Dialog Recording" } else { "Dialog" })
+            .key_context("Dialog")
             .on_click(|_, _, cx| cx.stop_propagation())
-            .on_key_down(cx.listener(|s, ev: &KeyDownEvent, _, cx| s.record(ev, cx)))
             // the MIDI pedal rows made it taller than 480 px: scroll inside the window, never spill out of the panel
             .max_h(gpui::relative(0.85))
             .overflow_y_scroll()
@@ -937,6 +968,18 @@ impl Shell {
                     .child(div().flex_1().min_w_0().child(what)),
             );
         }
+        let t = cx.weak_entity();
+        body = body.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(div().flex_none().w(gpui::rems(160. / 16.)).child("In a song"))
+                .child(
+                    small(quiet("jam-room-keys", "Jam room keys…")).on_click(move |_, w, cx| {
+                        t.update(cx, |s, cx| s.open_jam_keys(w, cx)).ok();
+                    }),
+                ),
+        );
         body = body.child(heading("Global hotkeys (work in every app; none until you set one)"));
         let status_of = self.keys.status(MAC);
         for (action, label) in HOTKEYS {
@@ -966,6 +1009,30 @@ impl Shell {
             cx,
         ));
         body = self.midi_rows(body, cx);
+        if let Some((rec, acc, text)) = taking {
+            let (yes, no) = (cx.weak_entity(), cx.weak_entity());
+            body = body.child(keybind::ask(
+                text,
+                move |_, cx| {
+                    yes.update(cx, |s, cx| {
+                        if let Some(sc) = &mut s.shortcuts {
+                            sc.taking = None;
+                        }
+                        s.set_key(&rec, acc.clone(), cx);
+                    })
+                    .ok();
+                },
+                move |_, cx| {
+                    no.update(cx, |s, cx| {
+                        if let Some(sc) = &mut s.shortcuts {
+                            sc.taking = None;
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                },
+            ));
+        }
         if !status.is_empty() {
             body = body.child(
                 div()
@@ -989,6 +1056,41 @@ mod tests {
     use pf_proto::{MemberId, Voice};
 
     use super::*;
+
+    /// #1445: Settings records a key as the jam room does: nothing runs while it waits, and a taken key asks first.
+    #[gpui::test]
+    fn a_hotkey_someone_has_asks_before_it_is_taken(cx: &mut TestAppContext) {
+        let h = super::super::harness::shell("hotkey-taken", false, cx);
+        cx.update(crate::views::bind_keys);
+        cx.update(bind_keys);
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        h.window
+            .update(cx, |s, w, cx| {
+                s.keys.set_global("mute", Some("Alt+M".into())).unwrap();
+                s.shortcuts = Some(Shortcuts {
+                    recording: None,
+                    status: String::new(),
+                    capture: None,
+                    taking: None,
+                });
+                s.start_recording(Recording::Global("deafen"), w, cx);
+            })
+            .unwrap();
+        v.run_until_parked();
+        v.simulate_keystrokes("alt-m");
+        v.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                let sc = s.shortcuts.as_ref().unwrap();
+                let (rec, acc, ask) = sc.taking.clone().expect("asks");
+                assert!(ask.contains("Mute"), "{ask}");
+                assert!(!s.keys.global.contains_key("deafen"), "not before you say so");
+                s.set_key(&rec, acc, cx);
+                assert_eq!(s.keys.global.get("deafen").map(String::as_str), Some("Alt+M"));
+                assert!(!s.keys.global.contains_key("mute"));
+            })
+            .unwrap();
+    }
 
     #[gpui::test]
     fn push_to_talk_stays_shut_during_a_take(cx: &mut TestAppContext) {

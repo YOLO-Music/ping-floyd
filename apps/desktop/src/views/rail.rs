@@ -53,7 +53,22 @@ pub fn rail_icons(rooms: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// A room's face in a square of its parent's size: its picture, else `letter`. `round` is the parent's corner.
+pub(super) fn room_face(pic: Option<&str>, letter: String, round: gpui::Rems) -> gpui::AnyElement {
+    match pic.and_then(super::people::pic_image) {
+        Some(i) => gpui::img(i).size_full().rounded(round).into_any_element(),
+        None => letter.into_any_element(),
+    }
+}
+
 impl Shell {
+    /// What a saved room last said it looks like (#621, #622).
+    pub(super) fn keep_look(&mut self, address: &str, name: Option<&str>, pic: Option<&str>) {
+        if let Err(e) = self.saved.set_look(address, name, pic) {
+            tracing::warn!("saving the room's look: {e}");
+        }
+    }
+
     /// In a call: leaving or switching asks first (an unsent riff or a take joins this with the jam room).
     fn in_call(&self) -> bool {
         self.people
@@ -144,7 +159,10 @@ impl Shell {
         let Some(r) = self.saved.find(address).cloned() else {
             return;
         };
-        let text = format!("You're in a call. Leave it and switch to {}?", r.address);
+        let text = format!(
+            "You're in a call. Leave it and switch to {}?",
+            self.saved.title(&r.address)
+        );
         self.unless_busy(
             text,
             "Switch",
@@ -185,11 +203,11 @@ impl Shell {
     pub(super) fn forget_room(&mut self, address: &str, cx: &mut Context<Self>) {
         let a = address.to_string();
         self.ask(
-            format!("Forget {a}? Its saved password goes too."),
+            format!("Forget {}? Its saved password goes too.", self.saved.title(&a)),
             "Forget room",
             move |s, cx| {
                 if let Err(e) = s.saved.forget(&a) {
-                    tracing::warn!("forgetting the room: {e}");
+                    s.not_saved("your rooms", &e);
                 }
                 s.acct.forgot(&a); // signed in, it reaches your other devices
                 s.lite_sync(cx);
@@ -221,7 +239,12 @@ impl Shell {
                 .map_or_else(String::new, |r| r.password.clone());
             let origin = self.server.replacen("ws", "http", 1);
             cx.write_to_clipboard(ClipboardItem::new_string(invite_link(&origin, &room_id(address), &pw)));
-            self.info = Some("Invite link copied.".into());
+            let name = self.saved.title(address);
+            self.info = Some(if name.eq_ignore_ascii_case(address) {
+                "Invite link copied.".into()
+            } else {
+                format!("Invite link to {name} copied (address: {}).", room_id(address))
+            });
         } else {
             // an invite opens a room server's room: a link can't point the app at someone's host
             self.notice = Some("Only rooms on the room server have invite links.".into());
@@ -237,20 +260,19 @@ impl Shell {
     }
 
     /// A line from the room: it also keeps a password we changed once the room says it did.
-    pub(super) fn got_notice(&mut self, text: String) {
+    pub(super) fn got_notice(&mut self, text: &str) {
+        self.notice = Some(text.to_owned());
         if text.starts_with("Password changed.")
             && let (Some(p), Some(a)) = (self.new_password.take(), self.current.clone())
         {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
-            let name = self.saved.name.clone();
-            if let Err(e) = self.saved.remember(&a, &p, &name, now) {
-                tracing::warn!("saving the new password: {e}");
+            match self.saved.changed(&a, &p, now) {
+                Ok(()) => self.info = Some("Saved".into()),
+                Err(e) => self.not_saved("the new password", &e),
             }
-            self.info = Some("Saved".into());
         }
-        self.notice = Some(text);
     }
 
     /// The right-click menu of a room in the rail (Shift+F10 opens it by the icon).
@@ -303,7 +325,8 @@ impl Shell {
     pub(super) fn render_rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let rooms: Vec<String> = self.saved.rooms.iter().map(|r| r.address.clone()).collect();
-        let icons = rail_icons(&rooms);
+        let titles: Vec<String> = rooms.iter().map(|r| self.saved.title(r)).collect();
+        let icons = rail_icons(&titles);
         let here = self.current.as_deref().map(room_id);
         let p = pal();
         let mut rail = div()
@@ -318,7 +341,8 @@ impl Shell {
             .gap_2()
             .py_3()
             .bg(rgb(p.deep));
-        for (i, (addr, icon)) in rooms.iter().zip(icons).enumerate() {
+        for (i, ((addr, title), icon)) in rooms.iter().zip(titles).zip(icons).enumerate() {
+            let pic = self.saved.pic(addr);
             let current = here.as_deref() == Some(room_id(addr).as_str());
             let (t1, t2, t3) = (this.clone(), this.clone(), this.clone());
             let (a1, a2, a3) = (addr.clone(), addr.clone(), addr.clone());
@@ -350,14 +374,15 @@ impl Shell {
                     .when(mentions > 0, |d| d.child(mention_badge(mentions)))
                     .role(Role::Button)
                     .aria_label(if current {
-                        format!("{addr}, this room")
+                        format!("{title}, this room")
                     } else if mentions > 0 {
-                        format!("{addr}, {mentions} mentions")
+                        format!("{title}, {mentions} mentions")
                     } else if unread {
-                        format!("{addr}, new messages")
+                        format!("{title}, new messages")
                     } else {
-                        addr.clone()
+                        title.clone()
                     })
+                    .tooltip(crate::widgets::tooltip::tip(title.clone()))
                     .focusable()
                     .tab_stop(true)
                     .size(gpui::rems(48. / 16.))
@@ -369,7 +394,7 @@ impl Shell {
                     .bg(rgb(color))
                     .text_color(rgb(pf_core::people::ink_on(color)))
                     .font_weight(gpui::FontWeight::BOLD)
-                    .child(icon)
+                    .child(room_face(pic, icon, gpui::rems(if current { 1. } else { 1.5 })))
                     .on_click(move |_, _, cx| {
                         t1.update(cx, |s, cx| s.switch_to(&a1, cx)).ok();
                     })

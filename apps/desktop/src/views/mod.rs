@@ -696,7 +696,11 @@ impl Shell {
             pane: Pane::Chat,
             started: w.started,
             bench_log: w.bench_log,
-            keys: crate::keys::Keys::load(&w.settings),
+            keys: {
+                let keys = crate::keys::Keys::load(&w.settings);
+                jam::keymap::load(&w.settings, &keys, cx);
+                keys
+            },
             hot: shortcuts::Hot::default(),
             ingame: ingame::IngameUi::default(),
             settings: w.settings.clone(),
@@ -718,7 +722,7 @@ impl Shell {
             host_ui: host::HostUi::new(w.host, cx),
             adding: false,
             switching: None,
-            info: crate::import::summary(),
+            info: crate::rooms::cant_read(&w.settings).or_else(crate::import::summary),
             new_password: None,
             title: String::new(),
             admin_in,
@@ -768,9 +772,12 @@ impl Shell {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64);
                 if let Err(e) = self.saved.remember(&j.address, &j.password, &j.name, now) {
-                    tracing::warn!("saving the room: {e}");
+                    self.not_saved("this room", &e);
                 }
                 self.current = Some(j.address);
+            }
+            if let Some(room) = self.current.clone() {
+                self.keep_look(&room, v.name.as_deref(), v.pic.as_deref());
             }
         }
         if forgets_room(&v.phase)
@@ -780,7 +787,7 @@ impl Shell {
                 .or_else(|| self.joining.as_ref().map(|j| j.address.clone()))
             && let Err(e) = self.saved.forget(&a)
         {
-            tracing::warn!("forgetting the deleted room: {e}");
+            self.not_saved("your rooms", &e);
         }
         if matches!(v.phase, Phase::Idle | Phase::Failed(_) | Phase::Removed(_)) {
             self.left_voice();
@@ -796,6 +803,17 @@ impl Shell {
         self.sync_feed();
         self.lite_sync(cx);
         cx.notify();
+    }
+
+    /// Says that something couldn't be kept on this computer, wherever the user is (the join screen shows `info`).
+    pub(super) fn not_saved(&mut self, what: &str, e: &std::io::Error) {
+        tracing::warn!("saving {what}: {e}");
+        let line = Some(format!("Couldn't save {what} on this computer: {e}"));
+        if self.entered {
+            self.notice = line;
+        } else {
+            self.info = line;
+        }
     }
 
     fn set_chat(&mut self, v: &ChatVm, cx: &mut Context<Self>) {
@@ -868,7 +886,7 @@ impl Shell {
             Event::Notice(s) => {
                 self.box_notice(&s, cx);
                 self.announcer.say(&s);
-                self.got_notice(s);
+                self.got_notice(&s);
             }
             Event::DriveSignIn(url) => cx.open_url(&url),
             Event::SessionReset => self.notice = Some("Reconnected to a new session.".into()),
@@ -877,7 +895,7 @@ impl Shell {
                 if let Some(url) = &self.current_url
                     && let Err(e) = self.saved.set_key(url, &k)
                 {
-                    tracing::warn!("keeping the admin key: {e}");
+                    self.not_saved("this room's admin key", &e);
                 }
             }
             Event::Jam(JamEvent::Layout(l)) => {
@@ -1201,7 +1219,10 @@ impl Render for Shell {
         // zoom: spacing and inherited text sizes follow the rem size
         window.set_rem_size(px(16. * self.prefs.zoom_pct() as f32 / 100.));
         let (title, bar) = match (&self.current, self.entered) {
-            (Some(room), true) => (format!("{room} - {APP_NAME}"), room.clone()),
+            (Some(room), true) => {
+                let name = self.saved.title(room);
+                (format!("{name} - {APP_NAME}"), name)
+            }
             _ => (APP_NAME.to_string(), APP_NAME.to_string()),
         };
         if title != self.title {

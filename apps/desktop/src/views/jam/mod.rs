@@ -8,6 +8,8 @@
 #![allow(clippy::many_single_char_names, clippy::float_cmp)]
 mod bounce;
 mod inspector;
+pub(crate) mod keymap;
+mod keys_panel;
 mod lcd;
 mod members;
 mod midi;
@@ -36,7 +38,7 @@ use xfer::{Ghost, Xfer};
 
 use gpui::{
     App, AppContext as _, Bounds, ClickEvent, Context, CursorStyle, DismissEvent, Entity, ExternalPaths, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, PathPromptOptions, PinchEvent, Pixels, Point, Render, Rgba, Role, ScrollEvent,
     SharedString, StatefulInteractiveElement, Styled, Toggled, WeakEntity, Window, anchored, canvas, deferred, div,
     fill, point, prelude::*, px, rgb, rgba, size,
@@ -52,6 +54,7 @@ use pf_core::jam::vm::{JamVm, Layout, TrackSize, TransferVm};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use keymap::Do;
 use model::{
     CYCLE_H, Clip, CycleMode, Drag, Geo, Hit, LANE_H, MARK_H, NAME_H, PUNCH_H, Part, RATE, RULER_H, Row, Song,
     Transport, brace_after, clock, cycle_after, delete_ops, dellane_op, gain_ops, hit, join_ops, lane_mine, lane_op,
@@ -149,84 +152,21 @@ mod keys {
             AddNote,
             ToggleMix,
             ToggleInspector,
-            ToggleClick
+            ToggleClick,
+            OpenKeys
         ]
     );
 }
+use crate::views::{FocusNext, FocusPrev};
 use keys::{
     AddMarker, AddNote, Back, BackBar, BackFine, BarBack, BarFwd, Copy, Delete, Enter, Escape, Fit, FitTracks, Fwd,
-    FwdBar, FwdFine, GainDown, GainUp, Join, NextChange, Paste, PlayStop, Record, Redo, SelectAll, Shorter, Split,
-    Taller, ToStart, ToggleClick, ToggleCycle, ToggleInspector, ToggleMix, Undo, ZoomIn, ZoomOut,
+    FwdBar, FwdFine, GainDown, GainUp, Join, NextChange, OpenKeys, Paste, PlayStop, Record, Redo, SelectAll, Shorter,
+    Split, Taller, ToStart, ToggleClick, ToggleCycle, ToggleInspector, ToggleMix, Undo, ZoomIn, ZoomOut,
 };
 
-/// The jam room's keys (Logic's where it has one; today's otherwise), only while the jam room has the keyboard.
+/// The jam room's keys (`keymap`'s table, with yours on top), only while the jam room has the keyboard.
 pub fn bind_keys(cx: &mut App) {
-    let c = Some("Jam && !Menu");
-    // plain letters and the space bar are shortcuts only when no text box has the focus (typing "record" in a note hit R)
-    let k = Some("Jam && !TextInput && !Editor && !Menu");
-    // ⌘ on a Mac, Ctrl elsewhere: KeyBinding::new has no OS to read "secondary-" with
-    let (zin, zout, split, join, undo, redo, all) = if cfg!(target_os = "macos") {
-        (
-            "cmd-right",
-            "cmd-left",
-            "cmd-t",
-            "cmd-j",
-            "cmd-z",
-            "cmd-shift-z",
-            "cmd-a",
-        )
-    } else {
-        (
-            "ctrl-right",
-            "ctrl-left",
-            "ctrl-t",
-            "ctrl-j",
-            "ctrl-z",
-            "ctrl-shift-z",
-            "ctrl-a",
-        )
-    };
-    cx.bind_keys([
-        KeyBinding::new("space", PlayStop, k),
-        KeyBinding::new("r", Record, k),
-        KeyBinding::new("enter", Enter, c),
-        KeyBinding::new("home", ToStart, c),
-        KeyBinding::new("c", ToggleCycle, k),
-        KeyBinding::new(",", BarBack, k),
-        KeyBinding::new(".", BarFwd, k),
-        KeyBinding::new("left", Back, c),
-        KeyBinding::new("right", Fwd, c),
-        KeyBinding::new("shift-left", BackBar, c),
-        KeyBinding::new("shift-right", FwdBar, c),
-        KeyBinding::new("alt-left", BackFine, c),
-        KeyBinding::new("alt-right", FwdFine, c),
-        KeyBinding::new(zin, ZoomIn, c),
-        KeyBinding::new(zout, ZoomOut, c),
-        KeyBinding::new("z", Fit, k),
-        KeyBinding::new("s", Split, k),
-        KeyBinding::new(split, Split, c),
-        KeyBinding::new(join, Join, c),
-        KeyBinding::new("delete", Delete, c),
-        KeyBinding::new("backspace", Delete, c),
-        KeyBinding::new(undo, Undo, c),
-        KeyBinding::new(redo, Redo, c),
-        KeyBinding::new("ctrl-y", Redo, c),
-        KeyBinding::new("escape", Escape, c),
-        KeyBinding::new(all, SelectAll, c),
-        KeyBinding::new("alt-up", GainUp, c),
-        KeyBinding::new("alt-down", GainDown, c),
-        KeyBinding::new("n", AddNote, k),
-        KeyBinding::new("shift-n", NextChange, k),
-        KeyBinding::new("m", AddMarker, k),
-        KeyBinding::new("x", ToggleMix, k), // Logic's mixer key: Jam | Mix
-        KeyBinding::new("i", ToggleInspector, k),
-        KeyBinding::new("k", ToggleClick, k),
-        KeyBinding::new("alt-shift-up", Taller, c),
-        KeyBinding::new("alt-shift-down", Shorter, c),
-        KeyBinding::new("shift-z", FitTracks, k),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, Copy, c),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }, Paste, c),
-    ]);
+    keymap::bind(cx);
 }
 
 /// Snap is off for this pointer: ⌘ or Ctrl, or Shift, held (Alt is a copy).
@@ -234,12 +174,13 @@ fn free_of(m: gpui::Modifiers, cx: &App) -> bool {
     m.secondary(cx) || m.control || m.shift
 }
 
-fn paste_item(me: &gpui::WeakEntity<JamView>) -> MenuItem {
+fn paste_item(me: &gpui::WeakEntity<JamView>, cx: &App) -> MenuItem {
+    let hint = keymap::hint(cx, Do::Paste);
     let me = me.clone();
     MenuItem::new("Paste", move |_, cx| {
         me.update(cx, JamView::paste).ok();
     })
-    .hint(if cfg!(target_os = "macos") { "⌘V" } else { "Ctrl+V" })
+    .hint(hint)
 }
 
 /// A question the jam room asks before it acts (deleting is for everyone).
@@ -313,6 +254,9 @@ pub struct JamView {
     sel: BTreeSet<String>,
     folders: BTreeSet<String>,
     drag: Option<Drag>,
+    /// Where the drag's pointer last was (and Alt), and what keeps scrolling while it's held at an edge.
+    drag_at: (f64, f32, bool),
+    drag_tick: Option<gpui::Task<()>>,
     free: bool,
     moved: bool,
     /// A track header lifted for reordering: its id, the pointer's y in the tracks, and where on the header it was grabbed.
@@ -397,6 +341,10 @@ pub struct JamView {
     /// A note flag being dragged (its writer's own): its id, where it would land in song samples, and whether the
     /// pointer moved (a press that never moves opens the Notes panel).
     pub(super) note_drag: Option<(Value, f64, bool)>,
+    /// What the last click focused.
+    clicked: Option<FocusHandle>,
+    /// The key map, while it is open.
+    keys_ui: Option<keys_panel::KeysUi>,
 }
 
 impl JamView {
@@ -471,6 +419,8 @@ impl JamView {
             sel: BTreeSet::new(),
             folders: BTreeSet::new(),
             drag: None,
+            drag_at: (0.0, 0.0, false),
+            drag_tick: None,
             free: false,
             moved: false,
             reorder: None,
@@ -524,6 +474,8 @@ impl JamView {
             text_channel: None,
             mark_drag: None,
             note_drag: None,
+            clicked: None,
+            keys_ui: None,
             inspector: false,
             track: None,
             folded: [false; 2],
@@ -1305,12 +1257,15 @@ impl JamView {
         self.mark = Some(Mark { to, ..m });
         let (a, b) = (s.bar_beat(m.from.min(to)), s.bar_beat(m.from.max(to)));
         self.status = Some(format!(
-            "Take {} marked from {}.{} to {}.{}: Enter makes it the comp.",
+            "Take {} marked from {}.{} to {}.{}: {} makes it the comp.",
             k + 1,
             a.0,
             a.1,
             b.0,
-            b.1
+            b.1,
+            Some(keymap::hint(cx, Do::Enter))
+                .filter(|k| !k.is_empty())
+                .unwrap_or_else(|| "Play on the take".into())
         ));
         cx.notify();
         true
@@ -1454,10 +1409,13 @@ impl JamView {
             .collect();
         if !self.copied.is_empty() {
             let n = self.copied.len();
+            let how = Some(keymap::hint(cx, Do::Paste))
+                .filter(|k| !k.is_empty())
+                .unwrap_or_else(|| "Paste".into());
             self.status = Some(if n == 1 {
-                "Copied the take: Ctrl/⌘ + V pastes it at the playhead.".into()
+                format!("Copied the take: {how} pastes it at the playhead.")
             } else {
-                format!("Copied {n} takes: Ctrl/⌘ + V pastes them at the playhead.")
+                format!("Copied {n} takes: {how} pastes them at the playhead.")
             });
             cx.notify();
         }
@@ -1741,6 +1699,7 @@ impl JamView {
                 })
             }
         };
+        self.drag_tick = self.drag.is_some().then(|| Self::every_frame(Self::drag_scroll, cx));
         cx.notify();
     }
 
@@ -1759,18 +1718,18 @@ impl JamView {
                 me.update(cx, f).ok();
             }
         };
-        let paste = paste_item(&me);
-        let note = |label: &'static str, span: Option<(f64, f64)>| {
+        let paste = paste_item(&me, cx);
+        let note = |label: &'static str, mode: notes::Mode| {
             let me = me.clone();
             MenuItem::new(label, move |w, cx| {
-                me.update(cx, |s, cx| s.compose_note(span, w, cx)).ok();
+                me.update(cx, |s, cx| s.compose_note(mode.clone(), w, cx)).ok();
             })
         };
+        let here = self.geo.at(x).max(0.0);
         let items = if y < RULER_H {
-            let at = (self.geo.at(x).max(0.0), 0.0);
-            let mut items = vec![note("Add note here", Some(at)).hint("N")];
+            let mut items = vec![note("Add note here", notes::Mode::At(here, 0.0, None))];
             if let Some((a, b)) = self.cycle.filter(|_| self.cycle_on) {
-                items.push(note("Add note on the cycle", Some((a, b - a))));
+                items.push(note("Add note on the cycle", notes::Mode::At(a, b - a, None)));
             }
             items
         } else if let Hit::Region { t, c, .. } = hit(&s, &self.geo, &rows, &self.folders, x, y, self.y0) {
@@ -1779,16 +1738,24 @@ impl JamView {
             if !self.sel.contains(&key) {
                 self.sel = BTreeSet::from([key]);
             }
-            self.take_items(cx)
+            let on = (s.tracks[t].id.clone(), Some(s.tracks[t].clips[c].id.clone()));
+            self.take_items(Some(notes::Mode::At(here, 0.0, Some(on))), cx)
         } else {
-            vec![paste, MenuItem::new("Import audio…", act(Self::import_picked))]
+            let mut items = vec![paste, MenuItem::new("Import audio…", act(Self::import_picked))];
+            let at = y - RULER_H + self.y0;
+            if let Some((t, _)) = s.tracks.iter().zip(&rows).find(|(_, r)| (r.y..r.y + r.h).contains(&at)) {
+                self.track = Some(t.id.to_string());
+                let on = Some((t.id.clone(), None));
+                items.insert(0, note("Add note here", notes::Mode::At(here, 0.0, on)));
+            }
+            items
         };
         let label = if y < RULER_H { "Ruler" } else { "Take" };
         self.open_menu(label, e.position, items, window, cx);
     }
 
-    /// The take menu, on what is selected.
-    fn take_items(&self, cx: &mut Context<Self>) -> Vec<MenuItem> {
+    /// The take menu, on what is selected; `here`: the note a right-click's point would add.
+    fn take_items(&self, here: Option<notes::Mode>, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let me = cx.weak_entity();
         let act = |f: fn(&mut Self, &mut Context<Self>)| {
             let me = me.clone();
@@ -1798,22 +1765,30 @@ impl JamView {
         };
         let note = me.clone();
         let mut items = vec![
-            MenuItem::new("Split at the playhead", act(|s, cx| s.with_song(split_ops, cx))).hint("S"),
+            MenuItem::new("Split at the playhead", act(|s, cx| s.with_song(split_ops, cx)))
+                .hint(keymap::hint(cx, Do::Split)),
             MenuItem::new(
                 "Join with the next part",
                 act(|s, cx| s.with_song(|s, sel, _| join_ops(s, sel), cx)),
             ),
-            MenuItem::new("Copy", act(Self::copy)).hint(if cfg!(target_os = "macos") { "⌘C" } else { "Ctrl+C" }),
-            paste_item(&me),
-            MenuItem::new("Add note", move |w, cx| {
-                note.update(cx, |s, cx| s.compose_note(None, w, cx)).ok();
-            })
-            .hint("N"),
+            MenuItem::new("Copy", act(Self::copy)).hint(keymap::hint(cx, Do::Copy)),
+            paste_item(&me, cx),
+            match here {
+                Some(mode) => MenuItem::new("Add note here", move |w, cx| {
+                    note.update(cx, |s, cx| s.compose_note(mode.clone(), w, cx)).ok();
+                }),
+                None => MenuItem::new("Add note", move |w, cx| {
+                    note.update(cx, |s, cx| s.compose_note(notes::Mode::New, w, cx)).ok();
+                })
+                .hint(keymap::hint(cx, Do::Note)),
+            },
             MenuItem::new(
                 "Gain back to 0 dB",
                 act(|s, cx| s.with_song(|s, sel, _| gain_ops(s, sel, None), cx)),
             ),
-            MenuItem::new("Delete…", act(Self::delete)).hint("Delete").danger(),
+            MenuItem::new("Delete…", act(Self::delete))
+                .hint(keymap::hint(cx, Do::Delete))
+                .danger(),
         ];
         let to = self.track_subs(cx);
         items.splice(items.len() - 1..items.len() - 1, to);
@@ -1902,12 +1877,9 @@ impl JamView {
         }
         let Some(s) = self.song.clone() else { return };
         let (x, y) = self.local(e.position);
-        let at = self.geo.at(x);
-        let size = self.size();
-        let own = self.own_heights().clone();
         // a region's drag changes the picture only when it lands somewhere else: with Snap, a beat at a time
         let before = (self.drag_mark(&s), self.drag_ops_now(&s), self.geo.x0, self.y0);
-        let Some(d) = &mut self.drag else {
+        if self.drag.is_none() {
             // the pointer's shape says what a press would do there
             let rows = rows(&s, self.size(), self.own_heights(), &self.folders);
             let style = match hit(&s, &self.geo, &rows, &self.folders, x, y, self.y0) {
@@ -1929,22 +1901,35 @@ impl JamView {
                 cx.notify();
             }
             return;
-        };
+        }
         if e.pressed_button != Some(MouseButton::Left) {
             return;
         }
         self.moved = true;
         self.free = free_of(e.modifiers, cx);
-        let mut across = false;
+        self.drag_at = (x, y, e.modifiers.alt);
+        self.drag_to(&s, x, y, e.modifiers.alt);
+        self.edge_step(&s, x, y);
+        if before.0.is_none() || before != (self.drag_mark(&s), self.drag_ops_now(&s), self.geo.x0, self.y0) {
+            cx.notify();
+        }
+    }
+
+    /// The drag under way, taken to the pointer at `(x, y)`.
+    fn drag_to(&mut self, s: &Song, x: f64, y: f32, alt: bool) {
+        let at = self.geo.at(x);
+        let size = self.size();
+        let own = self.own_heights().clone();
+        let y0 = self.y0;
+        let Some(d) = &mut self.drag else { return };
         match d {
             Drag::Move {
                 from, by, t0, dt, copy, ..
             } => {
-                *copy = e.modifiers.alt;
+                *copy = alt;
                 *by = at - *from;
-                let rows = rows(&s, size, &own, &self.folders);
-                *dt = row_at(&rows, y - RULER_H + self.y0).cast_signed() - (*t0).cast_signed();
-                across = *dt != 0;
+                let rows = rows(s, size, &own, &self.folders);
+                *dt = row_at(&rows, y - RULER_H + y0).cast_signed() - (*t0).cast_signed();
             }
             Drag::Trim { to, .. } | Drag::Fade { to, .. } => *to = at,
             Drag::Swipe { x1, .. } => *x1 = at,
@@ -1952,9 +1937,14 @@ impl JamView {
             Drag::Scrub => self.seek(at),
             Drag::Marquee { x1, y1, .. } => {
                 *x1 = at;
-                *y1 = y - RULER_H + self.y0;
+                *y1 = y - RULER_H + y0;
             }
         }
+    }
+
+    /// One step of the scroll a drag held past an edge asks for; whether the view moved.
+    fn edge_step(&mut self, s: &Song, x: f64, y: f32) -> bool {
+        let was = (self.geo.x0, self.y0);
         // a drag past the edge scrolls the view
         if x > self.geo.width - 8.0 {
             self.geo.scroll(12.0);
@@ -1962,14 +1952,28 @@ impl JamView {
             self.geo.scroll(-12.0);
         }
         // on the way to another track: the top and bottom edges scroll too
-        if across {
-            let total = rows(&s, size, &own, &self.folders).last().map_or(0.0, |r| r.y + r.h);
+        if matches!(&self.drag, Some(Drag::Move { dt, .. }) if *dt != 0) {
+            let total = rows(s, self.size(), self.own_heights(), &self.folders)
+                .last()
+                .map_or(0.0, |r| r.y + r.h);
             let view = un(self.bounds.get().size.height) - RULER_H;
             self.y0 = edge_scroll(self.y0, y - RULER_H, view, total);
         }
-        if before.0.is_none() || before != (self.drag_mark(&s), self.drag_ops_now(&s), self.geo.x0, self.y0) {
+        was != (self.geo.x0, self.y0)
+    }
+
+    /// One frame of a drag held still at an edge; false once it's let go.
+    fn drag_scroll(&mut self, cx: &mut Context<Self>) -> bool {
+        let (true, Some(s)) = (self.drag.is_some(), self.song.clone()) else {
+            return false;
+        };
+        let (x, y, alt) = self.drag_at;
+        // a press that never moved is a click, even at an edge
+        if self.moved && self.edge_step(&s, x, y) {
+            self.drag_to(&s, x, y, alt);
             cx.notify();
         }
+        true
     }
 
     /// What a drag would send now, or why not: the song's own refusals, and a track someone else records on.
@@ -2065,17 +2069,22 @@ impl JamView {
     fn lift(&mut self, id: String, y: f32, grab: f32, cx: &mut Context<Self>) {
         self.reorder = Some((id, y, grab));
         self.moved = false;
-        self.reorder_tick = Some(cx.spawn(async move |this, cx| {
+        self.reorder_tick = Some(Self::every_frame(Self::reorder_scroll, cx));
+        cx.notify();
+    }
+
+    /// Runs `step` every frame until it says stop (or the task is dropped).
+    fn every_frame(step: fn(&mut Self, &mut Context<Self>) -> bool, cx: &mut Context<Self>) -> gpui::Task<()> {
+        cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(16))
                     .await;
-                if !this.update(cx, Self::reorder_scroll).unwrap_or(false) {
+                if !this.update(cx, step).unwrap_or(false) {
                     break;
                 }
             }
-        }));
-        cx.notify();
+        })
     }
 
     /// One frame of a lifted header held near the top or bottom edge; false once it's let go.
@@ -2334,6 +2343,19 @@ fn bar_well() -> gpui::Div {
         .border_1()
         .border_color(rgb(line()))
         .shadow(vec![shadow(1., 3., if light() { 0.15 } else { 0.35 }, true)])
+}
+
+/// Why no other track takes the selected regions.
+fn no_track_takes(s: &Song, sel: &BTreeSet<String>) -> &'static str {
+    let picks = model::picked(s, sel);
+    let midi = picks.iter().filter(|(t, _)| t.instrument).count();
+    if midi == 0 {
+        "No other audio track to take this: add one first."
+    } else if midi == picks.len() {
+        "No other instrument track to take this: add one first."
+    } else {
+        "Audio and MIDI regions can't go on one track: pick one kind."
+    }
 }
 
 type Step = fn(&Song, &BTreeSet<String>, f64) -> Vec<Value>;
@@ -2823,7 +2845,7 @@ impl JamView {
                 btn(
                     "jam-news",
                     format!("{news} new"),
-                    "Step through what changed since you were here (N)",
+                    &keymap::tip(cx, "Step through what changed since you were here", Do::NextChange),
                 )
                 .py_0()
                 .on_click(cx.listener(|s, _, _, cx| s.next_change(cx)))
@@ -2939,7 +2961,7 @@ impl JamView {
                 tool_btn(
                     "jam-play",
                     if playing { "square" } else { "play" },
-                    "Play or stop (Space)",
+                    &keymap::tip(cx, "Play or stop", Do::Play),
                     playing,
                     GREEN,
                 )
@@ -2948,12 +2970,18 @@ impl JamView {
             )
             .children(rec_btn)
             .child(
-                tool_btn("jam-cycle", "repeat", "Cycle (C)", self.cycle_on, CYCLE)
-                    .aria_toggled(if self.cycle_on { Toggled::True } else { Toggled::False })
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.toggle_cycle();
-                        cx.notify();
-                    })),
+                tool_btn(
+                    "jam-cycle",
+                    "repeat",
+                    &keymap::tip(cx, "Cycle", Do::Cycle),
+                    self.cycle_on,
+                    CYCLE,
+                )
+                .aria_toggled(if self.cycle_on { Toggled::True } else { Toggled::False })
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.toggle_cycle();
+                    cx.notify();
+                })),
             );
         // the pane's width as last painted (timeline and heads). Every group has one place at a width; only the
         // window's width moves one: nothing that shows or goes pushes another around.
@@ -2992,16 +3020,34 @@ impl JamView {
         };
         let zoom_well = bar_well()
             .child(
-                tool_btn("jam-zoom-out", "zoom-out", "Zoom out (Ctrl/⌘ + ←)", false, pal().accent)
-                    .on_click(cx.listener(|s, _, _, cx| s.zoom(1.0 / 1.5, cx))),
+                tool_btn(
+                    "jam-zoom-out",
+                    "zoom-out",
+                    &keymap::tip(cx, "Zoom out", Do::ZoomOut),
+                    false,
+                    pal().accent,
+                )
+                .on_click(cx.listener(|s, _, _, cx| s.zoom(1.0 / 1.5, cx))),
             )
             .child(
-                tool_btn("jam-zoom-in", "zoom-in", "Zoom in (Ctrl/⌘ + →)", false, pal().accent)
-                    .on_click(cx.listener(|s, _, _, cx| s.zoom(1.5, cx))),
+                tool_btn(
+                    "jam-zoom-in",
+                    "zoom-in",
+                    &keymap::tip(cx, "Zoom in", Do::ZoomIn),
+                    false,
+                    pal().accent,
+                )
+                .on_click(cx.listener(|s, _, _, cx| s.zoom(1.5, cx))),
             )
             .child(
-                tool_btn("jam-fit", "maximize-2", "Zoom to fit (Z)", false, pal().accent)
-                    .on_click(cx.listener(|s, _, _, cx| s.fit(cx))),
+                tool_btn(
+                    "jam-fit",
+                    "maximize-2",
+                    &keymap::tip(cx, "Zoom to fit", Do::Fit),
+                    false,
+                    pal().accent,
+                )
+                .on_click(cx.listener(|s, _, _, cx| s.fit(cx))),
             );
         let mut files = bar_well();
         if !self.read_only() {
@@ -3045,11 +3091,9 @@ impl JamView {
         }
         let lamps = bar_well()
             .child(
-                seg("jam-follow", "locate-fixed", "Follow the playhead", self.follow).on_click(cx.listener(
-                    |s, _, _, cx| {
-                        s.toggle_follow(cx);
-                    },
-                )),
+                seg("jam-follow", "locate-fixed", "Follow the playhead", self.follow)
+                    .debug_selector(|| "jam-follow".into())
+                    .on_click(cx.listener(|s, _, _, cx| s.toggle_follow(cx))),
             )
             .child(
                 seg(
@@ -3063,7 +3107,17 @@ impl JamView {
                     cx.notify();
                 })),
             )
-            .children(punch);
+            .children(punch)
+            .child(
+                tool_btn(
+                    "jam-keys",
+                    "keyboard",
+                    &keymap::tip(cx, "Keys", Do::KeyMap),
+                    self.keys_ui.is_some(),
+                    pal().accent,
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_keys(w, cx))),
+            );
         let heights = bar_well().children(
             [
                 ("S", TrackSize::S),
@@ -3075,8 +3129,9 @@ impl JamView {
                 lamp(
                     ("jam-height", z as usize),
                     format!(
-                        "Every track {label}: {} px (Alt + wheel; Shift+Z fits them all)",
-                        model::row_h(z)
+                        "Every track {label}: {} px (Alt + wheel; {})",
+                        model::row_h(z),
+                        keymap::tip(cx, "Fit every track", Do::FitTracks)
                     ),
                     label,
                     self.size() == z,
@@ -3120,7 +3175,7 @@ impl JamView {
                         tool_btn(
                             "jam-inspector-toggle",
                             "panel-left",
-                            "Inspector (I)",
+                            &keymap::tip(cx, "Inspector", Do::Inspector),
                             self.inspector,
                             pal().accent,
                         )
@@ -3135,14 +3190,26 @@ impl JamView {
         let (can_undo, can_redo) = (self.vm.open.as_ref()).map_or((false, false), |o| (o.can_undo, o.can_redo));
         let history = bar_well()
             .child(
-                tool_btn("jam-undo", "undo-2", "Undo (Ctrl/⌘ + Z)", false, pal().accent)
-                    .when(!can_undo, |d| d.opacity(0.4))
-                    .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Undo))),
+                tool_btn(
+                    "jam-undo",
+                    "undo-2",
+                    &keymap::tip(cx, "Undo", Do::Undo),
+                    false,
+                    pal().accent,
+                )
+                .when(!can_undo, |d| d.opacity(0.4))
+                .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Undo))),
             )
             .child(
-                tool_btn("jam-redo", "redo-2", "Redo (Ctrl/⌘ + Shift + Z)", false, pal().accent)
-                    .when(!can_redo, |d| d.opacity(0.4))
-                    .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Redo))),
+                tool_btn(
+                    "jam-redo",
+                    "redo-2",
+                    &keymap::tip(cx, "Redo", Do::Redo),
+                    false,
+                    pal().accent,
+                )
+                .when(!can_redo, |d| d.opacity(0.4))
+                .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Redo))),
             );
         // the strip over the timeline: the song's tools over the track heads, the view's over the tracks
         let (plays_for, together) = self.render_together(cx);
@@ -3193,7 +3260,8 @@ impl JamView {
                     })
                     .when(wide, |d| d.child(heights))
                     .child(self.chat_button(cx))
-                    .when(wide, |d| d.child(self.notes_button(cx))),
+                    // hidden notes: the chip and its count stay at every width, so they aren't forgotten
+                    .when(wide || self.vm.layout.hide_notes, |d| d.child(self.notes_button(cx))),
             );
         // Mix tints the song (today's `.jam.mixing`): an accent line under the bar
         let strip = strip
@@ -3241,7 +3309,7 @@ impl JamView {
         }
         let picked = model::picked(s, &self.sel);
         let (first_t, first) = picked.first()?;
-        let step = |id: &'static str, label: &'static str, tip: &'static str, f: Step| {
+        let step = |id: &'static str, label: &'static str, tip: &str, f: Step| {
             btn(id, label, tip).on_click(cx.listener(move |this, _, _, cx| this.with_song(f, cx)))
         };
         // a value to drag, in a window like the display's
@@ -3319,7 +3387,11 @@ impl JamView {
             .child(step(
                 "jam-gain-0",
                 "0 dB",
-                "Gain back to 0 dB (Alt + ↑ ↓: 1 dB)",
+                &format!(
+                    "Gain back to 0 dB ({}; {}: 1 dB)",
+                    keymap::tip(cx, "up", Do::GainUp),
+                    keymap::tip(cx, "down", Do::GainDown)
+                ),
                 |s, sel, _| gain_ops(s, sel, None),
             ))
             .child(value(lcd::Field::FadeIn, "FADE IN"))
@@ -3328,13 +3400,13 @@ impl JamView {
             .child(step(
                 "jam-split",
                 "Split",
-                "Split at the playhead (S, Ctrl/⌘ + T)",
+                &keymap::tip(cx, "Split at the playhead", Do::Split),
                 split_ops,
             ))
             .child(step(
                 "jam-join",
                 "Join",
-                "Join with the next part (Ctrl/⌘ + J)",
+                &keymap::tip(cx, "Join with the next part", Do::Join),
                 |s, sel, _| join_ops(s, sel),
             ))
             .children(
@@ -3344,26 +3416,38 @@ impl JamView {
             )
             .children((picked.len() == 1).then(|| self.bounce_state(first, cx)).flatten())
             .children((picked.len() == 1).then(|| self.wet_dry(first, cx)).flatten())
-            .child(btn("jam-copy", "Copy", "Copy (Ctrl/⌘ + C)").on_click(cx.listener(|s, _, _, cx| s.copy(cx))))
             .child(
-                btn("jam-to-track", "To track…", "Move or copy to another track").on_click(cx.listener(
-                    |s, e: &ClickEvent, w, cx| {
-                        let items = s.track_subs(cx);
-                        if !items.is_empty() {
-                            s.open_menu("To track", e.position(), items, w, cx);
-                        }
-                    },
-                )),
+                btn("jam-copy", "Copy", &keymap::tip(cx, "Copy", Do::Copy))
+                    .on_click(cx.listener(|s, _, _, cx| s.copy(cx))),
             )
+            .child({
+                let why = (model::onto(s, &self.sel, false).is_empty()).then(|| no_track_takes(s, &self.sel));
+                let tip = why.unwrap_or("Move or copy to another track");
+                btn("jam-to-track", "To track…", tip)
+                    .debug_selector(|| "jam-to-track".into())
+                    .when(why.is_some(), |d| d.opacity(0.4).aria_disabled(true))
+                    .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                        if let Some(why) = why {
+                            s.status = Some(why.to_owned());
+                            return cx.notify();
+                        }
+                        let items = s.track_subs(cx);
+                        s.open_menu("To track", e.position(), items, w, cx);
+                    }))
+            })
             .when(!self.copied.is_empty(), |d| {
                 d.child(
-                    btn("jam-paste", "Paste", "Paste at the playhead (Ctrl/⌘ + V)")
-                        .on_click(cx.listener(|s, _, _, cx| s.paste(cx))),
+                    btn(
+                        "jam-paste",
+                        "Paste",
+                        &keymap::tip(cx, "Paste at the playhead", Do::Paste),
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| s.paste(cx))),
                 )
             })
             .children(grip)
             .child(
-                btn("jam-delete", "Delete…", "Delete (Delete)")
+                btn("jam-delete", "Delete…", &keymap::tip(cx, "Delete", Do::Delete))
                     .text_color(rgb(pal().error))
                     .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
             );
@@ -3847,7 +3931,7 @@ impl JamView {
                                 if !s.sel.contains(&key) {
                                     s.sel = BTreeSet::from([key.clone()]);
                                 }
-                                let items = s.take_items(cx);
+                                let items = s.take_items(None, cx);
                                 s.open_menu("Take", e.position(), items, w, cx);
                             }))
                             .child("⋯")
@@ -3907,8 +3991,12 @@ impl JamView {
                                 .left(u(left + 3.))
                                 .top(u(top + r.base + row as f32 * LANE_H + 1.))
                                 .text_size(u(11.))
-                                .on_action(cx.listener(move |s, _: &Enter, _, cx| s.lane_enter(at, cx)))
-                                .on_action(cx.listener(move |s, _: &PlayStop, _, cx| s.lane_enter(at, cx)))
+                                // Enter and Space (a mouse swipes the lane itself)
+                                .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+                                    if e.is_keyboard() {
+                                        s.lane_enter(at, cx);
+                                    }
+                                }))
                                 .on_action(cx.listener(move |s, _: &BackBar, _, cx| {
                                     s.lane = Some(at);
                                     cx.propagate();
@@ -4060,6 +4148,8 @@ fn drop_index(rows: &[Row], from: usize, y: f32) -> usize {
 /// What the canvas paints, taken by value (it runs after render).
 struct Paint {
     song: Rc<Song>,
+    /// The notes over a range: from, to, and their lane's row (none: every track).
+    bands: Vec<(f64, f64, Option<usize>)>,
     geo: Geo,
     rows: Vec<Row>,
     /// Each row's y (a lifted track's regions travel with its header).
@@ -4159,8 +4249,8 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             q(a.r(x, RULER_H - MARK_H - 6., 1., 6.), rgb(pal().row));
         }
     }
-    for (n0, n1) in JamView::note_bands(&p.song) {
-        // a note over a range: shaded across the tracks
+    // a note over a range with no lane: shaded across the tracks (a lane's own is drawn over its regions, below)
+    for &(n0, n1, _) in p.bands.iter().filter(|b| b.2.is_none()) {
         let (xa, xb) = (g.x(n0) as f32, g.x(n1) as f32);
         q(a.r(xa, RULER_H, xb - xa, h - RULER_H), alpha(pal().link, 0.08));
     }
@@ -4257,6 +4347,14 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
                     q(a.r(xa, ly, xb - xa, LANE_H - 1.), alpha(pal().accent, 0.35));
                 }
             }
+        }
+        for &(n0, n1, _) in p.bands.iter().filter(|b| b.2 == Some(ti)) {
+            let (xa, xb) = (g.x(n0) as f32, g.x(n1) as f32);
+            let y0 = top.max(RULER_H);
+            q(
+                a.r(xa, y0, xb - xa, (top + r.base - y0).max(0.0)),
+                alpha(pal().link, 0.22),
+            );
         }
     }
     // your takes on their way up: a ghost where each lands, with a ring turning (a pulse) at its corner
@@ -4582,9 +4680,16 @@ impl JamView {
             .on_action(cx.listener(|s, _: &Redo, _, _| s.send(JamCmd::Redo)))
             .on_action(cx.listener(|s, _: &ToggleInspector, _, cx| s.toggle_inspector(cx)))
             .on_action(cx.listener(|s, _: &ToggleClick, _, cx| s.toggle_metronome(cx)))
+            .on_action(cx.listener(|s, _: &OpenKeys, w, cx| s.toggle_keys(w, cx)))
             .on_action(cx.listener(|s, _: &Escape, window, cx| {
+                if s.keys_escape(window, cx) {
+                    return;
+                }
                 if s.lcd_cancel(window, cx) {
                     return;
+                }
+                if s.close_pin(window, cx) {
+                    return cx.notify();
                 }
                 // the rename box's own Escape never runs: this one comes first, and hands the keys back
                 if s.naming.take().is_some() {
@@ -4618,7 +4723,7 @@ impl JamView {
                 s.with_song(|s, sel, _| gain_ops(s, sel, Some(-1.0)), cx);
             }))
             .on_action(cx.listener(|s, _: &NextChange, _, cx| s.next_change(cx)))
-            .on_action(cx.listener(|s, _: &AddNote, w, cx| s.compose_note(None, w, cx)))
+            .on_action(cx.listener(|s, _: &AddNote, w, cx| s.compose_note(notes::Mode::New, w, cx)))
             .on_action(cx.listener(|s, _: &Taller, _, _| s.set_size(true)))
             .on_action(cx.listener(|s, _: &Shorter, _, _| s.set_size(false)))
             .on_action(cx.listener(|s, _: &FitTracks, _, cx| s.fit_tracks(cx)))
@@ -4637,9 +4742,28 @@ impl Render for JamView {
         );
         self.player.cycle(self.loop_span());
         self.sync_click();
+        // the focus on a control that the last click didn't put there: Space and Enter press it, not play
+        let tabbed = window
+            .focused(cx)
+            .is_some_and(|f| f != self.focus && Some(&f) != self.clicked.as_ref());
         let root = div()
             .id("jam")
-            .key_context("Jam")
+            .key_context(if tabbed { "Jam Tabbed" } else { "Jam" })
+            .capture_any_mouse_down(cx.listener(|_, _, window, cx| {
+                // once the click has put the focus where it goes
+                cx.defer_in(window, |s, window, cx| {
+                    s.clicked = window.focused(cx);
+                    cx.notify();
+                });
+            }))
+            .capture_action(cx.listener(|s, _: &FocusNext, _, cx| {
+                s.clicked = None;
+                cx.notify();
+            }))
+            .capture_action(cx.listener(|s, _: &FocusPrev, _, cx| {
+                s.clicked = None;
+                cx.notify();
+            }))
             // the focus has a node a screen reader can land on (#1154): the room, then its parts by their own roles
             .role(Role::Group)
             .aria_label("Jam room")
@@ -4671,7 +4795,8 @@ impl Render for JamView {
                     .children(self.render_status());
             }
             let list = self.render_list(cx);
-            return root.child(list);
+            let keys = self.render_keys(window, cx);
+            return root.relative().child(list).children(keys);
         };
 
         // the lanes' width as last painted
@@ -4742,10 +4867,12 @@ impl Render for JamView {
             (_, Some(m)) => Some((m.t, m.c, m.k, m.from, m.to)),
             _ => None,
         };
+        let p_tops = slots(&rows, self.lifted());
         let p = Paint {
+            bands: self.note_bands(&shown),
             song: shown.clone(),
             geo: self.geo,
-            tops: slots(&rows, self.lifted()),
+            tops: p_tops.clone(),
             lifted: self.lifted().map(|l| l.0),
             rows: rows.clone(),
             y0: self.y0,
@@ -4789,6 +4916,7 @@ impl Render for JamView {
                     .size_full(),
             )
             .children(self.render_labels(&shown, &rows, cx))
+            .children(self.render_pins(&shown, &rows, &p_tops, cx))
             .children(self.drag_overlay(&rows))
             .child({
                 let (bar, beat, _) = shown.bar_beat(pos);
@@ -4844,6 +4972,12 @@ impl Render for JamView {
         self.inspector = self.vm.layout.inspector_open.unwrap_or(wide_window);
         self.lcd_follow_selection(window, cx);
         let (bar, strip) = self.render_bar(&shown, pos, cx);
+        // a friend deleted the note whose popover was open
+        let gone = |id: &Value| (self.song.as_deref()).is_none_or(|s| !s.notes.iter().any(|n| n.id == *id));
+        if self.nt.open.as_ref().is_some_and(|(id, _)| gone(id)) {
+            self.close_pin(window, cx);
+        }
+        let pin = self.render_pin_popover(cx);
         // Export's popover over the tracks' top-left, the open menu where it was opened
         let export = self.export.clone().map(|p| {
             deferred(
@@ -4883,10 +5017,14 @@ impl Render for JamView {
             .children(region_bar)
             .children(self.render_transfers(cx))
             .children(self.render_status());
-        root.child(bar)
+        let keys = self.render_keys(window, cx);
+        root.relative()
+            .child(bar)
             .child(div().flex_1().min_h(u(0.)).flex().children(inspector).child(main))
             .children(export)
             .children(menu)
+            .children(pin)
+            .children(keys)
     }
 }
 

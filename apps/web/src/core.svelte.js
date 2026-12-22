@@ -1,7 +1,9 @@
 // The page's end of pf-core (ADR-026): the latest view models, commands out. Nothing here decides what the room is.
+import { joined } from './room-rules.js';
 import init, { App, roomUrl, fileLine, fileKind, scenesFrom, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind } from './pkg/pf_wasm.js';
 import { showAlerts, applyVm } from './notify.svelte.js';
 import { onFileEvent } from './upload.svelte.js';
+import { onTicket } from './record.svelte.js';
 import { onEffects } from './effects.svelte.js';
 import * as chain from './mic-chain.js';
 export { fileLine, fileKind, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind }; // pf-core's chat format and message box (pf-wasm chat.rs)
@@ -71,7 +73,7 @@ function onEvent({ t, c }) {
   if (t === 'sound') playSound(c.from, c.url);
   else if (t === 'notice') notice(c);
   else if (t === 'effects') onEffects(c);
-  else if (t === 'fileTicket' || t === 'fileRefused') onFileEvent(t, c);
+  else if (t === 'fileTicket' || t === 'fileRefused') onTicket(t, c) || onFileEvent(t, c);
   else if (t === 'key' && session.url)
     put(`adminKey:${session.url}`, c); // the room's admin key: join with it next time
   else if (t === 'jam' && c.Opened) send('jam', { Open: c.Opened }); // a song we made opens
@@ -195,6 +197,9 @@ export async function start() {
 
 /** One command in pf-core's serde form: send('sendChat', {channel, text}). */
 export const send = (t, c = null) => app.send(JSON.stringify({ t, c }));
+/** The sidebar's songs and what an arrow key does there (#631, pf-core's `jam::tree`, from the view models). */
+export const songTree = (fold, muted) => JSON.parse(app.songTree(JSON.stringify(fold), JSON.stringify(muted)));
+export const songKey = (fold, muted, at, key) => JSON.parse(app.songKey(JSON.stringify(fold), JSON.stringify(muted), at, key));
 /** Shares a file in chat (pf-wasm's files): gives back its chat message; throws over 1 GB, saying so. */
 export const shareFile = (file) => app.shareFile(file);
 /** A friend's file straight from them, checked against the card's name: a Blob, or a rejection with the status words. */
@@ -518,7 +523,7 @@ const keep = (rooms) => {
   saved.rooms = rooms;
   put('rooms', JSON.stringify(rooms));
 };
-export const saveRoom = (address, password) => keep([{ address, password, t: Date.now() }, ...saved.rooms.filter((r) => r.address !== address)].slice(0, 10));
+export const saveRoom = (address, password) => keep(joined(saved.rooms, address, password, Date.now()));
 export const forgetRoom = (address) => keep(saved.rooms.filter((r) => r.address !== address));
 
 export const me = () => core.people.members.find((m) => m.isMe);

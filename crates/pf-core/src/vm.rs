@@ -60,6 +60,10 @@ pub struct RoomVm {
     pub me: Option<MemberId>,
     /// A lite session: history and roster only.
     pub lite: bool,
+    /// The display name an admin gave the room, to show in place of its address.
+    pub name: Option<String>,
+    /// The room's picture, a PNG or GIF data URL.
+    pub pic: Option<String>,
     pub open: bool,
     /// Babytalk is on.
     pub babytalk: bool,

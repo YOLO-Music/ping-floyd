@@ -41,6 +41,7 @@ const MAGIC_SOUNDS: [(&str, &str); 5] = [
 /// The settings window's state.
 pub struct SettingsUi {
     section: Section,
+    room_name: Entity<TextInput>,
     emoji_name: Entity<TextInput>,
     /// The chosen picture (a PNG data URL) and its file's name.
     emoji_pic: Option<(String, String)>,
@@ -70,6 +71,7 @@ impl SettingsUi {
     pub fn new(section: Section, cx: &mut Context<Shell>) -> Self {
         Self {
             section,
+            room_name: cx.new(|cx| TextInput::new("Room name", "up to 40 characters", cx)),
             emoji_name: cx.new(|cx| TextInput::new("Emoji name", "name (letters, numbers, _)", cx)),
             emoji_pic: None,
             magic_word: cx.new(|cx| TextInput::new("Magic word", "e.g. purple monkey", cx)),
@@ -126,7 +128,7 @@ impl Shell {
         palette::apply(self.prefs.theme(), self.prefs.accent_rgb(), self.os_dark);
         cx.refresh_windows(); // the mixer's and the song's own windows follow the theme live
         if let Err(e) = crate::prefs::save(&self.settings, &self.prefs) {
-            tracing::warn!("saving settings: {e}");
+            self.not_saved("your settings", &e);
         }
         cx.notify();
     }
@@ -214,7 +216,7 @@ impl Shell {
         }
         for (group, sections) in settings_nav::sections(admin) {
             let title = if group == settings_nav::Group::Room {
-                self.current.clone().unwrap_or_else(|| group.label().into())
+                (self.current.as_deref()).map_or_else(|| group.label().into(), |a| self.saved.title(a))
             } else {
                 group.label().into()
             };
@@ -251,6 +253,7 @@ impl Shell {
         let body = match section {
             Section::Account => card("Account").child(self.account_section(&this)).into_any_element(),
             Section::Appearance => self.appearance(&this, &hex, cx),
+            Section::Room => self.look_section(&this),
             Section::Emoji => self.emoji_section(&this, cx),
             Section::Magic => self.magic_section(&this),
             Section::Storage => self.storage_section(&this),
@@ -915,6 +918,12 @@ impl Shell {
         if let Some(u) = &mut self.settings_ui {
             u.section = to;
         }
+        if to == Section::Room
+            && let Some(u) = &self.settings_ui
+        {
+            let name = self.room.name.clone().unwrap_or_default();
+            u.room_name.update(cx, |t, cx| t.set_text(&name, cx));
+        }
         if to == Section::Account {
             self.account_opened();
         }
@@ -931,6 +940,71 @@ impl Shell {
             }));
         }
         cx.notify();
+    }
+
+    /// Room settings › Name and picture: the display name (#621) and the room's picture (#622). The address stays.
+    fn look_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        let p = pal();
+        let muted = move |s: String| div().text_size(gpui::rems(12. / 16.)).text_color(rgb(p.muted)).child(s);
+        let address = self.current.clone().unwrap_or_default();
+        let field = self.settings_ui.as_ref().map(|u| u.room_name.clone());
+        let name = card("Room name")
+            .children(field)
+            .child(muted(format!(
+                "Address: {address}. Invite links and passwords keep using it. Leave the name empty to show it."
+            )))
+            .child(quiet("save-room-name", "Save name").on_click(click(this, |s, cx| {
+                let Some(u) = &s.settings_ui else { return };
+                let name = u.room_name.read(cx).text().trim().to_string();
+                s.notice = None;
+                s.admin(AdminReq::RoomName { name });
+            })));
+        let now = self.room.pic.as_deref().and_then(super::people::pic_image);
+        let has = now.is_some();
+        let mut picture = card("Room picture")
+            .children(now.map(|i| gpui::img(i).size(gpui::rems(64. / 16.)).rounded(gpui::rems(1.))))
+            .child(muted(
+                "Shown in the rail and by the room's name. A PNG, JPEG or GIF, cut to a square and made small.".into(),
+            ))
+            .child(quiet("room-pic-pick", "Choose picture…").on_click(click(this, |_, cx| Self::pick_room_pic(cx))));
+        if has {
+            picture = picture.child(quiet("room-pic-remove", "Remove picture").on_click(click(this, |s, _| {
+                s.admin(AdminReq::RoomPic { pic: None });
+            })));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(name)
+            .child(picture)
+            .into_any_element()
+    }
+
+    fn pick_room_pic(cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let pic = cx
+                .background_spawn(async move { std::fs::read(&path).ok().and_then(|b| crate::me::room_pic_from(&b)) })
+                .await;
+            this.update(cx, |s, cx| {
+                s.notice = None;
+                match pic {
+                    Some(p) => s.admin(AdminReq::RoomPic { pic: Some(p) }),
+                    None => s.notice = Some("That picture couldn't be used. Try a PNG, JPEG or GIF.".into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Room settings › Room emoji: the room's pictures (Delete asks first) and the form that adds one.

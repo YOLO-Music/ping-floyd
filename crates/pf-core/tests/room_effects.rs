@@ -33,6 +33,38 @@ fn chat(id: u32, text: &str, fx: &serde_json::Value) -> String {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_rooms_display_name_and_picture_follow_the_room_within_limits() {
+    let (mut core, s) = joined().await;
+    assert_eq!(
+        core.room.borrow().name,
+        None,
+        "a welcome without them: the address shows"
+    );
+    let pic = "data:image/png;base64,iVBORw0KGgo=";
+    s.to_client
+        .send(json!({"t":"roomLook","name":"x".repeat(60),"pic":pic}).to_string())
+        .unwrap();
+    let r = core.room.wait_for(|r| r.name.is_some()).await.unwrap().clone();
+    assert_eq!(
+        (r.name.as_deref(), r.pic.as_deref()),
+        (Some("x".repeat(40).as_str()), Some(pic))
+    );
+    // a host that breaks the limits: no picture
+    s.to_client
+        .send(json!({"t":"roomLook","name":"Band","pic":"https://example.com/x.png"}).to_string())
+        .unwrap();
+    let r = core
+        .room
+        .wait_for(|r| r.name.as_deref() == Some("Band"))
+        .await
+        .unwrap()
+        .clone();
+    assert_eq!(r.pic, None);
+    s.to_client.send(json!({"t":"roomLook"}).to_string()).unwrap();
+    core.room.wait_for(|r| r.name.is_none()).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn live_messages_set_off_room_effects_and_baby_talk_its_fanfare() {
     let (mut core, s) = joined().await;
     assert_eq!(
