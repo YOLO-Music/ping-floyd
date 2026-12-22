@@ -1,7 +1,7 @@
 <script>
   // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, stopSounds, share } from './core.svelte.js';
   import { ui, joinVoice, openEars, channelName, voiceIcon } from './page.svelte.js';
   import EarsPop from './EarsPop.svelte';
@@ -60,13 +60,33 @@
   const roomMuted = $derived(ui.view.kind === 'channel' && muted(ui.view.name));
   const dm = $derived(ui.view.kind === 'dm' ? core.chat.dms.find((d) => d.with === ui.view.with) : null);
 
-  // a computer's main column is the call or the conversation: picking any conversation shows it
+  // a computer's main column is the call, the open song or the conversation: picking any conversation shows it
   $effect(() => {
     ui.view;
     ui.call = false;
+    ui.jam = false;
   });
   const calling = $derived(!ui.phone && ui.call && !!(here || ui.preview));
   const onCall = $derived(calling || (ui.phone && ui.tab === 'voice')); // the call is what's on screen
+  const inSong = $derived(!ui.phone && ui.jam && !!core.jam.open && !calling);
+  $effect(() => {
+    if (calling) ui.jam = false;
+  });
+  // a song opened from the sheet moves to the main column
+  const opened = $derived(core.jam.open?.id);
+  $effect(() => {
+    if (opened && untrack(() => jams)) {
+      jams = false;
+      ui.jam = true;
+      ui.call = false;
+    }
+  });
+  function jamRoom() {
+    if (inSong) return (ui.jam = false);
+    if (!core.jam.open) return (jams = true);
+    ui.jam = true;
+    ui.call = false;
+  }
   // its chat view keeps the call's controls in the sidebar; the call view docks them under the tiles
   const side = $derived(!ui.phone && !!here && !calling);
 
@@ -80,7 +100,7 @@
   });
 
   const title = $derived(
-    ui.phone && ui.tab !== 'chat' ? (ui.tab === 'voice' ? (here ? channelName(here) : 'Voice') : ui.tab === 'jams' ? 'Jams' : 'People') : dm ? dm.name : `# ${ui.view.name}`
+    inSong ? (core.jam.open.song?.name ?? 'Song') : ui.phone && ui.tab !== 'chat' ? (ui.tab === 'voice' ? (here ? channelName(here) : 'Voice') : ui.tab === 'jams' ? 'Jams' : 'People') : dm ? dm.name : `# ${ui.view.name}`
   );
 
   // --- the drawer (phones): ☰ or a swipe right from the left edge opens it; the scrim, a swipe left, Escape or a pick
@@ -136,6 +156,7 @@
   }
   // a voice channel: in a call it switches; out of one it only previews (its Join focused on the Voice tab)
   function pickVoice(c) {
+    ui.jam = false;
     if (here) send('setVoice', c);
     else ui.preview = c;
     ui.tab = 'voice';
@@ -266,7 +287,7 @@
       <ul>
         {#each channels as c (c.name)}
           <li>
-            <button class="chan" class:here={!onCall && ui.view.kind === 'channel' && ui.view.name === c.name} class:unread={c.unread > 0 && !muted(c.name)} class:muted={muted(c.name)} onclick={() => pickChannel(c.name)}>
+            <button class="chan" class:here={!onCall && !inSong && ui.view.kind === 'channel' && ui.view.name === c.name} class:unread={c.unread > 0 && !muted(c.name)} class:muted={muted(c.name)} onclick={() => pickChannel(c.name)}>
               # {c.name}{#if draftOf(c.name)}<span class="draft-mark" title="You have an unsent draft here">✎</span>{/if}{#if c.mentions}<span class="badge">{c.mentions}</span>{/if}
             </button>
           </li>
@@ -277,7 +298,7 @@
         <ul>
           {#each core.chat.dms as d (d.with)}
             <li>
-              <button class="chan" class:here={!onCall && dm?.with === d.with} class:unread={d.unread > 0} onclick={() => pickDm(d.with)}>
+              <button class="chan" class:here={!onCall && !inSong && dm?.with === d.with} class:unread={d.unread > 0} onclick={() => pickDm(d.with)}>
                 @ {d.name}{#if d.unread}<span class="badge">{d.unread}</span>{/if}
               </button>
             </li>
@@ -301,7 +322,7 @@
           </li>
         {/each}
       </ul>
-      {#if !ui.phone}<h3>Jams</h3><button class="chan" onclick={() => (jams = true)}><Icon name="guitar" /> Jam room</button>{/if}
+      {#if !ui.phone}<h3>Jams</h3><button class="chan" class:here={inSong} onclick={jamRoom}><Icon name={inSong ? 'chevron-left' : 'guitar'} /> {inSong ? 'Back to chat' : 'Jam room'}</button>{/if}
       {#if side}{@render voiceBar(true)}{/if}
       {#if !ui.phone && self}
         <div class="me-row" class:alone={!side} role="group" aria-label="You">
@@ -317,12 +338,12 @@
     </aside>
   </div>
 
-  <div class="behind" class:calling inert={ui.phone && ui.drawer}>
+  <div class="behind" class:calling={calling || inSong} inert={ui.phone && ui.drawer}>
     <header class="top">
       {#if ui.phone}
         <button class="icon menu-btn" class:dot={news} bind:this={menuBtn} aria-label="Rooms and channels" aria-expanded={ui.drawer} onclick={openDrawer}><Icon name="menu" /></button>
       {/if}
-      <h1 class="title" class:muted={roomMuted && !calling}>{#if calling}<Icon name={voiceIcon(here ?? ui.preview)} /> {channelName(here ?? ui.preview)}{:else}{#if ui.phone && ui.tab === 'voice' && here?.startsWith('jam:')}<Icon name="music" /> {/if}{title}{/if}</h1>
+      <h1 class="title" class:muted={roomMuted && !calling}>{#if inSong}<Icon name="music" /> {title}{:else if calling}<Icon name={voiceIcon(here ?? ui.preview)} /> {channelName(here ?? ui.preview)}{:else}{#if ui.phone && ui.tab === 'voice' && here?.startsWith('jam:')}<Icon name="music" /> {/if}{title}{/if}</h1>
       {#if calling && here}<span class="connected">Voice connected</span>{/if}
       {#if core.room.phase.kind === 'reconnecting'}<span class="pill" role="status">Reconnecting…</span>{/if}
       {#if !ui.phone || ui.tab === 'chat'}
@@ -335,15 +356,16 @@
     <main class="main">
       <!-- one Chat per conversation: its scroll, reply and edit never carry over to another -->
       {#if ui.phone && ui.tab === 'chat' && here}<ShareStage compact />{/if}
-      {#if ui.phone ? ui.tab === 'chat' : !calling}{#key ui.view.kind === 'dm' ? `dm:${ui.view.with}` : `#${ui.view.name}`}<Chat />{/key}{/if}
+      {#if ui.phone ? ui.tab === 'chat' : !calling && !inSong}{#key ui.view.kind === 'dm' ? `dm:${ui.view.with}` : `#${ui.view.name}`}<Chat />{/key}{/if}
       {#if ui.phone && ui.tab === 'voice'}<Voice />{/if}
       {#if calling}<Voice />{/if}
+      {#if inSong}<Jams onback={() => ((ui.jam = false), (jams = true))} />{/if}
       {#if ui.phone && ui.tab === 'jams'}
         <Jams />
       {/if}
       {#if ui.phone && ui.tab === 'people'}<People />{/if}
     </main>
-    {#if !ui.phone && !calling}<aside class="members"><People /></aside>{/if}
+    {#if !ui.phone && !calling && !inSong}<aside class="members"><People /></aside>{/if}
 
     {#if here && !side}{@render voiceBar(false)}{/if}
 
@@ -364,7 +386,7 @@
 {/if}
 
 {#if jams}
-  <Sheet label="Jams" onclose={() => (jams = false)}><Jams /></Sheet>
+  <Sheet label="Jams" onclose={() => (jams = false)}><Jams list /></Sheet>
 {/if}
 
 {#if cam}
