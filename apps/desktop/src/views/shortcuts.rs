@@ -7,6 +7,7 @@ use gpui::{
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _,
     rgb,
 };
+pub(in crate::views) use midi::midi_choices;
 
 use super::jam::keymap;
 use super::{Pane, Shell, pal};

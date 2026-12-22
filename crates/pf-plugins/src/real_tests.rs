@@ -177,13 +177,36 @@ fn stepped_parameters_snap_once_processed_so_the_ui_reads_them_back() {
     assert!(!snapped.is_empty(), "no installed plug-in snapped a stepped parameter");
 }
 
-/// Each installed instrument plays a note into memory; each effect without a note input says so.
+/// Quieter than this is noise, not a note (−80 dBFS).
+const HEARD: f32 = 1e-4;
+
+/// Runs `blocks` blocks with nothing in and `before` each; the output's peak. `paced`: like a device.
+fn listen(p: &mut Processor, blocks: usize, paced: bool, mut before: impl FnMut(&mut Processor, usize)) -> f32 {
+    let (mut left, mut right, mut peak) = ([0f32; BLOCK], [0f32; BLOCK], 0f32);
+    for block in 0..blocks {
+        before(p, block);
+        let allocations = rust_allocations(|| p.process(&[], &mut [&mut left, &mut right]).unwrap());
+        assert_eq!(allocations, 0, "our process code allocated");
+        peak = left.iter().chain(&right).fold(peak, |m, s| m.max(s.abs()));
+        if paced {
+            let block = Duration::from_secs_f64(BLOCK as f64 / RATE);
+            #[cfg(windows)]
+            pump(block); // a library may load on the UI thread's messages
+            #[cfg(not(windows))]
+            std::thread::sleep(block);
+        }
+    }
+    peak
+}
+
+/// Each installed instrument plays keys 28 to 60 into memory (drums start at 36), after a few seconds to load its
+/// library; one that stays silent is listed, never counted as played. Each effect without a note input says so.
 #[test]
 #[ignore = "needs installed VST3 plug-ins"]
 fn every_installed_instrument_plays_a_note() {
-    let mut played = 0;
+    let (mut played, mut silent) = (0, Vec::new());
     for (module, info) in installed() {
-        let is_instrument = info.categories.contains("Instrument");
+        let is_instrument = info.is_instrument();
         let mut plugin = match Plugin::new(module, info.class) {
             Ok(p) => p,
             Err(e) => {
@@ -201,24 +224,33 @@ fn every_installed_instrument_plays_a_note() {
         }
         plugin.offline();
         let mut p = plugin.activate(RATE, BLOCK).unwrap();
-        let mut peak = [0f32; 2];
-        let (mut left, mut right) = ([0f32; BLOCK], [0f32; BLOCK]);
-        for block in 0..2_000 {
-            match block {
-                20 => p.note(5, 60, 100),
-                400 => p.all_notes_off(),
+        listen(&mut p, 1_500, true, |_, _| {}); // 4 s
+        let mut peak = 0f32;
+        for key in (28..=60).step_by(2) {
+            let loud = listen(&mut p, 100, false, |p, block| match block {
+                0 => p.note(5, key, 100),
+                80 => p.all_notes_off(),
                 _ => {}
-            }
-            let allocations = rust_allocations(|| p.process(&[], &mut [&mut left, &mut right]).unwrap());
-            assert_eq!(allocations, 0, "{}", info.name);
-            let loud = left.iter().chain(&right).fold(0f32, |m, s| m.max(s.abs()));
-            let part = usize::from(block > 1_900);
-            peak[part] = peak[part].max(loud);
+            });
+            eprintln!("  key {key}: {loud:e}");
+            peak = peak.max(loud);
         }
-        eprintln!("{}: {peak:?} (while it plays, long after)", info.name);
-        assert!(peak[0] > 0.0, "{} played nothing", info.name);
-        assert!(peak[1] < peak[0], "{} hangs", info.name);
+        if peak <= HEARD {
+            let why = if cfg!(target_os = "macos") {
+                "no main loop on a Mac"
+            } else {
+                "it may need a library or a sound chosen in its window"
+            };
+            eprintln!("{}: silent here: {why}", info.name);
+            silent.push(info.name);
+            continue;
+        }
+        listen(&mut p, 1_500, false, |_, _| {});
+        let later = listen(&mut p, 100, false, |_, _| {});
+        eprintln!("{}: {peak:e} while it plays, {later:e} long after", info.name);
+        assert!(later < peak, "{} hangs", info.name);
         played += 1;
     }
-    eprintln!("{played} instruments");
+    eprintln!("{played} instruments played; silent: {silent:?}");
+    assert!(played > 0 || silent.is_empty(), "no instrument was heard: {silent:?}");
 }

@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use pf_core::jam::engine::{EngineCmd, TrackPlan};
 use pf_core::jam::together::Grid;
 use pf_core::{MixerCommand, MixerVm, StripVm};
-use pf_engine::{DeviceState, JamArmTake, JamHandle, JamPiece, JamRender, JamTrack, Request};
+use pf_engine::{DeviceState, JamArmTake, JamHandle, JamNote, JamPiece, JamRender, JamTrack, Request};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 
@@ -31,6 +31,8 @@ pub struct Player {
     solo: Vec<serde_json::Value>,
     /// Mix mode: each track (its id as JSON text) with a rack plays into this stem.
     stems: Vec<(String, usize)>,
+    /// The tracks whose instrument plays here (id as JSON text), and their notes: instead of their bounces.
+    notes: Vec<(String, Vec<JamNote>)>,
     /// Mix mode: the song never goes to friends.
     private: bool,
     /// The song the plan is of (its id).
@@ -82,6 +84,10 @@ impl Player {
                 j.mute |= !self.solo.is_empty() && !self.solo.contains(&t.id);
                 let id = t.id.to_string();
                 j.stem = self.stems.iter().find(|(k, _)| *k == id).map(|&(_, n)| n);
+                if let Some((_, n)) = self.notes.iter().find(|(k, _)| *k == id && j.stem.is_some()) {
+                    j.notes.clone_from(n);
+                    j.pieces.clear();
+                }
                 j
             })
             .collect();
@@ -105,6 +111,24 @@ impl Player {
             self.stems = stems;
             self.send_song();
         }
+    }
+
+    /// The notes each instrument track plays here: the song goes again when they changed.
+    pub fn notes(&mut self, notes: Vec<(String, Vec<JamNote>)>) {
+        if notes != self.notes {
+            self.notes = notes;
+            self.send_song();
+        }
+    }
+
+    /// Key `key` of stem `stem`'s instrument goes down (`velocity` 0: up), now.
+    pub fn key(&self, stem: usize, key: u8, velocity: u8) {
+        self.send(&Request::JamKey { stem, key, velocity });
+    }
+
+    /// Every key held live is let go of.
+    pub fn keys_up(&self) {
+        self.send(&Request::JamKeysUp);
     }
 
     /// The inserts on for each track with a rack (its id as JSON text); stem 0's strip is the engine's `first`.

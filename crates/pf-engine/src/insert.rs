@@ -319,7 +319,7 @@ impl TestInstance {
             "slow-load" => std::thread::sleep(std::time::Duration::from_millis(600)), // an amp sim's
             "slower-load" => std::thread::sleep(std::time::Duration::from_millis(2_500)),
             "abort" | "echo" | "latency" | "hiss" | "late" | "model" | "restless" | "growing" | "fickle" | "fails"
-            | "hang-audio" | "hang-editor" | "modal" | "synth" => {}
+            | "hang-audio" | "hang-editor" | "modal" | "synth" | "kit" => {}
             _ => return Err(format!("no test plug-in {class}")),
         }
         let latency = component
@@ -340,7 +340,7 @@ impl TestInstance {
 
 impl Instance for TestInstance {
     fn plays(&mut self, seat: Seat) -> Result<(), String> {
-        if !matches!(self.class.as_str(), "synth" | "abort") {
+        if !matches!(self.class.as_str(), "synth" | "kit" | "abort") {
             return Err(pf_plugins::Error::Missing("note input").to_string());
         }
         self.seat = Some(seat);
@@ -348,7 +348,8 @@ impl Instance for TestInstance {
     }
 
     fn activate(&mut self, token: Arc<()>) -> Result<Box<dyn Insert>, String> {
-        if let ("synth", Some(seat)) = (self.class.as_str(), &self.seat) {
+        let silent = self.class == "kit" && self.latency == 0; // no kit picked in its window yet
+        if let ("synth" | "kit", Some(seat), false) = (self.class.as_str(), &self.seat, silent) {
             let synth = Seated::new(TestSynth::new(self.latency as usize), seat.clone());
             return Ok(insert(synth, self.latency, token, &Arc::default()));
         }
@@ -402,7 +403,7 @@ impl Instance for TestInstance {
     fn state(&self) -> Option<PluginState> {
         // a plug-in that answers only on the thread that pumps its messages, as JUCE's do
         let main = std::thread::current().name() == Some("main");
-        (matches!(self.class.as_str(), "latency" | "synth") && main).then(|| PluginState {
+        (matches!(self.class.as_str(), "latency" | "synth" | "kit") && main).then(|| PluginState {
             component: self.latency.to_le_bytes().to_vec(),
             controller: Vec::new(),
         })
@@ -411,7 +412,7 @@ impl Instance for TestInstance {
     fn open_editor(&mut self, _title: &str) -> Result<(), String> {
         match self.class.as_str() {
             // a knob turned in its editor: lookahead on, so its latency and state change
-            "latency" | "synth" => {
+            "latency" | "synth" | "kit" => {
                 self.latency += 64;
                 self.asked = true;
             }

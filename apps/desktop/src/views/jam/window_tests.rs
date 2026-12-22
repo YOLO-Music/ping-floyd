@@ -774,6 +774,8 @@ fn the_inspectors_fader_and_the_consoles_are_two(cx: &mut TestAppContext) {
             slots_shown: 0,
             key: "jam-s1-1".into(),
             dry: Vec::new(),
+            instrument: false,
+            turns: 0,
         }];
         cx.notify();
     });

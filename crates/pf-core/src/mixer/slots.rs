@@ -54,7 +54,9 @@ impl Mixer {
         let find = |m: &Self, at: SlotAt| m.slot_at(at.strip).filter(|_| at.slot < SLOTS);
         let out = match cmd {
             C::Place { at, uid } => {
-                let Some(i) = find(self, at) else { return vec![] };
+                let Some(i) = find(self, at).filter(|i| !self.is_instrument(*i, at.slot)) else {
+                    return vec![];
+                };
                 let slot = uid.map(|uid| Slot {
                     saved: Saved {
                         uid,
@@ -62,6 +64,7 @@ impl Mixer {
                         bypass: false,
                     },
                     failed: None,
+                    turns: 0,
                 });
                 let insert = slot.as_ref().map(|s| self.engine_slot(&s.saved));
                 let emptied = slot.is_none();
@@ -107,7 +110,8 @@ impl Mixer {
                 let (Some(a), Some(b)) = (find(self, from), find(self, to)) else {
                     return vec![];
                 };
-                if self.st(a).slots[from.slot].is_none() || (a == b && from.slot == to.slot) {
+                let fixed = self.is_instrument(a, from.slot) || self.is_instrument(b, to.slot);
+                if fixed || self.st(a).slots[from.slot].is_none() || (a == b && from.slot == to.slot) {
                     return vec![];
                 }
                 if copy {
