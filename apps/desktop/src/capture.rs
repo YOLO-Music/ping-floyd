@@ -65,6 +65,21 @@ pub fn desktop_capture(fake: bool, media: CallMedia) -> (DesktopCapture, Preview
     )
 }
 
+/// A capture's way into the calls: shut until opened, so a camera's preview is yours alone (#1612).
+#[derive(Clone, Default)]
+struct Gate {
+    feed: VideoFeed,
+    open: Arc<AtomicBool>,
+}
+
+impl Gate {
+    fn push(&self, frame: &Frame<'_>) {
+        if self.open.load(Ordering::Acquire) {
+            self.feed.push(frame);
+        }
+    }
+}
+
 /// A running capture: dropping it stops the capture, its preview and what the calls send of it.
 pub struct Live {
     stop: Arc<AtomicBool>,
@@ -74,6 +89,8 @@ pub struct Live {
     sound: Option<pf_capture::Running>,
     /// Takes it out of the calls.
     gone: Option<Box<dyn FnOnce() + Send>>,
+    /// A camera not in the calls yet: its gate, and what it is sent at.
+    unsent: Option<(Gate, (u64, u32))>,
 }
 
 impl Drop for Live {
@@ -200,14 +217,13 @@ impl Capture for DesktopCapture {
     ) -> Result<(Started<Live>, Option<CaptureError>), CaptureError> {
         self.screen.send_replace(None);
         let caps = share_caps(opts.res, opts.fps);
+        // Go live is the yes: a share is sent from its first frame
+        let gate = Gate {
+            feed: self.media.screen.clone(),
+            open: Arc::new(AtomicBool::new(true)),
+        };
         if self.fake {
-            let mut started = fake::start(
-                self.screen.clone(),
-                self.media.screen.clone(),
-                fake::seed(&id.0),
-                false,
-                false,
-            )?;
+            let mut started = fake::start(self.screen.clone(), gate, fake::seed(&id.0), false, false)?;
             self.media.share_started(caps, None);
             let media = self.media.clone();
             started.live.gone = Some(Box::new(move || media.share_stopped()));
@@ -244,7 +260,7 @@ impl Capture for DesktopCapture {
         let ended = pump(
             video.frames,
             self.screen.clone(),
-            self.media.screen.clone(),
+            gate,
             stop.clone(),
             false,
             // Source: the rate follows the real captured size once the first frame shows it
@@ -265,6 +281,7 @@ impl Capture for DesktopCapture {
             _camera: None,
             sound,
             gone: Some(Box::new(move || media.share_stopped())),
+            unsent: None,
         };
         let pictures = watch::channel(()).1;
         Ok((Started { live, ended, pictures }, sound_error))
@@ -284,6 +301,15 @@ impl Capture for DesktopCapture {
             .collect())
     }
 
+    fn send_camera(&mut self, live: &mut Live) {
+        let Some((gate, caps)) = live.unsent.take() else {
+            return;
+        };
+        let (media, n) = (self.media.clone(), self.media.camera_started(caps));
+        live.gone = Some(Box::new(move || media.camera_stopped(n)));
+        gate.open.store(true, Ordering::Release);
+    }
+
     fn start_camera(
         &mut self,
         id: &CameraId,
@@ -291,7 +317,11 @@ impl Capture for DesktopCapture {
     ) -> impl Future<Output = Result<Started<Live>, CaptureError>> + Send + use<> {
         self.camera.send_replace(None);
         let caps = camera_caps(res);
-        let (id, fake, preview, media) = (id.clone(), self.fake, self.camera.clone(), self.media.clone());
+        let (id, fake, preview) = (id.clone(), self.fake, self.camera.clone());
+        let gate = Gate {
+            feed: self.media.camera.clone(),
+            open: Arc::default(),
+        };
         let mine = self.cameras.entry(id.clone()).or_default().clone();
         let others = (self.cameras.iter().filter(|(o, _)| **o != id))
             .map(|(_, o)| o.clone())
@@ -299,15 +329,8 @@ impl Capture for DesktopCapture {
         async move {
             // your own camera is mirrored for you only, never for friends
             if fake {
-                let mut started = fake::start(
-                    preview,
-                    media.camera.clone(),
-                    fake::seed(&id.0) + 3,
-                    true,
-                    id.0 == fake::STUCK,
-                )?;
-                let n = media.camera_started(caps);
-                started.live.gone = Some(Box::new(move || media.camera_stopped(n)));
+                let mut started = fake::start(preview, gate.clone(), fake::seed(&id.0) + 3, true, id.0 == fake::STUCK)?;
+                started.live.unsent = Some((gate, caps));
                 return Ok(started);
             }
             let res = match res {
@@ -323,23 +346,15 @@ impl Capture for DesktopCapture {
             let (frames, camera) = open_camera(mine, others, start).await?;
             let stop = Arc::new(AtomicBool::new(false));
             let (each, pictures) = watch::channel(());
-            let ended = pump(
-                frames,
-                preview,
-                media.camera.clone(),
-                stop.clone(),
-                true,
-                None,
-                Some(each),
-            )?;
-            let n = media.camera_started(caps);
+            let ended = pump(frames, preview, gate.clone(), stop.clone(), true, None, Some(each))?;
             Ok(Started {
                 live: Live {
                     stop,
                     running: None,
                     _camera: Some(camera),
                     sound: None,
-                    gone: Some(Box::new(move || media.camera_stopped(n))),
+                    gone: None,
+                    unsent: Some((gate, caps)),
                 },
                 ended,
                 pictures,
@@ -351,12 +366,12 @@ impl Capture for DesktopCapture {
 /// The preview's frame rate cap (~30 fps): the UI redraws on each.
 const PREVIEW_GAP: Duration = Duration::from_millis(33);
 
-/// Sends a capture's every frame to the calls and turns some into previews, on a thread of its own, until stopped or
+/// Sends a capture's every frame to the calls (once its gate is open) and turns some into previews, on a thread of its own, until stopped or
 /// the capture ends (`ended`). `seen` hears of each frame.
 fn pump(
     frames: Receiver<VideoFrame>,
     out: watch::Sender<Preview>,
-    feed: VideoFeed,
+    feed: Gate,
     stop: Arc<AtomicBool>,
     mirror: bool,
     first: Option<Box<dyn FnOnce(u32, u32) + Send>>,
@@ -466,8 +481,8 @@ fn bt601(y: u8, u: u8, v: u8) -> [u8; 4] {
 /// Made-up screens, windows and cameras that draw moving test pictures.
 mod fake {
     use super::{
-        Arc, AtomicBool, CameraDevice, CameraId, CaptureError, Duration, Frame, Live, Ordering, Pixels, Preview,
-        SourceId, SourceKind, SourceVm, Started, Thumb, VideoFeed, oneshot, preview_of, watch,
+        Arc, AtomicBool, CameraDevice, CameraId, CaptureError, Duration, Frame, Gate, Live, Ordering, Pixels, Preview,
+        SourceId, SourceKind, SourceVm, Started, Thumb, oneshot, preview_of, watch,
     };
 
     /// The camera that opens and sends nothing (#1595).
@@ -533,7 +548,7 @@ mod fake {
     /// Draws a moving picture at 15 fps until stopped, into the preview and the calls (unmirrored).
     pub(super) fn start(
         out: watch::Sender<Preview>,
-        feed: VideoFeed,
+        feed: Gate,
         seed: usize,
         mirror: bool,
         stuck: bool,
@@ -579,6 +594,7 @@ mod fake {
                 _camera: None,
                 sound: None,
                 gone: None,
+                unsent: None,
             },
             ended,
             pictures,
@@ -590,6 +606,10 @@ mod fake {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    #[cfg(any(windows, target_os = "macos"))]
+    use pf_proto::{ClientMsg, MemberId, ServerMsg};
+    #[cfg(any(windows, target_os = "macos"))]
+    use pf_rtc::{Calls, Input, Output, VideoKind};
 
     #[test]
     fn previews_scale_down_mirror_and_convert_nv12() {
@@ -635,7 +655,7 @@ mod tests {
         let ended = pump(
             rx,
             watch::channel(None).0,
-            VideoFeed::default(),
+            Gate::default(),
             Arc::default(),
             false,
             None,
@@ -650,7 +670,7 @@ mod tests {
         let ended = pump(
             rx,
             watch::channel(None).0,
-            VideoFeed::default(),
+            Gate::default(),
             stop.clone(),
             false,
             None,
@@ -726,6 +746,124 @@ mod tests {
         assert!(tokio::time::timeout(Duration::from_millis(200), opening).await.is_err());
         go.send(()).unwrap();
         assert_eq!(says.recv_timeout(Duration::from_secs(5)), Ok("closed"));
+    }
+
+    /// One copy's calls, with what a `Bridge` does for the camera: what it sends goes in, what it gets goes to
+    /// `media`, and its signals go to `friend` as the room would relay them.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn relay(
+        me: u32,
+        calls: Arc<Calls>,
+        friend: Arc<Calls>,
+        media: CallMedia,
+        mut out: tokio::sync::mpsc::UnboundedReceiver<Output>,
+        connected: watch::Sender<bool>,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut sending = media.sending();
+            loop {
+                tokio::select! {
+                    o = out.recv() => match o {
+                        None => break,
+                        Some(o) => match media.take(o) {
+                            Some(Output::Send(ClientMsg::Signal { data, .. })) => {
+                                let from = MemberId(me);
+                                let _ = friend.send(Input::Server(ServerMsg::Signal { from, data }));
+                            }
+                            Some(Output::Connected(_)) => drop(connected.send(true)),
+                            _ => {}
+                        },
+                    },
+                    Ok(()) = sending.changed() => {
+                        for i in media.inputs() {
+                            let _ = calls.send(i);
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    /// Silence: the calls want a voice.
+    #[cfg(any(windows, target_os = "macos"))]
+    struct Dry;
+
+    #[cfg(any(windows, target_os = "macos"))]
+    impl pf_rtc::Source for Dry {
+        fn read_frame(&mut self, _: &mut [f32; pf_rtc::CHANNELS * pf_rtc::FRAME]) -> bool {
+            false
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn calls(me: u32) -> (Arc<Calls>, tokio::sync::mpsc::UnboundedReceiver<Output>) {
+        let (calls, out) = Calls::start(pf_rtc::Config {
+            me: MemberId(me),
+            ice_servers: Vec::new(),
+            voice: Box::new(Dry),
+            reference: None,
+            received: Box::new(|_, _| Box::new(pf_rtc::ring().0)),
+            mode: pf_rtc::Mode::Music,
+            field_trials: pf_rtc::FIELD_TRIALS.into(),
+            loopback: true,
+        })
+        .unwrap();
+        (Arc::new(calls), out)
+    }
+
+    /// Two copies' calls in this process: what a friend gets of your camera (#1612).
+    #[cfg(any(windows, target_os = "macos"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn friends_get_nothing_of_a_camera_until_it_is_sent() {
+        let media = || CallMedia::new(tokio::sync::mpsc::unbounded_channel().0);
+        let (mine, theirs) = (media(), media());
+        let (mut fake, mut previews) = desktop_capture(true, mine.clone());
+        let id = |n: u8| CameraId(format!("fake-cam-{n}"));
+        let mut camera = fake.start_camera(&id(0), CameraRes::P480).await.unwrap();
+        previews.camera.wait_for(Option::is_some).await.unwrap(); // your own preview
+
+        // the friend joins while the preview is open
+        let ((a, a_out), (b, b_out)) = (calls(1), calls(2));
+        let (connected, mut up) = watch::channel(false);
+        let relays = [
+            relay(1, a.clone(), b.clone(), mine.clone(), a_out, connected),
+            relay(2, b.clone(), a.clone(), theirs.clone(), b_out, watch::channel(false).0),
+        ];
+        for i in mine.inputs() {
+            a.send(i).unwrap();
+        }
+        a.send(Input::Members(vec![MemberId(2)])).unwrap();
+        b.send(Input::Members(vec![MemberId(1)])).unwrap();
+        let soon = Duration::from_secs(20);
+        tokio::time::timeout(soon, up.wait_for(|c| *c)).await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let mut got = theirs.remote();
+        assert!(got.borrow().live.is_empty(), "a preview reached the friend");
+
+        fake.send_camera(&mut camera.live);
+        let key = (MemberId(1), VideoKind::Camera);
+        let shown = got.wait_for(|r| r.pictures.contains_key(&key));
+        drop(tokio::time::timeout(soon, shown).await.unwrap().unwrap());
+
+        // off, and straight into the dialog again: the track waits a moment for a switch, and no preview goes down it
+        drop(camera);
+        let _preview = fake.start_camera(&id(1), CameraRes::P480).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let last = got.borrow().pictures.get(&key).cloned().unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(mine.sending().borrow().camera.is_some(), "the track is still up");
+        let now = got.borrow().pictures.get(&key).cloned().unwrap();
+        assert!(Arc::ptr_eq(&last, &now), "the preview's frames reached the friend");
+        let gone = got.wait_for(|r| r.live.is_empty());
+        drop(tokio::time::timeout(soon, gone).await.unwrap().unwrap());
+
+        for r in relays {
+            r.abort();
+            let _ = r.await;
+        }
+        for c in [a, b] {
+            Arc::into_inner(c).unwrap().close().await;
+        }
     }
 
     #[tokio::test]

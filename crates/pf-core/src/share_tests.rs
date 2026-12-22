@@ -21,6 +21,8 @@ struct Script {
     gate: Option<oneshot::Receiver<()>>,
     /// Each running capture's pictures, as `ends`.
     pictures: Vec<watch::Sender<()>>,
+    /// Each camera put into the calls.
+    sent: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -31,8 +33,8 @@ struct Fake {
     most: Arc<AtomicUsize>,
 }
 
-/// Counts itself running until dropped.
-struct Live(Arc<AtomicUsize>);
+/// Counts itself running until dropped; knows what it was started for.
+struct Live(Arc<AtomicUsize>, String);
 
 impl Drop for Live {
     fn drop(&mut self) {
@@ -58,7 +60,7 @@ impl Fake {
         let (pictures_tx, pictures) = watch::channel(());
         s.pictures.push(pictures_tx);
         Ok(Started {
-            live: Live(self.open.clone()),
+            live: Live(self.open.clone(), what.to_string()),
             ended,
             pictures,
         })
@@ -88,6 +90,9 @@ impl Capture for Fake {
     ) -> impl Future<Output = Result<Started<Live>, CaptureError>> + Send + use<> {
         let (fake, id) = (self.clone(), id.0.clone());
         async move { fake.start(&id).await }
+    }
+    fn send_camera(&mut self, camera: &mut Live) {
+        self.script.lock().unwrap().sent.push(camera.1.clone());
     }
 }
 
@@ -144,6 +149,11 @@ impl Harness {
 
     fn open(&self) -> usize {
         self.fake.open.load(Ordering::SeqCst)
+    }
+
+    /// The cameras put into the calls so far.
+    fn sent(&self) -> Vec<String> {
+        self.fake.script.lock().unwrap().sent.clone()
     }
 }
 
@@ -331,6 +341,28 @@ async fn the_camera_dialog_previews_one_camera_at_a_time_and_turn_on_sends_it() 
     let vm = h.send(ShareCommand::CloseCamera).await;
     assert!(vm.camera_dialog.is_none());
     assert_eq!(h.open(), 1, "only the share: closing the dialog closed its camera");
+}
+
+#[tokio::test]
+async fn a_camera_goes_into_the_calls_only_on_turn_on_and_on_a_switch_of_the_live_one() {
+    let mut h = Harness::new();
+    h.send(ShareCommand::OpenCamera).await;
+    h.send(ShareCommand::PickCamera(CameraId("b".into()))).await;
+    h.send(ShareCommand::SetCameraRes(CameraRes::P1080)).await;
+    h.send(ShareCommand::CloseCamera).await;
+    h.send(ShareCommand::OpenCamera).await;
+    h.send(ShareCommand::PickCamera(CameraId("b".into()))).await;
+    assert!(h.sent().is_empty(), "a preview is yours alone");
+    h.send(ShareCommand::TurnOnCamera).await;
+    assert_eq!(h.sent(), ["b"]);
+
+    let vm = h.send(ShareCommand::OpenCamera).await;
+    assert!(vm.camera_dialog.is_none(), "while live the button is Stop camera");
+    h.send(ShareCommand::FlipCamera).await;
+    assert_eq!(h.sent(), ["b", "a"]);
+    h.fake.script.lock().unwrap().fail.push_back(CaptureError::Busy);
+    h.send(ShareCommand::FlipCamera).await;
+    assert_eq!(h.sent(), ["b", "a", "a"], "back on the camera before, still sending");
 }
 
 #[tokio::test]
@@ -582,4 +614,5 @@ async fn a_camera_that_takes_12_seconds_to_open_still_comes() {
     h.settle().await;
     let d = h.seconds(2, true).await.camera_dialog.unwrap();
     assert!(d.open && !d.stuck && d.can_turn_on && d.error.is_none());
+    assert!(h.sent().is_empty(), "waking up sends nothing");
 }
