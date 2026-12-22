@@ -146,7 +146,6 @@ const LONG_FILES: &[(&str, &str)] = &[
         "crates/pf-relay/src/rules/text.rs",
         "#1452: split once the relay work under way has merged",
     ),
-    ("crates/pf-rtc/src/files.rs", "#1452: not split yet"),
     ("crates/pf-wasm/src/calls.rs", "#1452: not split yet"),
 ];
 
