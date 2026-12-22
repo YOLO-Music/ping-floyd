@@ -1283,6 +1283,15 @@ fn close_pins_stack_into_one(cx: &mut TestAppContext) {
     assert_eq!(open, Some(json!(2)));
 }
 
+/// A key down and up, as a button needs it: it clicks on the release.
+fn hit(v: &mut VisualTestContext, key: &'static str) {
+    v.simulate_keystrokes(key);
+    v.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse(key).unwrap(),
+    });
+    draw(v);
+}
+
 /// #836: the pin opens its popover by click and by keyboard, Escape closes it, and a region let go over a pin is
 /// still a drop.
 #[gpui::test]
@@ -1297,36 +1306,42 @@ fn a_pin_opens_by_click_and_key_and_never_eats_a_region_drop(cx: &mut TestAppCon
     assert!(shows(&mut v, "jam-pin-popover"));
     v.simulate_keystrokes("escape");
     assert!(!shows(&mut v, "jam-pin-popover"));
-    // by keyboard alone: Tab to the pin; Enter and Space open it, and Tab goes on to its actions
-    let tabbed = (1..30).find(|n| {
+    // by keyboard alone: Tab to the pin; Enter and Space open it, and Tab goes on to its actions. Every button on
+    // the way answers Enter too, so how far the pin is comes from a fresh room each try.
+    let steps = (1..60).find(|n| {
+        let (h, mut v) = jam_window("jam-pin-tab", &tracks, cx);
+        noted(&h, &mut v, &tracks, &json!([note(1, 240_000, Some(2), "here")]));
         jam(&h, &mut v, |j, w, cx| w.focus(&j.focus, cx));
-        draw(&mut v);
         for _ in 0..*n {
             v.simulate_keystrokes("shift-tab");
             draw(&mut v);
         }
-        v.simulate_keystrokes("enter");
+        hit(&mut v, "enter");
         shows(&mut v, "jam-pin-popover")
     });
-    assert!(tabbed.is_some(), "Tab reaches the pin and Enter opens it");
+    let steps = steps.expect("Tab reaches the pin and Enter opens it");
+    jam(&h, &mut v, |j, w, cx| w.focus(&j.focus, cx));
+    for _ in 0..steps {
+        v.simulate_keystrokes("shift-tab");
+        draw(&mut v);
+    }
+    hit(&mut v, "enter");
+    assert!(shows(&mut v, "jam-pin-popover"), "in the first room too");
     v.simulate_keystrokes("escape");
     for key in ["enter", "space"] {
-        v.simulate_keystrokes(key);
+        hit(&mut v, key);
         assert!(shows(&mut v, "jam-pin-popover"), "{key} on the pin");
         v.simulate_keystrokes("escape");
     }
     sent(&mut h);
-    v.simulate_keystrokes("enter");
+    hit(&mut v, "enter");
     draw(&mut v);
     // Jump, Reply, Resolve; a button clicks on the key's release
     for _ in 0..3 {
         v.simulate_keystrokes("tab");
         draw(&mut v);
     }
-    v.simulate_keystrokes("enter");
-    v.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("enter").unwrap(),
-    });
+    hit(&mut v, "enter");
     assert_eq!(
         jam_ops(&mut h, &mut v),
         [json!({ "do": "comment", "comment": 1, "done": true })]
@@ -1422,4 +1437,184 @@ fn your_own_pin_drags_in_time(cx: &mut TestAppContext) {
         [json!({ "do": "comment", "comment": 1, "at": 96_000 })]
     );
     assert!(!shows(&mut v, "jam-pin-popover"), "a drag is not a click");
+}
+
+/// #1445: a key map of your own.
+mod key_map {
+    use super::*;
+    use crate::views::jam::keymap::{self, DEFS, Do};
+
+    /// A room with a note on it, the text boxes' keys bound and the room focused.
+    fn room(name: &str, cx: &mut TestAppContext) -> (Harness, VisualTestContext) {
+        let (h, mut v) = jam_window(name, &lanes(), cx);
+        v.update(|_, cx| keymap::reset_all(cx));
+        jam(&h, &mut v, |j, w, cx| w.focus(&j.focus, cx));
+        draw(&mut v);
+        (h, v)
+    }
+
+    fn mixing(h: &Harness, v: &mut VisualTestContext) -> bool {
+        draw(v);
+        jam(h, v, |j, _, _| j.mix.on)
+    }
+
+    #[gpui::test]
+    fn every_action_of_the_room_is_in_the_table(cx: &mut TestAppContext) {
+        let (_h, mut v) = room("jam-keys-table", cx);
+        v.update(|_, cx| {
+            // each row binds an action of its own, and the room has no other but Escape
+            let bound: std::collections::BTreeSet<&str> = cx
+                .key_bindings()
+                .borrow()
+                .bindings()
+                .map(|b| b.action().name())
+                .filter(|n| n.starts_with("jam::"))
+                .collect();
+            let all = cx.all_action_names().iter().filter(|n| n.starts_with("jam::")).count();
+            assert_eq!(all, DEFS.len() + 1);
+            assert_eq!(bound.len(), DEFS.len() + 1);
+        });
+    }
+
+    #[gpui::test]
+    fn a_new_key_works_at_once_and_the_old_one_is_gone_but_never_while_typing(cx: &mut TestAppContext) {
+        let (h, mut v) = room("jam-keys-rebind", cx);
+        v.update(|_, cx| keymap::assign(cx, Do::Mix, "Q"));
+        v.simulate_keystrokes("x");
+        assert!(!mixing(&h, &mut v), "the old key");
+        v.simulate_keystrokes("q");
+        assert!(mixing(&h, &mut v), "the new one");
+        v.simulate_keystrokes("q");
+        assert!(!mixing(&h, &mut v));
+        // in a note's box, whatever the action is on: a letter, or a key with ⌘ the box has no use for
+        v.simulate_keystrokes("n");
+        draw(&mut v);
+        v.simulate_keystrokes("q");
+        v.update(|_, cx| keymap::assign(cx, Do::Mix, "CommandOrControl+J"));
+        draw(&mut v);
+        v.simulate_keystrokes("secondary-j");
+        assert!(!mixing(&h, &mut v), "typing");
+    }
+
+    #[gpui::test]
+    fn the_hints_and_the_buttons_say_your_key(cx: &mut TestAppContext) {
+        let (_h, mut v) = room("jam-keys-hint", cx);
+        v.update(|_, cx| {
+            assert_eq!(keymap::tip(cx, "Zoom to fit", Do::Fit), "Zoom to fit (Z)");
+            keymap::assign(cx, Do::Fit, "F5");
+            assert_eq!(keymap::tip(cx, "Zoom to fit", Do::Fit), "Zoom to fit (F5)");
+            keymap::assign(cx, Do::Mix, "F5");
+            assert_eq!(
+                keymap::tip(cx, "Zoom to fit", Do::Fit),
+                "Zoom to fit",
+                "no key left: none said"
+            );
+        });
+    }
+
+    /// After a restart: the file is read again, and a damaged one is set aside, not lost.
+    #[gpui::test]
+    fn your_keys_survive_a_restart_and_a_damaged_file_is_kept(cx: &mut TestAppContext) {
+        let (_h, mut v) = room("jam-keys-restart", cx);
+        let dir = std::env::temp_dir().join(format!("pf-jamkeys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        v.update(|_, cx| {
+            keymap::load(&dir, &crate::keys::Keys::default(), cx);
+            keymap::assign(cx, Do::Play, "P");
+            keymap::load(&dir, &crate::keys::Keys::default(), cx);
+            assert_eq!(keymap::hint(cx, Do::Play), "P");
+            std::fs::write(dir.join("jamkeys.json"), "{nope").unwrap();
+            keymap::load(&dir, &crate::keys::Keys::default(), cx);
+            assert_eq!(keymap::hint(cx, Do::Play), "Space");
+        });
+        let kept = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|f| f.file_name().to_string_lossy().contains(".bad-"))
+            .expect("the damaged file is still there");
+        assert_eq!(std::fs::read_to_string(kept.path()).unwrap(), "{nope");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The panel: `?` opens and closes it; the next press is recorded, not acted on; a taken key asks first.
+    #[gpui::test]
+    fn the_panel_records_a_key_and_asks_before_taking_one(cx: &mut TestAppContext) {
+        let (h, mut v) = room("jam-keys-panel", cx);
+        let open = |h: &Harness, v: &mut VisualTestContext| {
+            draw(v);
+            jam(h, v, |j, _, _| j.keys_ui.is_some())
+        };
+        v.simulate_keystrokes("?");
+        assert!(open(&h, &mut v));
+        v.simulate_keystrokes("x");
+        assert!(!mixing(&h, &mut v), "the room's keys wait under the map");
+        v.simulate_keystrokes("?");
+        assert!(!open(&h, &mut v));
+        v.simulate_keystrokes("?");
+        draw(&mut v);
+        // Record waits for a key: X (Mix's) is taken down, and neither mixes nor records
+        jam(&h, &mut v, |j, w, cx| j.keys_wait(Do::Record, w, cx));
+        v.simulate_keystrokes("x");
+        draw(&mut v);
+        assert!(!mixing(&h, &mut v));
+        v.update(|_, cx| assert_eq!(keymap::hint(cx, Do::Record), "R", "it asks first"));
+        press(&mut v, "key-ask-yes");
+        v.update(|_, cx| {
+            assert_eq!(keymap::hint(cx, Do::Record), "X");
+            assert_eq!(keymap::hint(cx, Do::Mix), "");
+        });
+        // Escape while waiting changes nothing; a reserved key is refused
+        jam(&h, &mut v, |j, w, cx| j.keys_wait(Do::Play, w, cx));
+        v.simulate_keystrokes("escape");
+        assert!(open(&h, &mut v), "it cancelled the wait, not the map");
+        jam(&h, &mut v, |j, w, cx| j.keys_wait(Do::Play, w, cx));
+        v.simulate_keystrokes("secondary-k");
+        v.update(|_, cx| assert_eq!(keymap::hint(cx, Do::Play), "Space"));
+        v.simulate_keystrokes("escape");
+        assert!(!open(&h, &mut v));
+    }
+
+    /// Enter and Space press the button Tab is on; after a click they are the room's again.
+    #[gpui::test]
+    fn space_presses_the_control_tab_is_on_and_plays_after_a_click(cx: &mut TestAppContext) {
+        let (h, mut v) = room("jam-keys-tab", cx);
+        let state = |v: &mut VisualTestContext| {
+            draw(v);
+            jam(&h, v, |j, _, _| (j.follow, j.transport.playing()))
+        };
+        let was = state(&mut v);
+        press(&mut v, "jam-follow");
+        let clicked = state(&mut v).0;
+        assert_ne!(clicked, was.0);
+        hit(&mut v, "space");
+        assert_eq!(state(&mut v), (clicked, true), "clicked: Space is play");
+        hit(&mut v, "space");
+        // the keyboard goes away and comes back to it
+        v.simulate_keystrokes("tab");
+        draw(&mut v);
+        v.simulate_keystrokes("shift-tab");
+        draw(&mut v);
+        hit(&mut v, "space");
+        assert_eq!(state(&mut v), (!clicked, false), "Tab is on it: Space presses it");
+        hit(&mut v, "enter");
+        assert_eq!(state(&mut v), (clicked, false), "Enter too");
+    }
+
+    /// The ruler's note flags are a Tab stop, and Enter opens the notes.
+    #[gpui::test]
+    fn a_note_flag_opens_the_notes_by_keyboard(cx: &mut TestAppContext) {
+        // every button on the way answers Enter, so how far the flag is comes from a fresh room each try
+        let found = (1..60).any(|n| {
+            let (h, mut v) = room("jam-keys-flag", cx);
+            noted(&h, &mut v, &lanes(), &json!([note(1, 48_000, None, "here")]));
+            for _ in 0..n {
+                v.simulate_keystrokes("shift-tab");
+                draw(&mut v);
+            }
+            let on_flag = jam(&h, &mut v, |j, _, _| j.side) != super::super::side::Side::Notes;
+            hit(&mut v, "enter");
+            on_flag && jam(&h, &mut v, |j, _, _| j.side) == super::super::side::Side::Notes
+        });
+        assert!(found);
+    }
 }

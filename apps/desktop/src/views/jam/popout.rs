@@ -202,6 +202,38 @@ mod tests {
         assert!(h.window.read_with(&window, |s, _| s.confirm_in_song()).unwrap());
     }
 
+    /// #1445: the keys are the app's, so a new one works in the song's own window at once; and `?` opens the map
+    /// there, where a key being recorded runs no shortcut.
+    #[gpui::test]
+    fn your_keys_work_in_the_songs_window_too(cx: &mut TestAppContext) {
+        use crate::views::jam::keymap::{self, Do};
+        let h = own_window("song-own-keys", cx);
+        cx.update(crate::views::bind_keys);
+        cx.update(crate::views::bind_shortcut_keys);
+        let jam = h.window.update(cx, |s, _, _| s.jam.clone()).unwrap();
+        let mut song = popped(&h, cx);
+        song.update(|w, cx| {
+            keymap::reset_all(cx);
+            keymap::assign(cx, Do::Mix, "Q");
+            w.focus(&jam.focus_handle(cx), cx);
+        });
+        song.run_until_parked();
+        song.simulate_keystrokes("q");
+        song.run_until_parked();
+        assert!(jam.read_with(&song, |j, _| j.mix.on));
+        song.simulate_keystrokes("?");
+        song.run_until_parked();
+        assert!(jam.read_with(&song, |j, _| j.keys_ui.is_some()));
+        song.update(|w, cx| jam.update(cx, |j, cx| j.keys_wait(Do::Play, w, cx)));
+        song.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" });
+        song.run_until_parked();
+        assert!(
+            h.window.read_with(&song, |s, _| s.switcher.is_none()).unwrap(),
+            "recorded, not run"
+        );
+        song.update(|_, cx| keymap::reset_all(cx));
+    }
+
     #[gpui::test]
     fn ctrl_k_in_the_songs_window_opens_the_switcher_in_the_main_one(cx: &mut TestAppContext) {
         let h = shell("song-keys", false, cx);
