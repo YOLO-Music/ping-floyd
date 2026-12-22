@@ -45,6 +45,7 @@ impl EventEmitter<StopAsk> for JamView {}
 
 /// The arms, the record settings and the take under way.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // each its own fact
 pub(super) struct Rec {
     /// Strip key → the track it records onto (`None`: a new track).
     pub(super) arms: Vec<(String, Option<Value>)>,
@@ -64,6 +65,8 @@ pub(super) struct Rec {
     offset_shown: RefCell<Option<String>>,
     /// The Bluetooth hint was said (once ever).
     bt_said: bool,
+    /// The status line says why this recording lost or cut a take: nothing lesser replaces it.
+    lost: bool,
     phase: Phase,
     /// When each armed strip was last heard and whether it says No signal; whether that's being listened for.
     heard: RefCell<BTreeMap<String, (Instant, bool)>>,
@@ -531,6 +534,7 @@ impl JamView {
             return say(self, &no);
         }
         self.status = None;
+        self.rec.lost = false;
         self.bt_hint();
         #[allow(clippy::cast_possible_truncation)] // at most the mixer's strips
         let takes = routes.len() as u32;
@@ -604,7 +608,22 @@ impl JamView {
         let takes = self.rec_arm(&song.id, &dir, start, st.cut, &[]);
         // the engine ends a punch by itself, its strips' latency past the punch-out (#1120)
         let until = record::punch_out(t.punch, t.cycle);
-        self.player.record(true, until, st.cut.map(|c| c.start));
+        self.record_from(st, t.playing, until);
+        Phase::Recording {
+            takes,
+            until,
+            cut: st.cut,
+        }
+    }
+
+    /// Asks the engine to record, restarting the song where the take needs it. A song already playing restarts before
+    /// the Record: a block between the two would tap from the old playhead. Stopped, the Record goes first, so the take
+    /// has its first frame.
+    fn record_from(&mut self, st: record::Start, playing: bool, until: Option<f64>) {
+        let from = st.cut.map(|c| c.start);
+        if !playing {
+            self.player.record(true, until, from);
+        }
         if st.restart {
             self.player.cycle(self.loop_span());
             self.transport.pos = st.from;
@@ -612,10 +631,8 @@ impl JamView {
             self.player.play_lead(st.from, st.lead);
             self.head_was = None;
         }
-        Phase::Recording {
-            takes,
-            until,
-            cut: st.cut,
+        if playing {
+            self.player.record(true, until, from);
         }
     }
 
@@ -758,6 +775,7 @@ impl JamView {
         if recording {
             self.player.stop(); // the engine doesn't play on by itself once a device opens
             self.status = Some(why.into());
+            self.rec.lost = true;
             self.rec_stopped();
         }
     }
@@ -776,7 +794,8 @@ impl JamView {
                     if let Some(e) = &d.error {
                         let what = if t.dry { "A take's dry copy" } else { "A take" };
                         self.status = Some(format!("{what} couldn't be saved: {e}"));
-                    } else if d.moved >= 48.0 {
+                        self.rec.lost = true;
+                    } else if d.moved >= 48.0 && !self.rec.lost {
                         self.status = Some(format!(
                             "Your headphones changed while recording: from there on, this take is up to {:.0} ms out of time.",
                             d.moved / 48.0
@@ -792,7 +811,10 @@ impl JamView {
                         passes,
                     });
                 }
-                Err(e) => self.status = Some(format!("A take couldn't be read back: {e}")),
+                Err(e) => {
+                    self.status = Some(format!("A take couldn't be read back: {e}"));
+                    self.rec.lost = true;
+                }
             }
         }
     }
@@ -1353,6 +1375,8 @@ mod tests {
 
     use super::{Phase, Take};
     use crate::views::harness::{Harness, shell};
+    use pf_core::jam::pass::Span;
+    use pf_core::jam::record;
 
     fn sent(h: &mut Harness) -> Vec<&'static str> {
         std::iter::from_fn(|| h.commands.try_recv().ok())
@@ -1415,6 +1439,76 @@ mod tests {
             .unwrap();
         assert_eq!(sent(&mut h), ["take", "unlock"]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// #1420's review: moved headphones never hide why a take was lost or cut off, whichever file lands first.
+    #[gpui::test]
+    fn an_error_outlasts_the_moved_headphones_line(cx: &mut TestAppContext) {
+        let h = shell("jam-moved", false, cx);
+        let dir = std::env::temp_dir().join(format!("pf-moved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let done = |name: &str, moved: u32, error: &str| {
+            std::fs::write(
+                dir.join(format!("{name}.done")),
+                format!(
+                    r#"{{"at":0,"head":0,"frames":4800,"latency":0.0,"cycle":null,"dropped":0,"error":{error},"moved":{moved}}}"#
+                ),
+            )
+            .unwrap();
+            Take {
+                id: name.into(),
+                key: "mic".into(),
+                path: dir.join(name),
+                done: false,
+                dry: false,
+            }
+        };
+        h.window
+            .update(cx, |s, _, cx| {
+                s.jam.update(cx, |j, _| {
+                    let mut takes = [done("bad", 0, "\"disk full\""), done("moved", 960, "null")];
+                    j.rec_landed(&mut takes);
+                    let said = j.status.clone().unwrap();
+                    assert!(said.contains("couldn't be saved"), "{said}");
+                    // a new take starts clean, and then the headphones line shows over the Bluetooth hint
+                    j.rec.lost = false;
+                    j.status = Some("a hint".into());
+                    j.rec_landed(&mut [done("moved", 960, "null")]);
+                    assert!(j.status.as_ref().unwrap().starts_with("Your headphones changed"));
+                });
+            })
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A punch over a playing song restarts it before the Record (the engine's
+    /// `a_record_ahead_of_its_restart_is_placed_at_the_old_playhead`); stopped, the Record goes first.
+    #[gpui::test]
+    fn a_punch_over_a_playing_song_restarts_it_before_recording(cx: &mut TestAppContext) {
+        let h = shell("jam-punch-order", false, cx);
+        h.window
+            .update(cx, |s, _, cx| {
+                s.jam.update(cx, |j, _| {
+                    let mut order = |playing: bool| {
+                        j.player.log.borrow_mut().clear();
+                        let st = record::Start {
+                            from: 0.0,
+                            lead: 0.0,
+                            cut: Some(Span { start: 0.0, end: 1.0 }),
+                            restart: true,
+                        };
+                        j.record_from(st, playing, None);
+                        let log = j.player.log.borrow();
+                        let at = |what: &str| log.iter().position(|r| r.starts_with(what)).unwrap();
+                        (at("JamPlay"), at("JamRecord"))
+                    };
+                    let (play, record) = order(false);
+                    assert!(record < play, "stopped");
+                    let (play, record) = order(true);
+                    assert!(play < record, "playing");
+                });
+            })
+            .unwrap();
     }
 
     /// #1400: Stop on a play for everyone (yours or a friend's) ends the take too.
