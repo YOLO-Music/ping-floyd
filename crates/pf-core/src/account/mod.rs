@@ -147,12 +147,11 @@ pub enum AccountEvent {
     DmsArrived,
     /// Some on the account can't be read by this app (a newer one's, or damaged): left alone, said once.
     DmsUnreadable,
-    /// The recovery code: show it once (monospace, Copy, I saved it). `reload`: settings came from the account too, so
-    /// after I saved it do what `SettingsChanged` says (today's reload waits for the code).
-    Recovery { code: String, reload: bool },
+    /// The recovery code: show it once (monospace, Copy, I saved it). A `SettingsChanged` came before it, if there is one.
+    Recovery { code: String },
     /// Invites that waited for this account: at launch, a sign-in, and when the app comes back.
     Invites(Vec<WaitingInvite>),
-    /// Settings came from the account: read them again and rejoin (today's reload).
+    /// Settings came from the account and are in the files: read them again now, whatever is on screen.
     SettingsChanged,
     /// A sync changed the saved scenes or strip presets: the mixer reads them again.
     ListsChanged,

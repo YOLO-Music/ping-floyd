@@ -2684,3 +2684,32 @@ async fn who_we_are_in_rooms_is_known_only_for_the_session_it_was_given_to() {
     st.set("account", "another session");
     assert_eq!(pf_core::account_who(&st, "sam"), None);
 }
+
+/// The files hold the account's rooms and settings by then, and an app that still has the old ones would save them over
+/// them: told at once, whatever becomes of the dialog with the code, or of what's sent up meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_reset_says_the_settings_changed_before_it_sends_anything_or_shows_the_code() {
+    let st = MemStorage::default();
+    st.set("theme", "dark");
+    let http = FakeHttp::new(|url, body| {
+        let (what, body) = what(url, body);
+        match what.as_str() {
+            "recover" => ok(json!({"token": TOKEN, "user": "sam", "ksalt": SALT, "recovery": "made-up-code"})),
+            "settings" if body.get("set").is_none() => {
+                ok(json!({"settings": {"name": {"v": "there", "t": 20}}, "ksalt": SALT}))
+            }
+            _ => None,
+        }
+    });
+    let mut core = start(http, st.clone());
+    core.commands
+        .send(AccountCommand::Recover {
+            user: "sam".into(),
+            code: "old".into(),
+            password: "a new password".into(),
+        })
+        .unwrap();
+    assert_eq!(next_event(&mut core).await, AccountEvent::SettingsChanged);
+    assert_eq!(st.get("name").as_deref(), Some("there"));
+    while !matches!(next_event(&mut core).await, AccountEvent::Recovery { .. }) {}
+}
