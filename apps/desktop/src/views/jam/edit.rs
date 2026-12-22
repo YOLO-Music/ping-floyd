@@ -73,7 +73,9 @@ impl JamView {
     /// A track one place up or down, found by its id now.
     pub(super) fn step_track(&mut self, id: &str, down: bool) {
         let at = (self.song.as_ref()).and_then(|s| s.tracks.iter().position(|t| t.id.to_string().as_str() == id));
-        if let Some(from) = at {
+        if let Some(from) = at
+            && !self.step_group(from, down)
+        {
             self.move_track(from, if down { from + 1 } else { from.wrapping_sub(1) });
         }
     }

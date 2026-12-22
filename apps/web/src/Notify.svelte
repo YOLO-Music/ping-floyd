@@ -1,4 +1,5 @@
 <script>
+  import Notice from './ui/Notice.svelte';
   // The page's side of notifications: tells the core where we look (it decides what is worth a notification), shows the
   // in-app toasts, opens what one points at, and fires Saved reminders (every 30 s, and 5 s after launch for ones missed).
   import { core, session, me, notifyView, dueSaved } from './core.svelte.js';
@@ -55,6 +56,7 @@
 </script>
 
 <div class="toasts" aria-live="polite">
+  <Notice />
   {#each toasts as t (t.id)}
     <button class="toast-card" onclick={() => pick(t)}><b>{t.title}</b>{#if t.body}<span>{t.body}</span>{/if}</button>
   {/each}

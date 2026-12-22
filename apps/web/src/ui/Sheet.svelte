@@ -9,6 +9,7 @@
   // behind it is inert and Tab stays inside. Escape, Back, a tap outside or a swipe down closes it; the finger that
   // opened it (a long press) picks nothing as it lifts; the focus goes back where it was.
   import { onMount } from 'svelte';
+  import Notice from './Notice.svelte';
 
   // at: a computer opens it beside this rect; keep: only its own buttons close it; firm: a tap outside or a swipe doesn't
   let { label, onclose, children, at = null, keep = false, firm = false } = $props();
@@ -85,4 +86,5 @@
     <div class="grip" aria-hidden="true"></div>
     {@render children()}
   </div>
+  <div class="toasts"><Notice /></div><!-- the shell's is behind a modal dialog -->
 </dialog>

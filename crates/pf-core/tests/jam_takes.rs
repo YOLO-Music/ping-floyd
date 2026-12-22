@@ -626,3 +626,59 @@ fn a_dry_take_uploads_once_and_its_file_stays() {
     assert!(a.vm().transfers.is_empty() && dry.exists());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// #672: making, filling and moving a group's volume are each one undo step, sent as the room's ops.
+#[test]
+fn group_changes_undo_and_redo_as_one_step_each() {
+    let d = dir("groups");
+    let (mut a, _) = launch(&d, 1_000);
+    a.command(JamCmd::Open("s1".into()), 1_000);
+    let t = |id: u32| json!({ "id": id, "name": "t", "gain": 1, "clips": [] });
+    let s = json!({ "id": "s1", "next": 4, "tracks": [t(1), t(2), t(3)], "mine": [] });
+    a.frame(&json!({ "t": "jamSong", "song": s }).to_string(), 1_000);
+    let song = |a: &JamState| {
+        serde_json::from_str::<Value>(&a.vm().open.as_ref().unwrap().song.as_ref().unwrap().to_string()).unwrap()
+    };
+    let ids = |v: &Value| {
+        v["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    a.command(JamCmd::Op(json!({ "do": "group", "tracks": [3, 1] })), 1_100);
+    let made = song(&a);
+    assert_eq!(
+        made["groups"],
+        json!([{ "id": 4, "name": "Group", "color": 0, "tracks": [1, 3] }])
+    );
+    assert_eq!(ids(&made), [json!(1), json!(3), json!(2)]);
+    a.command(JamCmd::Undo, 1_200);
+    assert!(song(&a).get("groups").is_none());
+    assert_eq!(ids(&song(&a)), [json!(1), json!(2), json!(3)]);
+    a.command(JamCmd::Redo, 1_300);
+    assert_eq!(song(&a)["groups"], made["groups"]);
+    let vol = |g: f64| {
+        JamCmd::Ops(vec![
+            json!({ "do": "track", "track": 1, "gain": g, "group": 4 }),
+            json!({ "do": "track", "track": 3, "gain": g, "group": 4 }),
+        ])
+    };
+    a.command(vol(0.5), 5_000);
+    a.command(vol(0.25), 5_100);
+    let gains = |v: &Value| {
+        v["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["gain"].as_f64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(gains(&song(&a)), [0.25, 0.25, 1.0]);
+    a.command(JamCmd::Undo, 5_200);
+    assert_eq!(gains(&song(&a)), [1.0, 1.0, 1.0], "one drag, one step");
+    a.command(JamCmd::Undo, 5_300);
+    assert!(song(&a).get("groups").is_none(), "then the group itself");
+    let _ = std::fs::remove_dir_all(&d);
+}

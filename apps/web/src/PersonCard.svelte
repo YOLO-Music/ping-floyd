@@ -35,7 +35,7 @@
     if (waiting) return;
     clock = ui.rung[card.id] = Date.now();
     send('ring', { to: card.id });
-    notice(`Ringing ${card.name}…`);
+    notice(`Ringing ${card.name}…`, true);
   }
   const close = () => (ui.card = null);
 </script>

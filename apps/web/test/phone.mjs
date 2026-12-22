@@ -1675,7 +1675,8 @@ try {
   await a.evaluate(`const i = $('.mixer input[aria-label="Scene name"]'); i.value = 'Loud'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.mixer form').requestSubmit()`);
   check("Mixer: a saved scene is a chip, kept in pf-core's shape (a uuid, its name, the To call input with its trim)", await a.until(`const s = JSON.parse(localStorage.scenes ?? '[]')[0]; return $$('.mixer .chip.play').some((x) => x.textContent === 'Loud') && s?.name === 'Loud' && s.inputs[0].trim === 12 && /^[0-9a-f-]{36}$/.test(s.id)`));
   await a.evaluate(`$('.mixer [aria-label="Rename Loud"]').click()`);
-  await a.evaluate(`const i = $('.mixer input[aria-label="New name for Loud"]'); i.value = 'Louder'; i.dispatchEvent(new Event('input', { bubbles: true })); i.form.requestSubmit()`);
+  await a.shot('web-rename-scene');
+  await a.evaluate(`const i = $('.mixer input[aria-label="New name for Loud"]'); i.value = 'Louder'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
   check('Mixer: a scene can be renamed (the chip and the stored scene), keeping its trim', await a.until(`const s = JSON.parse(localStorage.scenes)[0]; return $$('.mixer .chip.play').some((x) => x.textContent === 'Louder') && s.name === 'Louder' && s.inputs[0].trim === 12`));
   await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   await a.evaluate(`$('.mixer [aria-label="Reset trim"]').click()`);
@@ -1794,6 +1795,7 @@ try {
   await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   await a.evaluate(`const r = $('.mixer #trim'); r.value = 3; r.dispatchEvent(new Event('input', { bubbles: true }))`);
   check('Mixer: a full or blocked storage does not throw; a quiet note says settings are not kept, and Trim still works', await a.until(`return $('.toast')?.textContent.includes("won't keep") && $('.mixer .card output').textContent === '+3.0 dB'`));
+  check('an error notice stays past 5 s, over the sheet, until its × is tapped', await a.evaluate(`await new Promise((r) => setTimeout(r, 6000)); const b = [...$$('dialog.sheet .toast button[aria-label=Dismiss]')].at(-1); if (!b) return false; b.click(); await new Promise((r) => setTimeout(r, 200)); return !$('.toast')`));
   await a.evaluate(`Storage.prototype.setItem = __setItem; const r = $('.mixer #trim'); r.value = 0; r.dispatchEvent(new Event('input', { bubbles: true }))`);
   await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Friends').click()`);
   check('Mixer: Friends has a card for B with a dB readout', await a.until(`return /dB/.test($('.mixer .card output')?.textContent ?? '')`));
@@ -2288,7 +2290,14 @@ try {
   await a.shot('web-phone-song-notes');
   await songOnTablet();
   await click(a, '[aria-label="Rename Marker 1"]');
-  await noteSend('Chorus');
+  await a.shot('web-rename-marker');
+  await a.evaluate(`$('input[aria-label="Marker name"]').value = ''`);
+  await a.key('Enter');
+  check('Markers: an empty name keeps the old one', await a.until(`return !$('input[aria-label="Marker name"]') && /Marker 1/.test($('.marker').textContent)`));
+  await click(a, '[aria-label="Rename Marker 1"]');
+  await a.shot('web-rename-marker');
+  await a.evaluate(`$('input[aria-label="Marker name"]').value = 'Chorus'`);
+  await a.key('Enter');
   check('Markers: rename', await a.until(`return /Chorus/.test($('.marker')?.textContent ?? '')`, 10000));
   await a.evaluate(`$('.playhead').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))`);
   await click(a, '.marker .chip');
@@ -2892,7 +2901,7 @@ try {
     const box = await a.evaluate(`const t = $('.composer textarea').getBoundingClientRect(); return [t.width, t.height, $('.composer textarea').scrollHeight - $('.composer textarea').clientHeight]`);
     check(`${size}: the message box is wide, one line, no scrollbar`, box[0] >= 180 && box[1] <= 48 && box[2] <= 0, JSON.stringify(box));
     if (size === 'side') {
-      const n = await a.evaluate(`document.body.classList.add('typing-open'); const t = document.createElement('p'); t.className = 'toast'; t.textContent = 'A notice'; $('.top').append(t); const got = [t.getBoundingClientRect().height, $('.top .title').getBoundingClientRect().height]; t.remove(); document.body.classList.remove('typing-open'); return got`);
+      const n = await a.evaluate(`document.body.classList.add('typing-open'); const t = document.createElement('p'); t.className = 'toast'; t.textContent = 'A notice'; $('.toasts').append(t); const got = [t.getBoundingClientRect().height, $('.top .title').getBoundingClientRect().height]; t.remove(); document.body.classList.remove('typing-open'); return got`);
       check('a phone on its side has no column of ⋯ under the messages (a long press opens them)', await a.evaluate(`return $$('.tools-toggle').length > 0 && $$('.tools-toggle').every((b) => b.getBoundingClientRect().height <= 1)`));
       check('a notice still shows while you type on a phone on its side; the rest of the top bar goes', n[0] > 0 && n[1] === 0, JSON.stringify(n));
     }

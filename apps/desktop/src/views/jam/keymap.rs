@@ -59,6 +59,7 @@ pub(super) enum Do {
     FwdFine,
     Split,
     Join,
+    MakeGroup,
     Delete,
     Undo,
     Redo,
@@ -136,6 +137,7 @@ defs! {
     FwdFine "fwd-fine" Move "Forward a hair (10 ms)" "Fine ›" ["Alt+Right"] FwdFine;
     Split "split" Edit "Split at the playhead" "Split" ["S", "CommandOrControl+T"] Split;
     Join "join" Edit "Join with the next part" "Join" ["CommandOrControl+J"] Join;
+    MakeGroup "group" Edit "Group the picked tracks" "Group" ["CommandOrControl+G"] GroupTracks;
     Delete "delete" Edit "Delete the selection" "Delete" ["Delete", "Backspace"] Delete;
     Undo "undo" Edit "Undo" "Undo" ["CommandOrControl+Z"] Undo;
     Redo "redo" Edit "Redo" "Redo" ["CommandOrControl+Shift+Z", "Control+Y"] Redo;
@@ -584,7 +586,7 @@ mod tests {
             .map(|k| gpui_key(k, true))
             .collect();
         let had = "space r enter home c , . left right shift-left shift-right alt-left alt-right cmd-right cmd-left z s \
-                   cmd-t cmd-j delete backspace cmd-z cmd-shift-z ctrl-y cmd-a alt-up alt-down n shift-n m x i k \
+                   cmd-t cmd-j cmd-g delete backspace cmd-z cmd-shift-z ctrl-y cmd-a alt-up alt-down n shift-n m x i k \
                    alt-shift-up alt-shift-down shift-z cmd-c cmd-v ? \
                    e up down shift-up shift-down cmd-d q [ ] p";
         let mut had: Vec<&str> = had.split_whitespace().collect();
