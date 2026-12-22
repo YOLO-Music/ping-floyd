@@ -137,7 +137,8 @@ impl JamView {
         }
         self.arm_new(&v);
         self.region_made(&v);
-        self.waits.note(&v.waiting);
+        // answered: the next one is a line again
+        self.waits_open &= !v.waiting.is_empty();
         self.player.held(held::held(&v.waiting));
         self.mix_sync(); // a held take is something for its track's rack to play
         if let (Some(Ask::Track(op, seen)), Some(id)) = (&mut self.ask, &self.song_id) {

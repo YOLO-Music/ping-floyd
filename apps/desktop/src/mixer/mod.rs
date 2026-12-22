@@ -784,8 +784,10 @@ impl Render for MixerWindow {
                 })
                 .children(self.render_apps(cx))
         } else {
+            // zoomed far in for its width, the words would be cut off by To call: the + alone
+            let narrow = f32::from(window.viewport_size().width) / strip::zoom(window) < 700.;
             div().id("add-closed").child(
-                icon_chip("add", "Add input".into(), "plus", "Add input")
+                icon_chip("add", "Add input".into(), "plus", if narrow { "" } else { "Add input" })
                     .track_focus(&self.add_focus)
                     .aria_disabled(!self.vm.can_add || self.vm.taking)
                     .when(self.vm.taking, |d| d.opacity(0.4))

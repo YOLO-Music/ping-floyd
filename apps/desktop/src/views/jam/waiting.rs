@@ -1,7 +1,6 @@
 //! Takes held for an answer (#1515, Song settings > Upload takes: Ask each time): one box for every recording that
-//! waits, in the song list and in a song. "Not now" (or Esc) folds it to a line that opens it again.
-use std::collections::BTreeSet;
-
+//! waits, in the song list and in a song. It is one line, so the tracks stay in view; "Answer…" opens the list, and
+//! "Not now" (or Esc) folds it again.
 use gpui::{
     Context, InteractiveElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, div, rgb,
 };
@@ -14,20 +13,6 @@ use super::xfer::Ghost;
 use super::{Ask, JamView, u};
 use crate::palette::pal;
 use crate::widgets::notice;
-
-#[derive(Default)]
-pub(super) struct Waits {
-    /// The box is open: it opens by itself for a recording not seen yet.
-    open: bool,
-    seen: BTreeSet<String>,
-}
-
-impl Waits {
-    pub(super) fn note(&mut self, waiting: &[WaitingVm]) {
-        self.open |= waiting.iter().any(|w| !self.seen.contains(&w.id));
-        self.seen = waiting.iter().map(|w| w.id.clone()).collect();
-    }
-}
 
 /// Where each waiting take will land in `song`, drawn on the timeline.
 pub(super) fn ghosts<'a>(waiting: &'a [WaitingVm], song: &'a Song) -> impl Iterator<Item = Ghost> + 'a {
@@ -80,7 +65,7 @@ pub(super) fn words(w: &WaitingVm, name: Option<&str>, open: bool, to_call: bool
 impl JamView {
     /// Esc is "Not now": true when it folded the box.
     pub(super) fn put_off(&mut self) -> bool {
-        !self.vm.waiting.is_empty() && std::mem::take(&mut self.waits.open)
+        !self.vm.waiting.is_empty() && std::mem::take(&mut self.waits_open)
     }
 
     pub(super) fn render_waiting(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
@@ -92,7 +77,7 @@ impl JamView {
         let line = |id: &'static str| div().id(id).flex().flex_wrap().items_center().gap_2();
         let flip = |open: bool| {
             move |s: &mut Self, _: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut Context<Self>| {
-                s.waits.open = open;
+                s.waits_open = open;
                 cx.notify();
             }
         };
@@ -110,7 +95,7 @@ impl JamView {
             .overflow_y_scroll()
             .accessibility_id(crate::widgets::SCROLLS)
             .bg(rgb(pal().panel));
-        if !self.waits.open {
+        if !self.waits_open {
             let text = match n {
                 1 => "A take is waiting to upload: only on this computer.".to_owned(),
                 n => format!("{n} takes are waiting to upload: only on this computer."),
@@ -207,6 +192,8 @@ mod tests {
         let (mut h, mut v) = jam_window(name, &json!([]), cx);
         jam(&h, &mut v, |j, _, cx| j.set_vm(with(&["r1", "r2"]), cx));
         draw(&mut v);
+        assert!(v.debug_bounds("jam-upload-0").is_none(), "one line until asked");
+        click(&mut v, "jam-waiting-review");
         answers(&mut h);
         (h, v)
     }
@@ -242,9 +229,11 @@ mod tests {
         draw(&mut v);
         assert!(v.debug_bounds("jam-upload-0").is_none() && v.debug_bounds("jam-waiting-review").is_some());
         assert_eq!(answers(&mut h), [], "nothing is uploaded or discarded");
-        // a new recording opens it again
+        // a new recording is only counted in the line, until asked
         jam(&h, &mut v, |j, _, cx| j.set_vm(with(&["r1", "r2", "r3"]), cx));
         draw(&mut v);
+        assert!(v.debug_bounds("jam-upload-0").is_none());
+        click(&mut v, "jam-waiting-review");
         click(&mut v, "jam-upload-2");
         assert_eq!(answers(&mut h), [("r3".to_owned(), true)]);
     }
