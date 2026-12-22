@@ -617,10 +617,16 @@
   textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .extras { display: contents; }
   .extras-btn { display: none; }
-  @media (max-width: 500px) {
+  /* by the composer's own width: a tablet's side columns leave it narrow too */
+  @container (max-width: 500px) {
     .extras-btn { display: grid; }
     .extras { display: none; }
     .extras.open { display: flex; order: -1; width: 100%; gap: 8px; }
+  }
+  @container (max-width: 360px) {
+    .composer textarea { order: 1; flex-basis: 100%; }
+    .clip-btn:not(.extras .clip-btn), .send { order: 2; }
+    .send { margin-left: auto; }
   }
   .gif-btn { background: none; color: var(--muted); font-size: 13px; font-weight: 600; letter-spacing: 0.5px; }
   .gif-btn:hover { color: var(--fg); }

@@ -100,7 +100,7 @@ export async function joinVoice(c) {
     return notice(`Could not use your microphone: ${e?.message ?? e}`);
   }
   // left the room while the browser asked: nothing may stay open
-  if (session.address !== room || core.room.phase.kind !== 'joined') return void (me()?.voice || closeMic());
+  if (session.address !== room || !['joined', 'reconnecting'].includes(core.room.phase.kind)) return void (me()?.voice || closeMic());
   send('setVoice', c);
   ui.preview = '';
   ui.call = true;

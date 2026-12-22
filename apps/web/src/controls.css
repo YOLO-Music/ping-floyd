@@ -24,6 +24,7 @@
 .theme-chip .dot { width: 14px; height: 14px; border-radius: 50%; border: 2px solid; display: inline-block; }
 .sheet h3 { padding: 12px 8px 4px; }
 .pres { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
-.rows button { display: flex; align-items: center; gap: 8px; }
+.rows button { display: flex; align-items: center; justify-content: flex-start; gap: 8px; }
+.rows.sections button svg:last-child { margin-left: auto; }
 .rows button svg { width: 18px; height: 18px; }
 .room-name { display: flex; align-items: center; justify-content: space-between; }

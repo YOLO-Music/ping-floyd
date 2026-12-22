@@ -56,12 +56,13 @@ h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); padding: 1
 .sidebar > * { flex: none; }
 .room-name { font-size: 16px; padding: 8px; }
 .chan { width: 100%; text-align: left; background: none; color: var(--muted); display: flex; align-items: center; gap: 6px; }
-.chan.here { background: #404249; color: var(--fg); }
+.chan.here { background: var(--raised); color: var(--fg); }
 .chan.unread { color: var(--fg); font-weight: 600; }
 .badge { margin-left: auto; background: var(--red); color: #fff; border-radius: 9px; padding: 0 6px; font-size: 12px; }
 .in-voice-list { padding-left: 28px; font-size: 13px; color: var(--muted); }
 .behind { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr 240px; grid-template-rows: auto 1fr auto; }
 .top { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top)); border-bottom: 1px solid var(--bg-3); background: var(--bg); }
+.title svg { width: 18px; height: 18px; vertical-align: -3px; }
 .title { font-size: 16px; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pill { background: #f0b232; color: #000; border-radius: 10px; padding: 2px 8px; font-size: 12px; }
 .main { background: var(--bg); min-height: 0; display: flex; flex-direction: column; }
@@ -80,7 +81,7 @@ h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); padding: 1
 @media (hover: hover) { .voice-bar.dock button:hover::after, .voice-bar.dock button:focus-visible::after { content: attr(aria-label); position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; background: var(--bg-3); border: 1px solid #4e5058; border-radius: 6px; padding: 4px 8px; font-size: 12px; color: var(--fg); pointer-events: none; } }
 /* a computer's chat view: status with Mixer and Leave, then Camera, Share and Soundboard, then your name with Mute and Deafen */
 .voice-bar.side { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; margin-top: auto; border-radius: 8px; position: sticky; bottom: 0; }
-.me-row { display: flex; align-items: center; gap: 8px; margin: 0 -8px -8px; padding: 8px; background: var(--bg-3); position: sticky; bottom: -8px; }
+.me-row { display: flex; align-items: center; gap: 8px; margin: 0 -8px -8px; padding: 6px 8px; background: var(--bg-3); position: sticky; bottom: -8px; }
 .me-row.alone { margin-top: auto; }
 .me-row .me-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
 .me-row [aria-pressed='true'] { color: var(--red); }
@@ -115,7 +116,8 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 .tools-toggle { position: absolute; right: 8px; top: 2px; opacity: 0; }
 .msg:hover .tools-toggle, .tools-toggle:focus-visible { opacity: 1; }
 .typing { min-height: 1.4em; padding: 0 16px; margin: 0; }
-.composer { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px; padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+input[type='range'] { accent-color: var(--accent); }
+.composer { container-type: inline-size; display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px; padding-bottom: max(8px, env(safe-area-inset-bottom)); }
 .composer input, .composer textarea { flex: 1; }
 .replying { width: 100%; display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 13px; }
 
@@ -204,7 +206,7 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 .jams .empty, .schedule .empty, .songs .empty { padding: 0 8px; }
 .rows { display: grid; }
 .rows button { text-align: left; background: none; min-height: var(--tap); }
-.rows button:hover { background: #404249; }
+.rows button:hover { background: var(--raised); }
 .msg-reacts { display: flex; flex-wrap: wrap; justify-content: space-around; padding: 4px 0; }
 .react { background: var(--bg-3); border-radius: 50%; width: 48px; height: 48px; padding: 0; font-size: 22px; }
 .sheet-title { font-size: 16px; padding: 8px; }
@@ -266,13 +268,17 @@ time, .tag, .edited, .fwd { color: var(--muted); font-size: 12px; }
 }
 /* a phone on its side: the top bar goes too while typing, and the tabs take less room */
 @media (pointer: coarse) and (max-height: 500px) {
-  body.typing-open .top { display: none; }
+  body.typing-open .top { padding-block: 0; border: 0; }
+  body.typing-open .top > :not(.toast) { display: none; } /* a notice still shows */
   .tab { min-height: 36px; }
 }
 /* a tablet shows the computer's layout: its side columns clear the status and home bars */
 @media (pointer: coarse) and (min-width: 701px) and (min-height: 501px) {
   .rail { padding-top: max(12px, env(safe-area-inset-top)); padding-bottom: max(12px, env(safe-area-inset-bottom)); }
   .sidebar { padding-top: max(8px, env(safe-area-inset-top)); padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+  /* your row and the call bar clear the home bar by the same amount */
+  .me-row { bottom: calc(-1 * max(8px, env(safe-area-inset-bottom))); margin-bottom: calc(-1 * max(8px, env(safe-area-inset-bottom))); padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+  .behind > .voice-bar { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
 }
 /* tablets and touch screens: a slightly-off tap still lands; 16 px fields so Safari doesn't zoom */
 @media (pointer: coarse) {
@@ -314,6 +320,7 @@ button.live-tag { position: relative; }
 .call.sharing .grid { flex: none; display: flex; overflow-x: auto; gap: 8px; }
 .call.sharing .tile { flex: none; width: 160px; height: 112px; aspect-ratio: auto; }
 .call.sharing .tile-body { padding: 4px; gap: 2px; overflow: hidden; }
+.call.sharing .tile .live-tag { display: none; } /* the share above says LIVE */
 .call.sharing .tile .avatar { width: 32px; font-size: 14px; }
 .call .waiting { text-align: center; margin: 8px 0; }
 .stage { display: grid; gap: 8px; }
