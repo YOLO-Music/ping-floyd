@@ -41,6 +41,7 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 h1, h2, h3 { margin: 0; }
 h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); padding: 12px 8px 4px; }
 .empty, .hint, .topic, .typing, .gone, .pending { color: var(--muted); font-size: 13px; }
+.hint a { color: inherit; }
 
 /* the join card */
 .join { display: grid; place-items: center; height: 100%; padding: env(safe-area-inset-top) 16px env(safe-area-inset-bottom); overflow: auto; }

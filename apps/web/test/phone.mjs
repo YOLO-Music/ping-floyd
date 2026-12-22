@@ -2261,6 +2261,10 @@ try {
   await a.go(SITE);
   const card = await a.until(`return $('.join-card button.primary')?.textContent === 'Join' && $('.join-card').getBoundingClientRect().width <= 390`);
   check('connect card fits a 390 px phone (Loading… until the core is up, then Join)', card);
+  // the licence notices (#1602): written and linked together, or (no cargo-about on this computer) neither
+  const notices = await fetch(`${SITE}/licenses.txt`).then((r) => r.text(), () => '');
+  const written = fs.existsSync(path.join(DIST, 'licenses.txt'));
+  check('licences: the join card links to the notices when the build has them', (await a.evaluate(`return !!$('.join-card a[href="/licenses.txt"]')`)) === written && (!written || ['\nsvelte ', 'Lucide icons', 'used by:', ' wasm-bindgen '].every((s) => notices.includes(s))), written ? `${notices.length} chars` : 'no cargo-about: not built');
   await join(a, '192.168.1.20', 'ann');
   check('an IP address is refused with a clear message', await a.until(`return /desktop app/.test($('.join-status').textContent)`));
   check('browser mode: no Host, zoom or Add app', await a.evaluate(`return !/Host|Zoom|Add app/.test(document.body.textContent)`));

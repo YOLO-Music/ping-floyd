@@ -171,7 +171,9 @@
       {/if}
       <button type="button" class="quiet" id="account-open" onclick={() => ((signin.card = { address, password }), (signin.dialog = 'in'))}>{folded ? 'Sign in with a username' : 'Sign in or create an account'}</button>
     {/if}
-    {#if version()}<p class="hint foot">Version {version()}</p>{/if}
+    {#if version() || __LICENSES__}
+      <p class="hint foot">{version() ? `Version ${version()}` : ''} {#if __LICENSES__}<a href="/licenses.txt" target="_blank" rel="noreferrer">Licenses</a>{/if}</p>
+    {/if}
   </form>
 </main>
 
