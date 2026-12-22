@@ -4,6 +4,7 @@
 //! (the [`Identity`] the `Store` asks on every connect). Guests never need it.
 
 mod api;
+mod dms;
 mod flows;
 mod kept;
 mod owner;
@@ -69,6 +70,8 @@ pub enum AccountCommand {
     RemoveSecrets(bool),
     /// The answer to [`AccountEvent::AskSignOutUnsaved`]: sign out although they're lost.
     SignOutUnsaved(bool),
+    /// The answer to [`AccountEvent::AskPasswordDms`]: change it although messages only on the account go.
+    PasswordAnyway(bool),
     /// Sign out one device from the list (this one: as [`AccountCommand::SignOut`]).
     SignOutDevice(String),
     /// Load the devices list, how the account signs in, and Server access.
@@ -110,9 +113,20 @@ pub enum AccountEvent {
     AskAddRooms,
     /// "Also remove your rooms, admin keys and jam key from this device?" `some_stay`: add "Rooms and admin keys only on
     /// this device stay, so you don't lose admin."
-    AskRemoveSecrets { some_stay: bool },
+    /// `dms`: this device's direct messages go too; `dms_lost`: how many of them are nowhere else.
+    AskRemoveSecrets {
+        some_stay: bool,
+        dms: bool,
+        dms_lost: usize,
+    },
     /// "The racks you saved haven't reached your account. Sign out and lose that save?"
     AskSignOutUnsaved,
+    /// "Your direct messages couldn't be fetched from your account. …": change the password although some may be lost?
+    AskPasswordDms,
+    /// Direct messages came from the account: the inbox takes them in.
+    DmsArrived,
+    /// Some on the account can't be read by this app (a newer one's, or damaged): left alone, said once.
+    DmsUnreadable,
     /// The recovery code: show it once (monospace, Copy, I saved it). `reload`: settings came from the account too, so
     /// after I saved it do what `SettingsChanged` says (today's reload waits for the code).
     Recovery { code: String, reload: bool },
@@ -171,6 +185,20 @@ pub struct SignedInVm {
     pub relink: bool,
     /// Settings the account had no room for (skipped by the server).
     pub full: Vec<String>,
+    /// Where the direct message history stands between your devices.
+    pub dms: DmSync,
+}
+
+/// The direct message history on the account (#625).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DmSync {
+    /// Not synced yet this run, or the server doesn't keep it.
+    #[default]
+    Not,
+    Synced,
+    /// Synced, but some of the oldest messages are only on this device: the account has no room for them.
+    Full,
 }
 
 /// The account as the UI draws it.
@@ -248,6 +276,7 @@ pub fn spawn_account<H: Http, St: Storage, C: Clock>(
         events: events_tx,
         wait: 0,
         flow: None,
+        dms: dms::Dms::default(),
         timer,
     };
     (AccountCore { commands, vm, events }, identity, account.run())
@@ -329,6 +358,7 @@ struct Account<H, St, C> {
     wait: u32,
     /// A Discord sign-in waiting for its code.
     flow: Option<String>,
+    dms: dms::Dms,
     timer: Sleep,
 }
 
@@ -424,6 +454,10 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         let keyless = self.api.st.get("accountKey").is_none();
         let s = self.vm.signed_in.get_or_insert_with(SignedInVm::default);
         s.keyless = keyless;
+        // offline at launch, `refresh` never says who this is: their messages must not go with a signed-out inbox's
+        if s.user.is_empty() {
+            s.user = self.api.st.get("accountUser").unwrap_or_default();
+        }
     }
 
     fn save_stamps(&self) {
@@ -472,6 +506,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             self.save_stamps();
         }
         self.settle_racks();
+        self.dms_tick().await;
     }
 
     /// Waits for the UI's answer to a question; other commands meanwhile run after this action.
@@ -483,7 +518,8 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                 Some(
                     AccountCommand::AddRooms(yes)
                     | AccountCommand::RemoveSecrets(yes)
-                    | AccountCommand::SignOutUnsaved(yes),
+                    | AccountCommand::SignOutUnsaved(yes)
+                    | AccountCommand::PasswordAnyway(yes),
                 ) => return yes,
                 Some(c) => self.later.push_back(c),
                 None => return false,
@@ -497,8 +533,10 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         let shown = ["racksOffered", "racksSaving"]
             .iter()
             .any(|k| self.api.st.get(k).is_some());
+        self.dms_forget();
         for k in [
             "account",
+            "accountUser",
             "accountKey",
             "accountKsalt",
             "accountSync",
@@ -530,6 +568,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         } else {
             self.api.st.remove("racksTaken");
         }
+        self.dms.kept = a.dms == Some(true);
         Ok(a)
     }
 

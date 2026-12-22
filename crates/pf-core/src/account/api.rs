@@ -2,6 +2,8 @@
 //! app reads encrypted values) and the session token in the body, never a URL. The answers pf-proto doesn't type are
 //! read here.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -179,6 +181,24 @@ pub(crate) struct DeviceList {
     pub discord: bool,
     #[serde(default)]
     pub access: Option<Access>,
+}
+
+/// `dms`: rows this device doesn't have as they are (`None`: gone), the ones written with their new rev, and the ones the
+/// account has no room for.
+#[derive(Deserialize)]
+pub(crate) struct Dms {
+    #[serde(default)]
+    pub rows: BTreeMap<String, Option<DmRow>>,
+    #[serde(default)]
+    pub revs: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub full: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct DmRow {
+    pub v: String,
+    pub rev: u64,
 }
 
 /// `password`

@@ -143,6 +143,15 @@ fn open_discord(url: &str, test_copy: bool, cx: &mut gpui::App) {
     }
 }
 
+/// What "Remove them" loses of the direct messages: the ones no account holds.
+fn dms_gone(lost: usize) -> String {
+    match lost {
+        0 => String::new(),
+        1 => " 1 direct message is only on this device and will be gone for good.".into(),
+        n => format!(" {n} direct messages are only on this device and will be gone for good."),
+    }
+}
+
 impl Shell {
     pub(super) fn set_account(&mut self, v: AccountVm, cx: &mut Context<Self>) {
         let waiting_now = v.discord_waiting && !self.acct.vm.discord_waiting;
@@ -171,6 +180,7 @@ impl Shell {
         cx.notify();
     }
 
+    #[allow(clippy::too_many_lines)] // one arm per event
     fn account_event(&mut self, e: AccountEvent, cx: &mut Context<Self>) {
         match e {
             AccountEvent::Error(m) => self.acct.error = Some(m),
@@ -196,7 +206,11 @@ impl Shell {
                     c.no = "Keep them here";
                 }
             }
-            AccountEvent::AskRemoveSecrets { some_stay } => {
+            AccountEvent::AskRemoveSecrets {
+                some_stay,
+                dms,
+                dms_lost,
+            } => {
                 let (yes, no) = (self.acct.tx.clone(), self.acct.tx.clone());
                 let stay = if some_stay {
                     " Rooms and admin keys only on this device stay, so you don't lose admin."
@@ -204,7 +218,11 @@ impl Shell {
                     ""
                 };
                 self.ask_or(
-                    format!("Also remove your rooms, admin keys and jam key from this device?{stay}"),
+                    format!(
+                        "Also remove your rooms, admin keys{} jam key from this device?{stay}{}",
+                        if dms { ", direct messages and" } else { " and" },
+                        dms_gone(dms_lost)
+                    ),
                     "Remove them",
                     move |_, _| drop(yes.send(AccountCommand::RemoveSecrets(true))),
                     Some(Box::new(move |_, _| {
@@ -232,6 +250,25 @@ impl Shell {
                 if let Some(c) = self.confirm.as_mut() {
                     c.no = "Stay signed in";
                 }
+            }
+            AccountEvent::AskPasswordDms => {
+                let (yes, no) = (self.acct.tx.clone(), self.acct.tx.clone());
+                self.ask_or(
+                    "Not all direct messages on your account could be copied to this device. Changing the password deletes them from your account, so any that aren't on one of your devices are gone for good. Change it anyway?",
+                    "Change it anyway",
+                    move |_, _| drop(yes.send(AccountCommand::PasswordAnyway(true))),
+                    Some(Box::new(move |_, _| drop(no.send(AccountCommand::PasswordAnyway(false))))),
+                    cx,
+                );
+            }
+            AccountEvent::DmsArrived => {
+                self.inbox.core.take_in();
+                self.dms_changed();
+            }
+            AccountEvent::DmsUnreadable => {
+                let said = "Some direct messages on your account can't be read by this app. They were left as they are. Updating the app may help.";
+                self.announcer.say(said);
+                self.notice = Some(said.into());
             }
             // a recovery code is shown once: copied for you, since text here can't be selected
             AccountEvent::Recovery { code, reload } => {
@@ -1163,6 +1200,31 @@ mod shell_tests {
         let mut window = gpui::VisualTestContext::from_window(h.window.into(), cx);
         window.run_until_parked();
         assert!(window.debug_bounds("account-error").is_some());
+    }
+
+    #[gpui::test]
+    fn remove_them_says_how_many_messages_are_lost(cx: &mut TestAppContext) {
+        let h = shell("remove-dms", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                let mut ask = |dms, dms_lost| {
+                    let e = AccountEvent::AskRemoveSecrets {
+                        some_stay: false,
+                        dms,
+                        dms_lost,
+                    };
+                    s.account_event(e, cx);
+                    s.confirm.take().unwrap().text.clone()
+                };
+                assert_eq!(
+                    ask(true, 12),
+                    "Also remove your rooms, admin keys, direct messages and jam key from this device? 12 direct messages are only on this device and will be gone for good."
+                );
+                assert!(ask(true, 0).ends_with("from this device?"));
+                assert!(!ask(false, 0).contains("direct"));
+            })
+            .unwrap();
     }
 
     #[gpui::test]

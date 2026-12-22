@@ -45,6 +45,8 @@ pub struct FileStorage {
     map: Arc<Mutex<BTreeMap<String, String>>>,
     /// The map has changes no write has taken yet.
     pending: Arc<AtomicBool>,
+    /// The last write failed: what's in memory isn't on the disk.
+    failed: Arc<AtomicBool>,
     /// Held while writing, so an older map never lands after a newer one.
     writing: Arc<Mutex<()>>,
     /// Today's settings folder, read for racks Next hasn't saved yet.
@@ -74,6 +76,7 @@ impl FileStorage {
             path,
             map: Arc::new(Mutex::new(map)),
             pending: Arc::new(AtomicBool::new(false)),
+            failed: Arc::default(),
             writing: Arc::default(),
             today: None,
         }
@@ -124,9 +127,19 @@ impl FileStorage {
         let done = serde_json::to_vec(map)
             .map_err(std::io::Error::other)
             .and_then(|b| crate::rooms::write_atomic(&self.path, &b));
+        self.failed.store(done.is_err(), Ordering::Release);
         if let Err(e) = done {
             tracing::warn!("not saving {}: {e}", self.path.display());
         }
+    }
+
+    /// The last write failed; it's tried again.
+    pub(crate) fn failing(&self) -> bool {
+        let failed = self.failed.load(Ordering::Acquire);
+        if failed {
+            self.save_soon();
+        }
+        failed
     }
 }
 

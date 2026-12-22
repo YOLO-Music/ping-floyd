@@ -10,7 +10,7 @@ use pf_core::chat::look::GROUP_MS;
 use pf_core::chat::slash::literal;
 use pf_core::inbox::{Inbox, Line, Target, key_of};
 use pf_core::people::presence_of;
-use pf_core::{Command, Delivery, DmVm, MessageVm, PeopleVm, PersonVm, Phase};
+use pf_core::{Command, Delivery, DmSync, DmVm, MessageVm, PeopleVm, PersonVm, Phase};
 use pf_proto::{MemberId, Ms};
 
 use super::Shell;
@@ -182,6 +182,7 @@ impl Shell {
     /// Shows the inbox, over the call too.
     pub(super) fn open_conversation(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         self.close_card(cx);
+        self.inbox.core.pull();
         self.inbox.shown = true;
         self.inbox.open = key.or_else(|| self.inbox.open.take());
         self.voice_ui.show_chat = true;
@@ -253,9 +254,9 @@ impl Shell {
             return;
         };
         if self.inbox.core.blocked().contains_key(&key) {
-            self.inbox.core.unblock(&key);
+            self.inbox.core.unblock(&key, now_ms());
         } else {
-            self.inbox.core.block(&key, &name);
+            self.inbox.core.block(&key, &name, now_ms());
         }
         cx.notify();
     }
@@ -317,6 +318,10 @@ impl Shell {
             .border_r_1()
             .border_color(rgb(p.deep))
             .child(super::frame::heading("Direct messages"));
+        // on the surface while other devices miss some; a conversation's top says the rest
+        if self.acct.vm.signed_in.as_ref().is_some_and(|s| s.dms != DmSync::Synced) {
+            list = list.child(div().px_2().pb_2().text_color(rgb(p.muted)).child(self.dms_kept("a:")));
+        }
         let convs = self.inbox.core.list();
         if convs.is_empty() {
             let none = if self.inbox.core.off() {
@@ -345,7 +350,7 @@ impl Shell {
                         quiet(("unblock", i), "Unblock")
                             .aria_label(format!("Unblock {name}"))
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                s.inbox.core.unblock(&k);
+                                s.inbox.core.unblock(&k, now_ms());
                                 cx.notify();
                             })),
                     ),
@@ -417,7 +422,12 @@ impl Shell {
                 )
                 .on_click(cx.listener(move |s, _, _, cx| {
                     let k = k2.clone();
-                    let text = format!("Delete the conversation with {who}? Its history on this device goes.");
+                    let devices = if s.dms_synced(&k) {
+                        "all your devices"
+                    } else {
+                        "this device"
+                    };
+                    let text = format!("Delete the conversation with {who}? Its history on {devices} goes.");
                     s.ask(
                         text,
                         "Delete",
@@ -494,15 +504,36 @@ impl Shell {
                             .py_4()
                             // a short conversation sits on the message box, as a channel's does
                             .child(div().flex_1())
-                            .child(
-                                div().text_color(rgb(p.muted)).child(
-                                    "Kept on this device only. Rooms pass direct messages on and never store them.",
-                                ),
-                            )
+                            .child(div().text_color(rgb(p.muted)).child(format!(
+                                "{} Rooms pass direct messages on and never store them.",
+                                self.dms_kept(k)
+                            )))
                             .children(rows),
                     )),
             )
             .child(div().px_4().pb_4().child(self.render_dm_composer(&name, window, cx)))
+    }
+
+    /// The account carries this conversation to your other devices.
+    fn dms_synced(&self, k: &str) -> bool {
+        k.starts_with("a:") && (self.acct.vm.signed_in.as_ref()).is_some_and(|s| !s.keyless && s.dms != DmSync::Not)
+    }
+
+    /// Where a conversation's history is kept.
+    fn dms_kept(&self, k: &str) -> &'static str {
+        match &self.acct.vm.signed_in {
+            Some(s) if k.starts_with("a:") => match s.dms {
+                _ if s.keyless => {
+                    "History isn't synced: type your password in Settings, Account first. Kept on this device only."
+                }
+                DmSync::Not => "History isn't synced yet. Kept on this device only.",
+                DmSync::Synced => "Kept on your devices, encrypted on your account. Pictures aren't kept.",
+                DmSync::Full => {
+                    "Your account is full, so the oldest messages are only on this device. The rest are on your account, encrypted. Pictures aren't kept."
+                }
+            },
+            _ => "Kept on this device only.",
+        }
     }
 
     fn inbox_line(&self, name: &str, here: Option<&PersonVm>, l: &Line, cont: bool, cx: &mut gpui::App) -> gpui::Div {
@@ -600,7 +631,7 @@ mod window_tests {
     use std::rc::Rc;
 
     use gpui::TestAppContext;
-    use pf_core::{AccountVm, ChatVm, Command, DmVm, PeopleVm, PersonVm, Phase, SignedInVm};
+    use pf_core::{AccountVm, ChatVm, Command, DmSync, DmVm, PeopleVm, PersonVm, Phase, SignedInVm};
     use pf_proto::{MemberId, Voice};
 
     use super::super::harness::shell;
@@ -682,6 +713,41 @@ mod window_tests {
                 let mut dms = chat.dms;
                 s.inbox_take("a", &here, &mut dms, cx);
                 assert!(dms.is_empty(), "nothing else in the app sees a blocked person's DMs");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_conversation_says_where_its_history_is_kept(cx: &mut TestAppContext) {
+        let h = shell("inbox-kept", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                assert!(s.dms_kept("a:bob").starts_with("Kept on this device only"));
+                let mut say = |keyless, dms| {
+                    let me = SignedInVm {
+                        user: "ann".into(),
+                        keyless,
+                        dms,
+                        ..SignedInVm::default()
+                    };
+                    let vm = AccountVm {
+                        signed_in: Some(me),
+                        ..AccountVm::default()
+                    };
+                    s.set_account(vm, cx);
+                    (s.dms_kept("a:bob"), s.dms_kept("a guest"))
+                };
+                assert!(say(false, DmSync::Not).0.contains("isn't synced yet"));
+                assert!(say(true, DmSync::Not).0.contains("type your password"));
+                let (theirs, guest) = say(false, DmSync::Synced);
+                assert!(theirs.contains("encrypted on your account. Pictures aren't kept"));
+                assert_eq!(guest, "Kept on this device only.");
+                assert!(
+                    say(false, DmSync::Full)
+                        .0
+                        .contains("oldest messages are only on this device")
+                );
             })
             .unwrap();
     }

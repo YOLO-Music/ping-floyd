@@ -257,7 +257,11 @@ async fn sign_out_asks_and_removes_only_what_the_account_holds() {
         .unwrap();
     assert_eq!(
         next_event(&mut core).await,
-        AccountEvent::AskRemoveSecrets { some_stay: true }
+        AccountEvent::AskRemoveSecrets {
+            some_stay: true,
+            dms: false,
+            dms_lost: 0
+        }
     );
     core.commands.send(AccountCommand::RemoveSecrets(true)).unwrap();
     assert_eq!(next_event(&mut core).await, AccountEvent::SignedOut);
@@ -2091,4 +2095,356 @@ async fn someone_only_watching_in_the_background_is_never_shown_online() {
         shown,
         [("me", Shown::Online), ("bob", Shown::Offline), ("ann", Shown::Idle)]
     );
+}
+
+// ---------- direct message history between a person's own devices (#625)
+
+/// id -> (rev, sealed)
+type DmRows = std::collections::BTreeMap<String, (u64, String)>;
+
+/// The account's rows and how many writes came; `room` is how much sealed text it takes.
+#[derive(Default)]
+struct DmServer {
+    rows: DmRows,
+    writes: usize,
+    asked: usize,
+    room: usize,
+    /// The next fetch fails.
+    down: bool,
+}
+
+type Dms = Arc<Mutex<DmServer>>;
+
+fn dm_server() -> Dms {
+    Arc::new(Mutex::new(DmServer {
+        room: 2_000_000,
+        ..DmServer::default()
+    }))
+}
+
+/// As `server/accounts.ts`. `keeps`: false is the server as deployed before it.
+fn dm_http(s: &Dms, keeps: bool) -> FakeHttp {
+    let s = s.clone();
+    FakeHttp::new(move |url, body| {
+        let (w, b) = what(url, body);
+        let mut s = s.lock().unwrap();
+        s.asked += usize::from(w == "dms");
+        match w.as_str() {
+            "refresh" => ok(json!({"user": "sam", "device": "d", "discord": false})),
+            "settings" if keeps => ok(json!({"settings": {}, "ksalt": SALT, "dms": true})),
+            "settings" => ok(json!({"settings": {}, "ksalt": SALT})),
+            "devices" => ok(json!({"devices": [], "pass": true, "discord": false})),
+            "logout" => ok(json!({"ok": true})),
+            "password" => {
+                s.rows.clear();
+                ok(json!({"ok": true, "ksalt": SALT}))
+            }
+            "dms" if !keeps => panic!("an old server was asked"),
+            "dms" if s.down => None,
+            "dms" => {
+                let row = |r: &(u64, String)| json!({"rev": r.0, "v": r.1});
+                let Some(set) = b["set"].as_object() else {
+                    let new = s.rows.iter().filter(|(id, r)| b["known"][id.as_str()] != r.0);
+                    let rows: Value = new
+                        .map(|(id, r)| (id.clone(), row(r)))
+                        .collect::<serde_json::Map<_, _>>()
+                        .into();
+                    return ok(json!({ "rows": rows }));
+                };
+                let (mut rows, mut revs, mut full) = (json!({}), json!({}), vec![]);
+                let mut set: Vec<_> = set.iter().collect();
+                let grows = |id: &str, e: &Value| {
+                    let was = s.rows.get(id).map_or(0, |r| r.1.len());
+                    i64::try_from(e["v"].as_str().unwrap().len()).unwrap() - i64::try_from(was).unwrap()
+                };
+                set.sort_by_key(|(id, e)| grows(id, e));
+                for (id, e) in set {
+                    let (v, base) = (e["v"].as_str().unwrap(), e["base"].as_u64().unwrap());
+                    let was = s.rows.get(id).cloned().unwrap_or_default();
+                    let total: usize = s.rows.values().map(|r| r.1.len()).sum();
+                    if was.0 != base {
+                        rows[id] = s.rows.get(id).map_or(Value::Null, row);
+                    } else if v.len() > was.1.len() && total + v.len() - was.1.len() > s.room {
+                        full.push(id.clone());
+                    } else {
+                        s.rows.insert(id.clone(), (base + 1, v.to_owned()));
+                        s.writes += 1;
+                        revs[id] = json!(base + 1);
+                    }
+                }
+                ok(json!({"rows": rows, "revs": revs, "full": full}))
+            }
+            _ => None,
+        }
+    })
+}
+
+fn dm(mine: bool, text: &str, ts: u64) -> pf_core::MessageVm {
+    let mut m = testing::message("x", text, ts);
+    m.mine = mine;
+    m
+}
+
+struct DmDevice {
+    st: MemStorage,
+    core: AccountCore,
+    inbox: pf_core::inbox::Inbox<MemStorage>,
+}
+
+impl DmDevice {
+    async fn new(s: &Dms, keeps: bool, st: MemStorage) -> Self {
+        let mut inbox = pf_core::inbox::Inbox::new(st.clone());
+        inbox.set_owner("sam");
+        let mut core = start(dm_http(s, keeps), st.clone());
+        until(&mut core.vm, |v| v.ready).await;
+        Self { st, core, inbox }
+    }
+
+    /// The app quit and opened again.
+    async fn again(s: &Dms, was: Self) -> Self {
+        let st = MemStorage::default();
+        for k in was.st.keys() {
+            st.set(&k, &was.st.get(&k).unwrap());
+        }
+        drop(was);
+        Self::new(s, true, st).await
+    }
+
+    /// The person opens the inbox.
+    async fn look(&mut self) {
+        self.inbox.pull();
+        self.wait(5).await;
+    }
+
+    async fn wait(&mut self, secs: u64) {
+        tokio::time::sleep(Duration::from_secs(secs)).await;
+        self.inbox.take_in();
+    }
+
+    fn texts(&self, key: &str) -> Vec<String> {
+        let lines = self.inbox.conv(key).map_or_default(|c| c.lines.clone());
+        lines.into_iter().map(|l| l.text).collect()
+    }
+
+    fn sync(&self) -> pf_core::DmSync {
+        self.core.vm.borrow().signed_in.as_ref().unwrap().dms
+    }
+
+    /// The next event that isn't news of an arrival.
+    async fn event(&mut self) -> AccountEvent {
+        loop {
+            let e = next_event(&mut self.core).await;
+            if e != AccountEvent::DmsArrived {
+                return e;
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn direct_messages_reach_my_other_device_batched_sealed_and_deletes_stay_deleted() {
+    let s = dm_server();
+    let mut a = DmDevice::new(&s, true, signed_in(PW)).await;
+    let mut b = DmDevice::new(&s, true, signed_in(PW)).await;
+    a.wait(5).await;
+    for t in 0..200 {
+        a.inbox
+            .take("a:7", "ann", &[dm(t % 2 == 0, &format!("secret {t}"), 100 + t)]);
+        a.wait(1).await;
+    }
+    a.wait(310).await;
+    let writes = s.lock().unwrap().writes;
+    assert!((1..=2).contains(&writes), "200 messages, {writes} writes");
+    {
+        let s = s.lock().unwrap();
+        let (id, row) = s.rows.first_key_value().unwrap();
+        assert!(!format!("{id}{}", row.1).contains("secret") && id.len() == 43 && !id.contains("a:7"));
+    }
+    b.look().await;
+    assert_eq!(b.texts("a:7").len(), 200);
+    assert_eq!(b.sync(), pf_core::DmSync::Synced);
+    // both write from the same rev: neither is lost
+    a.inbox.take("a:7", "ann", &[dm(false, "to a", 500)]);
+    b.inbox.take("a:7", "ann", &[dm(false, "to b", 501)]);
+    a.wait(700).await;
+    a.look().await;
+    b.look().await;
+    assert_eq!(a.texts("a:7")[200..], ["to a", "to b"]);
+    assert_eq!(a.texts("a:7"), b.texts("a:7"));
+    b.inbox.close("a:7");
+    b.wait(700).await;
+    a.look().await;
+    assert!(a.texts("a:7").is_empty() && b.texts("a:7").is_empty());
+    // quiet now: nothing more is written, or asked
+    let writes = s.lock().unwrap().writes;
+    let asked = s.lock().unwrap().asked;
+    a.wait(3600).await;
+    assert_eq!(s.lock().unwrap().writes, writes);
+    assert_eq!(s.lock().unwrap().asked, asked);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_server_is_never_asked_and_an_app_without_an_inbox_gets_none() {
+    let s = dm_server();
+    let mut a = DmDevice::new(&s, false, signed_in(PW)).await;
+    a.inbox.take("a:7", "ann", &[dm(false, "hi", 1)]);
+    a.wait(700).await;
+    assert_eq!((a.sync(), a.texts("a:7").len()), (pf_core::DmSync::Not, 1));
+    let mut c = start(
+        FakeHttp::new(|url, body| match what(url, body).0.as_str() {
+            "refresh" => ok(json!({"user": "sam", "device": "d", "discord": false})),
+            "settings" => ok(json!({"settings": {}, "ksalt": SALT, "dms": true})),
+            w => panic!("asked for {w}"),
+        }),
+        signed_in(PW),
+    );
+    until(&mut c.vm, |v| v.ready).await;
+    tokio::time::sleep(Duration::from_secs(700)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_row_that_cant_be_read_is_left_alone_and_said_once() {
+    let s = dm_server();
+    let mut a = DmDevice::new(&s, true, signed_in(PW)).await;
+    a.inbox.take("a:7", "ann", &[dm(false, "hi", 1)]);
+    a.wait(5).await;
+    let id = s.lock().unwrap().rows.first_key_value().unwrap().0.clone();
+    let newer = r#"{"format":2,"key":"a:7","name":"ann","named":1,"gone":0,"lines":[]}"#;
+    for bad in [
+        seal(&key(PW), &format!("dm:{id}"), newer),
+        seal(&key("other"), &format!("dm:{id}"), newer),
+    ] {
+        s.lock().unwrap().rows.insert(id.clone(), (7, bad.clone()));
+        let st = MemStorage::default();
+        for k in a.st.keys().iter().filter(|k| !k.starts_with("inboxSync")) {
+            st.set(k, &a.st.get(k).unwrap());
+        }
+        let mut b = DmDevice::new(&s, true, st).await;
+        b.inbox.take("a:7", "ann", &[dm(false, "more", 2)]);
+        b.wait(5).await;
+        assert_eq!(b.event().await, AccountEvent::DmsUnreadable);
+        let asked = s.lock().unwrap().asked;
+        b.wait(700).await;
+        assert!(s.lock().unwrap().asked == asked, "nothing to send, so nothing asked");
+        while let Ok(e) = b.core.events.try_recv() {
+            assert_ne!(e, AccountEvent::DmsUnreadable, "said once");
+        }
+        assert_eq!(s.lock().unwrap().rows[&id], (7, bad), "never written over");
+        assert_eq!(b.texts("a:7"), ["hi", "more"]);
+        let mut again = DmDevice::again(&s, b).await;
+        again.wait(700).await;
+        while let Ok(e) = again.core.events.try_recv() {
+            assert_ne!(e, AccountEvent::DmsUnreadable, "nor at the next launch");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_account_keeps_the_newest_conversations_and_the_device_all() {
+    let s = dm_server();
+    s.lock().unwrap().room = 9000;
+    let mut a = DmDevice::new(&s, true, signed_in(PW)).await;
+    for n in 0..6 {
+        a.inbox
+            .take(&format!("a:{n}"), "x", &[dm(false, &"x".repeat(1900), 100 + n)]);
+        a.wait(310).await;
+    }
+    assert_eq!(a.sync(), pf_core::DmSync::Full);
+    let mut b = DmDevice::new(&s, true, signed_in(PW)).await;
+    b.wait(10).await;
+    assert_eq!(b.texts("a:5").len(), 1, "the newest is there");
+    assert!(b.texts("a:0").is_empty(), "the oldest made room");
+    assert!((0..6).all(|n| a.texts(&format!("a:{n}")).len() == 1));
+    let writes = s.lock().unwrap().writes;
+    let asked = s.lock().unwrap().asked;
+    a.wait(3600).await;
+    b.wait(1).await;
+    assert_eq!(s.lock().unwrap().writes, writes, "two devices don't take turns");
+    assert!(s.lock().unwrap().asked == asked, "nothing asked or sent again");
+    // a new run forgot what made room: it's refused once, and nobody's newer messages go for it
+    let mut a = DmDevice::again(&s, a).await;
+    let asked = s.lock().unwrap().asked;
+    a.wait(3600).await;
+    assert_eq!((a.sync(), s.lock().unwrap().writes), (pf_core::DmSync::Full, writes));
+    assert!(
+        s.lock().unwrap().asked - asked <= 8,
+        "refused once each, not every round"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_password_change_brings_them_here_first_and_sends_them_again() {
+    let s = dm_server();
+    let mut b = DmDevice::new(&s, true, signed_in(PW)).await;
+    b.inbox.take("a:7", "ann", &[dm(false, "only b got this", 1)]);
+    b.wait(5).await;
+    let mut a = DmDevice::new(&s, true, signed_in(PW)).await;
+    let change = |a: &DmDevice, from: &str, to: &str| {
+        let (current, next) = (from.into(), to.into());
+        a.core
+            .commands
+            .send(AccountCommand::ChangePassword { current, next })
+            .unwrap();
+    };
+    a.wait(5).await;
+    // the account can't be reached for them: asked, and No changes nothing
+    s.lock().unwrap().down = true;
+    change(&a, PW, "new password!");
+    assert_eq!(a.event().await, AccountEvent::AskPasswordDms);
+    a.core.commands.send(AccountCommand::PasswordAnyway(false)).unwrap();
+    a.wait(5).await;
+    assert_eq!(
+        (a.st.get("accountKey"), s.lock().unwrap().rows.len()),
+        (Some(key(PW)), 1)
+    );
+    s.lock().unwrap().down = false;
+    change(&a, PW, "new password!");
+    let saved = AccountEvent::Toast("Password saved. Your other devices are signed out.".into());
+    assert_eq!(a.event().await, saved);
+    assert_eq!(a.texts("a:7"), ["only b got this"]);
+    a.wait(10).await;
+    let s = s.lock().unwrap();
+    let (id, row) = s.rows.first_key_value().unwrap();
+    let text = testing::open(&key("new password!"), &format!("dm:{id}"), &row.1).unwrap();
+    assert!(text.contains("only b got this"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn signing_out_says_how_many_are_only_here_and_remove_them_takes_all_of_them() {
+    for (keeps, yes, lost) in [(true, true, 2), (false, true, 3), (true, false, 2)] {
+        let s = dm_server();
+        let mut a = DmDevice::new(&s, keeps, signed_in(PW)).await;
+        a.wait(5).await;
+        a.inbox.take("a:7", "ann", &[dm(false, "hi", 1)]); // goes up with the sign-out
+        a.inbox.take("one g:1", "guest", &[dm(false, "from a guest", 2)]);
+        a.inbox.queue("a:7", "waiting", 3);
+        a.core
+            .commands
+            .send(AccountCommand::SignOut { everywhere: false })
+            .unwrap();
+        let ask = AccountEvent::AskRemoveSecrets {
+            some_stay: false,
+            dms: true,
+            dms_lost: lost,
+        };
+        assert_eq!(a.event().await, ask);
+        a.core.commands.send(AccountCommand::RemoveSecrets(yes)).unwrap();
+        assert_eq!(a.event().await, AccountEvent::SignedOut);
+        assert_eq!(a.st.keys().iter().any(|k| k.starts_with("inbox:sam")), !yes);
+        assert!(!a.st.keys().iter().any(|k| k.starts_with("inboxSync:")));
+        assert_eq!(
+            s.lock().unwrap().rows.len(),
+            usize::from(keeps),
+            "the account's copy stays"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_launch_offline_still_knows_whose_messages_they_are() {
+    let st = signed_in(PW);
+    st.set("accountUser", "sam");
+    let mut core = start(FakeHttp::new(|_, _| None), st);
+    let vm = until(&mut core.vm, |v| v.ready).await;
+    assert_eq!(vm.signed_in.unwrap().user, "sam");
 }

@@ -1,6 +1,6 @@
 //! One inbox for direct messages across rooms (#625): a conversation per person (the account whichever rooms you share;
-//! a guest's stays with its room), kept on this device only, with the messages still waiting to send. Rooms only pass
-//! DMs on. The app feeds it each room's live DMs and who is here; it says what to send, to whom, through which room.
+//! a guest's stays with its room), kept on this device, with the messages still waiting to send; signed in, your own
+//! devices share theirs through the account. Rooms only pass DMs on. The app feeds it each room's live DMs and who is here; it says what to send, to whom, through which room.
 //! Block and the off switch are kept here and hold in every room.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,6 +9,11 @@ use pf_proto::MemberId;
 use serde::{Deserialize, Serialize};
 
 use crate::{Delivery, ImageVm, MessageVm, Storage};
+
+pub(crate) mod shared;
+
+/// Asks the account for what other devices added. An inbox that never asked gets nothing: the web app has none yet.
+pub(crate) const PULL: &str = "inboxPull";
 
 /// Lines kept per conversation (the oldest go first).
 pub const KEEP: usize = 500;
@@ -41,14 +46,22 @@ pub struct Conv {
     /// Messages up to here were closed or dropped: a room that still holds them doesn't bring them back.
     #[serde(default)]
     floor: u64,
+    /// Deleted up to this message, on every device of the account (`floor` is this one's).
+    #[serde(default)]
+    gone: u64,
+    /// The time of the message `name` came with.
+    #[serde(default)]
+    named: u64,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Data {
+pub(crate) struct Data {
     convs: BTreeMap<String, Conv>,
     /// key -> the name they had.
     blocked: BTreeMap<String, String>,
+    /// key -> when they were last blocked or let back.
+    marks: BTreeMap<String, u64>,
     off: bool,
     next: u64,
 }
@@ -115,6 +128,40 @@ impl<S: Storage> Inbox<S> {
         self.data = load(&self.st, owner);
         self.sending.clear();
         self.refused.clear();
+        self.take_in();
+        self.pull();
+        true
+    }
+
+    /// Asks for what the account's other devices added, if we're signed in.
+    pub fn pull(&self) {
+        if !self.owner.is_empty() {
+            self.st.set(PULL, "1");
+        }
+    }
+
+    /// Takes in what the account brought. True if there was something.
+    pub fn take_in(&mut self) -> bool {
+        let (mut data, keys) = shared::with_arrived(&self.st, &self.owner);
+        if keys.is_empty() {
+            return false;
+        }
+        // pictures are only in memory
+        for (k, c) in &mut data.convs {
+            let had = self.data.convs.get(k).map_or_default(|c| &c.lines[..]);
+            for l in &mut c.lines {
+                l.image = had.iter().find(|h| h.id == l.id).and_then(|h| h.image.clone());
+            }
+        }
+        // a conversation just opened isn't written until it holds something
+        for (k, c) in std::mem::take(&mut self.data.convs) {
+            data.convs.entry(k).or_insert(c);
+        }
+        self.data = data;
+        self.save();
+        for k in keys {
+            self.st.remove(&k);
+        }
         true
     }
 
@@ -166,13 +213,21 @@ impl<S: Storage> Inbox<S> {
         &self.data.blocked
     }
 
-    pub fn block(&mut self, key: &str, name: &str) {
+    /// Now, or just after the last time if this clock is behind the device's that did it.
+    fn mark(&mut self, key: &str, now: u64) {
+        let t = self.data.marks.entry(key.to_owned()).or_default();
+        *t = now.max(t.saturating_add(1));
+    }
+
+    pub fn block(&mut self, key: &str, name: &str, now: u64) {
+        self.mark(key, now);
         self.data.blocked.insert(key.to_owned(), name.to_owned());
         self.sending.remove(key);
         self.save();
     }
 
-    pub fn unblock(&mut self, key: &str) {
+    pub fn unblock(&mut self, key: &str, now: u64) {
+        self.mark(key, now);
         self.data.blocked.remove(key);
         self.save();
     }
@@ -192,10 +247,14 @@ impl<S: Storage> Inbox<S> {
         }
     }
 
-    /// Deletes a conversation's history and what was waiting.
+    /// Deletes a conversation's history and what was waiting: up to its newest message by the room's time (what waits
+    /// has only this device's clock).
     pub fn close(&mut self, key: &str) {
         if let Some(c) = self.data.convs.get_mut(key) {
-            c.floor = c.lines.iter().map(|l| l.ts).fold(c.floor, u64::max);
+            c.gone = (c.lines.iter().filter(|l| !l.waiting))
+                .map(|l| l.ts)
+                .fold(c.gone, u64::max);
+            c.floor = c.floor.max(c.gone);
             c.lines.clear();
             c.unread = 0;
             self.sending.remove(key);
@@ -239,7 +298,9 @@ impl<S: Storage> Inbox<S> {
                 continue;
             }
             changed = true;
-            name.clone_into(&mut c.name);
+            if m.ts.0 >= c.named {
+                (c.named, c.name) = (m.ts.0, name.to_owned());
+            }
             if m.mine
                 && let Some(l) = (c.lines.iter_mut()).find(|l| Some(l.id) == sent && l.text == m.text)
             {
@@ -261,9 +322,7 @@ impl<S: Storage> Inbox<S> {
             let at = c.lines.iter().position(|l| l.waiting || l.ts > line.ts);
             c.lines.insert(at.unwrap_or(c.lines.len()), line);
             c.unread += u32::from(!m.mine);
-            while c.lines.len() > KEEP && !c.lines[0].waiting {
-                c.floor = c.floor.max(c.lines.remove(0).ts);
-            }
+            c.trim();
         }
         if changed {
             self.save();
@@ -442,14 +501,14 @@ mod tests {
         let mut i = Inbox::new(st.clone());
         i.open("a:7", "ann");
         i.queue("a:7", "later", 1);
-        i.block("a:7", "ann");
+        i.block("a:7", "ann", 1);
         i.take("a:7", "ann", &[msg(false, "hi", 10)]);
         assert_eq!(i.due(&here("a:7", "r1", 3)), []);
         assert!(!i.queue("a:7", "more", 2));
         assert_eq!((i.unread(), i.list().len()), (0, 0));
         let mut i = Inbox::new(st);
         assert!(i.hidden("a:7"), "kept");
-        i.unblock("a:7");
+        i.unblock("a:7", 2);
         i.set_off(true);
         i.take("b", "bo", &[msg(false, "hi", 10)]);
         assert!(i.hidden("a:7") && i.due(&here("a:7", "r1", 3)).is_empty());

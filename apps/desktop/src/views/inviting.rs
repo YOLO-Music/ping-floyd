@@ -266,7 +266,7 @@ impl Shell {
                         .child(quiet("invite-block", format!("Block {name}")).on_click(cx.listener(
                             move |s, _, _, cx| {
                                 // as Block in direct messages, which lists them to unblock
-                                s.inbox.core.block(&block, &name);
+                                s.inbox.core.block(&block, &name, super::people::now_ms());
                                 s.inviting.cards.retain(|c| c.key != key);
                                 cx.notify();
                             },
