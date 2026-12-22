@@ -238,7 +238,8 @@ const LOOPBACK = `const connect = AudioNode.prototype.connect;
   AudioNode.prototype.connect = function (to, ...a) { if (this.context.__loop && to === this.context.destination) connect.call(this, this.context.__loop); return connect.call(this, to, ...a); };
   const on = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'onmessage');
   Object.defineProperty(WebSocket.prototype, 'onmessage', { get: on.get, set(f) { on.set.call(this, f && ((e) => { const now = Date.now(), at = Math.max(window.__held || 0, now + (window.__lag && String(e.data).includes('"muted":true') ? __lag : 0));
-    window.__held = at; if (at <= now && !window.__waiting) return f.call(this, e); window.__waiting = (window.__waiting || 0) + 1; setTimeout(() => (window.__waiting--, f.call(this, e)), at - now); })); } });
+    const q = (window.__queue ||= []); window.__held = at; if (at <= now && !q.length) return f.call(this, e);
+    q.push(() => f.call(this, e)); setTimeout(() => q.shift()(), at - now); })); } }); // in the order they came, whichever timer fires first
   const realGum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia = async (k) => { if (window.__call || k?.audio?.channelCount !== 1 || k.audio.echoCancellation !== false) return realGum(k); window.__gum = k; const c = new AudioContext(); const out = c.createMediaStreamDestination().stream; c.close(); out.__loop = true; window.__take = out; return out; };
   const realSource = AudioContext.prototype.createMediaStreamSource;
@@ -885,7 +886,7 @@ async function roomLooks() {
   // the join screen remembers it, apart from the synced rooms
   await r.evaluate(`localStorage.theme = 'light'`);
   await r.go(SITE);
-  await r.until(`return !!$('.join-card .rooms li')`, 15000);
+  await r.until(`return !!$('.join-card .rooms li') && !$('.join-card button.primary').disabled`, 15000); // a saved room tapped while still loading only fills the form
   check('room look: the join screen shows the saved room by name and picture, with its address; `rooms` keeps its shape', await r.evaluate(`const li = $('.rooms li'); return li.querySelector('.row-name').textContent === 'The <b>Band</b>${room}' && li.querySelector('img')?.src === ${JSON.stringify(sun)} && $('.join-pic')?.src === ${JSON.stringify(sun)} && Object.keys(JSON.parse(localStorage.rooms)[0]).sort().join() === 'address,password,t'`), await r.evaluate(`return $('.join-card').textContent + localStorage.rooms`));
   await r.shot('web-621-desktop-join-light');
   await click(r, '.rooms .room-row');
@@ -913,7 +914,7 @@ async function roomLooks() {
   // only checked picture data is read back (on the join screen: no live room to overwrite it)
   await r.evaluate(`localStorage.roomLooks = JSON.stringify({ '${room}': { name: 'x'.repeat(60), pic: 'https://example.invalid/a.png' } })`);
   await r.go(SITE);
-  await r.until(`return !!$('.join-card .rooms li')`, 15000);
+  await r.until(`return !!$('.join-card .rooms li') && !$('.join-card button.primary').disabled`, 15000); // a saved room tapped while still loading only fills the form
   check('room look: a stored look is checked when read (40 characters, image data only)', await r.evaluate(`const li = $$('.rooms li').find((l) => l.querySelector('.row-name').textContent.startsWith('xxx')); return !!li && li.querySelector('.row-name').firstChild.textContent.trim().length === 40 && !li.querySelector('img')`), await r.evaluate(`return $('.rooms')?.innerHTML.slice(0, 400)`));
   await r.close();
   // back to the named room on a phone, at 390 and 320 px
