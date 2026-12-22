@@ -39,8 +39,8 @@ struct Saved {
 pub(crate) struct Song {
     saved: Option<Saved>,
     /// The engine's playhead, length, status and peak this frame.
-    now: pf_engine::Backing,
-    meter: Meter,
+    pub(super) now: pf_engine::Backing,
+    pub(super) meter: Meter,
 }
 
 /// `m:ss`.
