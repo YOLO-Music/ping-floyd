@@ -225,6 +225,12 @@ impl JamView {
         Some(format!("{no} Yours is still recording, and is saved."))
     }
 
+    /// For the shell's tests: a take under way, without an engine.
+    #[cfg(test)]
+    pub fn pretend_taking(&mut self) {
+        self.rec.phase = Phase::Locking(Instant::now());
+    }
+
     /// The names of your takes still going up (they wait in the outbox when you leave).
     pub fn uploading(&self) -> Vec<String> {
         (self.vm.transfers.iter())

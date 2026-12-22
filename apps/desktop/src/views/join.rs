@@ -1020,6 +1020,25 @@ mod shell_tests {
     }
 
     #[gpui::test]
+    fn restarting_to_update_mid_take_asks_to_stop_it_first(cx: &mut TestAppContext) {
+        let mut h = shell("restart-take", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.update = crate::update::UpdateState::Ready {
+                    version: "9.0.0".into(),
+                };
+                s.room.call.voice = Some("lounge".into());
+                s.jam.update(cx, |j, _| j.pretend_taking());
+                s.press_update(cx);
+                assert!(s.confirm.is_some());
+            })
+            .unwrap();
+        let sent: Vec<_> = std::iter::from_fn(|| h.commands.try_recv().ok()).collect();
+        assert!(!sent.iter().any(|c| matches!(c, Command::SetVoice(_))), "{sent:?}");
+    }
+
+    #[gpui::test]
     fn signing_in_with_a_room_typed_lands_there_under_the_accounts_name(cx: &mut TestAppContext) {
         let mut h = shell("signin", false, cx);
         cx.run_until_parked();
