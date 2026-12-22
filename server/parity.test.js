@@ -960,6 +960,35 @@ const cases = {
     assert.deepEqual((await until(b, 'jams', (m) => !m.jams.length)).jams, []);
     await roster(a, (m) => m.find((x) => x.id === b.id)?.voice === false); // its jam voice went with it
   },
+  "a deleted channel's and a deleted song's message numbers are never given out again (#1608)": async (s) => {
+    const a = await member(s, 'alice');
+    const say = async (channel, text) => {
+      a.send({ t: 'chat', channel, text });
+      return (await until(a, 'chat', (m) => m.msg.text === text)).msg.id;
+    };
+    await say('general', 'stays');
+    a.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const { song } = await a.next('jamSong');
+    await say(`jam:${song.id}`, 'in the song');
+    a.send({ t: 'admin', do: 'newchannel', name: 'doomed' });
+    await until(a, 'channels', (m) => m.channels.includes('doomed'));
+    const newest = await say('doomed', 'newest');
+    a.send({ t: 'admin', do: 'deletechannel', name: 'doomed' });
+    await until(a, 'channels', (m) => !m.channels.includes('doomed'));
+    // a second delete, of older numbers, before anything new: what is remembered must not go down
+    a.send({ t: 'jam', do: 'delsong', song: song.id });
+    await until(a, 'jamSong', (m) => m.song.deleted);
+    const after = await say('general', 'after');
+    assert.ok(after > newest, `${after} after ${newest}`);
+    // the newest in a song's chat, too
+    a.send({ t: 'jam', do: 'new', name: 'Two' });
+    const two = (await until(a, 'jamSong', (m) => m.song.name === 'Two')).song;
+    const inSong = await say(`jam:${two.id}`, 'newest in a song');
+    a.send({ t: 'jam', do: 'delsong', song: two.id });
+    await until(a, 'jamSong', (m) => m.song.deleted);
+    const later = await say('general', 'later');
+    assert.ok(later > inSong, `${later} after ${inSong}`);
+  },
   "song news (#631): a song chat's messages since your mark, else since `since`; nothing without either or nothing newer": async (s) => {
     const a = await member(s, 'alice');
     a.send({ t: 'jam', do: 'new', name: 'Riff' });
