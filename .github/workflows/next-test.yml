@@ -30,6 +30,10 @@ jobs:
         run: |
           V=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')
           [ "$(wasm-bindgen --version 2>/dev/null)" = "wasm-bindgen $V" ] || cargo install wasm-bindgen-cli --version "$V" --locked
+      - name: cargo-about (the licence notices; with PF_NOTICES the build fails without them)
+        run: |
+          [ "$(cargo-about --version 2>/dev/null)" = "cargo-about 0.9.3" ] || cargo install cargo-about --version 0.9.3 --locked --features cli
+          echo PF_NOTICES=required >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: 22

@@ -80,6 +80,7 @@ const wrangler = (port = WR, insp = INSP, state = 'state', more = []) =>
   });
 // a fake KLIPY (its Tenor-style v2 API) for the room server's GIF search: six GIFs per search
 const TINY_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+const TINY_JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2Q==';
 const klipy = http
   .createServer((req, res) => {
     const q = new URL(req.url, 'http://x').searchParams.get('q') ?? 'top';
@@ -424,10 +425,10 @@ async function inviteByWho() {
   check('invite: the card leaves the message box clear, wide and on a phone', (await bea.evaluate(covers)) && (await size(390, 844, true), await sleep(300), await bea.evaluate(covers)));
   await clickText(bea, '.invited button', 'Accept');
   check('invite: Accept joins with no password, on this same server', (await inRoom(bea, den)) && (await bea.evaluate(`return location.origin === '${at}' && !$('.invited') && !JSON.parse(localStorage.rooms).find((r) => r.address === '${den}').password`)));
-  // the person card; bea's app only watches the shared room now
-  await ann.evaluate(`$$('.people .person').find((x) => x.textContent.includes('bea')).click()`);
+  // the person card; bea's app only watches the shared room now (between leaving and watching it, they're off the list)
   const offered = `$$('[aria-label="Invite to"] button').map((b) => b.textContent.trim()).join()`;
-  check('invite: their card offers the rooms they are not in', await ann.until(`return ${offered} === '${attic}'`, 10000), await ann.evaluate(`return ${offered}`));
+  const openCard = `if (!$('[aria-label="Invite to"]')) $$('.people .person').find((x) => x.textContent.includes('bea'))?.click();`;
+  check('invite: their card offers the rooms they are not in', await ann.until(`${openCard} return ${offered} === '${attic}'`, 20000), await ann.evaluate(`return ${offered}`));
   await ann.shot('web-invite-card');
   await bea.evaluate(`__notes.length = 0; document.hasFocus = () => false; dispatchEvent(new Event('blur'))`);
   await clickText(ann, '[aria-label="Invite to"] button', attic);
@@ -1143,6 +1144,44 @@ async function songWide() {
     await p.close();
   }
 }
+// --- Each picture crosses from pf-wasm once (#1602) ---
+async function pictureKeys() {
+  const room = `pics${Date.now().toString(36)}`;
+  const p = await page(false, chromes[2]);
+  // every view model the page parses, checked for picture data; its sockets, to drop them
+  await p.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.__carried = 0; const parse = JSON.parse; JSON.parse = function (s, ...a) { if (typeof s === 'string' && s.includes('"revision"') && s.includes('data:image/')) __carried++; return parse.call(this, s, ...a); }; window.__socks = []; window.WebSocket = class extends WebSocket { constructor(...a) { super(...a); __socks.push(this); } };`
+  });
+  const enter = async (to) => {
+    await p.until(`return !!$('.join-card')`, 15000);
+    await join(p, to, 'pat');
+    await p.until(`return !!$('.composer textarea') && $('.room-name .room-title')?.textContent === '${to}'`, 15000);
+  };
+  await p.go(SITE);
+  await p.evaluate(`localStorage.clear()`);
+  await p.go(SITE);
+  await enter(room);
+  const sam = client(room, { port: WR });
+  await sam.join('sam', 'pf-web-test-pw');
+  await sam.next('welcome');
+  await sam.send({ t: 'avatar', pic: TINY_JPEG });
+  await sam.send({ t: 'chat', channel: 'general', text: 'look', image: TINY_GIF, w: 1, h: 1 });
+  const shown = `$('img.pic')?.getAttribute('src') === ${JSON.stringify(TINY_GIF)} && $$('.avatar img').some((i) => i.getAttribute('src') === ${JSON.stringify(TINY_JPEG)})`;
+  check('pictures: a chat picture and an avatar show', await p.until(`return ${shown}`, 15000));
+  await sam.send({ t: 'chat', channel: 'general', text: 'and again' });
+  const changed = await p.until(`return $$('.msg').some((m) => m.textContent.includes('and again')) && ${shown}`, 15000);
+  check('pictures: a chat change leaves them showing, and no view model carries them', changed && (await p.evaluate(`return __carried === 0`)), await p.evaluate(`return String(__carried)`));
+  await p.evaluate(`__socks.forEach((s) => s.close())`);
+  const dropped = await p.until(`return !!$('.pill')`, 10000);
+  check('pictures: they still show after a reconnect', dropped && (await p.until(`return !$('.pill') && ${shown}`, 30000)));
+  await click(p, '[aria-label="Join another room"]');
+  await enter(`${room}b`);
+  await p.evaluate(`$$('.room-icon').find((b) => !b.classList.contains('here') && b.getAttribute('aria-label')?.startsWith('${room}')).click()`);
+  check('pictures: they still show after switching rooms and back', await p.until(`return $('.room-name .room-title')?.textContent === '${room}' && ${shown}`, 30000));
+  sam.ws.close();
+  await p.close();
+}
+
 // --- A room's display name and picture (#621, #622) ---
 async function roomLooks() {
   const stamp = Date.now().toString(36);
@@ -2222,6 +2261,10 @@ try {
   await a.go(SITE);
   const card = await a.until(`return $('.join-card button.primary')?.textContent === 'Join' && $('.join-card').getBoundingClientRect().width <= 390`);
   check('connect card fits a 390 px phone (Loading… until the core is up, then Join)', card);
+  // the licence notices (#1602): written and linked together, or (no cargo-about on this computer) neither
+  const notices = await fetch(`${SITE}/licenses.txt`).then((r) => r.text(), () => '');
+  const written = fs.existsSync(path.join(DIST, 'licenses.txt'));
+  check('licences: the join card links to the notices when the build has them', (await a.evaluate(`return !!$('.join-card a[href="/licenses.txt"]')`)) === written && (!written || ['\nsvelte ', 'Lucide icons', 'used by:', ' wasm-bindgen '].every((s) => notices.includes(s))), written ? `${notices.length} chars` : 'no cargo-about: not built');
   await join(a, '192.168.1.20', 'ann');
   check('an IP address is refused with a clear message', await a.until(`return /desktop app/.test($('.join-status').textContent)`));
   check('browser mode: no Host, zoom or Add app', await a.evaluate(`return !/Host|Zoom|Add app/.test(document.body.textContent)`));
@@ -2240,7 +2283,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(pianoRoll).then(alsoIn).then(inviteByWho).then(waysOut).then(inboxAcross).then(lateAnswer); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(songWide).then(pictureKeys).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(pianoRoll).then(alsoIn).then(inviteByWho).then(waysOut).then(inboxAcross).then(lateAnswer); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 

@@ -7,6 +7,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { build as bundle } from 'esbuild';
 import { build } from 'vite';
+import * as notices from './notices.mjs';
 
 const here = import.meta.dirname;
 const root = path.resolve(here, '../..');
@@ -17,7 +18,16 @@ run(process.env.WASM_BINDGEN ?? 'wasm-bindgen', [
   path.resolve(root, process.env.CARGO_TARGET_DIR ?? 'target', 'wasm32-unknown-unknown/wasm/pf_wasm.wasm')
 ]);
 // no wasm-opt: -Oz made the download 9-11% bigger compressed (#868's PR has the numbers)
-await build({ configFile: path.join(here, 'vite.config.mjs') });
+const licences = notices.canWrite();
+const packages = new Set(); // the npm packages that end up in the build, as the bundlers saw them
+const used = (ids) => ids.forEach((id) => notices.packageOf(id) && packages.add(notices.packageOf(id)));
+await build({
+  configFile: path.join(here, 'vite.config.mjs'),
+  define: { __LICENSES__: String(licences) }, // the "Licenses" links
+  plugins: [{ name: 'bundled', generateBundle: (_, out) => used(Object.values(out).flatMap((c) => Object.keys(c.modules ?? {}))) }]
+});
 // the release page (status.html, in public/): today's renderer/status.ts bundled as status.js, with its styles
-await bundle({ entryPoints: [path.join(root, 'renderer/status.ts')], bundle: true, format: 'esm', target: 'es2022', outfile: path.join(here, 'dist/status.js'), logLevel: 'warning' });
+const status = await bundle({ metafile: true, entryPoints: [path.join(root, 'renderer/status.ts')], bundle: true, format: 'esm', target: 'es2022', outfile: path.join(here, 'dist/status.js'), logLevel: 'warning' });
+used(Object.keys(status.metafile.inputs).map((f) => path.resolve(f)));
+if (licences) notices.write(path.join(here, 'dist/licenses.txt'), packages);
 for (const f of ['tokens.css', 'status.css']) fs.copyFileSync(path.join(root, 'renderer', f), path.join(here, 'dist', f));

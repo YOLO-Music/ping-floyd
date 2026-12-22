@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+use crate::pictures::{Pictured, Pictures};
 use pf_core::jam::tree;
 use pf_core::jam::vm::JamVm;
 use pf_core::{AccountCommand, Clock, Command, Conn, Error, Http, HttpAnswer, KeepPeople, Socket, Storage};
@@ -174,8 +175,8 @@ impl Storage for LocalStore {
     }
 }
 
-// shortcut: the whole view model as JSON on every change (a typing note re-sends the chat); split the hot fields into
-// their own feed if a big room with pictures lags on a phone.
+// shortcut: the whole view model as JSON on every change (a typing note re-sends the chat), pictures apart; split the
+// hot fields into their own feed if a big room lags on a phone.
 pub(crate) fn tell(cb: &js_sys::Function, kind: &str, v: &impl serde::Serialize) {
     // a throwing handler is the page's bug; the core goes on (and a view model always serializes)
     if let Ok(json) = serde_json::to_string(v) {
@@ -183,9 +184,19 @@ pub(crate) fn tell(cb: &js_sys::Function, kind: &str, v: &impl serde::Serialize)
     }
 }
 
+/// [`tell`] for a view model with pictures: they go as keys, the new ones beside as `[key, picture]` pairs.
+fn tell_pictured(cb: &js_sys::Function, kind: &str, mut v: impl Pictured + serde::Serialize, pictures: &mut Pictures) {
+    let new: js_sys::Array = (pictures.swap(&mut v).iter())
+        .map(|(key, pic)| js_sys::Array::of2(&JsValue::from_str(key), &JsValue::from_str(pic)))
+        .collect();
+    if let Ok(json) = serde_json::to_string(&v) {
+        let _ = cb.call3(&JsValue::NULL, &kind.into(), &json.into(), &new);
+    }
+}
+
 /// The core for one page: `new App((kind, json) => …)` gets every view model (`room`, `chat`, `people`, `account`) as it
-/// changes and each `event` and `accountEvent`, as pf-core's serde JSON; `send(json)` sends a command, `account(json)` an
-/// account command.
+/// changes (`chat`, `people` and `room` with a third argument, their new pictures) and each `event` and `accountEvent`,
+/// as pf-core's serde JSON; `send(json)` sends a command, `account(json)` an account command.
 #[wasm_bindgen]
 pub struct App {
     commands: mpsc::UnboundedSender<Command>,
@@ -229,6 +240,21 @@ impl App {
         spawn_local(run);
         let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, identity.clone(), KeepPeople(LocalStore));
         spawn_local(run);
+        macro_rules! watch_pictured {
+            ($rx:expr, $kind:literal) => {{
+                let (mut rx, cb) = ($rx, on_update.clone());
+                spawn_local(async move {
+                    let mut pictures = Pictures::default();
+                    loop {
+                        let vm = rx.borrow_and_update().clone();
+                        tell_pictured(&cb, $kind, vm, &mut pictures);
+                        if rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }};
+        }
         macro_rules! watch {
             ($rx:expr, $kind:literal) => {{
                 let (mut rx, cb) = ($rx, on_update.clone());
@@ -258,10 +284,10 @@ impl App {
         );
         let room = core.room.clone(); // the files' too: in voice, transfers pace themselves
         let (jam, chat, people) = (core.jam.clone(), chat_shown.clone(), core.people.clone());
-        watch!(core.room, "room");
+        watch_pictured!(core.room, "room");
         watch!(core.jam, "jam");
-        watch!(chat_shown, "chat");
-        watch!(core.people, "people");
+        watch_pictured!(chat_shown, "chat");
+        watch_pictured!(core.people, "people");
         watch!(account.vm, "account");
         let (mut events, cb, dms) = (account.events, on_update.clone(), inbox.clone());
         spawn_local(async move {

@@ -173,6 +173,7 @@
     <button onclick={() => ((ui.whatsNew = true), onclose())}><Icon name="file-text" /> What's new</button>
   </div>
   {#if version()}<p class="hint">Version {version()}</p>{/if}
+  {#if __LICENSES__}<p class="hint"><a href="/licenses.txt" target="_blank" rel="noreferrer">Licenses</a></p>{/if}
 </Sheet>
 
 <style>
