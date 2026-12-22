@@ -130,7 +130,9 @@
 <style>
   .notes { padding-bottom: 8px; }
   .notes h3 { display: flex; align-items: center; gap: 6px; padding: 0 12px; }
-  .note-list { list-style: none; margin: 0; padding: 0 8px; display: grid; gap: 8px; }
+  .notes .segment, .confirm-bar { margin-inline: 12px; }
+  .notes .search { padding-inline: 12px; }
+  .note-list { list-style: none; margin: 0; padding: 0 12px; display: grid; gap: 8px; }
   .note { background: var(--bg-2); border-radius: 10px; padding: 8px; }
   .lyrics, .lyrics-text { margin: 0 12px 8px; }
   .lyrics textarea { width: 100%; box-sizing: border-box; }
@@ -140,5 +142,5 @@
   .reply { padding-left: 12px; border-left: 2px solid var(--bg-3); }
   .marker { display: flex; align-items: center; gap: 4px; }
   .marker .hint { flex: 1; }
-  .confirm-bar { background: var(--bg-3); border-radius: 10px; margin: 8px; padding: 8px; }
+  .confirm-bar { background: var(--bg-3); border-radius: 10px; margin-block: 8px; padding: 8px; }
 </style>

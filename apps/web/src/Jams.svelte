@@ -45,7 +45,7 @@
             <span class="hint">{s.by} · {s.tracks} {s.tracks === 1 ? 'track' : 'tracks'} · {ago(s.changed)}</span>
             <Icon name="chevron-right" />
           </button>
-          {#if ui.phone}<button class="icon more" aria-label={`${s.name}: options`} aria-haspopup="dialog" onclick={() => (sheet = s)}>⋯</button>{/if}
+          {#if ui.phone}<button class="icon more" aria-label={`${s.name}: options`} aria-haspopup="dialog" onclick={() => (sheet = s)}><Icon name="ellipsis" /></button>{/if}
         </li>
       {:else}
         <li class="empty">No songs yet. Start one above.</li>

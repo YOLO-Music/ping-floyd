@@ -192,7 +192,20 @@ impl Shell {
         let taking = self.jam.read(cx).taking();
         let quits = self.prefs.close_quits && !taking;
         match on_close(quits, ready && !taking, self.room.call.voice.is_some()) {
-            Close::Quit => return true,
+            Close::Quit => {
+                // the song's window or the mixer would keep the app running with no way back to it (never mid-take:
+                // where there's no tray to hide in, that stays as it was)
+                // (with them gone, the last-window rule quits)
+                if !taking {
+                    cx.defer(|cx| {
+                        let main = crate::mixer::main_window(cx).map(|w| w.window_id());
+                        for w in cx.windows().into_iter().filter(|w| Some(w.window_id()) != main) {
+                            drop(w.update(cx, |_, w, _| w.remove_window()));
+                        }
+                    });
+                }
+                return true;
+            }
             Close::Restart => self.updater.restart_to_update(),
             Close::Hide => {
                 self.riff_stop(cx); // a hidden window draws nothing: the rule in riff.rs can't see it

@@ -104,7 +104,7 @@ The same Rust toolchain on both systems: install **rustup** from https://rustup.
 ### Mac
 1. **Xcode** from the App Store, then `xcode-select --install` and `sudo xcodebuild -license accept`. Also `brew install cmake ninja`.
 2. **Rust targets:** `rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim wasm32-unknown-unknown aarch64-linux-android x86_64-linux-android`.
-3. **Android, web and packaging:** as on Windows (steps 5–7).
+3. **Android, web and packaging:** as on Windows (steps 5–7). With Homebrew's rustup, `cargo install` puts `wasm-bindgen` in `~/.cargo/bin`, which isn't on PATH: add it, or set `WASM_BINDGEN` to it.
 4. **On a phone:** in Xcode, sign with a Personal Team for free 7-day installs; TestFlight needs the Apple program. On Android, turn on Developer options and then USB debugging.
 
 ### Build and run each target

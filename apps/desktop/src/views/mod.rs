@@ -5,6 +5,8 @@ pub mod call_model;
 pub mod call_view;
 mod chat;
 mod demo;
+#[cfg(feature = "smoke")]
+mod drive;
 pub mod ears;
 mod frame;
 #[cfg(test)]
@@ -1047,6 +1049,8 @@ impl Shell {
                     Ok(h) => {
                         s.jam_window = Some(h);
                         s.pane = Pane::Chat;
+                        // the room's focus left with it: keys here need something on screen
+                        s.focus = Some(Focus::Message);
                     }
                     Err(e) => {
                         tracing::warn!("popping the song out: {e:#}");
@@ -1065,12 +1069,14 @@ impl Shell {
 
     /// Brings the song's own window to the front, if it is out.
     pub(super) fn front_jam_window(&self, cx: &mut Context<Self>) -> bool {
-        (self.jam_window).is_some_and(|h| h.update(cx, |_, w, _| w.activate_window()).is_ok())
+        // shown first: hidden in the Windows tray, activating alone would show nothing
+        (self.jam_window).is_some_and(|h| h.update(cx, |_, w, cx| crate::platform::show_window(w, cx)).is_ok())
     }
 
     /// The shell's one way to open a song: its own window comes forward when it's out (true), else the jam room
     /// shows here, and moves out from there if Settings says so.
     pub(super) fn open_song(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        self.jam.update(cx, |j, cx| j.show(Some(id), cx));
         self.send_command(Command::Jam(pf_core::jam::state::JamCmd::Open(id.to_owned())));
         let out = self.front_jam_window(cx);
         if !out {
