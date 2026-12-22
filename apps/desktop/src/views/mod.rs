@@ -836,7 +836,7 @@ impl Shell {
         });
         let mut v = v.clone();
         let (session, people) = (self.current.as_deref().map(crate::rooms::room_id), self.people.clone());
-        self.inbox_take(&session.unwrap_or_default(), &people, &mut v.dms);
+        self.inbox_take(&session.unwrap_or_default(), &people, &mut v.dms, cx);
         self.chat = Rc::new(v);
         self.notify_chat(cx);
         self.dms_changed();

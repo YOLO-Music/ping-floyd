@@ -3,7 +3,7 @@
 //! DMs on. The app feeds it each room's live DMs and who is here; it says what to send, to whom, through which room.
 //! Block and the off switch are kept here and hold in every room.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pf_proto::MemberId;
 use serde::{Deserialize, Serialize};
@@ -64,11 +64,12 @@ pub struct Send {
     pub text: String,
 }
 
-/// The conversation's key: the account (`a:<id>`) wherever you meet; anyone else only in that room.
+/// The conversation's key: the account (`a:<id>`) in every room on the room server (`ours`); anyone else only in that
+/// room, and everyone in a room someone hosts, whose host could say anyone is any account.
 #[must_use]
-pub fn key_of(room: &str, who: Option<&str>, name: &str) -> String {
+pub fn key_of(room: &str, ours: bool, who: Option<&str>, name: &str) -> String {
     match who {
-        Some(w) if w.starts_with("a:") => w.to_owned(),
+        Some(w) if ours && w.starts_with("a:") => w.to_owned(),
         _ => format!("{room} {}", who.unwrap_or(name)),
     }
 }
@@ -89,6 +90,8 @@ pub struct Inbox<S: Storage> {
     data: Data,
     /// The one waiting line per conversation on its way, and where it was sent.
     sending: BTreeMap<String, (u64, Target)>,
+    /// Those the room refused (too fast, or it never answered), until [`Inbox::retry`].
+    refused: BTreeSet<String>,
 }
 
 impl<S: Storage> Inbox<S> {
@@ -99,15 +102,20 @@ impl<S: Storage> Inbox<S> {
             owner: String::new(),
             data,
             sending: BTreeMap::new(),
+            refused: BTreeSet::new(),
         }
     }
 
-    pub fn set_owner(&mut self, owner: &str) {
-        if owner != self.owner {
-            owner.clone_into(&mut self.owner);
-            self.data = load(&self.st, owner);
-            self.sending.clear();
+    /// True when it's someone else's inbox now.
+    pub fn set_owner(&mut self, owner: &str) -> bool {
+        if owner == self.owner {
+            return false;
         }
+        owner.clone_into(&mut self.owner);
+        self.data = load(&self.st, owner);
+        self.sending.clear();
+        self.refused.clear();
+        true
     }
 
     fn save(&self) {
@@ -195,8 +203,16 @@ impl<S: Storage> Inbox<S> {
         }
     }
 
-    /// A room's live DM messages with `key` (`ChatVm.dms`): what's new is kept, ours coming back stops waiting.
-    pub fn take(&mut self, key: &str, name: &str, messages: &[MessageVm]) {
+    /// Tries `key`'s refused message again.
+    pub fn retry(&mut self, key: &str) {
+        if self.refused.remove(key) {
+            self.sending.remove(key);
+        }
+    }
+
+    /// A room's live DM messages with `key` (`ChatVm.dms`): what's new is kept, ours coming back stops waiting. True when
+    /// the room just refused the one on its way: `retry` it in a while.
+    pub fn take(&mut self, key: &str, name: &str, messages: &[MessageVm]) -> bool {
         if self.hidden(key) {
             // remembered as passed over: letting them back (or DMs on) doesn't bring these out of a room's memory
             let newest = messages.iter().map(|m| m.ts.0).max().unwrap_or(0);
@@ -205,7 +221,7 @@ impl<S: Storage> Inbox<S> {
                 c.floor = newest;
                 self.save();
             }
-            return;
+            return false;
         }
         let mut changed = false;
         for m in messages.iter().filter(|m| m.delivery == Delivery::Sent) {
@@ -252,6 +268,14 @@ impl<S: Storage> Inbox<S> {
         if changed {
             self.save();
         }
+        let Some((id, _)) = self.sending.get(key) else {
+            self.refused.remove(key);
+            return false;
+        };
+        let text = (self.data.convs.get(key)).and_then(|c| c.lines.iter().find(|l| l.id == *id).map(|l| &l.text));
+        // the last try is the room's last row of ours with these words
+        let last = messages.iter().rev().find(|m| m.mine && Some(&m.text) == text);
+        last.is_some_and(|m| m.delivery == Delivery::Failed) && self.refused.insert(key.to_owned())
     }
 
     /// Writes a message: it waits until a room passes it on. False if it can't (empty, blocked, off, too many waiting).
@@ -328,9 +352,20 @@ mod tests {
 
     #[test]
     fn an_account_is_one_conversation_and_a_guests_stays_with_its_room() {
-        assert_eq!(key_of("one", Some("a:7"), "ann"), key_of("two", Some("a:7"), "Ann B"));
-        assert_ne!(key_of("one", Some("g:1"), "bo"), key_of("two", Some("g:1"), "bo"));
-        assert_ne!(key_of("one", None, "bo"), key_of("two", None, "bo"));
+        assert_eq!(
+            key_of("one", true, Some("a:7"), "ann"),
+            key_of("two", true, Some("a:7"), "Ann B")
+        );
+        assert_ne!(
+            key_of("one", true, Some("a:7"), "ann"),
+            key_of("203.0.113.5", false, Some("a:7"), "ann"),
+            "a host can't pass someone off as an account"
+        );
+        assert_ne!(
+            key_of("one", true, Some("g:1"), "bo"),
+            key_of("two", true, Some("g:1"), "bo")
+        );
+        assert_ne!(key_of("one", true, None, "bo"), key_of("two", true, None, "bo"));
     }
 
     #[test]
@@ -376,6 +411,29 @@ mod tests {
         assert_eq!(i.due(&here("a:7", "r2", 9))[0].text, "two");
         let lines = &i.conv("a:7").unwrap().lines;
         assert_eq!((lines.len(), lines[0].waiting, lines[1].waiting), (2, false, true));
+    }
+
+    #[test]
+    fn a_refused_message_goes_again_after_a_while_and_once() {
+        let mut i = Inbox::new(MemStorage::default());
+        let at = here("a:7", "r1", 3);
+        i.open("a:7", "ann");
+        i.queue("a:7", "one", 1);
+        assert_eq!(i.due(&at).len(), 1);
+        let mut row = msg(true, "one", 1);
+        row.delivery = Delivery::Failed;
+        assert!(i.take("a:7", "ann", std::slice::from_ref(&row)));
+        assert!(!i.take("a:7", "ann", std::slice::from_ref(&row)), "told once");
+        assert!(i.due(&at).is_empty(), "not at once");
+        i.retry("a:7");
+        assert_eq!(i.due(&at)[0].text, "one");
+        let mut again = msg(true, "one", 2);
+        again.delivery = Delivery::Pending;
+        assert!(!i.take("a:7", "ann", &[row.clone(), again]));
+        i.retry("a:7"); // a stray timer
+        assert!(i.due(&at).is_empty(), "on its way");
+        i.take("a:7", "ann", &[row, msg(true, "one", 9)]);
+        assert!(!i.conv("a:7").unwrap().lines[0].waiting);
     }
 
     #[test]

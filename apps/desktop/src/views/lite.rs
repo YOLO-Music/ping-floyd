@@ -101,6 +101,14 @@ impl Shell {
         }
     }
 
+    /// Joins the background rooms again, as whoever is signed in now.
+    pub(super) fn lite_restart(&mut self, cx: &mut Context<Self>) {
+        for s in std::mem::take(&mut self.lite.sessions).into_values() {
+            let _ = s.commands.send(Command::Leave);
+        }
+        self.lite_sync(cx);
+    }
+
     /// Each background room's roster, for the inbox.
     pub(super) fn lite_people(&self) -> Vec<(String, pf_core::PeopleVm)> {
         (self.lite.sessions.iter())
@@ -228,7 +236,7 @@ impl Shell {
             return false;
         };
         let (people, mut dms) = (s.people.borrow().clone(), chat.dms.clone());
-        self.inbox_take(key, &people, &mut dms);
+        self.inbox_take(key, &people, &mut dms, cx);
         self.dms_changed();
         let Some(s) = self.lite.sessions.get_mut(key).filter(|s| s.epoch == epoch) else {
             return false;

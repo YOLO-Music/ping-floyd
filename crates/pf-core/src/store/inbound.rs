@@ -287,7 +287,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             self.pics.clear();
             self.profiles.clear();
             self.chat = ChatVm::default();
-            self.people = PeopleVm::default();
+            self.people = PeopleVm {
+                room: self.people.room.take(),
+                ..PeopleVm::default()
+            };
             self.outgoing.clear();
             self.dm_outgoing.clear();
             // read times are per channel, not per member: they survive a new id

@@ -359,6 +359,8 @@ pub struct OfflineVm {
 #[serde(rename_all = "camelCase")]
 pub struct PeopleVm {
     pub revision: u64,
+    /// The room it's of: each view model reaches the app on its own, so one may still be the last room's.
+    pub room: Option<crate::RoomUrl>,
     pub members: Vec<PersonVm>,
     /// Accounts seen before and not here now, last seen first, at most 100.
     pub offline: Vec<OfflineVm>,

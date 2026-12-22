@@ -301,6 +301,14 @@ fn origin(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| format!("{scheme}://{host}"))
 }
 
+/// Whether the room at `url` is on our room server (`server`: any URL of it). Only that one checks who is signed in: a
+/// friend's hosted room can say anyone is any account.
+#[must_use]
+pub fn is_ours(url: &str, server: &str) -> bool {
+    let at = |u| origin(u).map(|o| o.replacen("ws", "http", 1));
+    at(url).is_some_and(|o| Some(o) == at(server))
+}
+
 type Sleep = BoxFuture<()>;
 
 /// The one owner of the account's state.

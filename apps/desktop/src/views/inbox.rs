@@ -15,9 +15,12 @@ use super::Shell;
 use super::people::{avatar, now_ms, pic_image};
 use crate::mixer::FileStorage;
 use crate::palette::pal;
-use crate::rooms::room_id;
+use crate::rooms::{room_id, room_url};
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::{icon_btn, quiet};
+
+/// How long a refused message waits: past the room's own ration.
+const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(super) struct InboxUi {
     pub core: Inbox<FileStorage>,
@@ -42,41 +45,81 @@ impl InboxUi {
     }
 }
 
-fn key(session: &str, p: &PersonVm) -> String {
-    key_of(session, p.who.as_deref(), &p.name)
-}
-
 impl Shell {
     /// The name of the room we're in, as a session.
     fn session_here(&self) -> String {
         self.current.as_deref().map_or_default(room_id)
     }
 
-    fn inbox_roster(&mut self, session: &str, people: &PeopleVm) {
+    fn inbox_key(&self, session: &str, p: &PersonVm) -> String {
+        let ours = pf_core::is_ours(&room_url(&self.server, session).0, &self.server);
+        key_of(session, ours, p.who.as_deref(), &p.name)
+    }
+
+    /// The inbox is the signed-in user's. Someone else's now: what was on screen goes, and the background rooms join
+    /// again as whoever it is.
+    pub(super) fn inbox_owner(&mut self, cx: &mut Context<Self>) {
+        let owner = self.acct.vm.signed_in.as_ref().map_or("", |a| a.user.as_str());
+        if !self.inbox.core.set_owner(owner) {
+            return;
+        }
+        self.inbox.open = None;
+        self.inbox.seen.clear();
+        self.inbox.len = 0;
+        self.people_ui.dm_box.update(cx, |t, cx| t.set_text("", cx));
+        self.lite_restart(cx);
+        cx.notify();
+    }
+
+    /// Notes who is in `session`. False when its DMs aren't this inbox's: the roster is still the last room's, or we
+    /// signed out and the room still has us as the account.
+    fn inbox_roster(&mut self, session: &str, people: &PeopleVm) -> bool {
+        let signed_out = self.acct.vm.signed_in.is_none();
+        let mut me = people.members.iter().filter(|p| p.is_me);
+        if people.room.as_ref() != Some(&room_url(&self.server, session))
+            || signed_out && me.any(|p| p.who.as_deref().is_some_and(|w| w.starts_with("a:")))
+        {
+            return false;
+        }
         for p in people.members.iter().filter(|p| !p.is_me) {
             let at = (session.to_owned(), p.id.clone());
-            self.inbox.seen.insert(at, (key(session, p), p.name.clone()));
+            let who = (self.inbox_key(session, p), p.name.clone());
+            self.inbox.seen.insert(at, who);
         }
+        true
     }
 
     /// A room's live DMs go into the inbox; the blocked ones (all, with DMs off) are dropped from `dms`, so nothing
     /// else in the app sees them either.
-    pub(super) fn inbox_take(&mut self, session: &str, people: &PeopleVm, dms: &mut Vec<DmVm>) {
-        let owner = self.acct.vm.signed_in.as_ref().map_or("", |a| a.user.as_str());
-        self.inbox.core.set_owner(owner);
-        self.inbox_roster(session, people);
+    pub(super) fn inbox_take(&mut self, session: &str, people: &PeopleVm, dms: &mut Vec<DmVm>, cx: &mut Context<Self>) {
+        self.inbox_owner(cx);
+        if !self.inbox_roster(session, people) {
+            return dms.clear();
+        }
         dms.retain(|d| {
             let Some((key, name)) = self.inbox.seen.get(&(session.to_owned(), d.with.clone())) else {
                 // nobody we've seen: with DMs off, nothing of theirs shows
                 return !self.inbox.core.off();
             };
-            self.inbox.core.take(key, name, &d.messages);
+            if self.inbox.core.take(key, name, &d.messages) {
+                let key = key.clone();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(RETRY).await;
+                    this.update(cx, |s, cx| {
+                        s.inbox.core.retry(&key);
+                        s.inbox_flush(cx);
+                    })
+                    .ok();
+                })
+                .detach();
+            }
             !self.inbox.core.hidden(key)
         });
     }
 
     /// Sends what was waiting for whoever is here now, through this room or a background one.
     pub(super) fn inbox_flush(&mut self, cx: &mut Context<Self>) {
+        self.inbox_owner(cx);
         let mut here: BTreeMap<String, Target> = BTreeMap::new();
         let mine = self.me_person().and_then(|p| p.who.clone());
         let session = self.session_here();
@@ -84,10 +127,13 @@ impl Shell {
         let current = joined.then(|| (session.clone(), self.people.clone()));
         let others = (self.lite_people().into_iter()).map(|(s, p)| (s, std::rc::Rc::new(p)));
         for (s, people) in current.into_iter().chain(others) {
-            self.inbox_roster(&s, &people);
+            if !self.inbox_roster(&s, &people) {
+                continue;
+            }
             for p in people.members.iter().filter(|p| !p.is_me && !p.ghost) {
                 if mine.is_none() || p.who != mine {
-                    here.entry(key(&s, p)).or_insert_with(|| (s.clone(), p.id.clone()));
+                    here.entry(self.inbox_key(&s, p))
+                        .or_insert_with(|| (s.clone(), p.id.clone()));
                 }
             }
         }
@@ -110,7 +156,7 @@ impl Shell {
 
     /// The conversation on screen.
     pub(super) fn dm_open(&self) -> Option<&str> {
-        self.inbox.open.as_deref().filter(|_| self.inbox.shown)
+        (self.inbox.open.as_deref()).filter(|k| self.inbox.shown && !self.inbox.core.hidden(k))
     }
 
     /// Its member id, if they're in this room.
@@ -121,7 +167,7 @@ impl Shell {
     /// Opens (or starts) the conversation with someone in this room.
     pub(super) fn open_dm(&mut self, with: &MemberId, cx: &mut Context<Self>) {
         let session = self.session_here();
-        let found = self.person(with).map(|p| (key(&session, p), p.name.clone()));
+        let found = (self.person(with)).map(|p| (self.inbox_key(&session, p), p.name.clone()));
         let Some((key, name)) = found.or_else(|| self.inbox.seen.get(&(session, with.clone())).cloned()) else {
             return;
         };
@@ -187,7 +233,7 @@ impl Shell {
     /// Blocks them or lets them back, everywhere.
     pub(super) fn toggle_block(&mut self, with: &MemberId, cx: &mut Context<Self>) {
         let session = self.session_here();
-        let Some((key, name)) = self.person(with).map(|p| (key(&session, p), p.name.clone())) else {
+        let Some((key, name)) = (self.person(with)).map(|p| (self.inbox_key(&session, p), p.name.clone())) else {
             return;
         };
         if self.inbox.core.blocked().contains_key(&key) {
@@ -199,7 +245,10 @@ impl Shell {
     }
 
     pub(super) fn is_blocked(&self, p: &PersonVm) -> bool {
-        self.inbox.core.blocked().contains_key(&key(&self.session_here(), p))
+        self.inbox
+            .core
+            .blocked()
+            .contains_key(&self.inbox_key(&self.session_here(), p))
     }
 
     /// Atop the room rail: the inbox, with what's unread in it.
@@ -296,7 +345,7 @@ impl Shell {
     /// Who has this conversation's key and is in this room.
     fn inbox_person(&self, k: &str) -> Option<&PersonVm> {
         let session = self.session_here();
-        (self.people.members.iter()).find(|p| !p.is_me && key(&session, p) == k)
+        (self.people.members.iter()).find(|p| !p.is_me && self.inbox_key(&session, p) == k)
     }
 
     fn inbox_row(&self, i: usize, k: &str, name: &str, unread: u32, cx: &mut Context<Self>) -> AnyElement {
@@ -473,15 +522,12 @@ mod window_tests {
     use std::rc::Rc;
 
     use gpui::TestAppContext;
-    use pf_core::{ChatVm, Command, DmVm, PeopleVm, PersonVm, Phase};
+    use pf_core::{AccountVm, ChatVm, Command, DmVm, PeopleVm, PersonVm, Phase, SignedInVm};
     use pf_proto::{MemberId, Voice};
 
     use super::super::harness::shell;
 
-    #[gpui::test]
-    fn a_message_waits_for_them_and_block_drops_theirs(cx: &mut TestAppContext) {
-        let mut h = shell("inbox", false, cx);
-        cx.run_until_parked(); // the first (empty) room view applies before ours
+    fn bob_in(room: &str) -> PeopleVm {
         let bob = PersonVm {
             id: MemberId(2),
             name: "bob".into(),
@@ -502,10 +548,18 @@ mod window_tests {
             devices: Vec::new(),
             who: Some("a:bob".into()),
         };
-        let here = PeopleVm {
+        PeopleVm {
             members: vec![bob],
+            room: Some(crate::rooms::room_url("ws://127.0.0.1:1", room)),
             ..PeopleVm::default()
-        };
+        }
+    }
+
+    #[gpui::test]
+    fn a_message_waits_for_them_and_block_drops_theirs(cx: &mut TestAppContext) {
+        let mut h = shell("inbox", false, cx);
+        cx.run_until_parked(); // the first (empty) room view applies before ours
+        let here = bob_in("a");
         h.room.send_modify(|r| r.phase = Phase::Joined);
         cx.run_until_parked();
         h.window
@@ -547,9 +601,81 @@ mod window_tests {
                     ..ChatVm::default()
                 };
                 let mut dms = chat.dms;
-                s.inbox_take("a", &here, &mut dms);
+                s.inbox_take("a", &here, &mut dms, cx);
                 assert!(dms.is_empty(), "nothing else in the app sees a blocked person's DMs");
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_host_cant_pass_someone_off_as_a_friend(cx: &mut TestAppContext) {
+        let mut h = shell("inbox-host", false, cx);
+        cx.run_until_parked();
+        h.room.send_modify(|r| r.phase = Phase::Joined);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.current = Some("a".into());
+                s.people = Rc::new(bob_in("a"));
+                s.open_dm(&MemberId(2), cx);
+                s.people = Rc::default();
+                s.inbox.core.queue("a:bob", "for bob", 1);
+                // a room someone hosts says its member is bob
+                s.current = Some("203.0.113.5".into());
+                s.people = Rc::new(bob_in("203.0.113.5"));
+                s.inbox_flush(cx);
+                let row = pf_core::testing::message("x", "from the liar", 9);
+                let mut dms = vec![DmVm {
+                    with: MemberId(2),
+                    name: "bob".into(),
+                    messages: vec![row],
+                    unread: 1,
+                    gone: false,
+                }];
+                s.inbox_take("203.0.113.5", &bob_in("203.0.113.5"), &mut dms, cx);
+                assert_eq!(s.inbox.core.conv("a:bob").unwrap().lines.len(), 1, "only ours");
+                s.toggle_block(&MemberId(2), cx);
+                assert!(!s.inbox.core.blocked().contains_key("a:bob"));
+                // the next room's chat came before its roster: the last room's ids mean nothing there
+                s.current = Some("b".into());
+                s.people = Rc::new(bob_in("a"));
+                s.inbox_flush(cx);
+            })
+            .unwrap();
+        let sent = std::iter::from_fn(|| h.commands.try_recv().ok()).any(|c| matches!(c, Command::SendDm { .. }));
+        assert!(!sent);
+    }
+
+    #[gpui::test]
+    fn signing_out_takes_the_inbox_off_the_screen_and_sends_nothing(cx: &mut TestAppContext) {
+        let mut h = shell("inbox-out", false, cx);
+        cx.run_until_parked();
+        h.room.send_modify(|r| r.phase = Phase::Joined);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                let signed_in = AccountVm {
+                    signed_in: Some(SignedInVm {
+                        user: "ann".into(),
+                        ..SignedInVm::default()
+                    }),
+                    ..AccountVm::default()
+                };
+                s.set_account(signed_in, cx);
+                s.current = Some("a".into());
+                s.people = Rc::new(bob_in("a"));
+                s.open_dm(&MemberId(2), cx);
+                s.people = Rc::default(); // bob goes
+                s.inbox.core.queue("a:bob", "for bob", 1);
+                s.people_ui.dm_box.update(cx, |t, cx| t.set_text("half", cx));
+                s.set_account(AccountVm::default(), cx);
+                assert!(s.inbox.core.list().is_empty() && s.inbox.open.is_none());
+                assert_eq!(s.people_ui.dm_box.read(cx).text().to_string(), "");
+                s.people = Rc::new(bob_in("a"));
+                s.inbox_flush(cx);
+            })
+            .unwrap();
+        let sent = std::iter::from_fn(|| h.commands.try_recv().ok()).any(|c| matches!(c, Command::SendDm { .. }));
+        assert!(!sent);
     }
 }
