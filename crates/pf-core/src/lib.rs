@@ -53,7 +53,7 @@ pub use mixer::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{TokioClock, UreqHttp, WsSocket};
 pub use platform::{
-    Clock, Conn, Http, HttpAnswer, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket, Storage,
+    Clock, Conn, Http, HttpAnswer, Identity, KeepPeople, MaybeSend, NoIdentity, NoReads, ReadStore, Socket, Storage,
 };
 pub use share::{
     Allow, CameraDevice, CameraDialogVm, CameraId, CameraRes, Capture, CaptureError, LiveCameraVm, LiveShareVm,

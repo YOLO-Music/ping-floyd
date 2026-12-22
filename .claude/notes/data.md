@@ -14,12 +14,12 @@ Moved from `.claude/CLAUDE.md` by `scripts/split-docs.js`, text unchanged. Read 
 | Secrets | Worker: KLIPY_API_KEY, TURN_*, GOOGLE_CLIENT_ID/SECRET, DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET (Sign in with Discord; without them its buttons stay hidden), ALLOWED_DISCORD (a private server's Discord usernames, uploaded by deploy.yml from the Actions secret of the same name; unset: open), DRIVE_KEY, GITHUB_TOKEN (unused: delete it); Actions: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, MAC_SIGN_P12 + MAC_SIGN_PASSWORD (the mac signing certificate: see Updates). Accounts need none: sessions are random tokens looked up by hash; the identity signing key (#541) is made by the Accounts object and kept in its storage, never a secret to set |
 
 ## What Next's first launch brings over (#1463)
-`apps/desktop/src/import.rs`, once, read-only on today's folder. Each of Next's files is written only if it isn't there yet; a damaged item is left out, not its list. `imported.json` says what stayed behind; the keys with no place in Next, each with its reason, are `NOT_BROUGHT` there. Signed in to Next before it could finish, the settings aren't brought at all: an old value would count as this computer's newest.
+`apps/desktop/src/import.rs`, once, read-only on today's folder. Each of Next's files is written only if it isn't there yet (`account.json`, `notify.json` and `mixer.json`: only the keys they lack); a damaged item is left out, not its list. `imported.json` says what stayed behind; the keys with no place in Next, each with its reason, are `NOT_BROUGHT` there. Signed in to Next before it could finish, the settings aren't brought at all: an old value would count as this computer's newest. Settings that can't be read (today's app may be writing them) are tried again for under a second, then once at each of the next four launches; until then nothing is brought and `imported.json` holds only `tries`.
 
 | Today | Next |
 |---|---|
 | rooms, name, `adminKey:` | `rooms.json`, `name.txt`, `admin-keys.json` |
-| ownerKey, ownerKeysOld | `account.json` |
+| ownerKey, ownerKeysOld, people | `account.json` |
 | pic, profile, chatFont, statusText, statusEmoji, statusUntil, dnd, presence, presenceUntil, activity | `me.json` |
 | theme, accent, zoom, overlay, overlayCorner, signinHinted, audioQuality, audioMaxAll, voiceBuffer; tray.json's closeQuits, noMenuBar, noDock, hinted | `settings.json` |
 | pttKey, midi (the picked pedal's mute and talk); tray.json's mute, deafen and overlay keys | `keys.json` |

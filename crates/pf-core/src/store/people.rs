@@ -90,15 +90,14 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             self.offline.remove(w);
         }
         // a rename keeps the mix we set for them (people.ts `rosterChanged`)
-        for old in &self.raw {
-            if let Some(m) = members.iter().find(|m| m.id == old.id && m.name != old.name) {
-                let to = m.name.to_lowercase();
-                if !self.ears.contains_key(&to)
-                    && let Some(e) = self.ears.remove(&old.name.to_lowercase())
-                {
-                    self.ears.insert(to, e);
-                }
-            }
+        let renamed: Vec<(String, String)> = (self.raw.iter())
+            .filter_map(|old| {
+                let m = members.iter().find(|m| m.id == old.id && m.name != old.name)?;
+                Some((old.name.clone(), m.name.clone()))
+            })
+            .collect();
+        for (from, to) in renamed {
+            self.ears_renamed(&from, &to);
         }
         let before = std::mem::replace(&mut self.raw, members);
         for a in self.jam_watch.roster(&before, &self.raw, &self.room.me) {
