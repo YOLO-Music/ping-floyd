@@ -162,7 +162,7 @@ use keys::{
 pub fn bind_keys(cx: &mut App) {
     let c = Some("Jam && !Menu");
     // plain letters and the space bar are shortcuts only when no text box has the focus (typing "record" in a note hit R)
-    let k = Some("Jam && !TextInput && !Menu");
+    let k = Some("Jam && !TextInput && !Editor && !Menu");
     // ⌘ on a Mac, Ctrl elsewhere: KeyBinding::new has no OS to read "secondary-" with
     let (zin, zout, split, join, undo, redo, all) = if cfg!(target_os = "macos") {
         (
@@ -684,6 +684,15 @@ impl JamView {
         self.send(JamCmd::Op(serde_json::json!({ "do": "order", "tracks": ids })));
     }
 
+    /// Scrolls track `id`'s row into view: its head is drawn only there.
+    fn show_track(&mut self, id: &Value) {
+        let Some(s) = self.song.clone() else { return };
+        let rows = rows(&s, self.size(), self.own_heights(), &self.folders);
+        if let Some((_, r)) = s.tracks.iter().zip(&rows).find(|(t, _)| t.id == *id) {
+            self.y0 = into_view(self.y0, r.y, r.h, un(self.bounds.get().size.height) - RULER_H);
+        }
+    }
+
     /// A track one place up or down, found by its id now.
     fn step_track(&mut self, id: &str, down: bool) {
         let at = (self.song.as_ref()).and_then(|s| s.tracks.iter().position(|t| t.id.to_string().as_str() == id));
@@ -712,6 +721,8 @@ impl JamView {
             self.hold_device();
             self.mix_sync(); // off for a song closed; a new one's racks follow its plan
             self.sel.clear();
+            self.track = None;
+            self.lcd.scrub = None; // the typing box goes in `lcd_follow_selection`, which has the window
             self.folders.clear();
             // clip ids are per song: another's would light the wrong region
             self.bounces.failed.clear();
@@ -865,7 +876,8 @@ impl JamView {
                     let at = self.now();
                     self.transport.stop(Instant::now(), self.loop_span());
                     self.transport.pos = at;
-                    self.player.stop();
+                    self.player.stop(); // and ends a take
+                    self.rec_stopped();
                 }
             }
         }
@@ -916,7 +928,8 @@ impl JamView {
         let name = row.name.clone();
         let open = self.vm.open.as_ref();
         let here = open.is_some_and(|o| o.id == song);
-        let busy = open.is_some_and(|o| o.id != song && (o.can_undo || o.pending > 0 || !self.sel.is_empty()));
+        let busy = open.is_some_and(|o| o.id != song && (o.can_undo || o.pending > 0 || !self.sel.is_empty()))
+            || (!here && self.rec.busy());
         if here {
             self.send(JamCmd::JoinPlay);
         } else if busy {
@@ -953,6 +966,9 @@ impl JamView {
         }
         let from = from.round();
         self.player.cycle(self.loop_span());
+        if rec::cant_play(self.player.device_state()).is_some() {
+            self.player.mixer(pf_core::MixerCommand::Retry); // while it stays closed, `engine_check` says so
+        }
         self.player.play_at(from, at);
         // the playhead holds until its moment
         let wait = std::time::Duration::from_secs_f64(((at - wall_ms()) / 1000.0).max(0.0));
@@ -1331,6 +1347,7 @@ impl JamView {
         self.news_at += 1;
         self.seek(ch.at);
         self.sel = BTreeSet::from([ch.clip.to_string()]);
+        self.track = Some(ch.track.to_string());
         self.geo.follow(None, ch.at);
         self.send(JamCmd::Seen { clip: ch.clip });
         cx.notify();
@@ -1702,6 +1719,7 @@ impl JamView {
             items
         } else if let Hit::Region { t, c, .. } = hit(&s, &self.geo, &rows, &self.folders, x, y, self.y0) {
             let key = s.tracks[t].clips[c].key.clone();
+            self.track = Some(s.tracks[t].id.to_string());
             if !self.sel.contains(&key) {
                 self.sel = BTreeSet::from([key]);
             }
@@ -2544,7 +2562,7 @@ impl JamView {
     }
 
     /// Plays for; then the Join offer and jam voice.
-    fn render_together(&self, cx: &mut Context<Self>) -> (Option<gpui::AnyElement>, Vec<gpui::AnyElement>) {
+    fn render_together(&self, cx: &mut Context<Self>) -> (Option<gpui::Stateful<gpui::Div>>, Vec<gpui::AnyElement>) {
         let (mut plays_for, mut out) = (None, vec![]);
         if let Some((song, text)) = &self.join_offer {
             let song = song.clone();
@@ -2577,14 +2595,9 @@ impl JamView {
                 let note = div().flex_none().text_xs().text_color(rgb(pal().muted)).child(text);
                 out.push(note.into_any_element());
             }
-            plays_for = Some(
-                crate::mixer::plays_for_picker("jam-plays-for", &v, move |p, _, cx| {
-                    this.update(cx, |s, cx| s.pick_plays_for(p, cx)).ok();
-                })
-                .w(u(120.))
-                .flex_none()
-                .into_any_element(),
-            );
+            plays_for = Some(crate::mixer::plays_for_picker("jam-plays-for", &v, move |p, _, cx| {
+                this.update(cx, |s, cx| s.pick_plays_for(p, cx)).ok();
+            }));
         }
         out.extend(self.voice_button(cx));
         (plays_for, out)
@@ -2624,14 +2637,14 @@ impl JamView {
             }))
     }
 
-    /// The click menu under the gear: the Loop and Punch bars, Click for all, and the recording's timing.
+    /// The click menu under the gear: the Loop and Punch bars, Click for everyone, and the recording's timing.
     fn render_click_menu(&self, s: &Song, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let bars = self.render_bars(s, cx)?;
         let click_on = self.vm.together.click.is_some();
         let click_all = lamp(
             "jam-click-all",
             "Click for everyone in your voice channel, on the song's tempo".to_owned(),
-            "Click for all",
+            "Click for everyone",
             click_on,
             pal().accent,
         )
@@ -2846,7 +2859,7 @@ impl JamView {
         let gear = tool_btn(
             "jam-bars",
             "settings",
-            "Click settings: Loop and Punch bars, Click for all, the recording's timing",
+            "Click settings: Loop and Punch bars, Click for everyone, the recording's timing",
             self.bars.is_some(),
             pal().accent,
         )
@@ -3047,7 +3060,7 @@ impl JamView {
                     .w(u(HEAD_W))
                     .overflow_hidden()
                     .child(files)
-                    .children(plays_for.filter(|_| !self.inspector)),
+                    .children(plays_for.filter(|_| !self.inspector).map(|p| p.w(u(120.)).flex_none())),
             )
             .child(
                 div()

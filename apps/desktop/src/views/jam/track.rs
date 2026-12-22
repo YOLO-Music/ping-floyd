@@ -122,6 +122,9 @@ impl JamView {
         if self.read_only() {
             return;
         }
+        if let Naming::Track(id) = &what {
+            self.show_track(id);
+        }
         self.naming = Some(what);
         self.name_input.update(cx, |t, cx| t.set_text(now, cx));
         let h = gpui::Focusable::focus_handle(self.name_input.read(cx), cx);

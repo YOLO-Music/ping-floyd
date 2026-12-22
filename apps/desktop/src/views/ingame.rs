@@ -13,9 +13,11 @@ use gpui::{
 use super::call_model::{Mic, call_screen};
 use super::{Shell, in_voice};
 use crate::ingame::{Corner, SIZE, place};
+use crate::mixer::look::LED_AMBER;
 use crate::palette::{GREEN, pal};
 use crate::platform;
-use crate::widgets::a11y::{focus_ring, toggle};
+use crate::widgets::a11y::focus_ring;
+use crate::widgets::lamp::lamp;
 
 /// A person in the overlay.
 #[derive(Debug, Clone, PartialEq)]
@@ -129,10 +131,7 @@ impl Render for Overlay {
             ("overlay-mute", "Mute", muted || deafened, false),
             ("overlay-deafen", "Deafen", deafened, true),
         ] {
-            let mut b = toggle(id, name, on).py_1().rounded_md();
-            if on {
-                b = b.bg(rgb(crate::palette::RED)).text_color(rgb(0x00ff_ffff));
-            }
+            let b = lamp(id, name.into(), name, on, LED_AMBER);
             // click-through until live: only a live overlay ever gets the click
             controls = controls.child(b.on_click(cx.listener(move |o, _, _, cx| o.press(deafen, cx))));
         }

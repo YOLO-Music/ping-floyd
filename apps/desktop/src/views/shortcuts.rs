@@ -13,6 +13,8 @@ use crate::keys::{
 };
 use crate::platform::hotkeys::{HotEvent, Hotkeys};
 use crate::widgets::TextInput;
+use crate::widgets::button::icon_btn;
+use crate::widgets::modal::{card, scrim};
 
 #[allow(missing_docs)] // the macro writes the types
 mod acts {
@@ -133,7 +135,7 @@ impl Shell {
     }
 
     /// Closes whatever dialog is open and gives focus back to what opened it.
-    fn close_dialog(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_dialog(&mut self, cx: &mut Context<Self>) {
         self.switcher = None;
         self.shortcuts = None;
         self.dialog.closing();
@@ -613,14 +615,10 @@ impl Shell {
         };
         let t = cx.weak_entity();
         Some(
-            div()
+            scrim()
                 .id("dialog-backdrop")
-                .absolute()
-                .size_full()
-                .flex()
-                .justify_center()
+                .items_start()
                 .pt(gpui::rems(80. / 16.))
-                .bg(gpui::rgba(0x0000_0099))
                 .on_click(move |_, _, cx| {
                     t.update(cx, Self::close_dialog).ok();
                 })
@@ -894,36 +892,30 @@ impl Shell {
             .as_ref()
             .map(|s| (s.recording.is_some(), s.status.clone()))?;
         let t = cx.weak_entity();
-        let close = div()
-            .id("shortcuts-close")
-            .role(Role::Button)
-            .aria_label("Close")
+        let close = icon_btn("shortcuts-close", "x", "Close", None)
             .track_focus(&self.dialog.first)
-            .tab_stop(true)
-            .focus_visible(|s| s.border_2().border_color(rgb(pal().focus)))
-            .px_2()
-            .child(crate::widgets::icon("x", 14., gpui::rgb(super::pal().muted)))
             .on_click(move |_, _, cx| {
                 t.update(cx, Self::close_dialog).ok();
             });
-        let mut body = div()
+        let mut body = card(520.)
             .id("shortcuts")
             .role(Role::Dialog)
             .aria_label("Keyboard shortcuts")
             .key_context(if recording { "Dialog Recording" } else { "Dialog" })
             .on_click(|_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, _, cx| s.record(ev, cx)))
-            .w(gpui::rems(520. / 16.))
             // the MIDI pedal rows made it taller than 480 px: scroll inside the window, never spill out of the panel
             .max_h(gpui::relative(0.85))
             .overflow_y_scroll()
-            .flex()
-            .flex_col()
             .gap_1()
-            .p(gpui::rems(24. / 16.))
-            .rounded(gpui::rems(12. / 16.))
-            .bg(rgb(pal().deep))
-            .child(div().flex().justify_between().child("Keyboard shortcuts").child(close));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child("Keyboard shortcuts")
+                    .child(close),
+            );
         for (acc, what) in SHORTCUTS {
             body = body.child(
                 div()

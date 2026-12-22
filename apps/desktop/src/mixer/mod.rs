@@ -26,7 +26,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, WindowHandle,
     WindowOptions, div, point, px, rgb, size,
 };
-use pf_core::{AddGuess, MixerCommand, MixerVm, SlotAt, StripId};
+use pf_core::{AddGuess, DeviceChoiceVm, MixerCommand, MixerVm, SlotAt, StripId};
 use pf_proto::MemberId;
 use tokio::sync::{mpsc, watch};
 
@@ -94,6 +94,8 @@ pub(crate) enum Open {
     Actions(SlotAt),
     /// The plug-in picker for a slot.
     Picker(SlotAt),
+    /// The list of inputs for a strip's device.
+    Source(StripId),
 }
 
 /// A strip being dragged by its grip.
@@ -589,9 +591,12 @@ impl MixerWindow {
             .collect();
         self.inputs.resize(vm.strips.len(), meter::SILENT_DB);
         if let Some(
-            Open::Settings(id) | Open::Actions(SlotAt { strip: id, .. }) | Open::Picker(SlotAt { strip: id, .. }),
+            Open::Settings(id)
+            | Open::Source(id)
+            | Open::Actions(SlotAt { strip: id, .. })
+            | Open::Picker(SlotAt { strip: id, .. }),
         ) = self.open
-            && !vm.strips.iter().any(|s| s.id == id)
+            && (!vm.strips.iter().any(|s| s.id == id) || (vm.taking && self.open == Some(Open::Source(id))))
         {
             self.open = None;
         }
@@ -599,6 +604,7 @@ impl MixerWindow {
         if !news.is_empty() {
             self.say(news.join(" "), cx);
         }
+        self.adding &= !vm.taking;
         self.vm = vm;
         cx.notify();
     }
@@ -712,7 +718,7 @@ impl MixerWindow {
 
     /// Move a strip to place `to` (a drag, ← →, or its menu), and say so.
     pub(crate) fn move_strip(&mut self, id: StripId, to: usize, cx: &mut Context<Self>) {
-        let Some(s) = self.vm.strips.iter().find(|s| s.id == id) else {
+        let Some(s) = self.vm.strips.iter().find(|s| s.id == id).filter(|_| !self.vm.taking) else {
             return;
         };
         let to = to.min(self.vm.strips.len().saturating_sub(1));
@@ -823,6 +829,18 @@ pub(crate) fn sends(
     }
 }
 
+/// `e` with its click, or shown off while a take runs (core refuses then too).
+pub(crate) fn take_locked<E>(e: E, taking: bool, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> E
+where
+    E: StatefulInteractiveElement + Styled,
+{
+    if taking {
+        e.opacity(0.4).aria_disabled(true)
+    } else {
+        e.on_click(click)
+    }
+}
+
 /// A small labelled button.
 pub(crate) fn chip(id: impl Into<gpui::ElementId>, label: String, text: String) -> gpui::Stateful<gpui::Div> {
     picked_chip(id, label, text, false)
@@ -884,6 +902,11 @@ where
 
 /// A row of a list inside a panel: a menu row, as a button.
 pub(crate) fn menu_row(id: impl Into<gpui::ElementId>, label: String, text: String) -> gpui::Stateful<gpui::Div> {
+    menu_face(id, label).child(div().flex_1().min_w(px(0.)).truncate().child(text))
+}
+
+/// A `menu_row` with nothing in it yet.
+pub(crate) fn menu_face(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
     let named = label.clone();
     let row = div()
         .id(id)
@@ -892,7 +915,20 @@ pub(crate) fn menu_row(id: impl Into<gpui::ElementId>, label: String, text: Stri
         .aria_label(label)
         .focusable()
         .tab_stop(true);
-    focus_ring(row_face(row)).child(div().flex_1().min_w(px(0.)).truncate().child(text))
+    focus_ring(row_face(row))
+}
+
+/// Which one device `id` is among those with its name (two mics of one model): 1, 2… by id, so it keeps its number
+/// from one listing to the next. `None` for a name of its own.
+pub(crate) fn twin_number(devices: &[DeviceChoiceVm], id: &str) -> Option<usize> {
+    let name = &devices.iter().find(|d| d.id == id)?.name;
+    let mut alike: Vec<&str> = devices
+        .iter()
+        .filter(|d| d.name == *name)
+        .map(|d| d.id.as_str())
+        .collect();
+    alike.sort_unstable();
+    (alike.len() > 1).then(|| alike.iter().position(|a| *a == id).map_or(1, |k| k + 1))
 }
 
 /// `#rrggbb` as a colour; anything else is the console's gray.
@@ -1003,10 +1039,11 @@ impl Render for MixerWindow {
             div().id("add-closed").child(
                 icon_chip("add", "Add input".into(), "plus", "Add input")
                     .track_focus(&self.add_focus)
-                    .aria_disabled(!self.vm.can_add)
+                    .aria_disabled(!self.vm.can_add || self.vm.taking)
+                    .when(self.vm.taking, |d| d.opacity(0.4))
                     .on_click(move |_, _, cx| {
                         t.update(cx, |m, cx| {
-                            m.adding = m.vm.can_add;
+                            m.adding = m.vm.can_add && !m.vm.taking;
                             m.apps = None;
                             cx.notify();
                         })
@@ -1122,7 +1159,7 @@ impl MixerWindow {
             devices = devices.child(div().text_color(rgb(pal().muted)).child(text.clone()));
         }
         for (k, d) in self.vm.devices.iter().enumerate() {
-            devices = devices.child(
+            devices = devices.child(take_locked(
                 div()
                     .id(("device", k))
                     .role(Role::RadioButton)
@@ -1136,8 +1173,18 @@ impl MixerWindow {
                     .tab_stop(true)
                     .map(|e| face(e, d.picked).gap_1())
                     .child(d.name.clone())
-                    .child(div().text_size(px(10.)).opacity(0.7).child(d.detail.clone()))
-                    .on_click(sends(&this, MixerCommand::Device(d.id.clone()))),
+                    .children(twin_number(&self.vm.devices, &d.id).map(|k| format!("#{k}")))
+                    .child(div().text_size(px(10.)).opacity(0.7).child(d.detail.clone())),
+                self.vm.taking,
+                sends(&this, MixerCommand::Device(d.id.clone())),
+            ));
+        }
+        if self.vm.taking {
+            devices = devices.child(
+                div()
+                    .debug_selector(|| "devices-locked".into())
+                    .text_color(rgb(pal().muted))
+                    .child("Stop the take to change inputs"),
             );
         }
         div()
@@ -1152,6 +1199,9 @@ impl MixerWindow {
                     .id("moved")
                     .role(Role::Status)
                     .text_color(rgb(pal().muted))
+                    // a long one must not push the devices and Rescan off the window
+                    .min_w(px(0.))
+                    .truncate()
                     .child(t)
             }))
             .children((self.drops.0 > self.drops.2).then(|| {
