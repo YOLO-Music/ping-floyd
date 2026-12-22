@@ -21,6 +21,7 @@ use pf_core::{MixerCommand, StripVm};
 use pf_engine::{DeviceState, JamArmTake, JamTakeDone};
 use serde_json::Value;
 
+use super::keymap::{self, Do};
 use super::model::Track;
 use super::{JamView, btn, u};
 use crate::mixer::meter::Meter;
@@ -1007,14 +1008,24 @@ impl JamView {
     #[allow(clippy::too_many_lines)] // the bar's record controls, one after another
     pub(super) fn render_rec(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let tip = match self.rec.phase {
-            Phase::Idle => "Record the armed inputs (R)",
-            Phase::Locking(_) => "Waiting for the room's record lock: click to give up",
-            Phase::Recording { .. } => "Stop recording (R or Space)",
-            Phase::Stopping { .. } => "Saving the take",
+            Phase::Idle => keymap::tip(cx, "Record the armed inputs", Do::Record),
+            Phase::Locking(_) => "Waiting for the room's record lock: click to give up".into(),
+            Phase::Recording { .. } => {
+                let keys: Vec<String> = [Do::Record, Do::Play]
+                    .map(|d| keymap::hint(cx, d))
+                    .into_iter()
+                    .filter(|k| !k.is_empty())
+                    .collect();
+                match keys.join(" or ") {
+                    k if k.is_empty() => "Stop recording".into(),
+                    k => format!("Stop recording ({k})"),
+                }
+            }
+            Phase::Stopping { .. } => "Saving the take".into(),
         };
         let on = self.rec.busy();
         let mut out = vec![
-            tool_btn("jam-rec", "circle", tip, on, REC)
+            tool_btn("jam-rec", "circle", &tip, on, REC)
                 .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
                 .on_click(cx.listener(|s, _, _, cx| s.record(cx)))
                 .into_any_element(),
