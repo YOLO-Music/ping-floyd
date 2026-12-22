@@ -281,7 +281,7 @@ struct Store<S, C, I, R> {
     status: Option<ClientMsg>,
     nonce: u64,
     /// Members' profile pictures and profiles, by id. A resumed welcome keeps those of friends not back yet.
-    pics: BTreeMap<MemberId, String>,
+    pics: BTreeMap<MemberId, std::sync::Arc<str>>,
     profiles: BTreeMap<MemberId, Profile>,
     /// Signed-in accounts not here, by `who` (worker only).
     offline: BTreeMap<String, OfflineVm>,

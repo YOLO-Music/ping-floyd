@@ -176,7 +176,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             pinned: false,
             reply,
             image: chat.image.as_ref().map(|src| ImageVm {
-                src: src.clone(),
+                src: src.as_str().into(),
                 w: chat.w,
                 h: chat.h,
             }),
@@ -415,7 +415,11 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         vm.edited = m.edited == Some(true);
         vm.pinned = m.pinned == Some(true);
         vm.reply.clone_from(&m.reply);
-        vm.image = m.image.clone().map(|src| ImageVm { src, w: m.w, h: m.h });
+        vm.image = (m.image.as_deref()).map(|src| ImageVm {
+            src: src.into(),
+            w: m.w,
+            h: m.h,
+        });
         vm.poll = m.poll.as_ref().map(|p| PollVm {
             question: p.question.clone(),
             options: p

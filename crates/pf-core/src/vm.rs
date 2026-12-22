@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::Serialize;
 
@@ -79,7 +80,7 @@ pub struct RoomVm {
     /// The display name an admin gave the room, to show in place of its address.
     pub name: Option<String>,
     /// The room's picture, a PNG or GIF data URL.
-    pub pic: Option<String>,
+    pub pic: Option<Arc<str>>,
     pub open: bool,
     /// Babytalk is on.
     pub babytalk: bool,
@@ -216,7 +217,7 @@ pub struct FileVm {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageVm {
-    pub src: String,
+    pub src: Arc<str>,
     pub w: Option<u32>,
     pub h: Option<u32>,
 }
@@ -315,7 +316,7 @@ revised!(ChatVm);
 pub struct StickerVm {
     pub name: String,
     /// A PNG, GIF or WebP data URL.
-    pub pic: Option<std::sync::Arc<str>>,
+    pub pic: Option<Arc<str>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -368,7 +369,7 @@ pub struct PersonVm {
     /// Gone from the roster after our reconnect, kept for up to 20 s in case they're back.
     pub ghost: bool,
     /// Their profile picture (a JPEG data URL); `None`: a letter avatar.
-    pub pic: Option<String>,
+    pub pic: Option<Arc<str>>,
     /// Their name colour and font, and about me.
     pub profile: Option<Profile>,
     /// No signed identity, on a room server (listed under Guests). Always false on a host, which checks none.
@@ -389,7 +390,7 @@ pub struct PersonVm {
 pub struct OfflineVm {
     pub who: String,
     pub name: String,
-    pub pic: Option<String>,
+    pub pic: Option<Arc<str>>,
     pub seen: Ms,
 }
 
