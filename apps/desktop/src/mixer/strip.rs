@@ -63,6 +63,7 @@ pub(super) fn compact_rows(height: f32, slots: usize) -> (usize, f32) {
 
 /// Which of a strip's parts are drawn here: on the strip, or (the others) in its settings.
 #[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // five independent parts, each shown here or not
 struct Rows {
     mic: bool,
     noise: bool,
@@ -756,7 +757,7 @@ impl MixerWindow {
                 }
                 match self.open {
                     Some(Open::Actions(o)) if o == at => {
-                        rack = rack.child(actions(slot, at, n, this, &self.focus.first))
+                        rack = rack.child(actions(slot, at, n, this, &self.focus.first));
                     }
                     Some(Open::Picker(o)) if o == at => rack = rack.child(self.picker(at, n, this)),
                     _ => {}
