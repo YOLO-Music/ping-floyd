@@ -404,6 +404,9 @@ if (batch)
   const t = midi.tracks[0],
     c = t.clips[0];
   for (const ifv of [1, 2, '1', null]) changeCase([midi], { do: 'clip', song: midi.id, track: t.id, clip: c.id, notes: [480, 240, 62, 90], ifv }, MEMBERS[0], { now: 8 });
+  // and a region with an uploaded dry take keeps it
+  const dry = { ...midi, tracks: [{ ...t, clips: [{ ...c, dry: { key: 'k1', blob: 'd1', ext: 'flac', size: 10 } }] }] };
+  changeCase([dry], { do: 'clip', song: midi.id, track: t.id, clip: c.id, notes: [480, 240, 62, 90], ifv: 1 }, MEMBERS[0], { now: 8 });
 }
 
 // ---------- jam-pass's helpers

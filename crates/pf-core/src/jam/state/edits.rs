@@ -117,6 +117,19 @@ fn order_edit(shown: &Value, msg: &Value) -> Option<Edit> {
     })
 }
 
+/// A step that puts a whole note list back says which version it saw (`ifv`), so the room refuses it when another's
+/// change is still on its way here (#676).
+fn on_these_notes(shown: &Value, mut m: Value) -> Value {
+    let v = (m.get("notes").is_some())
+        .then(|| clips_of(shown).find(|c| same(get(c, "id"), m.get("clip"))))
+        .flatten()
+        .and_then(|c| get(c, "v").cloned());
+    if let (Some(v), Some(o)) = (v, m.as_object_mut()) {
+        o.insert("ifv".to_owned(), v);
+    }
+    m
+}
+
 /// The undo entry for an op the user made, from the song as shown (clip edits, splits and joins: today's undo).
 fn edit_of(shown: &Value, msg: &Value, copies: f64) -> Option<Edit> {
     if op_of(msg) == "order" {
@@ -414,7 +427,9 @@ impl JamState {
         let (Some(shown), id, mut made) = (o.shown.clone(), o.id.clone(), o.made.clone()) else {
             return;
         };
-        let msgs: Option<Vec<Value>> = s.edits.iter().map(|e| edit_step(&shown, e, dir)).collect();
+        let msgs: Option<Vec<Value>> = (s.edits.iter())
+            .map(|e| edit_step(&shown, e, dir).map(|m| on_these_notes(&shown, m)))
+            .collect();
         let Some(msgs) = msgs else {
             self.status = Some("Someone changed that take since: nothing to undo there.".into());
             return;

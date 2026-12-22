@@ -9,19 +9,19 @@ use pf_core::jam::roll::{Change, PPQ};
 use super::geo::{Geo, KEYS_W, ROW, RULER_H, VEL_H, name};
 use super::{GRIDS, HEIGHT, Region, STRENGTHS, paint};
 use crate::palette::pal;
+use crate::views::jam::bar::bar_well;
 use crate::views::jam::keys::{
     Back, BackBar, Copy, Delete, DrawNote, Duplicate, Fit, Fwd, FwdBar, GainDown, GainUp, Join, NextNote, NoteDown,
     NoteUp, OctaveDown, OctaveUp, Paste, PrevNote, Quantize, SelectAll, Split, ZoomIn, ZoomOut,
 };
 use crate::views::jam::{JamView, btn, u, un};
 use crate::widgets::a11y::focus_ring;
-use crate::widgets::button::{pick, small};
+use crate::widgets::button::tool_text;
+use crate::widgets::lamp::lamp;
 
-/// One of a toolbar row's choices.
-fn choice(id: (&'static str, usize), text: &'static str, tip: String, on: bool) -> gpui::Stateful<gpui::Div> {
-    small(pick(id, text, on))
-        .aria_label(SharedString::from(tip))
-        .aria_selected(on)
+/// A switch or one of a set of choices, lit as the jam bar lights its own (S M L XL, Follow).
+fn lit(id: impl Into<gpui::ElementId>, text: &'static str, tip: String, on: bool, w: f32) -> gpui::Stateful<gpui::Div> {
+    lamp(id, tip, text, on, pal().accent).flex_none().w(u(w)).h(u(22.))
 }
 
 fn words(text: impl Into<SharedString>) -> gpui::Div {
@@ -154,11 +154,71 @@ impl JamView {
             Some((n, _)) if n > 1 => format!("{n} notes selected"),
             _ => format!("{} notes", r.visible().len()),
         };
-        let toggle = |id: &'static str, text: &'static str, tip: &'static str, on: bool| {
-            small(pick(id, text, on)).aria_label(tip).aria_selected(on)
-        };
-        let group = || div().flex().items_center().gap(u(2.));
+        let group = || div().flex().items_center().gap(u(6.));
         let edit = |b: gpui::Stateful<gpui::Div>| b.when(locked.is_some(), |d| d.opacity(0.4));
+        let grids = bar_well().children(GRIDS.iter().enumerate().map(|(i, &(step, text))| {
+            let tip = format!("Grid {text}");
+            lit(("jam-roll-grid", i), text, tip, self.roll.grid == step, 34.).on_click(cx.listener(
+                move |s, _, _, cx| {
+                    s.roll.grid = step;
+                    cx.notify();
+                },
+            ))
+        }));
+        let strengths = bar_well().children(STRENGTHS.iter().zip(["50%", "75%", "100%"]).map(|(&pc, text)| {
+            let tip = format!("Quantize strength {text}");
+            lit(
+                ("jam-roll-strength", usize::from(pc)),
+                text,
+                tip,
+                self.roll.strength == pc,
+                38.,
+            )
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.roll.strength = pc;
+                cx.notify();
+            }))
+        }));
+        let snap = lit(
+            "jam-roll-snap",
+            "Snap",
+            "Snap to the grid (Alt overrides)".into(),
+            self.roll.snap,
+            42.,
+        )
+        .on_click(cx.listener(|s, _, _, cx| {
+            s.roll.snap = !s.roll.snap;
+            cx.notify();
+        }));
+        let quantize = edit(tool_text(
+            "jam-roll-quantize",
+            "Quantize",
+            "Quantize (the selection, or every note)",
+            62.,
+        ))
+        .on_click(cx.listener(|s, _, _, cx| s.roll_quantize(cx)));
+        let steps = [
+            ("jam-roll-oct-down", "−12", "Transpose down an octave", -12),
+            ("jam-roll-down", "−1", "Transpose down a semitone", -1),
+            ("jam-roll-up", "+1", "Transpose up a semitone", 1),
+            ("jam-roll-oct-up", "+12", "Transpose up an octave", 12),
+        ]
+        .map(|(id, text, tip, dk)| {
+            edit(tool_text(id, text, tip, 32.)).on_click(cx.listener(move |s, _, _, cx| {
+                s.roll_change(Change::Move { dt: 0, dk }, true, cx);
+            }))
+        });
+        let velocity = lit(
+            "jam-roll-velocity",
+            "Velocity",
+            "Velocity lane".into(),
+            self.roll.velocity,
+            60.,
+        )
+        .on_click(cx.listener(|s, _, _, cx| {
+            s.roll.velocity = !s.roll.velocity;
+            cx.notify();
+        }));
         let mut bar = div()
             .flex()
             .flex_none()
@@ -168,74 +228,10 @@ impl JamView {
             .gap_y(u(3.))
             .px_2()
             .py(u(3.))
-            .child(
-                group()
-                    .child(
-                        toggle(
-                            "jam-roll-snap",
-                            "Snap",
-                            "Snap to the grid (Alt overrides)",
-                            self.roll.snap,
-                        )
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.roll.snap = !s.roll.snap;
-                            cx.notify();
-                        })),
-                    )
-                    .children(GRIDS.iter().enumerate().map(|(i, &(step, text))| {
-                        let tip = format!("Grid {text}");
-                        choice(("jam-roll-grid", i), text, tip, self.roll.grid == step).on_click(cx.listener(
-                            move |s, _, _, cx| {
-                                s.roll.grid = step;
-                                cx.notify();
-                            },
-                        ))
-                    })),
-            )
-            .child(
-                group()
-                    .child(
-                        edit(btn(
-                            "jam-roll-quantize",
-                            "Quantize",
-                            "Quantize (the selection, or every note)",
-                        ))
-                        .on_click(cx.listener(|s, _, _, cx| s.roll_quantize(cx))),
-                    )
-                    .children(STRENGTHS.iter().enumerate().map(|(i, &pc)| {
-                        let text = ["50%", "75%", "100%"][i];
-                        let tip = format!("Quantize strength {text}");
-                        choice(("jam-roll-strength", i), text, tip, self.roll.strength == pc).on_click(cx.listener(
-                            move |s, _, _, cx| {
-                                s.roll.strength = pc;
-                                cx.notify();
-                            },
-                        ))
-                    })),
-            )
-            .child(
-                group().child(words("Transpose").mr(u(2.))).children(
-                    [
-                        ("jam-roll-oct-down", "−12", "Transpose down an octave", -12),
-                        ("jam-roll-down", "−1", "Transpose down a semitone", -1),
-                        ("jam-roll-up", "+1", "Transpose up a semitone", 1),
-                        ("jam-roll-oct-up", "+12", "Transpose up an octave", 12),
-                    ]
-                    .map(|(id, text, tip, dk)| {
-                        edit(btn(id, text, tip)).on_click(cx.listener(move |s, _, _, cx| {
-                            s.roll_change(Change::Move { dt: 0, dk }, true, cx);
-                        }))
-                    }),
-                ),
-            )
-            .child(
-                toggle("jam-roll-velocity", "Velocity", "Velocity lane", self.roll.velocity).on_click(cx.listener(
-                    |s, _, _, cx| {
-                        s.roll.velocity = !s.roll.velocity;
-                        cx.notify();
-                    },
-                )),
-            )
+            .child(group().child(bar_well().child(snap)).child(grids))
+            .child(group().child(bar_well().child(quantize)).child(strengths))
+            .child(group().child(words("Transpose")).child(bar_well().children(steps)))
+            .child(bar_well().child(velocity))
             .child(words(picked));
         if let Some(why) = locked {
             bar = bar.child(
