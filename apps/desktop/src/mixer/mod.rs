@@ -1,5 +1,6 @@
 //! The mixer in its own window (#957): strips side by side in a lane that scrolls sideways, To call (the master)
 //! on the right, meters at 30 Hz. It draws `pf-core`'s `MixerVm` and sends `MixerCommand`s; it decides nothing.
+pub(crate) use crate::widgets::lamp::lamp;
 mod daw;
 pub mod engine;
 mod friends;
@@ -30,7 +31,7 @@ use pf_proto::MemberId;
 use tokio::sync::{mpsc, watch};
 
 use self::engine::Engine;
-use self::meter::{Meter, Readout};
+use self::meter::Meter;
 pub use self::saved::FileStorage;
 use crate::palette::pal;
 use crate::views::ears::Track;
@@ -39,6 +40,7 @@ use crate::views::{
     UnreadPrev, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::widgets::a11y::{Announcer, FocusRule, disclosure, focus_ring};
+use crate::widgets::strip::readout_color;
 use crate::widgets::{TextInput, fader};
 
 const LIT: u32 = 0x00a6_e3a1;
@@ -824,69 +826,6 @@ pub(crate) fn sends(
     }
 }
 
-/// A lamp: a switch a screen reader reads as on or off, lit in `color` when on.
-pub(crate) fn lamp(
-    id: impl Into<gpui::ElementId>,
-    label: String,
-    text: &'static str,
-    on: bool,
-    color: u32,
-) -> gpui::Stateful<gpui::Div> {
-    let named = label.clone();
-    div()
-        .id(id)
-        .debug_selector(move || named)
-        .role(Role::Switch)
-        .aria_label(label)
-        .aria_toggled(if on {
-            accesskit::Toggled::True
-        } else {
-            accesskit::Toggled::False
-        })
-        .focusable()
-        .tab_stop(true)
-        .flex_1()
-        .h(px(look::LAMP_H))
-        .rounded(px(6.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(gpui::rems(11. / 16.))
-        .font_weight(gpui::FontWeight::BOLD)
-        .border_1()
-        .map(|d| {
-            if on {
-                // lit: the colour over the strip, a ring and a glow
-                d.bg(gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(look::tint(color, 0.34), 0.),
-                    gpui::linear_color_stop(look::tint(color, 0.20), 1.),
-                ))
-                .border_color(look::tint(color, 0.6))
-                .shadow(vec![look::glow(color, 12., 0.4)])
-                .text_color(rgb(look::lamp_text(color)))
-            } else {
-                let (top, bottom) = if look::light() {
-                    (0xfb_fbfc, 0xe9_eaed)
-                } else {
-                    (0x3a_3c42, 0x2f_3136)
-                };
-                d.bg(gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(rgb(top), 0.),
-                    gpui::linear_color_stop(rgb(bottom), 1.),
-                ))
-                .border_color(rgb(look::line()))
-                .text_color(rgb(pal().muted))
-            }
-        })
-        // hover and press (instant: GPUI has no timed transitions), and the focus ring on a layer outside the lamp
-        .hover(move |s| s.border_color(look::tint(color, 0.8)))
-        .active(|s| s.opacity(0.85))
-        .focus_visible(|s| s.shadow(vec![look::ring()]))
-        .child(text)
-}
-
 /// A small labelled button.
 pub(crate) fn chip(id: impl Into<gpui::ElementId>, label: String, text: String) -> gpui::Stateful<gpui::Div> {
     chip_of(id, label).child(text)
@@ -913,14 +852,6 @@ fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui
         .text_size(gpui::rems(11. / 16.))
         .bg(rgb(pal().row));
     focus_ring(chip)
-}
-
-pub(crate) fn readout_color(r: Readout) -> u32 {
-    match r {
-        Readout::Plain => pal().muted,
-        Readout::Amber => look::ink(AMBER),
-        Readout::Red => look::ink(RED),
-    }
 }
 
 /// `#rrggbb` as a colour; anything else is the console's gray.
