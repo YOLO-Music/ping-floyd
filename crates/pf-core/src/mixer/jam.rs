@@ -66,7 +66,7 @@ impl Mixer {
             strip.input.name = Some(t.name);
             strip.input.gain = from_db(t.gain_db);
             strip.input.pan = Some(t.pan.clamp(-1.0, 1.0));
-            if self.seat(&mut strip, t.instrument) {
+            if !t.unplaced && self.seat(&mut strip, t.instrument) {
                 moved.push(self.strips.len() + self.jam.len());
             }
             self.jam.push(strip);

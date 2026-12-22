@@ -44,6 +44,7 @@ impl App {
                 pan: 0.0,
                 keep: false,
                 instrument: Some(kit),
+                unplaced: false,
             }],
         });
         let notes = (0..200).map(|i| JamNote {

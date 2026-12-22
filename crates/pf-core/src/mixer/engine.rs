@@ -17,6 +17,8 @@ pub struct JamRack {
     pub keep: bool,
     /// The uid of the instrument it plays its notes with, in slot 0.
     pub instrument: Option<String>,
+    /// The track has an instrument whose plug-in isn't known here (yet): the one saved stays.
+    pub unplaced: bool,
 }
 
 /// A strip's mix as the engine takes it.
