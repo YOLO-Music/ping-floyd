@@ -194,26 +194,33 @@ impl Shell {
                     .child(picker_tabs(stickers, cx))
                     .child(field.clone());
                 let g = s.chat.gifs.clone().filter(|g| g.stickers == stickers);
+                let mut own = false;
                 if stickers {
                     let typed = g.as_ref().map_or("", |g| g.q.as_str());
-                    col = col.children(s.room_sticker_tiles(&into, typed, cx));
+                    let tiles = s.room_sticker_tiles(&into, typed, cx);
+                    own = tiles.is_some();
+                    col = col.children(tiles);
                 }
                 let Some(g) = g else {
                     return col.into_any_element();
                 };
-                if let Some(e) = g.error {
+                // "GIF search isn't set up" says nothing about the room's own stickers
+                if let Some(e) = g.error.filter(|_| !stickers) {
                     return col
                         .child(
                             div()
                                 .id("find-error")
                                 .role(Role::Alert)
                                 .aria_label(e.clone())
-                                .text_color(rgb(if stickers { pal().muted } else { pal().error }))
+                                .text_color(rgb(pal().error))
                                 .child(e),
                         )
                         .into_any_element();
                 }
                 if g.results.is_empty() {
+                    if own && !g.loading {
+                        return col.into_any_element();
+                    }
                     let say = match (g.loading, stickers) {
                         (true, _) => "Looking…",
                         (false, true) => "No stickers found.",

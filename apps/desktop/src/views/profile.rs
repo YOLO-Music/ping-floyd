@@ -8,13 +8,13 @@ use gpui::{
     Point, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, rgb,
 };
 use pf_core::people::{
-    self, ABOUT_MAX, CHAT_FONTS, ClearAfter, DND_FOR, NAME_COLORS, NAME_FONTS, Shown, band_of, chips,
+    self, ABOUT_MAX, CHAT_FONTS, ClearAfter, DND_FOR, NAME_COLORS, NAME_FONTS, Shown, band_of, chips, last_seen,
 };
-use pf_core::{Command, PersonVm};
+use pf_core::{Command, OfflineVm, PersonVm};
 use pf_proto::{AdminReq, MemberId, Ms, Presence, Profile};
 
 use super::Shell;
-use super::people::{avatar, font_family, next_midnight, now_ms, styled_name};
+use super::people::{avatar, days_ago, font_family, next_midnight, now_ms, styled_name};
 use crate::me::avatar_from;
 use crate::palette::pal;
 use crate::widgets::MenuItem;
@@ -45,6 +45,24 @@ fn act(
 
 fn btn(id: impl Into<SharedString>, label: impl Into<SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
     pick(gpui::ElementId::Name(id.into()), label.into(), primary)
+}
+
+/// A card's picture, over the band's edge, and name.
+fn card_body(name: &str, pic: Option<&str>, shown: Shown, profile: Option<&Profile>) -> gpui::Div {
+    let ring = div()
+        .p_1()
+        .rounded_full()
+        .bg(rgb(pal().panel))
+        .w(gpui::rems(80. / 16.))
+        .child(avatar(name, pic, Some(shown), 72.));
+    div()
+        .px_3()
+        .mt(gpui::rems(-36. / 16.))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(ring)
+        .child(styled_name(name, profile).text_size(gpui::rems(18. / 16.)))
 }
 
 /// One segment of a row of choices: lit when picked.
@@ -378,11 +396,44 @@ impl Shell {
         if card.as_ref().is_some_and(|id| self.person(id).is_none()) {
             self.close_card(cx);
         }
-        let open = self.people_ui.card.is_some();
+        let offline = (self.people_ui.offline_card.as_ref())
+            .and_then(|who| self.people.offline.iter().find(|o| o.who == *who))
+            .cloned();
+        // they came in: their card is the member list's now
+        if offline.is_none() && self.people_ui.offline_card.is_some() {
+            self.close_card(cx);
+        }
+        let open = self.people_ui.card.is_some() || offline.is_some();
         let first = self.people_ui.card_focus.first.clone();
         self.people_ui.card_focus.settle(window, cx, open, Some(&first));
+        if let Some(o) = offline {
+            return Some(self.render_offline_card(&o, cx));
+        }
         let id = self.people_ui.card.clone()?;
         self.render_card(&id, window, cx)
+    }
+
+    /// The card of someone in the Offline list: Message, and Invite to… (the invite waits for them, #548).
+    fn render_offline_card(&mut self, o: &OfflineVm, cx: &mut Context<Self>) -> AnyElement {
+        let (who, name) = (o.who.clone(), o.name.clone());
+        let message = btn("card-message", "Message", true)
+            .flex_1()
+            .on_click(cx.listener(move |s, _, _, cx| {
+                // an account's inbox key is its who
+                s.inbox.core.open(&who, &name);
+                s.open_conversation(Some(who.clone()), cx);
+            }));
+        let (who, name) = (o.who.clone(), o.name.clone());
+        let invite = (!self.invite_rooms(&o.who, cx).is_empty()).then(|| {
+            btn("card-invite", "Invite to…", false).on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
+                let items = s.invite_rooms(&who, cx);
+                s.open_menu(format!("Invite {name} to…"), e.position(), items, w, cx);
+            }))
+        });
+        let body = card_body(&o.name, o.pic.as_deref(), Shown::Offline, None)
+            .child(div().text_color(rgb(pal().muted)).child(last_seen(days_ago(o.seen.0))))
+            .child(div().flex().gap_2().py_2().child(message).children(invite));
+        self.card_shell(&o.name, None, body, cx)
     }
 
     /// The person card: a band in their colour, a bigger picture with its dot, name, status, about me, chips; Message
@@ -432,20 +483,7 @@ impl Shell {
             vm.ringing = (self.rang.as_ref()).is_some_and(|(id, until)| *id == p.id && now < *until);
             super::ears::draw_card_voice(&vm, &p.id, &p.name, &on, window, cx)
         });
-        let ring = div()
-            .p_1()
-            .rounded_full()
-            .bg(rgb(pal().panel))
-            .w(gpui::rems(80. / 16.))
-            .child(avatar(&p.name, p.pic.as_deref(), Some(shown), 72.));
-        let body = div()
-            .px_3()
-            .mt(gpui::rems(-36. / 16.))
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(ring)
-            .child(styled_name(&p.name, p.profile.as_ref()).text_size(gpui::rems(18. / 16.)))
+        let body = card_body(&p.name, p.pic.as_deref(), shown, p.profile.as_ref())
             .when(!line.is_empty() && shown != Shown::Offline, |d| {
                 d.child(div().text_color(rgb(pal().muted)).child(line))
             })
@@ -462,7 +500,12 @@ impl Shell {
                     .child(more),
             )
             .children(voice);
-        let card = popover_frame("person-card", p.name.clone())
+        Some(self.card_shell(&p.name, p.profile.as_ref(), body, cx))
+    }
+
+    /// The card's frame: a band in their colour over `body`, where it was opened; a press outside or Escape closes it.
+    fn card_shell(&self, name: &str, profile: Option<&Profile>, body: gpui::Div, cx: &mut Context<Self>) -> AnyElement {
+        let card = popover_frame("person-card", name.to_owned())
             .track_focus(&self.people_ui.card_focus.first)
             .w(gpui::rems(300. / 16.))
             .text_size(gpui::rems(1.))
@@ -484,10 +527,10 @@ impl Shell {
                 div()
                     .h(gpui::rems(48. / 16.))
                     .rounded_t_lg()
-                    .bg(rgb(band_of(&p.name, p.profile.as_ref()))),
+                    .bg(rgb(band_of(name, profile))),
             )
             .child(body);
-        Some(match self.people_ui.card_at {
+        match self.people_ui.card_at {
             Some(at) => gpui::anchored()
                 .position(at)
                 .snap_to_window()
@@ -498,7 +541,7 @@ impl Shell {
                 .top(gpui::rems(48. / 16.))
                 .left(gpui::rems(210. / 16.))
                 .into_any_element(),
-        })
+        }
     }
 
     fn status_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
