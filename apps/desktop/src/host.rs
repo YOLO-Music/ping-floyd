@@ -51,6 +51,12 @@ impl Host {
         slot(&self.relay).as_ref().map(|r| r.addr.port())
     }
 
+    /// Whether the running host can't save its chat just now; it changes as saving fails and works again.
+    #[must_use]
+    pub fn save_failed(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        slot(&self.relay).as_ref().map(Relay::save_failed)
+    }
+
     /// How many are in the hosted room, this computer's own window included.
     #[must_use]
     pub fn people(&self) -> usize {

@@ -258,3 +258,32 @@ fn review_928_junk_is_an_error_not_a_silent_skip() {
     assert!(parse_server(r#"{"t":"error","msg":"nope","code":"somethingNew"}"#).is_err());
     assert!(matches!(parse_server("pong"), Ok(None)));
 }
+
+/// One entry this version can't read (a stored message from elsewhere) is left out; the welcome and its other entries stay.
+#[test]
+fn an_unreadable_entry_does_not_cost_the_message() {
+    let w = samples("server", "welcome")
+        .into_iter()
+        .find(|w| w["lite"] != true)
+        .unwrap();
+    let odd = serde_json::json!({"id": 1, "channel": "general", "text": "x", "reply": {"id": 5_000_000_000_u64}});
+    let mut bad = w.clone();
+    bad["history"] = serde_json::json!({"general": [odd]});
+    let good = w["history"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find_map(|v| v.as_array().unwrap().first())
+        .unwrap();
+    bad["history"]["general"].as_array_mut().unwrap().push(good.clone());
+    bad["jams"] = serde_json::json!([7]);
+    let got: ServerMsg = serde_json::from_value(bad).unwrap();
+    let back = serde_json::to_value(got).unwrap();
+    assert_eq!(
+        norm(back["history"]["general"].clone()),
+        norm(serde_json::json!([good]))
+    );
+    assert_eq!(back["jams"], serde_json::json!([]));
+    let chat: ServerMsg = serde_json::from_str(r#"{"t":"jamChat","channel":"jam:x","msgs":[7],"mine":[]}"#).unwrap();
+    assert_eq!(serde_json::to_value(chat).unwrap()["msgs"], serde_json::json!([]));
+}

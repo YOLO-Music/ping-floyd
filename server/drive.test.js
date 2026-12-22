@@ -166,6 +166,9 @@ test('link: admins only; state is one-time and bound to the room, the admin key 
     assert.deepEqual(last(room), { to: 'me', t: 'notice', text: 'Only room admins can do that.' });
   }
   assert.equal(room.kv.size, 0);
+  await d.driveMessage(room, 'me', alice, { t: 'drive', do: 'unlink' }); // nothing linked: the status, to them alone
+  assert.deepEqual([last(room).to, last(room).t, last(room).linked], ['me', 'drive', false]);
+  assert.equal(room.kv.size, 0);
   const unset = { ...room, env: { ...env, DRIVE_KEY: undefined } };
   await d.driveMessage(unset, 'me', alice, { t: 'drive', do: 'link' });
   assert.match(last(room).text, /isn't set up/);

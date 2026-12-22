@@ -1,12 +1,11 @@
 //! Fuzzes the parse path: whatever a stranger sends, the room never panics and keeps answering. The room is driven
 //! directly (no sockets), as the actor does. `PF_FUZZ_CASES` sets the cases (the CI run is short; 60 s is about 200000).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use pf_relay::room::{Config, Out, Room};
+use pf_relay::room::{Config, LineRx, Room, line};
 use proptest::prelude::*;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 
-fn room() -> (Room, mpsc::UnboundedReceiver<Out>) {
+fn room() -> (Room, LineRx) {
     let dir = std::env::temp_dir().join(format!("pf-fuzz-{}", std::process::id()));
     let mut r = Room::new(
         &Config {
@@ -15,7 +14,7 @@ fn room() -> (Room, mpsc::UnboundedReceiver<Out>) {
         },
         None,
     );
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = line();
     r.open_conn(1, "127.0.0.1".into(), "127.0.0.1:1".into(), tx);
     r.frame(1, &json!({"t": "join", "name": "fuzz", "password": "pw"}).to_string());
     (r, rx)
@@ -83,7 +82,7 @@ proptest! {
             r.frame(1, m);
         }
         // the room still answers
-        while rx.try_recv().is_ok() {}
+        while rx.try_recv().is_some() {}
         r.frame(1, &json!({"t": "time", "c": 1.0}).to_string());
         r.sweep();
         let _ = r.snapshot();
@@ -96,7 +95,7 @@ proptest! {
             r.frame(1, f);
         }
         // and before joining
-        let (tx, _rx2) = mpsc::unbounded_channel();
+        let (tx, _rx2) = line();
         r.open_conn(2, "10.0.0.2".into(), String::new(), tx);
         for f in &frames {
             r.frame(2, f);

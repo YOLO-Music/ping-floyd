@@ -45,6 +45,45 @@ pub(crate) mod double_option {
     }
 }
 
+/// Lists that a welcome or a page of messages stands on: an entry we can't read is left out, not the whole message with
+/// it (a stored message from a newer server, or a bad one, must not keep people out of a room).
+pub(crate) mod readable {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, de::IgnoredAny};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry<T> {
+        Good(T),
+        Bad(IgnoredAny),
+    }
+
+    fn good<T>(v: Vec<Entry<T>>) -> Vec<T> {
+        v.into_iter()
+            .filter_map(|e| match e {
+                Entry::Good(t) => Some(t),
+                Entry::Bad(_) => None,
+            })
+            .collect()
+    }
+
+    pub fn list<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Vec<T>, D::Error> {
+        Vec::deserialize(d).map(good)
+    }
+
+    pub fn maybe_list<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<T>>, D::Error> {
+        Option::deserialize(d).map(|v| v.map(good))
+    }
+
+    pub fn by_channel<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<BTreeMap<String, Vec<T>>, D::Error> {
+        let m: BTreeMap<String, Vec<Entry<T>>> = Deserialize::deserialize(d)?;
+        Ok(m.into_iter().map(|(k, v)| (k, good(v))).collect())
+    }
+}
+
 /// Every `t` a client sends, and every `jam` `do`. Anything else is a message from a newer app: ignore it.
 pub(crate) const CLIENT_T: &[&str] = &[
     "join", "chat", "forward", "react", "edit", "delete", "pin", "vote", "pins", "search", "typing", "read",
