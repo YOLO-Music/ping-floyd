@@ -600,8 +600,8 @@ impl JamView {
         if !self.mix.on {
             return None;
         }
-        // tall enough for a rack and a fader, never more than half the window and a bit
-        let tall = (f32::from(window.viewport_size().height) * 0.55).clamp(300., 470.);
+        // tall enough for a rack and a fader, and never so tall the tracks above are gone (a 720 high window)
+        let tall = (f32::from(window.viewport_size().height) * 0.5).clamp(300., 470.);
         let mut row = div()
             .id("jam-console")
             .flex()
