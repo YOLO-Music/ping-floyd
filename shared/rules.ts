@@ -665,7 +665,8 @@ export { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searc
 // ---------- jam room (renderer/jam.js): a shared, stripped-down DAW timeline per song. Both servers keep the songs
 // (worker: the jam_songs table; host.ts: "!jam" in chat.json) and the audio (worker: 1 MB rows of jam_chunks; host.ts:
 // files in a jam folder). These helpers decide every change; the servers only store what they return.
-// A song: { id, name, bpm, beats, by, ts, changed, next, tracks: [track] }
+// A song: { id, name, bpm, beats, by, ts, changed, next, tracks: [track], key? (display only), countIn? (0-2 bars),
+// loop? ({ from, to } in bars from 0, the default loop), editors? ('creator': only its maker and admins record and edit) }
 // a track: { id, name, by, gain (0-2), pan (-1..1), stereo, mute, color? (0-11), eq?, clips: [clip] }; eq: a browser strip's
 // EQ (renderer/presets.ts eqOf: { low, mid, freq, high, hp }), kept only while off flat
 // a clip: { id, blob, ext, by, size, ts, start, in, length, lanes?, lane?, gain?, fadeIn?, fadeOut?, comp?, end?, drive? }:
@@ -1060,6 +1061,8 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
   };
   // song notes on the region `to` instead (a split's right part, a join's whole), at the same place
   const reanchor = (ok, to) => song.comments && { comments: song.comments.map((n) => (ok(n) ? { ...n, clip: to.id, at: commentAt(song, n) - to.start } : n)) };
+  // notes (talk, as the chat) and a copy (the copier's own) stay open; delsong has its own, stricter rule
+  if (song.editors === 'creator' && !mine(song) && !['comment', 'dupsong', 'delsong'].includes(msg.do)) return { error: CLOSED };
   // a delete: what it frees, against the songs as they are after it
   // a region may go on this track: the same kind (audio or instrument), and nobody recording there
   const placeOn = (dest, c) => {
@@ -1099,7 +1102,24 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
                 .trimEnd() || undefined
             : null;
       if (text === null) return { error: `Song notes are text up to ${SONG_TEXT} characters.` };
+      // the settings (#629): absent keeps, '' / null / 'everyone' clears
+      const key = msg.key === undefined ? song.key : typeof msg.key === 'string' ? plain(msg.key, 12) || undefined : null;
+      if (key === null) return { error: 'A key is a short text.' };
+      const countIn = msg.countIn === undefined ? song.countIn : msg.countIn === null ? undefined : (jamInt(msg.countIn, 0, 2) ?? null);
+      if (countIn === null) return { error: 'The count-in is 0, 1 or 2 bars.' };
+      let loop = msg.loop === null ? undefined : song.loop;
+      if (msg.loop !== undefined && msg.loop !== null) {
+        const from = jamInt(msg.loop.from, 0, LOOP_BARS - 1),
+          to = jamInt(msg.loop.to, (from ?? 0) + 1, LOOP_BARS);
+        if (from === undefined || to === undefined) return { error: 'A loop goes from one bar to a later one.' };
+        loop = { from, to };
+      }
+      if (msg.editors !== undefined && !['everyone', 'creator'].includes(msg.editors)) return { error: 'Everyone, or the maker and admins.' };
+      if (msg.editors !== undefined && !mine(song)) return { error: "Only the song's maker or a room admin can change who records and edits." };
+      const editors = msg.editors === undefined ? song.editors : msg.editors === 'creator' ? 'creator' : undefined;
       if (busy.length && (bpm !== song.bpm || beats !== song.beats)) return { error: `${busy[0].name} is recording: the tempo and meter wait for the take.` };
+      if (busy.length && JSON.stringify([key, countIn, loop, editors]) !== JSON.stringify([song.key, song.countIn, song.loop, song.editors]))
+        return { error: `${busy[0].name} is recording: the song's settings wait for the take.` };
       // MIDI regions move with the beat (audio stays put: Logic without Flex); their bounces are then out of date
       const at = (s) => Math.min(HOUR, Math.round((s * song.bpm) / bpm));
       const tracks =
@@ -1118,12 +1138,12 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
                   }
                 : t
             );
-      return changed(tracks, { name, bpm, beats, text });
+      return changed(tracks, { name, bpm, beats, text, key, countIn, loop, editors });
     }
     case 'dupsong': {
       // anyone: a copy to try an idea on, theirs; its clips play the same blobs (counted once, freed with the last song playing them)
       if (songs.length >= JAM.SONGS) return { error: `A room holds ${JAM.SONGS} songs. Delete one first.` };
-      const { byKey, ...copy } = song;
+      const { byKey, editors, ...copy } = song; // the copy is theirs: open to all until they say
       return { song: { ...copy, id: crypto.randomUUID(), name: `${plain(song.name, 35)} copy`, by: me.name, ...byKeyOf(me), ts: now, changed: now } };
     }
     case 'addtrack': {
@@ -1489,6 +1509,8 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
       if (!mine(song)) return { error: 'Only whoever made the song (or an admin) can delete it.' };
       return freeing({ removed: song.id }, clipsOf(song));
     case 'upload': {
+      // said on the ticket: jamAdd and jamMove check again when the bytes land
+      const editor = song.editors === 'creator' && { editor: true };
       // a take (into msg.track, or a new track) or an imported file (a new track named msg.name)
       const sizeBad = !Number.isInteger(msg.size) || msg.size < 1 || msg.size > (caps.drive ? JAM.DRIVE_MAX : JAM.FILE_MAX);
       const sizeError = { error: caps.drive ? 'A file can be up to 1 GB.' : `A file can be up to ${MB(JAM.FILE_MAX)}.` };
@@ -1507,7 +1529,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
         // (jamUsed reads the clip's by); upgrade if bounces fill rooms
         const full = jamRoom(songs, msg.size, me, caps);
         if (full) return { error: full };
-        return { upload: { song: song.id, track: track.id, bounce: r.id, name: plain(msg.name, 40), ext: msg.ext, size: msg.size, pre, tail, end, v, ...(caps.drive && { drive: true }) } };
+        return { upload: { song: song.id, track: track.id, bounce: r.id, name: plain(msg.name, 40), ext: msg.ext, size: msg.size, pre, tail, end, v, ...(caps.drive && { drive: true }), ...editor } };
       }
       if (msg.clip !== undefined) {
         // or a move: a take in room storage to the linked Drive, same bytes (jamMove); anyone may
@@ -1518,7 +1540,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
         if (!Number.isInteger(f.size) || f.size < 1) return { error: "That take's size is unknown." };
         const full = jamRoom(songs, f.size, { name: f.by }, caps); // its maker's bytes, as on the Drive
         if (full) return { error: full };
-        return { upload: { song: song.id, track: track.id, clip: clip.id, blob: f.blob, name: plain(msg.name, 40), ext: f.ext ?? clip.ext, size: f.size, drive: true, move: true } };
+        return { upload: { song: song.id, track: track.id, clip: clip.id, blob: f.blob, name: plain(msg.name, 40), ext: f.ext ?? clip.ext, size: f.size, drive: true, move: true, ...editor } };
       }
       if (msg.track !== undefined && !track) return { error: 'That track is gone.' };
       if (track?.sound) return { error: 'Audio goes on an audio track: this one plays an instrument.' };
@@ -1553,13 +1575,16 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
           ...(lanes?.length && { lanes, lane }),
           ...(into && { into: into.id }),
           ...(dry && { dry }),
-          ...(caps.drive && { drive: true })
+          ...(caps.drive && { drive: true }),
+          ...editor
         }
       };
     }
   }
   return { error: 'Unknown jam change.' };
 }
+const CLOSED = "Only the song's maker or a room admin can record or edit this song.";
+const LOOP_BARS = 20000; // an hour at 300 BPM, one beat a bar, is 18000
 // what someone else's lock on a track refuses there (a take onto it, an import, a retake into or move of its takes too); its mix stays open
 const HELD = ['deltrack', 'clip', 'copy', 'split', 'join', 'delclip', 'dellane', 'upload', 'midi'];
 const newTrack = (song, name, me, sound?) => ({
@@ -1582,6 +1607,7 @@ const withNotes = (old, s) => (old.comments ? { ...s, comments: settle(old, s.tr
 function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps }: JamCaps & { now?: number } = {}) {
   const song = songs.find((s) => s.id === up.song);
   if (!song) return { error: 'That song is gone.' };
+  if (song.editors === 'creator' && !up.editor) return { error: CLOSED };
   const full = jamRoom(songs, up.size, me, { ...caps, drive: up.drive });
   if (full) return { error: full };
   let track = song.tracks.find((t) => t.id === up.track),
@@ -1641,6 +1667,7 @@ function jamMove(songs, up, file, { locks = [] }: any = {}) {
   const held = locks.find((l) => l.id !== up.id && l.song === up.song && (!l.tracks || l.tracks.includes(up.track)));
   if (held) return { error: `${held.name} is recording: wait for the take.` };
   const song = songs.find((s) => s.id === up.song);
+  if (song?.editors === 'creator' && !up.editor) return { error: CLOSED };
   const track = song?.tracks.find((t) => t.id === up.track);
   const clip = track?.clips.find((c) => c.id === up.clip);
   const f = clip && filesOf(clip).find((x) => x.blob === up.blob);
