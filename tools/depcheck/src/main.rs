@@ -102,6 +102,7 @@ const OWN_CONTROLS: &[(&str, usize)] = &[
     ("apps/desktop/src/views/inbox.rs", 2),
     ("apps/desktop/src/views/ingame.rs", 1),
     ("apps/desktop/src/views/jam/bar.rs", 2),
+    ("apps/desktop/src/views/jam/groups/head.rs", 2),
     ("apps/desktop/src/views/jam/heads.rs", 2),
     ("apps/desktop/src/views/jam/inspector.rs", 1),
     ("apps/desktop/src/views/jam/keys_board.rs", 1),
