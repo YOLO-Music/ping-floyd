@@ -61,10 +61,10 @@ use regions::{
     put_place,
 };
 pub use riffs::{file_add, file_change, riff_add, riff_change, riff_of, riff_text, riffs_in};
-use room_limits::{end_of, files_of, freed_of, mb, restale, room_check, segments_of};
+use room_limits::{dry_key, dry_stored, end_of, files_of, freed_of, mb, restale, room_check, segments_of};
 pub use room_limits::{jam_files, jam_room, jam_used};
 pub use shown::{jam_list, jam_locks_of, jam_shown, jam_song_for, rec_of};
-use uploads::upload_change;
+use uploads::{dry_change, upload_change};
 pub use uploads::{jam_add, jam_move};
 
 /// Extra fields spread over a song: `None` removes the key (JS `undefined`).

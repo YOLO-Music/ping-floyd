@@ -34,12 +34,22 @@ pub struct Eq {
     pub hp: f64,
 }
 
-/// The dry copy of a take, kept on its recorder's computer.
+/// The dry copy of a take, kept on its recorder's computer; once its maker uploads it (#476), the stored file too.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, optional_fields)]
 pub struct Dry {
     pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<bool>,
 }
 
 /// A loop take's pass, and a take folder's lane (which carries its own file).
@@ -546,6 +556,14 @@ pub enum JamReq {
     },
     Unlock,
     Upload(Upload),
+    /// Upload a take's dry copy (#476): its maker only.
+    Dry {
+        song: SongId,
+        key: String,
+        ext: String,
+        size: u32,
+        req: u32,
+    },
     Riff {
         channel: String,
         size: u32,

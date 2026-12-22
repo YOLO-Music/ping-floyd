@@ -539,3 +539,90 @@ fn a_flac_take_cut_off_with_the_app_is_placed_by_what_the_engine_kept() {
     }
     let _ = std::fs::remove_dir_all(&d);
 }
+
+fn fetched(fx: &Effects) -> Vec<String> {
+    let blob = |e: &JamEvent| match e {
+        JamEvent::Fetch { file, .. } => Some(file.blob.clone()),
+        _ => None,
+    };
+    fx.events.iter().filter_map(blob).collect()
+}
+
+/// A region with an uploaded dry take (#476) flipped to Dry on a computer that never had it: the take as it is plays
+/// until the dry file has downloaded, then the dry one does. The dry file isn't fetched with the song.
+#[test]
+fn an_uploaded_dry_take_downloads_when_first_asked_for() {
+    let d = dir("drydown");
+    let (mut a, _) = launch(&d, 1_000);
+    a.command(JamCmd::Open("s1".into()), 1_000);
+    let mut s = song();
+    s["tracks"][0]["clips"] = json!([{ "id": 2, "blob": "wet", "ext": "wav", "by": "bob", "start": 0, "in": 0,
+        "length": 480, "dry": { "key": "k", "blob": "drb", "ext": "flac", "size": 9, "by": "bob" } }]);
+    let fx = a.frame(&json!({ "t": "jamSong", "song": s }).to_string(), 1_000);
+    assert_eq!(fetched(&fx), ["wet"]);
+    let fx = a.command(
+        JamCmd::Fetched {
+            blob: "wet".into(),
+            ok: true,
+        },
+        1_100,
+    );
+    assert!(fetched(&fx).is_empty(), "never with the song");
+    let fx = a.command(JamCmd::Dry(vec![json!(2)]), 1_200);
+    assert_eq!(fetched(&fx), ["drb"]);
+    let fx = a.command(
+        JamCmd::Fetched {
+            blob: "drb".into(),
+            ok: true,
+        },
+        1_300,
+    );
+    let plan = format!("{:?}", fx.events);
+    let cached = cache_file(&d, "drb", "flac").unwrap();
+    assert!(
+        plan.contains(&format!("{:?}", cached.to_string_lossy())),
+        "the plan follows: {plan}"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_dry_take_uploads_once_and_its_file_stays() {
+    let d = dir("dryup");
+    let (mut a, _) = launch(&d, 1_000);
+    a.command(JamCmd::Open("s1".into()), 1_000);
+    a.frame(&json!({ "t": "jamSong", "song": song() }).to_string(), 1_000);
+    let fx = a.command(JamCmd::UploadDry("k".into()), 1_100);
+    assert!(fx.send.is_empty());
+    assert_eq!(a.vm().status.as_deref(), Some("That dry take isn't on this computer."));
+    let dry = pf_core::jam::files::dry_file(&d, "k", "flac").unwrap();
+    std::fs::create_dir_all(dry.parent().unwrap()).unwrap();
+    std::fs::write(&dry, b"fLaC-bytes").unwrap();
+    let fx = a.command(JamCmd::UploadDry("k".into()), 1_200);
+    let ask = fx.send.iter().find(|f| f["do"] == "dry").expect("asked");
+    assert_eq!(
+        (&ask["song"], &ask["key"], &ask["ext"], &ask["size"]),
+        (&json!("s1"), &json!("k"), &json!("flac"), &json!(10))
+    );
+    assert!(a.command(JamCmd::UploadDry("k".into()), 1_300).send.is_empty(), "once");
+    let (out, path) = ticket(&mut a, &ask["req"].clone(), 1_400);
+    assert_eq!(path, dry);
+    a.command(
+        JamCmd::Uploaded {
+            out,
+            result: Ok("blob1".into()),
+        },
+        1_500,
+    );
+    assert!(dry.exists(), "the local dry take stays");
+    assert!(a.vm().transfers.is_empty());
+    // a refusal is final: no row left to ask again
+    let fx = a.command(JamCmd::UploadDry("k".into()), 2_000);
+    let req = fx.send.iter().find(|f| f["do"] == "dry").expect("asked")["req"].clone();
+    a.frame(
+        &json!({ "t": "jamTicket", "req": req, "error": "That dry take is uploaded already." }).to_string(),
+        2_100,
+    );
+    assert!(a.vm().transfers.is_empty() && dry.exists());
+    let _ = std::fs::remove_dir_all(&d);
+}

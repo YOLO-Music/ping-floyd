@@ -386,7 +386,7 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
         }
         return port.send(me, { t: 'jamSong', song: song ? jamSongFor(song, me) : { id: str(msg.song).slice(0, 40), deleted: true } });
       }
-      const upload = msg.do === 'upload' || msg.do === 'riff' || msg.do === 'file'; // a riff: a chat message's audio; a file: a chat file (the room server's)
+      const upload = msg.do === 'upload' || msg.do === 'dry' || msg.do === 'riff' || msg.do === 'file'; // a riff: a chat message's audio; a file: a chat file (the room server's)
       const req = Number.isInteger(msg.req) ? msg.req : undefined; // the app's own number for this upload
       const tag = Number.isInteger(msg.req) && msg.req > 0 && msg.req <= 2 ** 31 ? msg.req : undefined; // an edit's own number, echoed to its sender
       const fail = (error: string) => port.send(me, upload ? { t: 'jamTicket', req, error } : { t: 'notice', text: error, ...(tag && { req: tag }) });
@@ -520,6 +520,8 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
   // song's jam voice goes with it: those in it are out of voice (their apps leave when the song leaves their list).
   // me: who made it (an upload's: its ticket's, who may have left since)
   async function jamDone(change: any, me: { id: number; name: string }, created?: boolean, req?: number) {
+    // an uploaded dry take lands on every song that names it: each saved before the first await
+    if (change.songs) return void (await Promise.all(change.songs.map((song) => jamDone({ song }, me))));
     const saved = port.jam.save(change);
     const { song, removed } = change;
     const out = { t: 'jamSong', song: { id: removed, deleted: true }, from: me.id, ...(created && { created }) },
