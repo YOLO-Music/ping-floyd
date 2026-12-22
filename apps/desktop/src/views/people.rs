@@ -46,6 +46,8 @@ pub(crate) struct PeopleUi {
     pub emoji_pick: String,
     /// The status picker's open group.
     pub emoji_tab: usize,
+    /// Where the click that opened the person card was; `None` (opened by keyboard): beside the list.
+    pub card_at: Option<gpui::Point<gpui::Pixels>>,
     /// The status dialog's Clear after picks: `None` keeps the time it has.
     pub presence_after: Option<people::ClearAfter>,
     pub custom_after: Option<people::ClearAfter>,
@@ -339,6 +341,7 @@ impl PeopleUi {
             emoji_search,
             emoji_pick: String::new(),
             emoji_tab: 0,
+            card_at: None,
             presence_after: None,
             custom_after: None,
             pending: None,
@@ -721,6 +724,7 @@ impl Shell {
         } else {
             self.people_ui.card_focus.opening(w, cx);
             self.people_ui.card = Some(id.clone());
+            self.people_ui.card_at = (!w.last_input_was_keyboard()).then(|| w.mouse_position());
         }
         cx.notify();
     }

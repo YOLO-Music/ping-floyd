@@ -18,6 +18,7 @@ use pf_rtc::VideoKind;
 use tokio::sync::mpsc;
 
 use super::call_view::Extras;
+use super::ears::{FLOOR_DB, db_gain, db_text, gain_db};
 use super::shortcuts::CloseDialog;
 use super::{Shell, button, pal};
 use crate::capture::{Preview, Previews};
@@ -220,16 +221,17 @@ fn error(id: &'static str, e: Option<&String>, allow: Option<Allow>) -> Option<g
 }
 
 /// A friend's share sound level: 0 to 100 %, in 5 % steps.
+/// In dB, like every friend's fader; the floor is silence.
 const SHARE_VOLUME: Slider = Slider {
-    min: 0.0,
-    max: 1.0,
-    step: 0.05,
+    min: FLOOR_DB as f64,
+    max: 0.0,
+    step: 0.5,
 };
 
-/// `ears` with the share's sound at `v` (0 to 1) and not muted.
-fn with_share_volume(ears: pf_core::Ears, v: f64) -> pf_core::Ears {
+/// `ears` with the share's sound at `db` and not muted.
+fn with_share_volume(ears: pf_core::Ears, db: f64) -> pf_core::Ears {
     pf_core::Ears {
-        share_volume: SHARE_VOLUME.clamp(v) as f32,
+        share_volume: db_gain(SHARE_VOLUME.clamp(db) as f32),
         share_muted: false,
         ..ears
     }
@@ -731,14 +733,11 @@ impl Shell {
             share_muted: !ears.share_muted,
             ..ears
         };
+        let db = gain_db(if ears.share_muted { 0.0 } else { ears.share_volume });
         let fader = slider(
             "share-vol",
             &format!("{name}'s share volume"),
-            if ears.share_muted {
-                0.0
-            } else {
-                f64::from(ears.share_volume)
-            },
+            f64::from(db),
             SHARE_VOLUME,
             {
                 let (this, name) = (cx.weak_entity(), name.clone());
@@ -776,7 +775,14 @@ impl Shell {
                 .gap_1()
                 .items_center()
                 .child(switch("share-mute", "Sound", "", !ears.share_muted, set(mute)))
-                .child(fader),
+                .child(fader)
+                .child(
+                    div()
+                        .w(gpui::rems(56. / 16.))
+                        .flex_none()
+                        .text_size(gpui::rems(12. / 16.))
+                        .child(db_text(db)),
+                ),
         )
     }
 
@@ -1091,10 +1097,10 @@ mod tests {
             share_muted: true,
             ..pf_core::Ears::default()
         };
-        let e = with_share_volume(ears, 0.4);
-        assert!((e.share_volume - 0.4).abs() < 1e-6 && !e.share_muted);
+        let e = with_share_volume(ears, -8.0);
+        assert!((e.share_volume - db_gain(-8.0)).abs() < 1e-6 && !e.share_muted);
         assert!((with_share_volume(ears, 3.0).share_volume - 1.0).abs() < 1e-6);
-        assert!(with_share_volume(ears, f64::NAN).share_volume.abs() < 1e-6);
+        assert!(with_share_volume(ears, -90.0).share_volume.abs() < 1e-6);
     }
 }
 

@@ -41,8 +41,10 @@ pub struct EmojiGrid<'a> {
     pub tab: usize,
     /// The one in use, marked.
     pub picked: &'a str,
-    /// A tab was pressed. pub on_tab: OnTab,
-    /// An emoji was. pub on_pick: OnPick,
+    /// A tab was pressed.
+    pub on_tab: OnTab,
+    /// An emoji was.
+    pub on_pick: OnPick,
 }
 
 /// The tabs there are.

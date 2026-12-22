@@ -462,9 +462,6 @@ impl Shell {
             .children(voice);
         let card = popover_frame("person-card", p.name.clone())
             .track_focus(&self.people_ui.card_focus.first)
-            .absolute()
-            .top(gpui::rems(48. / 16.))
-            .left(gpui::rems(210. / 16.))
             .w(gpui::rems(300. / 16.))
             .text_size(gpui::rems(1.))
             .pb_2()
@@ -488,7 +485,18 @@ impl Shell {
                     .bg(rgb(band_of(&p.name, p.profile.as_ref()))),
             )
             .child(body);
-        Some(card.into_any_element())
+        Some(match self.people_ui.card_at {
+            Some(at) => gpui::anchored()
+                .position(at)
+                .snap_to_window()
+                .child(card)
+                .into_any_element(),
+            None => card
+                .absolute()
+                .top(gpui::rems(48. / 16.))
+                .left(gpui::rems(210. / 16.))
+                .into_any_element(),
+        })
     }
 
     fn status_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
