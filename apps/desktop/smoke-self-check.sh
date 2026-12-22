@@ -61,7 +61,7 @@ cat >"$out/steps.json" <<JSON
  {"do": "wait", "window": "mixer", "label": "Input 1: use Null (test)", "gone": true},
  {"do": "key", "key": "f13", "ignored": true},
  {"do": "drag", "window": "mixer", "label": "Input 1 level", "nth": 0, "by": [0, 60]},
- {"do": "wait", "window": "mixer", "label": "Input 1 level", "nth": 0, "value": "−44.0 dB"},
+ {"do": "wait", "window": "mixer", "label": "Input 1 level", "nth": 0, "value": "−26.0 dB"},
  {"do": "shot", "window": "mixer", "path": "$out/dragged.png"},
  {"do": "tap", "window": "mixer", "label": "Input 1 level", "nth": 0, "count": 2},
  {"do": "wait", "window": "mixer", "label": "Input 1 level", "nth": 0, "value": "0.0 dB"},

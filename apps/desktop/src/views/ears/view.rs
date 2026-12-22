@@ -323,7 +323,7 @@ pub fn card_voice(
     if vm.ring {
         let (id, r) = (id.clone(), on.clone());
         row = row.child(pressed(
-            small(quiet("card-ring", "Ring")).aria_label(format!("Ring {name} into voice")),
+            quiet("card-ring", "Ring into voice").aria_label(format!("Ring {name} into voice")),
             move |w, cx| r(CallAction::Ring(id.clone()), w, cx),
         ));
     }

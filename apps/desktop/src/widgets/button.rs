@@ -18,6 +18,7 @@ pub fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div
             .tab_stop(true)
             .px_3()
             .py_1()
+            .text_center() // a stretched button's words sit in its middle
             .rounded(gpui::rems(6. / 16.))
             .text_color(rgb(pal().on_accent)),
     )
@@ -68,6 +69,7 @@ fn filled(
             .tab_stop(true)
             .px_3()
             .py_1()
+            .text_center()
             .rounded(gpui::rems(6. / 16.))
             .text_color(rgb(ink)),
     )

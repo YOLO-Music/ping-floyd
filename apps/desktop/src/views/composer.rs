@@ -707,8 +707,8 @@ pub(super) fn format_bar(id: &'static str, ed: &Entity<Editor>, active: Marks) -
         .aria_label("Formatting")
         .flex()
         .flex_wrap()
-        .gap_1()
-        .px_2()
+        .gap_0p5()
+        .px_1()
         .bg(rgb(pal().panel));
     for (mark, label, face, k) in BAR {
         let ed = ed.clone();

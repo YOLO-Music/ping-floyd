@@ -70,6 +70,7 @@ impl Shell {
             "Search messages",
             |s, q| {
                 if !q.trim().is_empty() {
+                    s.asked = Some(q.clone());
                     s.send_command(Command::Search(Search {
                         q,
                         from: None,
@@ -83,11 +84,12 @@ impl Shell {
             cx,
         );
         let field = input.clone();
+        self.asked = None;
         self.open_modal(
             "Search",
             move |s, _, cx| {
                 let col = div().flex().flex_col().gap_2().child(field.clone());
-                let Some(found) = s.chat.search.clone() else {
+                let Some(found) = s.chat.search.clone().filter(|f| Some(&f.q) == s.asked.as_ref()) else {
                     return col.into_any_element();
                 };
                 if found.loading {
