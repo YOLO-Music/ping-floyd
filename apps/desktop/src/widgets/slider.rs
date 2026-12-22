@@ -118,6 +118,21 @@ pub fn slider_capped(
     )
 }
 
+/// A double-click on `slider` runs `reset`, as on a fader or a knob.
+pub fn resets(
+    slider: gpui::Stateful<gpui::Div>,
+    reset: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let reset = Rc::new(reset);
+    slider.on_mouse_down(MouseButton::Left, move |e, window, cx| {
+        if e.click_count == 2 {
+            let reset = reset.clone();
+            // after the press has set the value under the pointer
+            window.defer(cx, move |w, cx| reset(w, cx));
+        }
+    })
+}
+
 type OnChange = Rc<dyn Fn(f64, &mut Window, &mut App)>;
 
 #[allow(
@@ -313,5 +328,62 @@ mod tests {
         assert_eq!(S.at(-10.0, 200.0), 0.0);
         assert_eq!(S.at(500.0, 200.0), 100.0);
         assert_eq!(S.at(10.0, 0.0), 0.0);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod reset_tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{
+        Context, InteractiveElement as _, IntoElement, Modifiers, MouseButton, MouseDownEvent, ParentElement as _,
+        Render, Styled as _, TestAppContext, Window, div, point, px,
+    };
+
+    use super::{Slider, resets, slider};
+
+    struct View(Rc<RefCell<Vec<f64>>>);
+
+    impl Render for View {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let range = Slider {
+                min: 0.0,
+                max: 10.0,
+                step: 1.0,
+            };
+            let (set, back) = (self.0.clone(), self.0.clone());
+            let s = slider(
+                "s",
+                "S",
+                3.0,
+                range,
+                move |v, _, _| set.borrow_mut().push(v),
+                window,
+                cx,
+            );
+            let s = resets(s.debug_selector(|| "s".into()), move |_, _| {
+                back.borrow_mut().push(-1.0);
+            });
+            div().w(px(300.)).child(s)
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_resets_after_the_press(cx: &mut TestAppContext) {
+        let got = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, _| View(got.clone()));
+        let at = cx.debug_bounds("s").unwrap().center();
+        cx.simulate_click(point(at.x, at.y), Modifiers::none());
+        assert!(!got.borrow().contains(&-1.0), "one click only sets");
+        cx.simulate_event(MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: 2,
+            ..MouseDownEvent::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(got.borrow().last(), Some(&-1.0));
     }
 }

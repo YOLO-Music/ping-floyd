@@ -377,7 +377,7 @@ impl MixerWindow {
         if on {
             self.open = None;
             self.adding = false;
-            self.name = None;
+            self.keep_name(cx);
             // the popover's opener is gone with the Inputs view: the focus stays on the tab (Scenes stays open)
             self.shown = (None, false, self.scenes.is_some());
             self.focus = FocusRule::new(cx);

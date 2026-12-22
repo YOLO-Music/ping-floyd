@@ -12,6 +12,7 @@ mod call;
 pub mod chat;
 mod command;
 mod error;
+pub mod inbox;
 pub mod jam;
 mod js;
 pub(crate) mod jsre;
@@ -35,7 +36,7 @@ pub mod testing;
 mod vm;
 
 pub use account::{
-    AccessVm, AccountCommand, AccountCore, AccountEvent, AccountIdentity, AccountVm, DeviceVm, SignedInVm,
+    AccessVm, AccountCommand, AccountCore, AccountEvent, AccountIdentity, AccountVm, DeviceVm, SignedInVm, is_ours,
     spawn_account,
 };
 pub use alerts::{Alert, AlertIn, Badge, Level, alert_of, badge_of, mentions, mute_on};

@@ -155,7 +155,7 @@ impl Shell {
 
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_ui = None;
-        self.notice = None;
+        self.drop_news();
         self.info = None;
         cx.notify();
     }
@@ -298,9 +298,6 @@ impl Shell {
             .child(body);
         if let Some(n) = &self.info {
             col = col.child(div().id("settings-info").role(Role::Status).child(n.clone()));
-        }
-        if let Some(n) = &self.notice {
-            col = col.child(crate::widgets::notice::line("settings-status", n.clone()));
         }
         let main = div()
             .id("settings-main")
@@ -797,7 +794,7 @@ impl Shell {
                             .on_click(click(this, move |s, cx| {
                                 let id = k_id.clone();
                                 s.ask(
-                                    format!("Kick {k_name}? They can rejoin with the password."),
+                                    super::profile::remove_question(&k_name, false),
                                     "Kick",
                                     move |s, _| s.admin(AdminReq::Kick { id }),
                                     cx,
@@ -810,9 +807,7 @@ impl Shell {
                             .on_click(click(this, move |s, cx| {
                                 let id = b_id.clone();
                                 s.ask(
-                                    format!(
-                                        "Ban {b_name}? Nobody on their internet connection can join until you let everyone banned back in."
-                                    ),
+                                    super::profile::remove_question(&b_name, true),
                                     "Ban",
                                     move |s, _| s.admin(AdminReq::Ban { id }),
                                     cx,
@@ -987,9 +982,16 @@ impl Shell {
             ))
             .child(quiet("room-pic-pick", "Choose picture…").on_click(click(this, |_, cx| Self::pick_room_pic(cx))));
         if has {
-            picture = picture.child(quiet("room-pic-remove", "Remove picture").on_click(click(this, |s, _| {
-                s.admin(AdminReq::RoomPic { pic: None });
-            })));
+            picture = picture.child(
+                quiet("room-pic-remove", "Remove picture").on_click(click(this, |s, cx| {
+                    s.ask(
+                        "Remove the room's picture?",
+                        "Remove",
+                        |s, _| s.admin(AdminReq::RoomPic { pic: None }),
+                        cx,
+                    );
+                })),
+            );
         }
         div()
             .flex()

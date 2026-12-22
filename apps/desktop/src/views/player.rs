@@ -729,8 +729,13 @@ fn tiles(s: &Shell, this: &WeakEntity<Shell>, in_voice: bool) -> AnyElement {
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         let (name, url) = (name.clone(), url.clone());
-                        t.update(cx, |s, _| {
-                            s.send_command(Command::Board(BoardReq::Remove { name, url: Some(url) }));
+                        t.update(cx, |s, cx| {
+                            // the whole room's board, and an uploaded sound can't be fetched again
+                            let text = format!("Remove {name} from the room's soundboard?");
+                            let then = move |s: &mut Shell, _: &mut Context<Shell>| {
+                                s.send_command(Command::Board(BoardReq::Remove { name, url: Some(url) }));
+                            };
+                            s.ask(text, "Remove", then, cx);
                         })
                         .ok();
                     }),

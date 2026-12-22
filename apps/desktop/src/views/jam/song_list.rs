@@ -98,6 +98,7 @@ impl JamView {
             .size_full()
             .child(div().text_size(u(18.)).child("Jam room"))
             .child(bar)
+            .children(self.space.clone())
             .child(if labels.is_empty() {
                 div()
                     .text_color(rgb(pal().muted))
@@ -106,7 +107,6 @@ impl JamView {
             } else {
                 songs.into_any_element()
             })
-            .children(self.space.clone())
             .children(self.render_ask(cx))
             .children(self.render_status())
     }
