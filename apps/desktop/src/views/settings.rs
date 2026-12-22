@@ -280,7 +280,12 @@ impl Shell {
                         cx.notify();
                     })),
             )
-            .child(div().id("version").child(self.version_text()));
+            .child(div().id("version").child(self.version_text()))
+            .children(crate::platform::notices_file().map(|file| {
+                quiet("licenses-open", "Licenses")
+                    .text_left()
+                    .on_click(move |_, _, cx| crate::platform::open_file(&file, cx))
+            }));
 
         let body = match section {
             Section::Account => card("Account").child(self.account_section(&this)).into_any_element(),
