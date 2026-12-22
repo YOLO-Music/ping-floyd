@@ -630,12 +630,15 @@ async function songsAndNotes() {
   check('notes: a tap on a pin opens its note with its actions', await r.until(`const d = $('dialog'); return !!d && /late on the two/.test(d.textContent) && ['Jump', 'Reply', 'Resolve', 'Share', 'Edit', 'Delete'].every((w) => [...d.querySelectorAll('.chip')].some((b) => b.textContent.trim() === w))`), await r.evaluate(`return $('dialog')?.textContent ?? 'no sheet'`));
   await clickText(r, 'dialog .chip', 'Reply');
   check('notes: Reply from a pin goes to the note box', await r.until(`return !$('dialog') && document.activeElement === $('.notes form input') && $('.notes form input').placeholder === 'Reply to the note'`), await r.evaluate(`return document.activeElement.outerHTML.slice(0, 120)`));
-  await r.key('Escape');
-  check('notes: Escape lets go of the reply', await r.until(`return $('.notes form input').placeholder !== 'Reply to the note'`));
-  await r.evaluate(`$('.notes form input').blur()`);
   await fill(r, '.notes form input', 'on it');
   await r.evaluate(`$('.notes form').requestSubmit()`);
   check('notes: …and the reply lands on that note', await r.until(`return $('.pin[aria-label*="late on the two"]').getAttribute('aria-label').includes('1 reply')`, 10000));
+  await r.evaluate(`$$('.note button').find((b) => b.textContent.trim() === 'Reply').click()`);
+  await r.until(`return $('.notes form input').placeholder === 'Reply to the note'`);
+  await r.evaluate(`$('.notes form input').focus()`);
+  await r.key('Escape');
+  check('notes: Escape lets go of a reply', await r.until(`return $('.notes form input').placeholder !== 'Reply to the note'`));
+  await r.evaluate(`$('.notes form input').blur()`);
   await setOpen(r, night, false);
   await setOpen(r, sunday, false);
   await sam.send({ t: 'chat', channel: `jam:${sunday}`, text: 'bring the capo @rio' });
