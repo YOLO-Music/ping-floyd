@@ -1,0 +1,112 @@
+//! Off the audio thread: a song's files opened into its tracks and pieces.
+
+use super::{Loader, Piece, STEMS, Song, Track, WHOLE, sample};
+use crate::stream::{Pool, Source};
+use crate::wire::JamTrack;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
+
+impl Song {
+    /// Each streamed piece holds the frames playhead `at` reads (its first, if `at` is before it), so a jump there
+    /// plays at once; a file several pieces share holds the earliest. `jump`: a seek or play just sent, whose frames
+    /// the pieces under it decode first.
+    pub(super) fn cue(&self, at: u64, jump: Option<u64>) {
+        let streams = || {
+            self.tracks
+                .iter()
+                .flat_map(|t| &t.pieces)
+                .filter_map(|p| match &p.audio {
+                    Source::Stream(s) => Some((p, s)),
+                    Source::Whole(_) => None,
+                })
+        };
+        for (_, s) in streams() {
+            s.cue_at.store(crate::stream::NONE, Relaxed);
+        }
+        for (p, s) in streams().filter(|(p, _)| at < p.start + p.len) {
+            s.cue_at.fetch_min(p.at + at.saturating_sub(p.start), Relaxed);
+        }
+        if let Some(j) = jump {
+            for (p, s) in streams().filter(|(p, _)| (p.start..p.start + p.len).contains(&j)) {
+                s.need.store(p.at + (j - p.start), Relaxed); // a hint: the callback's next read moves it on
+            }
+        }
+    }
+}
+
+impl Loader {
+    /// The song for `tracks`: muted tracks and pieces whose file won't decode are left out (logged; tried again
+    /// with the next song).
+    pub(crate) fn song(&mut self, tracks: &[JamTrack]) -> Song {
+        let (mut files, mut failed) = (HashMap::new(), std::collections::HashSet::new());
+        let mut song = Song::default();
+        for t in tracks.iter().filter(|t| !t.mute) {
+            let mut pieces = Vec::new();
+            for p in &t.pieces {
+                let at = sample(p.at);
+                let offset = sample(p.start).cast_signed().wrapping_sub(at.cast_signed());
+                let kept = [WHOLE, offset].into_iter().find_map(|o| {
+                    let k = (p.path.clone(), o);
+                    let s = files.get(&k).cloned().or_else(|| self.files.remove(&k))?;
+                    Some((k, s))
+                });
+                let got = match kept {
+                    Some(x) => Some(x),
+                    None if failed.contains(&p.path) => None,
+                    None => self.open(&p.path, at).map(|s| {
+                        let o = if matches!(s, Source::Whole(_)) { WHOLE } else { offset };
+                        ((p.path.clone(), o), s)
+                    }),
+                };
+                let Some((key, audio)) = got else {
+                    failed.insert(p.path.clone());
+                    continue;
+                };
+                files.insert(key, audio.clone());
+                let frames = audio.frames();
+                pieces.push(Piece {
+                    start: sample(p.start),
+                    at,
+                    len: sample(p.len).min(frames.saturating_sub(at)),
+                    gain: p.gain,
+                    fade_in: sample(p.fade_in),
+                    fade_out: sample(p.fade_out),
+                    audio,
+                });
+            }
+            let stem = t.stem.filter(|&k| k < STEMS);
+            song.stems |= stem.is_some();
+            song.tracks.push(Track {
+                gain: t.gain as f32,
+                bal: [(1.0 - t.pan).min(1.0) as f32, (1.0 + t.pan).min(1.0) as f32],
+                mono: t.mono,
+                pieces,
+                stem,
+            });
+        }
+        self.files = files; // files no song plays now go
+        song
+    }
+}
+
+impl Loader {
+    pub(super) fn new(pool: Option<Pool>) -> Self {
+        Self {
+            files: HashMap::new(),
+            pool,
+        }
+    }
+
+    /// `path` streamed (from `home` on) when long and there's a reader thread, else decoded whole.
+    pub(super) fn open(&self, path: &Path, home: u64) -> Option<Source> {
+        let got = match &self.pool {
+            Some(pool) => pool.open(path, home, u64::MAX),
+            None => pf_files::Reader::open(path)
+                .map_err(|e| e.to_string())
+                .and_then(|mut r| crate::stream::whole(&mut r, u64::MAX)),
+        };
+        got.map_err(|e| eprintln!("jam: {} plays silence: {e}", path.display())) // stderr is engine.log
+            .ok()
+    }
+}

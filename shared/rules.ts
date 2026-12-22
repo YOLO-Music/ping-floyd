@@ -153,7 +153,7 @@ const channelName = (s) => {
 // target: the member msg.id names, if they are in the room.
 function adminError(me, msg, target) {
   if (!me.admin) return 'Only room admins can do that.';
-  if (['kick', 'ban', 'admin', 'unadmin'].includes(msg.do)) {
+  if (['kick', 'ban', 'admin', 'unadmin', 'disconnect'].includes(msg.do)) {
     if (!target) return "They aren't in the room.";
     if (target.id === me.id && msg.do !== 'unadmin') return "You can't do that to yourself.";
     if ((msg.do === 'kick' || msg.do === 'ban') && target.admin) return "Admins can't be removed. Take away their admin first.";
@@ -180,6 +180,19 @@ function channelChange(channels, msg) {
   if (!channels.includes(name)) return { error: `There's no ${tag}${name}.` };
   if (channels.length === 1) return { error: `A room needs at least one ${kind}.` };
   return { name, channels: channels.filter((c) => c !== name) };
+}
+
+// { t: 'admin', do: 'renamechannel'|'renamevoice', name, to } (#667): { from, to, channels } with that one renamed in its
+// place, {} when `to` is its name already, or { error }.
+function renameChange(channels, msg) {
+  const tag = msg.do === 'renamevoice' ? '🔊 ' : '#';
+  const from = channelName(msg.name),
+    to = channelName(msg.to);
+  if (!channels.includes(from)) return { error: `There's no ${tag}${from ?? str(msg.name).slice(0, 24)}.` };
+  if (!to) return { error: 'A channel name is letters, numbers, - or _, up to 24.' };
+  if (to === from) return {};
+  if (channels.includes(to)) return { error: `${tag}${to} already exists.` };
+  return { from, to, channels: channels.map((c) => (c === from ? to : c)) };
 }
 
 // Channel topics (admins: { t: 'admin', do: 'topic', name, text }): plain text up to TOPIC_MAX, '' clears. { name, text,
@@ -245,6 +258,7 @@ const LIMITS: Record<string, any> = {
   rename: { n: 1, ms: 5000, error: 'Wait a few seconds before changing your name again.' },
   change: { n: 10, ms: 2000, error: 'Slow down: too many changes at once.' }, // reactions, edits, deletes, pins
   emoji: { n: 5, ms: 10000, error: 'Slow down: too many emoji changes at once.' }, // room emoji: each is a write of the whole list
+  channelRename: { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }, // a rename rewrites up to a channel's whole history
   roomLook: { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }, // the room's name and picture: a write and a broadcast of up to 64 KB
   state: { n: 30, ms: 10000, error: 'Slow down: too many changes at once.' }, // room server: voice, the clip buffer, status, Mute and Deafen
   // opening a song, per member: each open reads its chat's history (~220 rows; the free plan counts rows read a day)
@@ -403,6 +417,7 @@ export {
   adminError,
   openNotice,
   channelChange,
+  renameChange,
   isMessageChange,
   messageChange,
   LIMITS,
@@ -1115,6 +1130,23 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
       if (msg.sound !== undefined && !sound) return { error: 'Unknown sound.' };
       if (tracksFull()) return tracksFull();
       return changed([...song.tracks, newTrack(song, msg.name, me, sound)], { next: song.next + 1 });
+    }
+    case 'duptrack': {
+      // anyone (#667): a copy right after the track, the maker's, its regions on the same files (as a pasted region:
+      // a file is freed once no region plays it); the song's comments stay with the original
+      if (!track) return { error: 'That track is gone.' };
+      const full =
+        tracksFull() ??
+        clipsFull(track.clips.length) ??
+        notesFull(notesIn({ tracks: [track] })) ??
+        piecesFull(segmentsOf({ tracks: [track] }));
+      if (full) return full;
+      const { byKey: _, ...rest } = track;
+      const copy = { ...rest, id: song.next, name: `${plain(track.name, 35)} copy`, by: me.name, ...byKeyOf(me), clips: track.clips.map((c, i) => ({ ...c, id: song.next + 1 + i })) };
+      return changed(
+        song.tracks.flatMap((x) => (x === track ? [x, copy] : [x])),
+        { next: song.next + 1 + copy.clips.length }
+      );
     }
     case 'track': {
       if (!track) return { error: 'That track is gone.' };

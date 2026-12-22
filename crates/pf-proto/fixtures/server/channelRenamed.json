@@ -1,0 +1,4 @@
+[
+  {"t":"channelRenamed","from":"general","to":"lobby"},
+  {"t":"channelRenamed","from":"lounge","to":"studio","voice":true}
+]

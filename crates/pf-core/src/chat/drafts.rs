@@ -61,6 +61,16 @@ impl Drafts {
             .map(|(_, x)| x.t.as_str())
     }
 
+    /// A renamed channel's draft follows it (#667).
+    pub fn rename(&mut self, room: &str, from: &str, to: &str) {
+        if let Some(channels) = self.0.get_mut(room) {
+            channels.remove(to); // left by an earlier channel of that name
+            if let Some(d) = channels.remove(from) {
+                channels.insert(to.to_owned(), d);
+            }
+        }
+    }
+
     /// Keeps `text` as the channel's draft (blank: drops it).
     pub fn set(&mut self, room: &str, channel: &str, text: &str, now: Now) {
         let r = self.0.entry(room.to_string()).or_default();

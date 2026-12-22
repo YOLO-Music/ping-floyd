@@ -2,6 +2,7 @@
 //! the User settings switches, the badge and title count, and what each new message does (`alert_of`). Headless and
 //! synchronous: the UI feeds it every `ChatVm`, sets where it looks in [`Notifier::view`], and draws [`Notifier::vm`].
 //! The settings live in `Storage` under today's localStorage names, so an account can sync them.
+mod rename;
 #[cfg(test)]
 mod tests;
 

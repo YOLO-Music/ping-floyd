@@ -2,6 +2,7 @@
   {"t":"jam","do":"open","song":"song-1"},
   {"t":"jam","do":"new","name":"Blues","bpm":90,"beats":4},
   {"t":"jam","do":"dupsong","song":"song-1"},
+  {"t":"jam","do":"duptrack","song":"song-1","track":1},
   {"t":"jam","do":"edit","song":"song-1","name":"Blues 2","bpm":100,"beats":3,"text":"verse then chorus"},
   {"t":"jam","do":"delsong","song":"song-1"},
   {"t":"jam","do":"addtrack","song":"song-1","name":"Keys","sound":{"kind":"keys"}},
