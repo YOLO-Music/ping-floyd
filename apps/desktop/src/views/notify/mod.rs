@@ -1105,6 +1105,27 @@ mod shown_tests {
                 s.voice_ui.show_chat = false;
                 s.go_channel(0, cx);
                 assert!(s.channel_shown(), "a channel gone to during the call");
+                // a #channel link clicked in a DM or a song's chat (#1399)
+                let channel = |name: &str| pf_core::ChannelVm {
+                    name: name.into(),
+                    topic: String::new(),
+                    messages: Vec::new(),
+                    read: pf_proto::Ms(0),
+                    unread: 0,
+                    mentions: 0,
+                    typing: Vec::new(),
+                    pins: Vec::new(),
+                };
+                s.chat = Rc::new(pf_core::ChatVm {
+                    channels: vec![channel("general"), channel("random")],
+                    ..pf_core::ChatVm::default()
+                });
+                for name in ["random", "random"] {
+                    s.people_ui.dm = Some(MemberId(2));
+                    s.pane = Pane::Jam;
+                    assert!(s.open_channel_link(name, cx));
+                    assert!(s.channel_shown() && s.channel == 1, "the link shows its channel");
+                }
             })
             .unwrap();
     }
