@@ -128,7 +128,23 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         if self.api.st.get("account").is_none() || !self.stamps.values().any(|s| s.up) {
             return None;
         }
+        // a list replaces the account's whole: what it holds now is united into ours first, so nothing unseen is lost
+        let mut doc = None;
+        if sync::LISTS.iter().any(|k| self.stamps.get(*k).is_some_and(|s| s.up)) {
+            let Ok(a) = self.settings(json!({})).await else {
+                self.wait = RETRY_TICKS;
+                return None;
+            };
+            if sync::unite(&self.api.st, &mut self.stamps, &a.settings, self.clock.now_ms()) {
+                self.event(AccountEvent::ListsChanged);
+            }
+            self.save_stamps();
+            doc = Some(a.settings);
+        }
         let mut set = sync::waiting(&self.api.st, &self.stamps);
+        if set.is_empty() && doc.is_some() {
+            return doc;
+        }
         // the racks in a write of their own, next tick: beside 64 KB of settings they'd pass the server's body limit
         if set.len() > 1 {
             set.remove("racks");
@@ -136,6 +152,13 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         if let Ok(out) = self.settings(json!({ "set": set })).await {
             let skipped = out.skipped.unwrap_or_default();
             for (k, e) in &set {
+                // what the account now holds, to tell a later rename here from one elsewhere
+                if matches!(k.as_str(), "scenes" | "stripPresets")
+                    && !skipped.contains(k)
+                    && let Some(v) = &e.v
+                {
+                    self.api.st.set(&format!("{k}:base"), v);
+                }
                 // sent (a skipped one too: never kept)
                 if let Some(s) = self.stamps.get_mut(k)
                     && s.t == e.t.0

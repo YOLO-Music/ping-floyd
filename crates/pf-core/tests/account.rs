@@ -828,3 +828,205 @@ async fn racks_go_up_in_a_write_of_their_own() {
     assert_eq!(with, [1], "once, alone");
     assert!(sets.iter().any(|s| s.get("people").is_some()));
 }
+
+// Scenes, strip presets and deleted ids follow the account, and only a real delete removes one (#1426).
+
+fn id(n: u8) -> String {
+    format!("{n}{n}{n}{n}{n}{n}{n}{n}-1111-4111-8111-111111111111")
+}
+
+fn scene(n: u8, name: &str) -> Value {
+    json!({"id": id(n), "name": name, "at": 1, "inputs": [{"id": "mic"}]})
+}
+
+fn preset(n: u8) -> Value {
+    json!({"id": id(n), "name": format!("Preset {n}"), "at": 1, "strip": {"gain": 1}})
+}
+
+fn entry(v: &Value) -> Value {
+    json!({"v": v.to_string(), "t": 5})
+}
+
+/// The ids in a stored list, sorted.
+fn ids(text: Option<&str>) -> Vec<String> {
+    let list: Vec<Value> = text.map_or_else(Vec::new, |t| serde_json::from_str(t).unwrap());
+    let mut out: Vec<String> = (list.iter())
+        .map(|x| x.as_str().or_else(|| x["id"].as_str()).unwrap()[..1].to_owned())
+        .collect();
+    out.sort();
+    out
+}
+
+fn held(doc: &Mutex<Value>, k: &str) -> Vec<String> {
+    ids(doc.lock().unwrap()[k]["v"].as_str())
+}
+
+fn here(st: &MemStorage, k: &str) -> Vec<String> {
+    ids(st.get(k).as_deref())
+}
+
+/// A launch's sync, then long enough for every tick's push.
+async fn synced(st: &MemStorage, http: FakeHttp) -> AccountCore {
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    core
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_computer_with_none_takes_the_accounts_scenes_and_removes_nothing() {
+    // with no stamps, and with an older copy's stamps (waiting to go up) for values this store doesn't have
+    let older = r#"{"scenes":[5,"zz",true],"stripPresets":[5,"zz",true],"presetsGone":[5,"zz",true]}"#;
+    for stamps in [None, Some(older)] {
+        let (http, doc, sets) = keeping(json!({
+            "scenes": entry(&json!([scene(1, "A")])),
+            "stripPresets": entry(&json!([preset(2)])),
+            "presetsGone": entry(&json!([id(9)])),
+        }));
+        let st = signed_in("pw pw pw pw");
+        if let Some(s) = stamps {
+            st.set("accountSync", s);
+        }
+        synced(&st, http).await;
+        assert_eq!(here(&st, "scenes"), ["1"]);
+        assert_eq!(here(&st, "stripPresets"), ["2"]);
+        assert_eq!(held(&doc, "scenes"), ["1"]);
+        assert_eq!(held(&doc, "stripPresets"), ["2"]);
+        assert_eq!(held(&doc, "presetsGone"), ["9"]);
+        for set in sets.lock().unwrap().iter() {
+            for k in ["scenes", "stripPresets", "presetsGone"] {
+                assert!(set[k]["v"] != Value::Null || set.get(k).is_none(), "{k} removed");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn scenes_from_before_are_united_with_the_accounts() {
+    let (http, doc, _) = keeping(json!({
+        "scenes": entry(&json!([scene(1, "A")])),
+        "stripPresets": entry(&json!([preset(2)])),
+    }));
+    let st = signed_in("pw pw pw pw");
+    st.set("scenes", &json!([scene(3, "B")]).to_string());
+    st.set("stripPresets", &json!([preset(4)]).to_string());
+    synced(&st, http).await;
+    assert_eq!(held(&doc, "scenes"), ["1", "3"]);
+    assert_eq!(here(&st, "scenes"), ["1", "3"]);
+    assert_eq!(held(&doc, "stripPresets"), ["2", "4"]);
+    assert_eq!(here(&st, "stripPresets"), ["2", "4"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delete_here_or_elsewhere_removes_and_stays_removed() {
+    let (http, doc, _) = keeping(json!({"scenes": entry(&json!([scene(1, "A"), scene(2, "B"), scene(3, "C")]))}));
+    let st = signed_in("pw pw pw pw");
+    let core = synced(&st, http).await;
+    // here, as the mixer deletes
+    st.set("scenes", &json!([scene(2, "B"), scene(3, "C")]).to_string());
+    st.set("presetsGone", &json!([id(1)]).to_string());
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(held(&doc, "scenes"), ["2", "3"]);
+    assert_eq!(held(&doc, "presetsGone"), ["1"]);
+    drop(core);
+    // elsewhere
+    let (http, doc, _) = keeping(json!({
+        "scenes": entry(&json!([scene(3, "C")])),
+        "presetsGone": entry(&json!([id(2), id(1)])),
+    }));
+    synced(&st, http).await;
+    assert_eq!(here(&st, "scenes"), ["3"]);
+    assert_eq!(held(&doc, "scenes"), ["3"]);
+}
+
+/// A lost or damaged `mixer.json` mid-session, then a new save: the account keeps what it had.
+#[tokio::test(start_paused = true)]
+async fn a_lost_store_never_overwrites_the_account() {
+    let (http, doc, _) = keeping(json!({"scenes": entry(&json!([scene(1, "A"), scene(2, "B")]))}));
+    let st = signed_in("pw pw pw pw");
+    let _core = synced(&st, http).await;
+    st.remove("scenes");
+    st.remove("scenes:base");
+    st.set("scenes", &json!([scene(3, "C")]).to_string());
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(held(&doc, "scenes"), ["1", "2", "3"]);
+    assert_eq!(here(&st, "scenes"), ["1", "2", "3"]);
+}
+
+/// Another computer saved while this one was open: this one's next save adds to it.
+#[tokio::test(start_paused = true)]
+async fn a_save_here_keeps_what_another_computer_saved_meanwhile() {
+    let (http, doc, _) = keeping(json!({"scenes": entry(&json!([scene(1, "A")]))}));
+    let st = signed_in("pw pw pw pw");
+    let mut core = synced(&st, http).await;
+    while core.events.try_recv().is_ok() {}
+    doc.lock().unwrap()["scenes"] = entry(&json!([scene(1, "A"), scene(2, "Theirs")]));
+    st.set("scenes", &json!([scene(1, "A"), scene(3, "Mine")]).to_string());
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(held(&doc, "scenes"), ["1", "2", "3"]);
+    assert_eq!(here(&st, "scenes"), ["1", "2", "3"]);
+    assert_eq!(
+        next_event(&mut core).await,
+        AccountEvent::ListsChanged,
+        "the mixer reads again"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rename_wins_from_whichever_side_made_it_and_next_only_fields_stay() {
+    // the server drops `arm` and `cable`
+    let mine = json!([{"id": id(1), "name": "A", "at": 1, "inputs": [{"id": "mic", "arm": "s1", "cable": "c"}]}]);
+    let (http, doc, sets) = keeping(json!({"scenes": entry(&json!([scene(1, "A")]))}));
+    let st = signed_in("pw pw pw pw");
+    st.set("scenes", &mine.to_string());
+    let core = synced(&st, http).await;
+    assert!(sets.lock().unwrap().is_empty(), "the same scene: nothing to write");
+    assert!(st.get("scenes").unwrap().contains("cable"));
+    st.set(
+        "scenes",
+        &st.get("scenes").unwrap().replace("\"A\"", "\"Renamed here\""),
+    );
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert!(
+        doc.lock().unwrap()["scenes"]["v"]
+            .as_str()
+            .unwrap()
+            .contains("Renamed here")
+    );
+    drop(core);
+    let (http, doc, _) = keeping(json!({"scenes": entry(&json!([scene(1, "Renamed there")]))}));
+    synced(&st, http).await;
+    let now = st.get("scenes").unwrap();
+    assert!(now.contains("Renamed there") && now.contains("cable"), "{now}");
+    assert!(
+        doc.lock().unwrap()["scenes"]["v"]
+            .as_str()
+            .unwrap()
+            .contains("Renamed there")
+    );
+}
+
+/// More than the 12 an account holds: the account keeps its own, the rest stay here and go up once there's room.
+#[tokio::test(start_paused = true)]
+async fn scenes_past_the_cap_are_kept_here_until_there_is_room() {
+    let theirs: Vec<Value> = (0..10).map(|n| scene(n, "T")).collect();
+    let (http, doc, _) = keeping(json!({"scenes": entry(&json!(theirs))}));
+    let st = signed_in("pw pw pw pw");
+    let mine: Vec<Value> = (0..5)
+        .map(|n| json!({"id": id(n).replace("-1111-", "-2222-"), "name": "M", "at": 1, "inputs": [{"id": "mic"}]}))
+        .collect();
+    st.set("scenes", &json!(mine).to_string());
+    let _core = synced(&st, http).await;
+    assert_eq!(held(&doc, "scenes").len(), 12);
+    assert_eq!(here(&st, "scenes").len(), 12);
+    assert_eq!(here(&st, "scenes:more").len(), 3);
+    // delete two of the account's
+    st.set(
+        "scenes",
+        &json!(serde_json::from_str::<Vec<Value>>(&st.get("scenes").unwrap()).unwrap()[2..]).to_string(),
+    );
+    st.set("presetsGone", &json!([id(0), id(1)]).to_string());
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(held(&doc, "scenes").len(), 12);
+    assert_eq!(here(&st, "scenes:more").len(), 1);
+}

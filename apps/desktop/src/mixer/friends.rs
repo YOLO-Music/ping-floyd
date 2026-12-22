@@ -372,8 +372,10 @@ impl MixerWindow {
         )
         .flex_none()
         .on_click(cx.listener(move |m, _, _, _| m.to_core(Command::SetInstrumentsOff(!off))));
+        // a compact foot holds one lamp and one short one, as a compact strip's does
         let deafen = lamp("deafen", "Deafen".into(), "Deafen", deafened, look::LED_AMBER)
             .flex_none()
+            .when(compact, |d| d.h(px(look::TAG_H)))
             .on_click(cx.listener(move |m, _, _, _| {
                 m.to_core(Command::SetMic {
                     muted,

@@ -214,6 +214,7 @@ impl Shell {
                 );
             }
             AccountEvent::SettingsChanged => self.reload_synced(cx),
+            AccountEvent::ListsChanged => self.reread_mixer(),
             AccountEvent::SignedOut => {
                 self.reload_synced(cx); // "remove my rooms" may have emptied them
                 self.account_mode(super::account::Mode::SignIn, cx); // not left on Create account
@@ -240,8 +241,18 @@ impl Shell {
 
     /// The account changed Your rooms or the name: read them again (the rejoin today's reload does isn't needed: the room
     /// you're in stays).
+    /// The mixer reads its saved scenes, presets and account racks again: a sync may have changed them.
+    fn reread_mixer(&self) {
+        drop(
+            self.mixer
+                .commands
+                .send(pf_core::MixerCommand::Scene(pf_core::SceneCommand::Look)),
+        );
+    }
+
     fn reload_synced(&mut self, cx: &mut Context<Self>) {
         self.saved = Saved::load(&self.settings);
+        self.reread_mixer();
         // the account brought your status, chat font, picture, theme, accent and Saved: read them again
         let mut me = crate::me::MeFile::load(&self.settings);
         if !super::people::is_status_emoji(&me.me.status.emoji) {
