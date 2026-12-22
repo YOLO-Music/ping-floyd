@@ -41,6 +41,7 @@ mod edit;
 mod files;
 mod groups;
 mod heads;
+mod held;
 mod labels;
 mod menus;
 mod paint;

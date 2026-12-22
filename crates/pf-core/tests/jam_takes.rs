@@ -714,6 +714,10 @@ fn an_asked_take_waits_through_a_restart_and_nothing_goes_up() {
     assert_eq!((w.len(), w[0].id.as_str(), w[0].song.as_str()), (1, "r1", "s1"));
     let t = &w[0].takes[0];
     assert_eq!((&t.track, t.start, t.length), (&Some(json!(1)), 48_000.0, 96_000.0));
+    assert!(
+        std::path::Path::new(&t.path) == take_file(&d, "t1", "wav").unwrap() && !t.over,
+        "it plays from its file: {t:?}"
+    );
     // a second strip of the same recording, cut off by a crash before it was finished: still one question
     let mut s = sidecar("t2", false);
     s.ask = Some("r1".into());

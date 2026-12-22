@@ -45,6 +45,7 @@ impl App {
                 keep: false,
                 route: pf_core::JamRoute::Own,
                 instrument: Some(kit),
+                unplaced: false,
             }],
         });
         let notes = (0..200).map(|i| JamNote {

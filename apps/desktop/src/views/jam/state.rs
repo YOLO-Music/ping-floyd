@@ -2,7 +2,7 @@
 use super::files::note_uploads;
 use super::model::{RATE, Transport};
 use super::xfer::Xfer;
-use super::{Ask, JamView, popout, rec, side};
+use super::{Ask, JamView, held, popout, rec, side};
 use gpui::Context;
 use pf_core::Command;
 use pf_core::jam::net::Progress;
@@ -136,6 +136,8 @@ impl JamView {
         }
         self.arm_new(&v);
         self.waits.note(&v.waiting);
+        self.player.held(held::held(&v.waiting));
+        self.mix_sync(); // a held take is something for its track's rack to play
         if let (Some(Ask::Track(op, seen)), Some(id)) = (&mut self.ask, &self.song_id) {
             note_uploads(seen, &v.transfers, id, &op["track"]);
         }

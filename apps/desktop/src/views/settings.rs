@@ -207,7 +207,13 @@ impl Shell {
             .child(search);
         if !query.trim().is_empty() {
             if hits.is_empty() {
-                nav = nav.child(div().id("no-hits").role(Role::Status).child("Nothing found."));
+                nav = nav.child(
+                    div()
+                        .id("no-hits")
+                        .role(Role::Status)
+                        .aria_label("Nothing found.")
+                        .child("Nothing found."),
+                );
             } else {
                 let sections: Vec<Section> = hits.iter().map(|e| e.section).collect();
                 let (t1, t2) = (this.clone(), this.clone());
@@ -305,7 +311,13 @@ impl Shell {
             .children((section.group() == Group::Room).then(|| self.space.clone()))
             .child(body);
         if let Some(n) = &self.info {
-            col = col.child(div().id("settings-info").role(Role::Status).child(n.clone()));
+            col = col.child(
+                div()
+                    .id("settings-info")
+                    .role(Role::Status)
+                    .aria_label(n.clone())
+                    .child(n.clone()),
+            );
         }
         let main = div()
             .id("settings-main")

@@ -1732,6 +1732,7 @@ fn jam_racks_follow_the_mixers_strips_keep_their_slots_and_are_saved_per_song_tr
         keep: true,
         route: pf_core::JamRoute::Own,
         instrument: None,
+        unplaced: false,
     };
     let out = m.apply(
         C::JamRacks {
@@ -1809,6 +1810,7 @@ fn jam_dry_flips_are_kept_in_the_racks_file_across_a_song_close() {
                 keep: true,
                 route: pf_core::JamRoute::Own,
                 instrument: None,
+                unplaced: false,
             }]
         } else {
             vec![]
@@ -1859,6 +1861,7 @@ fn jam_racks_past_sixteen_strips_neither_run_nor_take_slots_and_a_volume_is_a_mi
             keep: true,
             route: pf_core::JamRoute::Own,
             instrument: None,
+            unplaced: false,
         })
         .collect();
     let out = m.apply(
@@ -2238,6 +2241,7 @@ fn a_jam_rack_not_kept_loads_only_when_it_has_saved_inserts() {
         keep,
         route: pf_core::JamRoute::Own,
         instrument: None,
+        unplaced: false,
     };
     let jam = |tracks| C::JamRacks {
         song: "s1".into(),
@@ -4024,6 +4028,7 @@ fn a_track_groups_rack_takes_its_members_and_its_strip_first_and_comes_back_afte
         keep,
         route,
         instrument: None,
+        unplaced: false,
     };
     let jam = |tracks| C::JamRacks {
         song: "s1".into(),
@@ -4104,6 +4109,7 @@ fn a_jam_tracks_instrument_sits_first_keeps_its_state_and_goes_with_the_tracks_s
             keep,
             route: pf_core::JamRoute::Own,
             instrument: uid.map(Into::into),
+            unplaced: false,
         }],
     };
     let uids =
@@ -4158,6 +4164,13 @@ fn a_jam_tracks_instrument_sits_first_keeps_its_state_and_goes_with_the_tracks_s
         strips(&out)[1].slots[0].as_ref().unwrap().state.as_deref(),
         Some("two.")
     );
+    // the view hasn't the plug-in list yet: nothing saved is lost
+    let mut early = jam(None, true);
+    if let C::JamRacks { tracks, .. } = &mut early {
+        tracks[0].unplaced = true;
+    }
+    m.apply(early, &st);
+    assert_eq!(uids(&m)[0], some("VST3-a"));
     // another sound starts fresh; a built-in one leaves only the effects
     m.apply(jam(Some("VST3-b"), false), &st);
     let first = m.vm().jam[0].slots[0].clone();
