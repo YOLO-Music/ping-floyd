@@ -73,6 +73,8 @@ use crate::widgets::lamp::lamp;
 use crate::widgets::{Menu, MenuItem, Slider, slider_capped};
 
 const HEAD_W: f32 = 260.;
+/// Narrower than this (a small window zoomed in) and the bar's last controls are in ⋯.
+const FOLD_W: f32 = 600.;
 /// Text on a lit lamp and the waveforms' shade: dark on the light lamp and track colours in every theme.
 const INK: u32 = 0x001e_1f22;
 const CYCLE: u32 = 0x00f5_c542;
@@ -2814,7 +2816,9 @@ impl JamView {
                 this.update(cx, |s, cx| s.pick_plays_for(p, cx)).ok();
             }));
         }
-        out.extend(self.voice_button(cx));
+        if self.room_width() >= FOLD_W {
+            out.extend(self.voice_button(cx));
+        }
         (plays_for, out)
     }
 
@@ -2988,6 +2992,8 @@ impl JamView {
         let w = self.bar_width();
         let (wide, compact) = self.room();
         let narrow_row = w < 760.;
+        // a zoomed small window: the click, the views and jam voice go to ⋯ too
+        let folded = w < FOLD_W;
         let seg = |id: &'static str, icon_name: &'static str, tip: &str, on: bool| {
             tool_btn(id, icon_name, tip, on, pal().accent).aria_toggled(if on { Toggled::True } else { Toggled::False })
         };
@@ -3004,7 +3010,10 @@ impl JamView {
             .top(u(36.))
             .left_0()
             .children(self.render_song_settings(s, cx));
-        let mut click_well = bar_well().children(click).children(count_in);
+        let mut click_well = bar_well();
+        if !folded {
+            click_well = click_well.children(click).children(count_in);
+        }
         let more = if narrow_row {
             // no room for the gear: the click menu is in ⋯ and opens under it
             div()
@@ -3185,8 +3194,13 @@ impl JamView {
             )
             .child(transport)
             .child(lcd)
-            .child(click_well)
-            .child(side().justify_end().child(self.render_mix_switch(cx)).child(more));
+            .children((!folded).then_some(click_well))
+            .child(
+                side()
+                    .justify_end()
+                    .children((!folded).then(|| self.render_mix_switch(cx)))
+                    .child(more),
+            );
         let (can_undo, can_redo) = (self.vm.open.as_ref()).map_or((false, false), |o| (o.can_undo, o.can_redo));
         let history = bar_well()
             .child(
@@ -3275,8 +3289,12 @@ impl JamView {
     /// The pane's room as last painted: (wide: everything has a place on screen, compact: the strip keeps the least).
     /// One row that never wraps: what has no place goes to ⋯ (#1194).
     fn room(&self) -> (bool, bool) {
-        let w = un(self.bounds.get().size.width) + HEAD_W;
+        let w = self.room_width();
         (w >= 1100., w < 760.)
+    }
+
+    fn room_width(&self) -> f32 {
+        un(self.bounds.get().size.width) + HEAD_W
     }
 
     /// The control bar spans the inspector too.

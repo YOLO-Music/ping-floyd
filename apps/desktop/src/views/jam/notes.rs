@@ -1021,6 +1021,19 @@ impl JamView {
                 if s.bar_width() < 760. {
                     items.push(MenuItem::new("Song settings…", act(JamView::toggle_bars)));
                 }
+                if s.bar_width() < super::FOLD_W {
+                    items.extend([
+                        MenuItem::new("Metronome", act(|s, _, cx| s.toggle_metronome(cx)))
+                            .hint(keymap::hint(cx, Do::Click))
+                            .checked(s.rec.click),
+                        MenuItem::new("Mix view", act(|s, _, cx| s.set_mix(!s.mix.on, cx)))
+                            .hint(keymap::hint(cx, Do::Mix))
+                            .checked(s.mix.on),
+                    ]);
+                }
+                if let Some((label, _, _)) = s.voice_choice().filter(|_| s.room_width() < super::FOLD_W) {
+                    items.push(MenuItem::new(label, act(|s, _, cx| s.toggle_jam_voice(cx))));
+                }
                 if compact {
                     items.extend([
                         MenuItem::new(on(s.follow, "Follow the playhead"), act(|s, _, cx| s.toggle_follow(cx))),
