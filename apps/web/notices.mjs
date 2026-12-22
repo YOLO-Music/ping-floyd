@@ -35,6 +35,8 @@ function npm(dir) {
 
 /** Writes `file`: `packages` are the bundled npm packages' folders. */
 export function write(file, packages) {
+  // cargo-about runs offline and reads crates a wasm build never fetches (as in notices.sh)
+  execFileSync('cargo', ['fetch', '--locked'], { cwd: root, stdio: 'inherit' });
   const crates = execFileSync(
     about,
     ['generate', '--offline', '--locked', '--fail', '--target', 'wasm32-unknown-unknown', '-c', path.join(packaging, 'about.toml'), '-m', path.join(root, 'crates/pf-wasm/Cargo.toml'), path.join(packaging, 'about.hbs')],
