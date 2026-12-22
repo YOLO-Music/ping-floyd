@@ -102,7 +102,7 @@
   {/if}
 
   <form class="search" onsubmit={submit}>
-    <input bind:value={noteBox.text} aria-label={label} placeholder={label} maxlength="500" autocomplete="off" enterkeyhint="send" disabled={readOnly} />
+    <input bind:value={noteBox.text} onkeydown={(e) => e.key === 'Escape' && !e.isComposing && mode.k !== 'new' && (e.preventDefault(), e.stopPropagation(), reset())} aria-label={label} placeholder={label} maxlength="500" autocomplete="off" enterkeyhint="send" disabled={readOnly} />
     {#if mode.k !== 'new'}<button type="button" class="icon" aria-label="Cancel" onclick={reset}><Icon name="x" /></button>{/if}
     <button class="primary" type="submit" disabled={!noteBox.text.trim() || readOnly}>{mode.k === 'new' ? 'Add' : 'Save'}</button>
   </form>

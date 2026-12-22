@@ -630,6 +630,9 @@ async function songsAndNotes() {
   check('notes: a tap on a pin opens its note with its actions', await r.until(`const d = $('dialog'); return !!d && /late on the two/.test(d.textContent) && ['Jump', 'Reply', 'Resolve', 'Share', 'Edit', 'Delete'].every((w) => [...d.querySelectorAll('.chip')].some((b) => b.textContent.trim() === w))`), await r.evaluate(`return $('dialog')?.textContent ?? 'no sheet'`));
   await clickText(r, 'dialog .chip', 'Reply');
   check('notes: Reply from a pin goes to the note box', await r.until(`return !$('dialog') && document.activeElement === $('.notes form input') && $('.notes form input').placeholder === 'Reply to the note'`), await r.evaluate(`return document.activeElement.outerHTML.slice(0, 120)`));
+  await r.key('Escape');
+  check('notes: Escape lets go of the reply', await r.until(`return $('.notes form input').placeholder !== 'Reply to the note'`));
+  await r.evaluate(`$('.notes form input').blur()`);
   await fill(r, '.notes form input', 'on it');
   await r.evaluate(`$('.notes form').requestSubmit()`);
   check('notes: …and the reply lands on that note', await r.until(`return $('.pin[aria-label*="late on the two"]').getAttribute('aria-label').includes('1 reply')`, 10000));
@@ -1586,6 +1589,9 @@ try {
   check('Mixer: with Auto level on, the voice still flows to the friend', (await flow(b)).recv > 50);
   await a.evaluate(`$('.mixer .toggle').click()`);
   check('Mixer: Auto level off brings the manual Trim back (+12.0 dB)', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB' && !$('.mixer #trim').disabled && localStorage.autoLevel === 'off'`));
+  await a.evaluate(`$('.mixer #trim').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+  check('Mixer: a double-click puts Trim back to 0 dB', await a.until(`return $('.mixer #trim').value === '0' && $('.mixer .card output').textContent === '0.0 dB'`), await a.evaluate(`return $('.mixer .card output').textContent`));
+  await a.evaluate(`const r = $('.mixer #trim'); r.value = 12; r.dispatchEvent(new Event('input', { bubbles: true }))`);
   await a.shot('web-phone-mixer');
   check('Mixer: a title and a close button', await a.evaluate(`return $('.mixer .sheet-title')?.textContent === 'Mixer' && !!$('.mixer [aria-label=Close]')`));
   await mxMore('Scenes');
