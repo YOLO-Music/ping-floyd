@@ -146,6 +146,78 @@ fn a_stored_room_past_its_90_days_opens_empty() {
     assert_eq!(general(&r)[0]["text"], "kept");
 }
 
+/// A ban follows the person (#495), as the room server's: their `who` from any address, kept across a restart. Nobody
+/// else is refused, and a file from before still loads.
+#[test]
+fn a_ban_follows_the_person() {
+    clock!(T);
+    let now = || T.load(Ordering::Relaxed);
+    let said = |r: &mut Room, n: u64, ip: &str, key: Option<&str>, more: Value| {
+        let mut rx = conn(r, n, ip);
+        let mut m = json!({"t": "join", "name": format!("p{n}"), "password": "pw", "ownerKey": key});
+        m.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        r.frame(n, &m.to_string());
+        (drain(&mut rx).into_iter())
+            .find(|m| m["t"] == "welcome" || m["t"] == "error")
+            .unwrap()
+    };
+    let banned = |v: &Value| v["msg"] == "You are banned from this room.";
+    let (bob, cat) = (Some("bob-owner-key-0123456789"), Some("cat-owner-key-0123456789"));
+    let none = || json!({});
+    let mut r = room(now);
+    said(&mut r, 1, "127.0.0.1", Some("ann-owner-key-0123456789"), none());
+    let phone = said(&mut r, 2, "10.0.0.6", bob, none());
+    r.close_conn(2);
+    let resume = json!({"resume": {"id": phone["id"], "secret": phone["resume"]}});
+    let ban = |r: &mut Room, id: &Value| r.frame(1, &json!({"t": "admin", "do": "ban", "id": id}).to_string());
+    let his = said(&mut r, 3, "10.0.0.2", bob, none());
+    ban(&mut r, &his["id"]);
+    let old = said(&mut r, 4, "10.0.0.4", None, none());
+    ban(&mut r, &old["id"]); // no key: by address only
+
+    let saved = serde_json::from_str::<Value>(&r.snapshot()).unwrap();
+    let mut again = Room::new(
+        &Config {
+            password: "pw".into(),
+            data_file: std::env::temp_dir().join("pf-limits-unused").join("chat.json"),
+        },
+        Some(saved),
+    );
+    again.clock = now;
+    said(&mut again, 1, "127.0.0.1", Some("ann-owner-key-0123456789"), none());
+    for r in [&mut r, &mut again] {
+        r.frame(1, &json!({"t": "admin", "do": "open", "open": true}).to_string());
+        assert!(banned(&said(r, 10, "10.0.0.2", cat, none())), "the address, as before");
+        for more in [
+            none(),
+            json!({"lite": {}}),
+            resume.clone(),
+            json!({"who": "g:0123456789abcdef"}),
+        ] {
+            assert!(banned(&said(r, 11, "10.0.0.6", bob, more.clone())), "{more}");
+        }
+        assert_eq!(
+            said(r, 12, "10.0.0.6", cat, none())["t"],
+            "welcome",
+            "someone else there"
+        );
+        assert_eq!(said(r, 13, "10.0.0.7", None, none())["t"], "welcome", "no key");
+        r.frame(1, &json!({"t": "admin", "do": "unban"}).to_string());
+        assert_eq!(said(r, 14, "10.0.0.8", bob, none())["t"], "welcome");
+    }
+    let before = json!({"general": [], "random": [], "!bans": ["10.0.0.9"]});
+    let mut r = Room::new(
+        &Config {
+            password: "pw".into(),
+            data_file: std::env::temp_dir().join("pf-limits-unused").join("chat.json"),
+        },
+        Some(before),
+    );
+    r.clock = now;
+    assert!(banned(&said(&mut r, 1, "10.0.0.9", bob, none())));
+    assert_eq!(said(&mut r, 2, "10.0.0.2", bob, none())["t"], "welcome");
+}
+
 /// `ADDR_WRITES` a UTC day per address: a join is one, a wrong password ten; then a write gets the notice (a read
 /// nothing, a jam upload its ticket's error), a non-writing message still works, and at 00:00 UTC it all works again.
 #[test]

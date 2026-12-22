@@ -67,9 +67,10 @@ impl Room {
             "kick" | "ban" => {
                 let Some(t) = them.map(|t| t.id) else { return };
                 if d == "ban"
-                    && let Some(ip) = self.me(t).map(|m| m.ip.clone())
+                    && let Some((ip, who)) = self.me(t).map(|m| (m.ip.clone(), m.who.clone()))
                 {
                     self.bans.insert(ip);
+                    self.bans.extend(who);
                 }
                 let name = self.me(t).map(|m| m.name.clone()).unwrap_or_default();
                 self.remove(t, &format!("{} removed you from the room.", me.name));
