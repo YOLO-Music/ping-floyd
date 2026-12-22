@@ -17,6 +17,7 @@ use crate::widgets::TextInput;
 use crate::widgets::button::{icon_btn, quiet, small};
 use crate::widgets::keybind::{self, Capture, Pressed};
 use crate::widgets::modal::{card, scrim};
+use crate::widgets::picker::{Choice, Content, Face, Picked, Picker, Section};
 
 #[allow(missing_docs)] // the macro writes the types
 mod acts {
@@ -70,6 +71,8 @@ pub(super) struct Hot {
     pedal: Option<pf_midi::Pedal>,
     midi_tx: Option<tokio::sync::mpsc::UnboundedSender<pf_midi::Msg>>,
     devices: Vec<String>,
+    /// The input's picker (#1450's), made when the dialog first shows.
+    midi_picker: Option<Entity<Picker>>,
     #[allow(dead_code)] // held so its observer lives
     blur: Option<gpui::Subscription>,
 }
@@ -104,6 +107,35 @@ enum Recording {
     Ptt,
     /// A pedal message for this action (`mute` or `ptt`).
     Midi(&'static str),
+}
+
+/// The MIDI inputs as the picker's rows: None first, then what's plugged in (and the chosen one if it isn't).
+fn midi_choices(current: Option<&str>, devices: &[String]) -> Content {
+    let row = |key: &str, name: &str, picked: bool| Choice {
+        key: key.into(),
+        name: name.into(),
+        label: name.into(),
+        picked,
+        ..Choice::default()
+    };
+    let mut rows = vec![row("", "None", current.is_none())];
+    rows.extend(devices.iter().map(|d| row(d, d, current == Some(d))));
+    let gone = current.filter(|c| !devices.iter().any(|d| d == c));
+    Content {
+        face: Face {
+            lines: (current.unwrap_or("Choose an input").into(), String::new()),
+            label: format!("MIDI input: {}. Change", current.unwrap_or("none")),
+            selector: "midi-input".into(),
+            warn: gone.map(|_| ("Unplugged".into(), false)),
+            ..Face::default()
+        },
+        title: "MIDI input".into(),
+        sections: vec![Section {
+            rows,
+            ..Section::default()
+        }],
+        ..Content::default()
+    }
 }
 
 /// A section's title in the shortcuts list.
@@ -636,6 +668,7 @@ impl Shell {
                     capture: None,
                     taking: None,
                 });
+                s.hot.devices = pf_midi::inputs();
                 s.open_dialog(w, cx);
                 s.save_keys(cx);
             }))
@@ -855,23 +888,37 @@ impl Shell {
     }
 
     /// The MIDI pedal's section: the input, and Learn for Mute and push-to-talk.
-    fn midi_rows(&self, body: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let dev = self.keys.midi_device.clone();
+    fn midi_rows(&mut self, body: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let picker = self.hot.midi_picker.get_or_insert_with(|| {
+            let t = cx.weak_entity();
+            cx.new(|cx| {
+                Picker::new(
+                    move |picked, _, cx| {
+                        let Picked::Row(name) = picked else { return };
+                        t.update(cx, |s, cx| s.use_midi(Some(name).filter(|n| !n.is_empty()), cx))
+                            .ok();
+                    },
+                    cx,
+                )
+            })
+        });
+        let picker = picker.clone();
+        let content = midi_choices(self.keys.midi_device.as_deref(), &self.hot.devices);
+        picker.update(cx, |p, _| p.set(content));
+        // a pedal plugged in since the dialog opened is in the list by the time it opens
         let t = cx.weak_entity();
         let pick = div()
             .id("midi-device")
-            .role(Role::Button)
-            .aria_label(format!("MIDI input: {}. Change", dev.as_deref().unwrap_or("none")))
-            .focusable()
-            .tab_stop(true)
-            .focus_visible(|s| s.border_2().border_color(rgb(pal().focus)))
-            .px_2()
-            .bg(rgb(pal().row))
-            .child(dev.clone().unwrap_or_else(|| "Choose an input".into()))
-            .on_click(move |e, w, cx| {
-                let at = e.position();
-                t.update(cx, |s, cx| s.midi_menu(at, w, cx)).ok();
-            });
+            .flex_1()
+            .min_w(gpui::px(0.))
+            .capture_any_mouse_down(move |_, _, cx| {
+                t.update(cx, |s, cx| {
+                    s.hot.devices = pf_midi::inputs();
+                    cx.notify();
+                })
+                .ok();
+            })
+            .child(picker);
         let mut body = body
             .child(heading("MIDI pedal (works with the app in the background)"))
             .child(
@@ -900,31 +947,12 @@ impl Shell {
         body
     }
 
-    /// The MIDI inputs on this computer as a menu under the button.
-    fn midi_menu(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::widgets::MenuItem;
-        self.hot.devices = pf_midi::inputs();
-        let current = self.keys.midi_device.clone();
-        let pick = |name: Option<String>| {
-            let t = cx.weak_entity();
-            move |_: &mut Window, cx: &mut App| {
-                t.update(cx, |s, cx| {
-                    s.keys.midi_device.clone_from(&name);
-                    s.hot.pedal = None;
-                    s.sync_midi();
-                    s.save_keys(cx);
-                })
-                .ok();
-            }
-        };
-        let mut items = vec![MenuItem::new("None", pick(None)).checked(current.is_none())];
-        items.extend(
-            self.hot
-                .devices
-                .iter()
-                .map(|n| MenuItem::new(n.clone(), pick(Some(n.clone()))).checked(current.as_deref() == Some(n))),
-        );
-        self.open_menu("MIDI input", at, items, window, cx);
+    /// The pedal listens to this input from now on; `None`: to none.
+    fn use_midi(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        self.keys.midi_device = name;
+        self.hot.pedal = None;
+        self.sync_midi();
+        self.save_keys(cx);
     }
 
     #[allow(clippy::too_many_lines)] // the dialog, row by row
