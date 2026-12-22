@@ -406,9 +406,8 @@ impl JamView {
             return;
         };
         let key = rack_key(&g.id);
-        let rack = self.mix.racks.iter().find(|r| r.track == key);
         let regions = s.members(g).iter().any(|t| !t.clips.is_empty());
-        let note = if regions && rack.is_none() && self.mix.over.contains(&key) {
+        let note = if self.mix.over.contains(&key) {
             "No free strip for the group's rack (16 in use)"
         } else if regions {
             "Volume and mute act before these effects"
