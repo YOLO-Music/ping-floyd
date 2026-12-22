@@ -763,7 +763,7 @@ impl JamView {
             )
             .child(peak)
             .child(
-                fader_zone(look::FADER_YIELDS)
+                fader_zone(look::FADER_YIELDS, FADER_H)
                     .child(level)
                     .child(scale(TOP_DB))
                     .child(bar),

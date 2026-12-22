@@ -2395,9 +2395,13 @@ impl JamView {
         if o.is_some_and(|o| o.offline) {
             lines.push("Offline: edits wait for the room.".into());
         }
+        let taken = self.taken_over();
+        lines.extend(taken.clone());
         for l in o.map_or(&[][..], |o| o.locks.as_slice()) {
             if !l.mine {
-                lines.push(format!("{} is recording.", l.name));
+                if taken.is_none() {
+                    lines.push(format!("{} is recording.", l.name));
+                }
             } else if self.vm.rec_muted {
                 lines.push("You are recording: muted in voice while recording.".into());
             }

@@ -598,7 +598,7 @@ impl Shell {
         let updates = card("Updates")
             .child(self.version_text())
             .child(update_box(&self.update, move |_, cx| {
-                t.update(cx, |s, _| s.press_update()).ok();
+                t.update(cx, Self::press_update).ok();
             }));
         div()
             .flex()

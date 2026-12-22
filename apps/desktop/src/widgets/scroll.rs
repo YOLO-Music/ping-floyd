@@ -7,7 +7,7 @@ use gpui::{
     Pixels, Point, ScrollHandle, StatefulInteractiveElement, Window, fill, point, px, rgba, size,
 };
 
-/// The strip that takes the mouse, the thumb drawn in it, and the shortest a thumb gets.
+/// The track along the edge (its thumb alone takes the mouse), the thumb drawn in it, and the shortest a thumb gets.
 const STRIP: f32 = 10.;
 const THUMB: f32 = 6.;
 const MIN_THUMB: f32 = 28.;
@@ -131,9 +131,25 @@ impl Scrollbar {
 
 pub struct Bar {
     axis: Axis,
-    strip: Hitbox,
-    /// Thumb start and length along the strip.
+    /// Where the thumb runs; only the thumb takes the pointer, so a button under the rest of the track still works.
+    track: Bounds<Pixels>,
+    hit: Hitbox,
+    /// Thumb start and length along the track.
     thumb: (f32, f32),
+}
+
+/// The thumb's own box along `track`.
+fn thumb_at(axis: Axis, track: Bounds<Pixels>, start: f32, len: f32) -> Bounds<Pixels> {
+    match axis {
+        Axis::Vertical => Bounds::new(
+            point(track.left(), track.top() + px(start)),
+            size(track.size.width, px(len)),
+        ),
+        Axis::Horizontal => Bounds::new(
+            point(track.left() + px(start), track.top()),
+            size(px(len), track.size.height),
+        ),
+    }
 }
 
 fn along(axis: Axis, p: Point<Pixels>, origin: Point<Pixels>) -> f32 {
@@ -209,10 +225,18 @@ impl Element for Scrollbar {
                         view.size.width,
                     ),
                 };
-                let thumb = thumb(long.into(), max.into(), at.into())?;
-                // the wheel still reaches the list under the strip
-                let strip = window.insert_hitbox(strip, HitboxBehavior::BlockMouseExceptScroll);
-                Some(Bar { axis, strip, thumb })
+                let (start, len) = thumb(long.into(), max.into(), at.into())?;
+                // the wheel still reaches the list under the thumb
+                let hit = window.insert_hitbox(
+                    thumb_at(axis, strip, start, len),
+                    HitboxBehavior::BlockMouseExceptScroll,
+                );
+                Some(Bar {
+                    axis,
+                    track: strip,
+                    hit,
+                    thumb: (start, len),
+                })
             })
             .collect()
     }
@@ -242,10 +266,10 @@ impl Element for Scrollbar {
         // shortcut: scrolled from the keyboard with the pointer elsewhere, an auto-hiding bar stays hidden
         let shown = !cx.should_auto_hide_scrollbars() || over || drag.is_some();
         for bar in bars.drain(..) {
-            let (axis, hit, (start, len)) = (bar.axis, bar.strip, bar.thumb);
+            let (axis, track, hit, (start, len)) = (bar.axis, bar.track, bar.hit, bar.thumb);
             if shown {
                 let inset = px((STRIP - THUMB) / 2.);
-                let b = hit.bounds;
+                let b = track;
                 let shape = match axis {
                     Axis::Vertical => {
                         Bounds::new(point(b.left() + inset, b.top() + px(start)), size(px(THUMB), px(len)))
@@ -263,16 +287,8 @@ impl Element for Scrollbar {
                 if phase != DispatchPhase::Bubble || e.button != MouseButton::Left || !h.is_hovered(window) {
                     return;
                 }
-                let at = along(axis, e.position, h.bounds.origin);
-                // a press beside the thumb brings the thumb's middle to it
-                let grab = if at >= start && at <= start + len {
-                    at - start
-                } else {
-                    len / 2.
-                };
-                let long = along(axis, h.bounds.bottom_right(), h.bounds.origin);
+                let grab = along(axis, e.position, track.origin) - start;
                 o.dragging(true);
-                o.scroll_to(axis, px(scrolled_for(long, o.extent(axis).0.into(), at - grab)));
                 s.update(cx, |s, cx| {
                     s.drag = Some((axis, grab));
                     cx.notify();
@@ -297,8 +313,8 @@ impl Element for Scrollbar {
                     });
                     return;
                 }
-                let long = along(axis, hit.bounds.bottom_right(), hit.bounds.origin);
-                let start = along(axis, e.position, hit.bounds.origin) - grab;
+                let long = along(axis, track.bottom_right(), track.origin);
+                let start = along(axis, e.position, track.origin) - grab;
                 o.scroll_to(axis, px(scrolled_for(long, o.extent(axis).0.into(), start)));
                 s.update(cx, |_, cx| cx.notify());
             });

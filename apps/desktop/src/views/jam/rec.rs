@@ -48,7 +48,7 @@ impl EventEmitter<StopAsk> for JamView {}
 pub(super) struct Rec {
     /// Strip key → the track it records onto (`None`: a new track).
     pub(super) arms: Vec<(String, Option<Value>)>,
-    click: bool,
+    pub(super) click: bool,
     /// Bars of count-in: 0, 1 or 2.
     pub(super) count_in: u32,
     pub(super) punch: bool,
@@ -78,7 +78,7 @@ pub(super) struct Rec {
 /// each device's recording offset.
 #[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Kept {
-    click: bool,
+    pub(super) click: bool,
     count_in: u32,
     /// Song id → its arms (strip key, the track's id or none for a new track).
     songs: BTreeMap<String, Vec<(String, Option<Value>)>>,
@@ -219,6 +219,24 @@ impl JamView {
     /// A take of ours is starting or under way (not one being landed).
     pub fn taking(&self) -> bool {
         matches!(self.rec.phase, Phase::Locking(_) | Phase::Recording { .. })
+    }
+
+    /// Someone took the lock while we were away: the take goes on, and goes up once theirs is done. Read off the locks
+    /// each draw, so it goes when theirs or ours ends.
+    pub(super) fn taken_over(&self) -> Option<String> {
+        if !matches!(self.rec.phase, Phase::Recording { .. }) {
+            return None;
+        }
+        let locks = &self.vm.open.as_ref()?.locks;
+        let routes: Vec<Option<Value>> = self.armed().into_iter().map(|a| a.2).collect();
+        let no = record::refusal(self.src.as_ref()?, &routes, locks)?;
+        Some(format!("{no} Yours is still recording, and is saved."))
+    }
+
+    /// For the shell's tests: a take under way, without an engine.
+    #[cfg(test)]
+    pub fn pretend_taking(&mut self) {
+        self.rec.phase = Phase::Locking(Instant::now());
     }
 
     /// The names of your takes still going up (they wait in the outbox when you leave).
@@ -671,14 +689,17 @@ impl JamView {
 
     /// Stop was pressed while recording: the engine's stop ends the take, its files close.
     pub(super) fn rec_stopped(&mut self) {
-        if let Phase::Recording { takes, .. } = std::mem::take(&mut self.rec.phase) {
-            self.rec.phase = Phase::Stopping {
-                takes,
-                since: Instant::now(),
-            };
-        } else if let Phase::Locking(_) = self.rec.phase {
-            self.send(JamCmd::Unlock);
-            self.rec.phase = Phase::Idle;
+        match std::mem::take(&mut self.rec.phase) {
+            Phase::Recording { takes, .. } => {
+                self.rec.phase = Phase::Stopping {
+                    takes,
+                    since: Instant::now(),
+                };
+            }
+            // a lock granted late would hold the tracks and keep us muted in voice
+            Phase::Locking(_) => self.send(JamCmd::Unlock),
+            // already saving (the song is closing): the tick still lands it and unlocks
+            p => self.rec.phase = p,
         }
     }
 
@@ -753,12 +774,6 @@ impl JamView {
             // or an engine restart before it
             Phase::Recording { mut takes, until, cut } => {
                 self.rec_landed(&mut takes);
-                // someone took the lock while we were away: the take goes on, and goes up once theirs is done
-                let locks = self.vm.open.as_ref().map_or_else(Vec::new, |o| o.locks.clone());
-                let routes: Vec<Option<Value>> = self.armed().into_iter().map(|a| a.2).collect();
-                if let Some(no) = self.src.as_ref().and_then(|s| record::refusal(s, &routes, &locks)) {
-                    self.status = Some(format!("{no} Yours is still recording, and is saved."));
-                }
                 let ended = !takes.is_empty() && takes.iter().all(|t| t.done);
                 let next = next(
                     ended,
@@ -1255,6 +1270,76 @@ fn unroute(arms: &mut [(String, Option<Value>)], there: impl Fn(&Value) -> bool)
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
+
+    use gpui::TestAppContext;
+    use pf_core::Command;
+    use pf_core::jam::state::JamCmd;
+
+    use super::{Phase, Take};
+    use crate::views::harness::{Harness, shell};
+
+    fn sent(h: &mut Harness) -> Vec<&'static str> {
+        std::iter::from_fn(|| h.commands.try_recv().ok())
+            .filter_map(|c| match c {
+                Command::Jam(JamCmd::Unlock) => Some("unlock"),
+                Command::Jam(JamCmd::TakeDone { .. }) => Some("take"),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn leaving_the_song_while_the_record_lock_is_asked_gives_it_up(cx: &mut TestAppContext) {
+        let mut h = shell("jam-close-locking", false, cx);
+        sent(&mut h);
+        h.window
+            .update(cx, |s, _, cx| {
+                s.jam.update(cx, |j, _| {
+                    j.rec.phase = Phase::Locking(Instant::now());
+                    j.close_song();
+                    assert!(matches!(j.rec.phase, Phase::Idle));
+                });
+            })
+            .unwrap();
+        assert_eq!(sent(&mut h), ["unlock"]);
+    }
+
+    #[gpui::test]
+    fn a_take_still_saving_as_the_song_closes_lands_and_unlocks_once(cx: &mut TestAppContext) {
+        let mut h = shell("jam-close-stopping", false, cx);
+        let dir = std::env::temp_dir().join(format!("pf-close-stopping-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("t.flac.done"),
+            r#"{"at":0,"head":0,"frames":4800,"latency":0.0,"cycle":null,"dropped":0,"error":null}"#,
+        )
+        .unwrap();
+        let take = Take {
+            id: "t".into(),
+            key: "mic".into(),
+            path: dir.join("t.flac"),
+            done: false,
+            dry: false,
+        };
+        sent(&mut h);
+        h.window
+            .update(cx, |s, _, cx| {
+                s.jam.update(cx, |j, cx| {
+                    j.rec.phase = Phase::Recording {
+                        takes: vec![take],
+                        until: None,
+                        cut: None,
+                    };
+                    j.close_song(); // stops it
+                    j.close_song(); // and again before the file is closed
+                    assert!(!j.rec_tick(cx));
+                    assert!(!j.rec_tick(cx));
+                });
+            })
+            .unwrap();
+        assert_eq!(sent(&mut h), ["take", "unlock"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn record_needs_a_running_device_and_says_what_is_missing() {

@@ -188,7 +188,10 @@ impl Shell {
     /// The window's close button (and ⌘W): `true` lets it close (and the app quit).
     pub(super) fn close_main(&mut self, cx: &mut Context<Self>) -> bool {
         let ready = matches!(self.update, UpdateState::Ready { .. });
-        match on_close(self.prefs.close_quits, ready, self.room.call.voice.is_some()) {
+        // a take under way is never cut by the X: it hides, whatever the close setting says
+        let taking = self.jam.read(cx).taking();
+        let quits = self.prefs.close_quits && !taking;
+        match on_close(quits, ready && !taking, self.room.call.voice.is_some()) {
             Close::Quit => return true,
             Close::Restart => self.updater.restart_to_update(),
             Close::Hide => {
@@ -285,7 +288,7 @@ impl Shell {
             Pick::Open => self.show_main(cx),
             Pick::Mute => self.toggle_mute(),
             Pick::Deafen => self.toggle_deafen(),
-            Pick::Update => self.press_update(),
+            Pick::Update => self.press_update(cx),
             Pick::MenuBar => self.toggle_menu_bar(cx),
             Pick::DockIcon => self.toggle_dock_icon(cx),
             Pick::CloseQuits => self.set_prefs(|p| p.close_quits = !p.close_quits, cx),
