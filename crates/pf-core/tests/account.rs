@@ -2771,3 +2771,61 @@ async fn a_reset_says_the_settings_changed_before_it_sends_anything_or_shows_the
     assert_eq!(st.get("name").as_deref(), Some("there"));
     while !matches!(next_event(&mut core).await, AccountEvent::Recovery { .. }) {}
 }
+
+/// A computer signed in to one server (the live site) opens on another (the test site, its own accounts): the token is
+/// never sent there, and signing in to a new, empty account leaves what the computer has saved (#1599).
+#[tokio::test(start_paused = true)]
+async fn another_servers_session_is_never_sent_and_an_empty_account_wipes_nothing() {
+    let saved = [
+        (
+            "rooms",
+            r#"[{"address":"mine","password":"secret-pw","t":1}]"#.to_owned(),
+        ),
+        ("adminKey:wss://x/room/mine", "admin-secret".to_owned()),
+        ("scenes", json!([scene(1, "A")]).to_string()),
+        ("stripPresets", json!([preset(2)]).to_string()),
+        ("theme", "dark".to_owned()),
+        ("name", "sam".to_owned()),
+    ];
+    let st = signed_in("pw pw pw pw");
+    st.set("accountServer", "https://live.test/account");
+    for (k, v) in &saved {
+        st.set(k, v);
+    }
+    let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let log = sent.clone();
+    let http = FakeHttp::new(move |url, body| {
+        let (w, b) = what(url, body);
+        log.lock().unwrap().push(b);
+        match w.as_str() {
+            "login" => ok(json!({"token": "new-token", "user": "sam", "ksalt": SALT})),
+            "settings" => ok(json!({"settings": {}, "ksalt": SALT})),
+            "devices" => ok(json!({"devices": [], "pass": true, "discord": false})),
+            _ => None,
+        }
+    });
+    let mut core = start(http, st.clone());
+    assert_eq!(
+        next_event(&mut core).await,
+        AccountEvent::Error("Signed out. Sign in again.".into())
+    );
+    assert_eq!(st.get("account"), None);
+    core.commands
+        .send(AccountCommand::SignIn {
+            user: "sam".into(),
+            password: "pw pw pw pw".into(),
+        })
+        .unwrap();
+    while next_event(&mut core).await != AccountEvent::AskAddRooms {}
+    core.commands.send(AccountCommand::AddRooms(true)).unwrap();
+    until(&mut core.vm, |v| {
+        v.signed_in.as_ref().is_some_and(|s| s.pass == Some(true))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    for (k, v) in &saved {
+        assert_eq!(st.get(k).as_ref(), Some(v), "{k}");
+    }
+    assert_eq!(st.get("accountServer").as_deref(), Some("https://example.test/account"));
+    assert!(sent.lock().unwrap().iter().all(|b| b["token"] != TOKEN));
+}

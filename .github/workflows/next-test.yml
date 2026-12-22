@@ -1,6 +1,8 @@
 # The private test copy of Ping Floyd Next at https://next.shittydev.com: builds Next's web app (apps/web over pf-wasm)
-# and deploys the ping-floyd-next Worker (server/wrangler.next.toml), never the real ping-floyd one. Its own rooms; the
-# real site's accounts and sign-in list (see that file). Free plan only. Owner steps: .claude/notes/next-test-site.md.
+# and deploys the ping-floyd-next Worker (server/wrangler.next.toml), never the real ping-floyd one. Its own rooms and
+# accounts. Free plan only. Owner steps: .claude/notes/next-test-site.md.
+# Needs the NEXT_DISCORD_CLIENT_ID and NEXT_DISCORD_CLIENT_SECRET repo secrets (the test site's own Discord application)
+# and ALLOWED_DISCORD (who may sign in, the same list deploy.yml uploads).
 # Needs the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID repo secrets (the custom domain also needs the token to edit
 # the shittydev.com zone's DNS / Workers Routes).
 name: Next test site
@@ -43,9 +45,19 @@ jobs:
       - name: Deploy ping-floyd-next
         working-directory: server
         run: |
+          fail=
+          [ -n "$DISCORD_CLIENT_ID" ] || { echo "::error::The NEXT_DISCORD_CLIENT_ID repo secret is empty"; fail=1; }
+          [ -n "$DISCORD_CLIENT_SECRET" ] || { echo "::error::The NEXT_DISCORD_CLIENT_SECRET repo secret is empty"; fail=1; }
+          [ -n "$ALLOWED_DISCORD" ] || { echo "::error::The ALLOWED_DISCORD repo secret is empty"; fail=1; }
+          [ -z "$fail" ] || exit 1
           npm ci
           grep -qx 'name = "ping-floyd-next"' wrangler.next.toml # never the real Worker
-          npx wrangler deploy --config wrangler.next.toml --name ping-floyd-next
+          trap 'rm -f "$RUNNER_TEMP/secrets.json"' EXIT # a failed deploy too
+          node -e 'const { DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, ALLOWED_DISCORD } = process.env; require("fs").writeFileSync(process.env.RUNNER_TEMP + "/secrets.json", JSON.stringify({ DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, ALLOWED_DISCORD }))'
+          npx wrangler deploy --config wrangler.next.toml --name ping-floyd-next --secrets-file "$RUNNER_TEMP/secrets.json"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DISCORD_CLIENT_ID: ${{ secrets.NEXT_DISCORD_CLIENT_ID }}
+          DISCORD_CLIENT_SECRET: ${{ secrets.NEXT_DISCORD_CLIENT_SECRET }}
+          ALLOWED_DISCORD: ${{ secrets.ALLOWED_DISCORD }}
