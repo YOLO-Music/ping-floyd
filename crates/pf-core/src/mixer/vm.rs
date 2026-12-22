@@ -385,10 +385,14 @@ impl Mixer {
             devices_text,
             outputs: self.outputs_vm(),
             output_devices: self.output_devices_vm(),
-            output_problem: self.output_problem.clone().or_else(|| {
-                (self.current_device().is_some() && self.open_outputs() == 0 && self.output_device().is_none())
-                    .then(|| "No output to hear on: plug in headphones or speakers, then Rescan".into())
-            }),
+            output_problem: self
+                .output_problem
+                .clone()
+                .or_else(|| self.output_unplugged())
+                .or_else(|| {
+                    (self.current_device().is_some() && self.open_outputs() == 0 && self.output_device().is_none())
+                        .then(|| "No output to hear on: plug in headphones or speakers, then Rescan".into())
+                }),
             can_add_app: count < super::MAX_STRIPS && self.aux_slots().iter().any(Option::is_none),
             scenes,
             presets,

@@ -157,9 +157,9 @@ impl Shell {
         cx.notify();
     }
 
-    fn events_body(&mut self, st: &Rc<RefCell<State>>, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn events_body(&mut self, st: &Rc<RefCell<State>>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if st.borrow().form.is_some() {
-            return self.events_form(st, cx);
+            return self.events_form(st, window, cx);
         }
         let now = now_ms();
         let admin = self.am_admin();
@@ -194,16 +194,20 @@ impl Shell {
             .voice
             .clone()
             .filter(|v| self.room.voice_channels.contains(v));
-        col.child(super::button("event-new", "Schedule a jam").on_click(cx.listener({
-            let st = st.clone();
-            move |s, _, _, cx| {
-                let title = cx.new(|cx| TextInput::new("Jam title", "What are you jamming?", cx));
-                let form = Form::new(title, next_hour(now_ms()), None, voice.clone());
-                st.borrow_mut().form = Some(form);
-                s.events_ui.want = false;
-                cx.notify();
-            }
-        })))
+        col.child(
+            super::button("event-new", "Schedule a jam")
+                .debug_selector(|| "event-new".into())
+                .on_click(cx.listener({
+                    let st = st.clone();
+                    move |s, _, _, cx| {
+                        let title = cx.new(|cx| TextInput::new("Jam title", "What are you jamming?", cx));
+                        let form = Form::new(title, next_hour(now_ms()), None, voice.clone());
+                        st.borrow_mut().form = Some(form);
+                        s.events_ui.want = false;
+                        cx.notify();
+                    }
+                })),
+        )
         .into_any_element()
     }
 
@@ -280,7 +284,8 @@ impl Shell {
             .p_2()
             .rounded(rems(8. / 16.))
             .border_1()
-            .border_color(rgb(p.row))
+            // the row colour is all but the dialog's own in the light theme (#1374)
+            .border_color(gpui::rgba((p.muted << 8) | 0x66))
             .child(div().font_weight(gpui::FontWeight::BOLD).child(e.title.clone()))
             .child(div().child(format!(
                 "{}{}",
@@ -302,7 +307,7 @@ impl Shell {
     }
 
     #[allow(clippy::too_many_lines)] // the form's pickers, top to bottom
-    fn events_form(&mut self, st: &Rc<RefCell<State>>, cx: &mut Context<Self>) -> AnyElement {
+    fn events_form(&mut self, st: &Rc<RefCell<State>>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let now = now_ms();
         let today = at(now).date();
@@ -463,8 +468,9 @@ impl Shell {
         let error = f.error.clone();
         let save = {
             let st = st.clone();
-            super::button("event-save", if editing.is_some() { "Save" } else { "Schedule" }).on_click(cx.listener(
-                move |s, _, _, cx| {
+            super::button("event-save", if editing.is_some() { "Save" } else { "Schedule" })
+                .debug_selector(|| "event-save".into())
+                .on_click(cx.listener(move |s, _, _, cx| {
                     let title_text = field.read(cx).text().trim().to_owned();
                     let mut state = st.borrow_mut();
                     let Some(f) = state.form.as_mut() else { return };
@@ -495,18 +501,19 @@ impl Shell {
                         _ => Some("Pick a time that hasn't passed.".into()),
                     };
                     cx.notify();
-                },
-            ))
+                }))
         };
         let back = {
             let st = st.clone();
-            super::button("event-back", "Back").on_click(cx.listener(move |_, _, _, cx| {
-                st.borrow_mut().form = None;
-                cx.notify();
-            }))
+            super::button("event-back", "Back")
+                .debug_selector(|| "event-back".into())
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    st.borrow_mut().form = None;
+                    cx.notify();
+                }))
         };
         let label = |t: &'static str| div().pt_2().font_weight(gpui::FontWeight::BOLD).child(t);
-        div()
+        let fields = div()
             .flex()
             .flex_col()
             .gap_2()
@@ -563,7 +570,17 @@ impl Shell {
                     .flex_wrap()
                     .gap_1()
                     .children(voices),
-            )
+            );
+        // the fields scroll; what was picked, what is wrong and the buttons stay in view (#1374)
+        let room_for = window.viewport_size().height * 0.9 - window.rem_size() * 13.;
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(crate::widgets::scroll(
+                "event-fields-bar",
+                fields.id("event-fields").max_h(room_for).overflow_y_scroll(),
+            ))
             .child(div().id("event-when").pt_2().role(Role::Status).child(summary))
             .children(error.map(|e| {
                 div()
@@ -638,5 +655,32 @@ mod tests {
         assert_eq!(at(moment(date(2026, 12, 19), 12, 0, false).unwrap()).hour(), 0);
         assert_eq!(at(moment(date(2026, 12, 19), 12, 0, true).unwrap()).hour(), 12);
         assert!(next_hour(ms) > ms);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod shell_tests {
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
+
+    use super::super::harness::shell;
+
+    #[gpui::test]
+    fn the_schedule_forms_buttons_are_in_view_at_the_first_window_size(cx: &mut TestAppContext) {
+        let h = shell("schedule-form", false, cx);
+        h.room.send_modify(|r| r.phase = pf_core::Phase::Joined);
+        h.window.update(cx, |s, _, _| s.entered = true).unwrap();
+        let mut v = VisualTestContext::from_window(h.window.into(), cx);
+        v.simulate_resize(size(px(1280.), px(800.)));
+        h.window.update(&mut v, super::super::Shell::events_dialog).unwrap();
+        v.run_until_parked();
+        let at = v.debug_bounds("event-new").unwrap().center();
+        v.simulate_click(at, Modifiers::none());
+        v.run_until_parked();
+        for button in ["event-save", "event-back"] {
+            let b = v.debug_bounds(button).unwrap();
+            // the card is at most 90% of the window, in its middle, with 24 px under its last row
+            assert!(b.bottom() <= px(800. * 0.95 - 24.), "{button} ends at {:?}", b.bottom());
+        }
     }
 }

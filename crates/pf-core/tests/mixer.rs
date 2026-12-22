@@ -3482,3 +3482,39 @@ fn racks_from_the_account_are_cleaned_as_a_scene_is() {
     let inputs: serde_json::Value = serde_json::from_str(&st.get("inputs").unwrap()).unwrap();
     assert_eq!(inputs[0]["gain"], json!(8.0), "within the fader's range");
 }
+
+#[test]
+fn a_default_mic_can_pick_its_output_and_an_unplugged_pick_says_where_you_hear_instead() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let out = |id: &str, default| pf_core::AudioDevice {
+        default_output: default,
+        ..device(id, 0, 2, None)
+    };
+    let (speakers, desk) = (out("speakers", true), out("desk", false));
+    m.apply(C::Devices(vec![speakers.clone(), desk.clone()]), &st);
+    let shown = |m: &Mixer| {
+        let vm = m.vm();
+        let lit = vm.output_devices.iter().find(|d| d.picked).map(|d| d.name.clone());
+        (vm.output_devices.len(), lit, vm.output_problem)
+    };
+    let (count, lit, _) = shown(&m);
+    assert_eq!((count, lit.as_deref()), (2, Some("speakers")));
+    assert!(
+        m.vm()
+            .output_devices
+            .iter()
+            .any(|d| d.detail.ends_with("system default"))
+    );
+    m.apply(C::OutputDevice(Some("desk".into())), &st);
+    assert_eq!(shown(&m).1.as_deref(), Some("desk"));
+    // unplugged, in this run and the next
+    m.apply(C::Devices(vec![speakers.clone()]), &st);
+    let why = Some("desk is unplugged: you hear on speakers until it's back".to_owned());
+    assert_eq!(shown(&m), (1, Some("speakers".into()), why.clone()));
+    let mut again = Mixer::load(&st);
+    again.apply(C::Devices(vec![speakers, desk.clone()]), &st);
+    assert_eq!(shown(&again).2, None);
+    again.apply(C::Devices(vec![out("speakers", true)]), &st);
+    assert_eq!(shown(&again).2, why);
+}
