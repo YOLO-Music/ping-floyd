@@ -12,7 +12,7 @@
   import Chat from './Chat.svelte';
   import { draftOf, renameDraft } from './drafts.svelte.js';
   import Voice from './Voice.svelte';
-  import { colorOf } from './tint.js';
+  import { colorOf } from './pkg/pf_wasm.js';
   import { onColor } from './appearance.js';
   import People from './People.svelte';
   import Sheet from './ui/Sheet.svelte';
@@ -363,7 +363,7 @@
       {#if side}{@render voiceBar(true)}{/if}
       {#if !ui.phone && self}
         <div class="me-row" class:alone={!side} role="group" aria-label="You">
-          <span class="avatar" style:background={colorOf(self)} style:color={onColor(colorOf(self))}>{self.name.slice(0, 1).toUpperCase()}</span>
+          <span class="avatar" style:background={colorOf(self.name, self.profile?.color)} style:color={onColor(colorOf(self.name, self.profile?.color))}>{self.name.slice(0, 1).toUpperCase()}</span>
           <span class="me-name">{self.name}</span>
           {#if !here || side}
             <button class="icon" aria-pressed={self.muted} aria-label={self.muted ? 'Unmute' : 'Mute'} onclick={() => mic(!self.muted, self.deafened)}><Icon name={self.muted ? 'mic-off' : 'mic'} /></button>

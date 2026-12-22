@@ -3,7 +3,7 @@
 // cancellation, noise suppression and AGC are off. The take is on this device (take-store.js) until the room has it.
 // The call's mic is pf-core's business: it mutes you on the take's lock and unmutes at its end, as on desktop.
 import { core, send, session } from './core.svelte.js';
-import { player, audio, playTake, pause, beforeRelease } from './jam-play.svelte.js';
+import { player, audio, current, playTake, pause, beforeRelease } from './jam-play.svelte.js';
 import { takeStart, takePlace } from './pkg/pf_wasm.js';
 import * as store from './take-store.js';
 
@@ -94,13 +94,15 @@ export async function record() {
   let input = null;
   let release = null;
   let t = null;
-  // the mic prompt and the lock take a while: leaving the song meanwhile starts nothing
+  let ctx = null;
+  let id = null;
+  // the mic prompt and the lock take a while: leaving the song meanwhile (its context closes with it) starts nothing
   const stillHere = () => {
-    if (core.jam.open?.id !== song.id) throw new Error('The song was closed.');
+    if (core.jam.open?.id !== song.id || !current(ctx)) throw new Error('The song was closed.');
   };
   try {
     pause();
-    const ctx = audio();
+    ctx = audio();
     await ctx.resume();
     input = await mic(ctx);
     stillHere();
@@ -111,10 +113,11 @@ export async function record() {
     const loop = player.loopOn && player.loop ? player.loop.map((s) => s * RATE) : [0, 0];
     const lead = countIn(song);
     const at = JSON.parse(takeStart(player.pos * RATE, bar, lead, ...loop));
-    const id = crypto.randomUUID().replaceAll('-', '');
+    id = crypto.randomUUID().replaceAll('-', '');
     release = await hold(id);
     const meta = { id, room: session.url, song: song.id, songName: song.name, track: track?.id ?? null, trackName: track?.name ?? 'a new track', clips: (track?.clips ?? []).filter((c) => !c.notes).map((c) => ({ id: c.id, start: c.start, length: c.length })), at: at.at, loop, rate: ctx.sampleRate, head: null, frames: 0, latency: 0, ts: Date.now() };
     await store.putTake(meta); // refused (a full or private browser): no take that couldn't be kept
+    stillHere();
     t = take = { meta, input, release, n: 0, got: 0, t0: null, writes: Promise.resolve(), early: [] };
     input.on((c) => chunk(t, c));
     input.lost.onended = () => stop('The mic went away. ');
@@ -127,7 +130,7 @@ export async function record() {
     if (t?.stopped) return;
     await input?.close();
     release?.();
-    if (take) store.dropTake(take.meta.id).catch(() => {});
+    if (id) store.dropTake(id).catch(() => {});
     take = null;
     send('jam', 'Unlock');
     pause();

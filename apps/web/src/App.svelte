@@ -9,6 +9,7 @@
   import Account from './Account.svelte';
   import Effects from './Effects.svelte';
   import { restoreMe } from './me.js';
+  import { rec } from './record.svelte.js';
   import { invite, doneInvite } from './invite.svelte.js';
 
   const phase = $derived(core.room.phase.kind);
@@ -83,15 +84,16 @@
     if (title) document.title = inRoom ? title.replace('Ping Floyd', () => `${titleOf(session.address)} - Ping Floyd`) : title;
   });
 
-  // the screen stays on during a call
+  // the screen stays on during a call and a take
   $effect(() => {
-    keepAwake(inRoom && !!myVoice());
+    keepAwake((inRoom && !!myVoice()) || !!rec.state);
   });
 
-  // the mic closes once we leave voice (the core drops our voice at once; the roster follows)
+  // the mic, camera and share close once we're out: of voice (the core drops it at once; the roster follows), or of the
+  // room (kicked, banned, deleted, a rejoin refused: the core keeps `voice` then). The one place for every way out.
   let hadVoice = false;
   $effect(() => {
-    const v = !!core.room.call?.voice;
+    const v = inRoom && !!core.room.call?.voice;
     if (hadVoice && !v) closeMic();
     hadVoice = v;
   });
