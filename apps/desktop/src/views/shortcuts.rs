@@ -1,5 +1,7 @@
 //! Keyboard: the quick switcher (Ctrl/⌘ + K), Alt + ↑ ↓ through the channels, and the Keyboard shortcuts dialog
 //! (Ctrl/⌘ + /) where the global hotkeys and push-to-talk are set. Today's `renderer/shortcuts.ts`.
+mod midi;
+mod switcher;
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent,
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _,
@@ -109,35 +111,6 @@ enum Recording {
     Midi(&'static str),
 }
 
-/// The MIDI inputs as the picker's rows: None first, then what's plugged in (and the chosen one if it isn't).
-fn midi_choices(current: Option<&str>, devices: &[String]) -> Content {
-    let row = |key: &str, name: &str, picked: bool| Choice {
-        key: key.into(),
-        name: name.into(),
-        label: name.into(),
-        picked,
-        ..Choice::default()
-    };
-    let mut rows = vec![row("", "None", current.is_none())];
-    rows.extend(devices.iter().map(|d| row(d, d, current == Some(d))));
-    let gone = current.filter(|c| !devices.iter().any(|d| d == c));
-    Content {
-        face: Face {
-            lines: (current.unwrap_or("Choose an input").into(), String::new()),
-            label: format!("MIDI input: {}. Change", current.unwrap_or("none")),
-            selector: "midi-input".into(),
-            warn: gone.map(|_| ("Unplugged".into(), false)),
-            ..Face::default()
-        },
-        title: "MIDI input".into(),
-        sections: vec![Section {
-            rows,
-            ..Section::default()
-        }],
-        ..Content::default()
-    }
-}
-
 /// A section's title in the shortcuts list.
 fn heading(text: &'static str) -> gpui::Div {
     div().pt_3().font_weight(gpui::FontWeight::SEMIBOLD).child(text)
@@ -183,144 +156,6 @@ impl Shell {
 
     pub(super) fn dialog_open(&self) -> bool {
         self.switcher.is_some() || self.shortcuts.is_some()
-    }
-
-    fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(s) = &self.switcher {
-            let input = s.input.clone();
-            window.focus(&input.focus_handle(cx), cx);
-            return;
-        }
-        self.shortcuts = None;
-        self.open_dialog(window, cx);
-        let (t1, t2) = (cx.weak_entity(), cx.weak_entity());
-        let input = cx.new(|cx| {
-            TextInput::new("Quick switcher", "Where to?", cx)
-                .on_change(move |_, _, cx| {
-                    let t = t1.clone();
-                    cx.defer(move |cx| {
-                        t.update(cx, |s, cx| {
-                            if let Some(s) = &mut s.switcher {
-                                s.pick = 0;
-                            }
-                            cx.notify();
-                        })
-                        .ok();
-                    });
-                })
-                .on_submit(move |_, _, cx| {
-                    let t = t2.clone();
-                    cx.defer(move |cx| {
-                        t.update(cx, Self::go_picked).ok();
-                    });
-                })
-        });
-        self.switcher = Some(Switcher { input, pick: 0 });
-    }
-
-    fn found(&self, cx: &App) -> Vec<Found> {
-        let Some(s) = &self.switcher else { return Vec::new() };
-        let mut all: Vec<Found> = self
-            .chat
-            .channels
-            .iter()
-            .enumerate()
-            .map(|(i, c)| Found {
-                label: c.name.clone(),
-                kind: "Text channel",
-                place: Place::Channel(i),
-            })
-            .collect();
-        all.extend(self.room.voice_channels.iter().map(|c| Found {
-            label: pf_core::people::voice_title(c),
-            kind: "Voice channel",
-            place: Place::Voice(c.clone()),
-        }));
-        all.extend(
-            self.people
-                .members
-                .iter()
-                .filter(|p| !p.is_me && !p.ghost)
-                .map(|p| Found {
-                    label: p.name.clone(),
-                    kind: "Person",
-                    place: Place::Person(p.id.clone()),
-                }),
-        );
-        all.extend(self.saved.rooms.iter().enumerate().map(|(i, r)| Found {
-            label: self.saved.title_at(&r.address), // found by its address too
-            kind: "Room",
-            place: Place::Room(i),
-        }));
-        let q = s.input.read(cx).text().to_string();
-        let order: Vec<usize> = rank(&q, &all, |f| &f.label)
-            .into_iter()
-            .map(|f| all.iter().position(|a| std::ptr::eq(a, f)).unwrap_or(0))
-            .collect();
-        let mut slots: Vec<Option<Found>> = all.into_iter().map(Some).collect();
-        order.into_iter().filter_map(|i| slots[i].take()).take(30).collect()
-    }
-
-    fn go_picked(&mut self, cx: &mut Context<Self>) {
-        let found = self.found(cx);
-        let Some(pick) = self.switcher.as_ref().map(|s| s.pick) else {
-            return;
-        };
-        let Some(f) = found.get(pick) else { return };
-        let place = f.place.clone();
-        self.close_dialog(cx);
-        // a take under way: no reload or voice move mid-take, so it only asks to stop recording first
-        if self
-            .jam_vm
-            .borrow()
-            .open
-            .as_ref()
-            .is_some_and(|o| o.locks.iter().any(|l| l.mine))
-        {
-            let ask = "Stop recording before leaving the song.";
-            self.notice = Some(ask.into());
-            self.announcer.say(ask);
-            cx.notify();
-            return;
-        }
-        self.go_place(place, cx);
-    }
-
-    pub(super) fn go_place(&mut self, place: Place, cx: &mut Context<Self>) {
-        match place {
-            Place::Channel(i) => self.go_channel(i, cx),
-            Place::Voice(name) => {
-                self.voice_ui.show_chat = false;
-                self.send_command(pf_core::Command::SetVoice(Some(name)));
-                cx.notify();
-            }
-            Place::Person(id) => self.open_dm(&id, cx),
-            Place::Room(i) => {
-                if let Some(r) = self.saved.rooms.get(i).cloned() {
-                    self.switch_to(&r.address, cx); // asks first, as the rail does
-                }
-            }
-        }
-    }
-
-    pub(super) fn go_channel(&mut self, i: usize, cx: &mut Context<Self>) {
-        if let Some(c) = self.chat.channels.get(i) {
-            let said = format!("{}, {} unread", c.name, c.unread);
-            self.announcer.say(if c.unread > 0 { &said } else { &c.name });
-        }
-        self.show_channel(i, cx);
-    }
-
-    /// Alt + ↑ ↓ (and with Shift, the next with unread): not under a dialog, and not while typing in a non-empty box.
-    fn step(&mut self, by: isize, unread_only: bool, window: &Window, cx: &mut Context<Self>) {
-        let typing = self.message.focus_handle(cx).is_focused(window) && !self.message.read(cx).text().is_empty();
-        if self.dialog_open() || typing || !self.entered {
-            return;
-        }
-        let unread: Vec<bool> = self.chat.channels.iter().map(|c| c.unread > 0).collect();
-        if let Some(i) = step_channel(&unread, self.channel, by, unread_only) {
-            self.go_channel(i, cx);
-        }
     }
 
     /// A key button was chosen: it waits for the key (or the pedal), Escape or Tab cancels.
@@ -516,61 +351,6 @@ impl Shell {
         .detach();
     }
 
-    /// Opens (or closes) the pedal the user chose, once the app can hear it.
-    fn sync_midi(&mut self) {
-        let want = self.keys.midi_device.clone();
-        if self.hot.pedal.is_none()
-            && let (Some(name), Some(tx)) = (want, self.hot.midi_tx.clone())
-        {
-            match pf_midi::Pedal::open(&name, move |m| {
-                let _ = tx.send(m);
-            }) {
-                Ok(p) => self.hot.pedal = Some(p),
-                Err(e) => self.say_midi(&e),
-            }
-        } else if self.keys.midi_device.is_none() {
-            self.hot.pedal = None;
-        }
-    }
-
-    /// A MIDI status line for the dialog and the screen reader.
-    fn say_midi(&mut self, what: &str) {
-        self.announcer.say(what);
-        if let Some(sc) = &mut self.shortcuts {
-            sc.status = what.into();
-        }
-    }
-
-    /// A message from the pedal: learn it, or do what it is bound to (Mute toggles, push-to-talk holds).
-    fn midi_msg(&mut self, m: &pf_midi::Msg, cx: &mut Context<Self>) {
-        let pf_midi::Msg::Data(data) = m else {
-            // unplugged: a held talk ends with it
-            self.hot.pedal = None;
-            self.let_go(Talker::Pedal, cx);
-            let name = self.keys.midi_device.clone().unwrap_or_default();
-            self.say_midi(&format!("MIDI pedal {name} was unplugged."));
-            cx.notify();
-            return;
-        };
-        if let Some(Recording::Midi(action)) = self.shortcuts.as_ref().and_then(|s| s.recording.clone()) {
-            if let Some((id, true)) = midi_event(data) {
-                self.keys.bind_midi(action, id);
-                if let Some(sc) = &mut self.shortcuts {
-                    (sc.recording, sc.capture) = (None, None);
-                    sc.status.clear();
-                }
-                self.save_keys(cx);
-            }
-            return;
-        }
-        match midi_action(data, &self.keys.midi) {
-            Some(("mute", true)) => self.toggle_mic(false, cx),
-            Some(("ptt", true)) => self.talk(Talker::Pedal),
-            Some(("ptt", false)) => self.let_go(Talker::Pedal, cx),
-            _ => {}
-        }
-    }
-
     pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
         let Some(f) = window.focused(cx) else { return false };
         let fields = [
@@ -723,100 +503,6 @@ impl Shell {
         )
     }
 
-    fn render_switcher(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let found = self.found(cx);
-        let labels: Vec<SharedString> = found
-            .iter()
-            .map(|f| format!("{} — {}", f.label, f.kind).into())
-            .collect();
-        let s = self.switcher.as_ref()?;
-        let (input, pick) = (s.input.clone(), s.pick.min(found.len().saturating_sub(1)));
-        let t1 = cx.weak_entity();
-        // today's rows: a hash or link icon, the name in bold, its kind muted at the right
-        let results = div()
-            .id("switcher-results")
-            .role(Role::ListBox)
-            .aria_label("Results")
-            .flex()
-            .flex_col()
-            .children(found.iter().enumerate().map(|(i, f)| {
-                let (on, t1) = (i == pick, t1.clone());
-                let p = pal();
-                div()
-                    .id(("switcher-row", i))
-                    .role(Role::ListBoxOption)
-                    .aria_label(labels[i].clone())
-                    .aria_position_in_set(i + 1)
-                    .aria_size_of_set(found.len())
-                    .aria_selected(on)
-                    .px_2()
-                    .h(gpui::rems(32. / 16.))
-                    .gap_2()
-                    .flex()
-                    .items_center()
-                    .rounded(gpui::rems(6. / 16.))
-                    .when(on, |d| d.bg(rgb(p.row)))
-                    .child(match &f.place {
-                        Place::Person(id) => {
-                            let who = self.people.members.iter().find(|m| &m.id == id);
-                            super::people::avatar(
-                                &f.label,
-                                who.and_then(|m| m.pic.as_deref()),
-                                who.map(|m| pf_core::people::presence_of(m.presence.as_ref())),
-                                20.,
-                            )
-                            .into_any_element()
-                        }
-                        place => crate::widgets::icon(
-                            match place {
-                                Place::Room(_) => "link",
-                                Place::Voice(_) => "volume-2",
-                                _ => "hash",
-                            },
-                            16.,
-                            rgb(p.muted),
-                        )
-                        .into_any_element(),
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child(f.label.clone()),
-                    )
-                    .child(div().text_color(rgb(p.muted)).child(f.kind))
-                    .on_click(move |_, _, cx| {
-                        t1.update(cx, |s, cx| {
-                            if let Some(sw) = &mut s.switcher {
-                                sw.pick = i;
-                            }
-                            s.go_picked(cx);
-                        })
-                        .ok();
-                    })
-            }));
-        Some(
-            div()
-                .id("switcher")
-                .role(Role::Dialog)
-                .aria_label("Quick switcher")
-                .key_context("Dialog Switcher")
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .w(gpui::rems(480. / 16.))
-                .max_h(gpui::rems(420. / 16.))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_2()
-                .rounded(gpui::rems(12. / 16.))
-                .shadow_lg()
-                .bg(rgb(pal().panel))
-                .child(input)
-                .child(results)
-                .into_any_element(),
-        )
-    }
-
     #[allow(clippy::needless_pass_by_value)] // the row owns what its click handlers capture
     fn key_row(
         &self,
@@ -885,74 +571,6 @@ impl Shell {
             );
         }
         row
-    }
-
-    /// The MIDI pedal's section: the input, and Learn for Mute and push-to-talk.
-    fn midi_rows(&mut self, body: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let picker = self.hot.midi_picker.get_or_insert_with(|| {
-            let t = cx.weak_entity();
-            cx.new(|cx| {
-                Picker::new(
-                    move |picked, _, cx| {
-                        let Picked::Row(name) = picked else { return };
-                        t.update(cx, |s, cx| s.use_midi(Some(name).filter(|n| !n.is_empty()), cx))
-                            .ok();
-                    },
-                    cx,
-                )
-            })
-        });
-        let picker = picker.clone();
-        let content = midi_choices(self.keys.midi_device.as_deref(), &self.hot.devices);
-        picker.update(cx, |p, _| p.set(content));
-        // a pedal plugged in since the dialog opened is in the list by the time it opens
-        let t = cx.weak_entity();
-        let pick = div()
-            .id("midi-device")
-            .flex_1()
-            .min_w(gpui::px(0.))
-            .capture_any_mouse_down(move |_, _, cx| {
-                t.update(cx, |s, cx| {
-                    s.hot.devices = pf_midi::inputs();
-                    cx.notify();
-                })
-                .ok();
-            })
-            .child(picker);
-        let mut body = body
-            .child(heading("MIDI pedal (works with the app in the background)"))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(div().w(gpui::rems(160. / 16.)).child("Input"))
-                    .child(pick),
-            );
-        for (action, label) in PEDAL {
-            let id = self.keys.midi.get(action).map(String::as_str);
-            let text = if id.is_some() { midi_text(id) } else { "Learn".into() };
-            let clear = id.map(|_| Recording::Midi(action));
-            body = body.child(self.key_row(
-                match action {
-                    "mute" => "midi-mute",
-                    _ => "midi-ptt",
-                },
-                label,
-                text,
-                Recording::Midi(action),
-                clear,
-                cx,
-            ));
-        }
-        body
-    }
-
-    /// The pedal listens to this input from now on; `None`: to none.
-    fn use_midi(&mut self, name: Option<String>, cx: &mut Context<Self>) {
-        self.keys.midi_device = name;
-        self.hot.pedal = None;
-        self.sync_midi();
-        self.save_keys(cx);
     }
 
     #[allow(clippy::too_many_lines)] // the dialog, row by row
