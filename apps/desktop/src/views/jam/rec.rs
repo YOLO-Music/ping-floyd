@@ -193,6 +193,20 @@ pub(super) fn cant_play(device: Option<DeviceState>) -> Option<&'static str> {
     )
 }
 
+/// A play for everyone goes on for the others while no device runs here.
+const UNHEARD: &str =
+    "No audio device is running, so you don't hear the song: pick one in the mixer, or play it again.";
+
+/// The status line during a play for everyone, `said` until now: [`UNHEARD`] while the device is closed, over nothing
+/// else that's said.
+fn unheard(device: Option<DeviceState>, said: Option<String>) -> Option<String> {
+    match (cant_play(device), said) {
+        (Some(_), None) => Some(UNHEARD.into()),
+        (None, Some(s)) if s == UNHEARD => None,
+        (_, said) => said,
+    }
+}
+
 /// What to say when the transport must stop: the engine died, or the device went and isn't coming back.
 fn cut_off(died: bool, recording: bool, device: Option<DeviceState>) -> Option<&'static str> {
     match (died, recording) {
@@ -718,12 +732,18 @@ impl JamView {
     pub(super) fn engine_check(&mut self) {
         let recording = matches!(self.rec.phase, Phase::Recording { .. });
         let died = self.player.engine_died();
+        // a play for everyone goes on with the others, unheard here
+        let theirs = !died && !recording && self.vm.together.play.as_ref().is_some_and(|p| p.joined);
+        if theirs {
+            if self.transport.playing() {
+                self.status = unheard(self.player.device_state(), self.status.take());
+            }
+            return;
+        }
         let Some(why) = cut_off(died, recording, self.player.device_state()) else {
             return;
         };
-        // a play for everyone goes on with the others, unheard here
-        let theirs = !died && !recording && self.vm.together.play.as_ref().is_some_and(|p| p.joined);
-        if self.transport.playing() && !theirs {
+        if self.transport.playing() {
             let at = self.now();
             self.transport.stop(Instant::now(), self.loop_span());
             self.transport.pos = at;
@@ -1415,6 +1435,19 @@ mod tests {
         assert!(cant_play(Some(D::Closed)).unwrap().contains("trying it again"));
         for d in [Some(D::Opening), Some(D::Running), None] {
             assert_eq!(cant_play(d), None, "{d:?}: it plays, or as soon as the device runs");
+        }
+    }
+
+    #[test]
+    fn a_play_for_everyone_with_a_failed_output_says_it_isnt_heard_here() {
+        use super::{DeviceState as D, UNHEARD, unheard};
+        let said = |s: &str| Some(s.to_owned());
+        assert_eq!(unheard(Some(D::Closed), None), said(UNHEARD));
+        assert_eq!(unheard(Some(D::Closed), said(UNHEARD)), said(UNHEARD));
+        assert_eq!(unheard(Some(D::Closed), said("A take failed")), said("A take failed"));
+        for d in [Some(D::Opening), Some(D::Running), None] {
+            assert_eq!(unheard(d, said(UNHEARD)), None, "{d:?}: tried again");
+            assert_eq!(unheard(d, said("A take failed")), said("A take failed"));
         }
     }
 

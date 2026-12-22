@@ -2821,6 +2821,23 @@ fn two_mics_with_one_name_are_told_apart_by_id() {
         assert!(m.vm().strips[0].pick_mic, "{alone}");
         assert!(st.get("inputs").unwrap().contains(r#""id":"a""#));
     }
+    // a scene matches as the strips do: one saved with both mics, only one of them in (#1402's review)
+    let scene = json!([{ "id": "00000000-0000-4000-a000-000000000002", "name": "Two", "inputs": [
+        { "id": "a", "label": name, "gain": 1.0 }, { "id": "b", "label": name, "gain": 1.0 }] }]);
+    st.set("scenes", &scene.to_string());
+    let mut m = load(&["b"]);
+    m.apply(C::Devices(vec![mic("b")]), &st);
+    m.apply(
+        C::Scene(pf_core::SceneCommand::Load(
+            "00000000-0000-4000-a000-000000000002".into(),
+        )),
+        &st,
+    );
+    assert_eq!(
+        m.vm().strips.iter().map(|s| s.pick_mic).collect::<Vec<_>>(),
+        [true, false]
+    );
+    assert!(st.get("inputs").unwrap().contains(r#""id":"a""#), "its own id stays");
     // two strips on one mic follow it to its new port together
     let mut m = load(&["gone", "gone"]);
     m.apply(C::Devices(vec![mic("c")]), &st);
@@ -3126,6 +3143,85 @@ fn a_strip_preset_never_turns_a_mic_into_a_daw_or_back() {
     }
 }
 
+/// #1393's review: during a take friends' output moves only when the one in use is gone, not when the system's default
+/// changes, one comes back or another is picked; that waits for the take's end.
+#[test]
+fn friends_output_stays_during_a_take_while_its_device_is_there() {
+    let st = MemStorage::default();
+    st.set(
+        "inputs",
+        &json!([{ "id": "y1", "label": "Microphone (Yeti)" }]).to_string(),
+    );
+    let list = |outs: &[&str]| {
+        let yeti = pf_core::AudioDevice {
+            name: "Microphone (Yeti)".into(),
+            ..device("y1", 2, 0, None)
+        };
+        // the first is the system's default
+        let outs = outs.iter().enumerate().map(|(i, id)| pf_core::AudioDevice {
+            default_output: i == 0,
+            ..device(id, 0, 2, None)
+        });
+        C::Devices(std::iter::once(yeti).chain(outs).collect())
+    };
+    let to = |id: &str| [EngineChange::Output(Some((id.into(), 0)))];
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    m.apply(list(&["spk"]), &st);
+    m.sync();
+    m.apply(C::Taking(true), &st);
+    assert_eq!(m.apply(list(&["hp", "spk"]), &st), [], "headphones plugged in");
+    assert_eq!(m.apply(C::OutputDevice(Some("tv".into())), &st), []);
+    assert_eq!(m.apply(list(&["hp", "spk", "tv"]), &st), []);
+    assert_eq!(m.apply(list(&["hp"]), &st), to("hp"), "the one in use is gone");
+    assert_eq!(m.apply(list(&["spk", "hp"]), &st), [], "back: not again");
+    m.apply(C::Taking(true), &st);
+    assert_eq!(m.apply(C::Taking(false), &st), to("spk"), "the take is over");
+    assert_eq!(m.apply(list(&["spk", "tv"]), &st), to("tv"), "the one picked");
+}
+
+/// #1393's review: the list comes while an open by name alone is on its way, and names two mics alike: that open fails,
+/// so the one meant is opened by its id, and the first one's failure says nothing of it.
+#[test]
+fn of_two_mics_alike_the_one_meant_opens_when_the_list_comes_before_the_failure() {
+    let st = MemStorage::default();
+    let name = "USB Audio Device";
+    st.set("inputs", &json!([{ "id": "b", "label": name }]).to_string());
+    let mic = |id: &str| pf_core::AudioDevice {
+        name: name.into(),
+        ..device(id, 2, 2, None)
+    };
+    let failed = |asked: &str| C::OpenFailed {
+        label: Some(asked.into()),
+        reason: "isn't plugged in".into(),
+    };
+    let list = C::Devices(vec![mic("a"), mic("b")]);
+    let opened = |out: &[EngineChange]| {
+        out.iter().find_map(|c| match c {
+            EngineChange::Open(o) => Some(o.id.clone()),
+            _ => None,
+        })
+    };
+    let mut m = Mixer::load(&st);
+    assert_eq!(opened(&m.apply(C::Shown, &st)).as_deref(), Some(""), "by its name");
+    assert_eq!(opened(&m.apply(list.clone(), &st)).as_deref(), Some("b"));
+    m.apply(failed(name), &st);
+    assert_eq!(opened(&m.apply(list.clone(), &st)), None, "still opening");
+    m.apply(failed("b"), &st);
+    assert_eq!(
+        opened(&m.apply(list, &st)).as_deref(),
+        Some("b"),
+        "its own: tried again"
+    );
+    // one alone, opened by its name before the list said its id: a failure by that name is its own
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    let alone = C::Devices(vec![mic("b")]);
+    assert_eq!(opened(&m.apply(alone.clone(), &st)), None);
+    m.apply(failed(name), &st);
+    assert_eq!(opened(&m.apply(alone, &st)).as_deref(), Some("b"));
+}
+
 #[test]
 fn a_strips_device_is_not_changed_during_a_take() {
     let st = MemStorage::default();
@@ -3139,4 +3235,89 @@ fn a_strips_device_is_not_changed_during_a_take() {
     m.apply(C::Taking(false), &st);
     m.apply(C::StripDevice { strip, id: "b".into() }, &st);
     assert_eq!(m.vm().strips[0].source_id.as_deref(), Some("b"));
+}
+
+#[test]
+fn nothing_changes_what_is_recorded_during_a_take() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Devices(vec![device("a", 2, 2, None), device("b", 2, 2, None)]), &st);
+    m.apply(C::Shown, &st);
+    let first = m.vm().strips[0].id;
+    m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: String::new(),
+            low_latency: false,
+        },
+        &st,
+    );
+    let second = m.vm().strips[1].id;
+    m.apply(C::Taking(true), &st);
+    let before = m.vm().strips;
+    for cmd in [
+        C::Channel {
+            strip: first,
+            channel: Some(1),
+        },
+        C::LowLatency { strip: first, on: true },
+        C::Device("b".into()),
+        C::StripDevice {
+            strip: first,
+            id: "b".into(),
+        },
+        C::Buffer(64),
+        C::Measure,
+        C::Remove(second),
+        C::Move { strip: second, to: 0 },
+        C::AddInput {
+            id: String::new(),
+            label: String::new(),
+            low_latency: true,
+        },
+        C::AddVocal,
+        C::AddDaw,
+        C::AddApp("Player".into()),
+    ] {
+        assert_eq!(m.apply(cmd.clone(), &st), [], "{cmd:?}");
+        assert_eq!(m.vm().strips, before, "{cmd:?}");
+    }
+    // the engine's own buffer step waits too, whatever asks for the device meanwhile
+    let opens = |out: &[EngineChange]| out.iter().filter(|c| matches!(c, EngineChange::Open(_))).count();
+    assert_eq!(opens(&m.apply(C::Dropouts, &st)), 0);
+    assert_eq!(opens(&m.apply(C::InCall(true), &st)), 0);
+    assert_eq!(opens(&m.apply(C::Taking(false), &st)), 1);
+}
+
+#[test]
+fn a_daw_strip_stays_on_a_cable_when_another_cable_is_picked_on_it() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let cables = vec![
+        device("mic", 2, 2, None),
+        device("CABLE Output (VB-Audio Virtual Cable)", 2, 0, None),
+        device("BlackHole 16ch", 2, 0, None),
+    ];
+    m.apply(C::Devices(cables), &st);
+    m.apply(C::AddDaw, &st);
+    let daw = m.vm().strips[1].id;
+    assert!(m.vm().strips[1].cable);
+    m.apply(
+        C::StripDevice {
+            strip: daw,
+            id: "BlackHole 16ch".into(),
+        },
+        &st,
+    );
+    let v = &m.vm().strips[1];
+    assert_eq!((v.cable, v.source.as_str()), (true, "BlackHole 16ch"));
+    // and off a cable it is on the device again
+    m.apply(
+        C::StripDevice {
+            strip: daw,
+            id: "mic".into(),
+        },
+        &st,
+    );
+    assert!(!m.vm().strips[1].cable);
 }

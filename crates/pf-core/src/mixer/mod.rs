@@ -314,8 +314,8 @@ pub enum MixerCommand {
     Sleep,
     /// The device couldn't open, or stopped by itself (in the user's words): closed until an input changes.
     DeviceProblem(String),
-    /// The device asked for by this label (`None`: not said) couldn't open. A late one, of an open another replaced
-    /// since, is nothing.
+    /// The device asked for by this id, or by this label where the open had none (`None`: not said), couldn't open. A
+    /// late one, of an open another replaced since, is nothing.
     OpenFailed {
         label: Option<String>,
         reason: String,
@@ -565,6 +565,8 @@ pub const BUFFERS: [u32; 3] = [64, 128, 256];
 struct Device {
     /// The open asked last; `None` once closed, failed or ended, so the next input change opens it again.
     asked: Option<EngineOpen>,
+    /// It went out with no id: its failure comes back with its label.
+    by_name: bool,
     /// The device's name, once the engine opened it.
     name: Option<String>,
     running: Option<String>,
@@ -759,6 +761,9 @@ pub struct Mixer {
     taking: (bool, bool),
     /// The devices listed during the take: they count once it ends, so no strip changes its mic mid-take.
     held_list: Option<Vec<AudioDevice>>,
+    /// Where friends play during a take ([`Mixer::output_device`]'s answer, empty: the strips' own device): it moves
+    /// only once that device is gone.
+    take_output: Option<String>,
     /// The ids of devices ever seen connected beside another with the same name: neither is the other come back.
     /// Saved under `twins`, on this computer only.
     twins: std::collections::HashSet<String>,
@@ -872,6 +877,7 @@ impl Mixer {
             held: (false, false, false),
             taking: (false, false),
             held_list: None,
+            take_output: None,
             twins: (st.get("twins").and_then(|t| serde_json::from_str(&t).ok())).unwrap_or_default(),
             buffer_note: None,
             idle: None,
@@ -1178,6 +1184,9 @@ impl Mixer {
             }
         }
         let output = self.output_device().map(|id| (id, self.other_output()));
+        if let Some(on) = &mut self.take_output {
+            *on = output.as_ref().map_or_default(|(id, _)| id.clone());
+        }
         if output != self.sent.output {
             self.sent.output.clone_from(&output);
             self.output_problem = None;
@@ -1297,6 +1306,10 @@ impl Mixer {
     #[allow(clippy::too_many_lines)] // one arm per command
     fn apply_one(&mut self, cmd: MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
         use MixerCommand as C;
+        // during a take nothing changes what is recorded: the inputs, the strips and the open device stay
+        if self.taking.0 && self.changes_a_take(&cmd) {
+            return vec![];
+        }
         let out = match cmd {
             C::Buffer(b) => {
                 if !BUFFERS.contains(&b) || b == self.buffer {
@@ -1317,10 +1330,6 @@ impl Mixer {
                     "shared",
                     &serde_json::to_string(&self.shared_inputs).unwrap_or_default(),
                 );
-                if self.taking.0 {
-                    self.taking.1 = true;
-                    return vec![];
-                }
                 return self.reopen();
             }
             C::Dropouts => {
@@ -1576,6 +1585,26 @@ impl Mixer {
         out
     }
 
+    /// Refused during a take. Measure clicks out loud; Retry only matters to a device that runs.
+    fn changes_a_take(&self, cmd: &MixerCommand) -> bool {
+        use MixerCommand as C;
+        matches!(
+            cmd,
+            C::Channel { .. }
+                | C::LowLatency { .. }
+                | C::Device(_)
+                | C::StripDevice { .. }
+                | C::Buffer(_)
+                | C::Measure
+                | C::Remove(_)
+                | C::Move { .. }
+                | C::AddInput { .. }
+                | C::AddVocal
+                | C::AddDaw
+                | C::AddApp(_)
+        ) || (matches!(cmd, C::Retry) && self.device.running.is_some())
+    }
+
     /// Add input, on the device the strips run on (the engine runs one) unless one is named; false at the limit.
     fn add(&mut self, mut id: String, mut label: String, low_latency: bool, st: &impl Storage) -> bool {
         if self.strips.len() >= MAX_STRIPS {
@@ -1650,7 +1679,10 @@ impl Mixer {
                     refused.map(|r| format!("Exclusive mode didn't work ({r}), so it runs shared: a little later"));
                 vec![]
             }
-            C::OpenFailed { label: Some(l), .. } if self.device.asked.as_ref().is_some_and(|o| o.label != l) => {
+            C::OpenFailed { label: Some(l), .. }
+                if (self.device.asked.as_ref())
+                    .is_some_and(|o| l != if self.device.by_name { &*o.label } else { &*o.id }) =>
+            {
                 vec![]
             }
             C::DeviceProblem(reason) | C::OpenFailed { reason, .. } => {
@@ -1758,10 +1790,23 @@ impl Mixer {
             id: String::new(),
             ..o.clone()
         };
+        // an open device is never swapped or reconfigured under a take: it reopens when that ends
+        if self.taking.0
+            && self.device.asked.is_some()
+            && want.is_some()
+            && want.as_ref().map(alone) != self.device.asked.as_ref().map(alone)
+        {
+            self.taking.1 = true;
+            return vec![];
+        }
         if want.as_ref().map(alone) == self.device.asked.as_ref().map(alone) {
             let id = want.as_ref().map_or_default(|o| o.id.clone());
+            // of two named alike the engine opens neither by name
+            let alike = self
+                .lead_device()
+                .is_some_and(|on| (self.listed().iter()).any(|d| d.inputs > 0 && d.name == on.name && d.id != on.id));
             match &mut self.device.asked {
-                Some(o) if o.id.is_empty() => o.id = id, // opened by its name, before it was listed
+                Some(o) if o.id.is_empty() && !alike => o.id = id, // opened by its name, before it was listed
                 Some(o) if o.id != id => return self.open_anew(want),
                 _ => {}
             }
@@ -1774,6 +1819,7 @@ impl Mixer {
     fn open_anew(&mut self, want: Option<EngineOpen>) -> Vec<EngineChange> {
         let was = std::mem::take(&mut self.device).asked;
         self.device.asked.clone_from(&want);
+        self.device.by_name = want.as_ref().is_some_and(|o| o.id.is_empty());
         match want {
             // the pair again: the new device may not have the last one
             Some(o) => vec![EngineChange::Open(o), self.monitor_change()],

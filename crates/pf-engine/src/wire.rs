@@ -469,8 +469,8 @@ pub enum EngineEvent {
         /// Why.
         reason: String,
         /// For "insert": the uid of the plug-in that failed, so it marks the slot only if that plug-in still sits
-        /// there (a failure can land after a move or a replace). For "open": the label asked for
-        /// ([`InputPick::label`]), as another open can replace it meanwhile.
+        /// there (a failure can land after a move or a replace). For "open": the device asked for
+        /// ([`InputPick::id`], or its label where that's empty), as another open can replace it meanwhile.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         uid: Option<String>,
     },

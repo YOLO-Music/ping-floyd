@@ -81,6 +81,9 @@ impl Mixer {
                 vec![]
             }
             MixerCommand::Taking(on) => {
+                if on != self.taking.0 {
+                    self.take_output = on.then(|| self.output_device().unwrap_or_default());
+                }
                 self.taking.0 = on;
                 if on {
                     return vec![];
@@ -173,7 +176,7 @@ impl Mixer {
 
     /// A strip whose device was found by its name (moved to another port, or saved by today's app) is saved on that
     /// device's id from now on, so another strip saved on it never counts as someone else's.
-    fn keep_ids(&mut self, st: &impl Storage) {
+    pub(super) fn keep_ids(&mut self, st: &impl Storage) {
         let found: Vec<_> = (self.strips.iter())
             .map(|s| {
                 let d = self
@@ -198,10 +201,15 @@ impl Mixer {
 
     /// Where friends and Hear play when not on the device the strips run on: the device picked, while listed; else,
     /// for a device without an output pair (a built-in mic), the system's default output, else (a platform that
-    /// can't say) the first listed one with a pair.
+    /// can't say) the first listed one with a pair. During a take, the one in use for as long as it's there.
     pub(super) fn output_device(&self) -> Option<String> {
         let own = self.own_device()?.id.clone();
         let list = self.outputs_now();
+        match &self.take_output {
+            Some(id) if id.is_empty() && self.open_outputs() >= 2 => return None,
+            Some(id) if list.iter().any(|d| d.id == *id && d.outputs > 0) => return Some(id.clone()),
+            _ => {}
+        }
         let picked =
             (self.output_pick.as_ref()).filter(|id| **id != own && list.iter().any(|d| d.id == **id && d.outputs > 0));
         if picked.is_some() {
@@ -272,19 +280,20 @@ impl Mixer {
     }
 
     /// Strip `strip` alone on the device `id`, In 1 + 2 of it: another one than the others' plays in an aux slot,
-    /// unless it's the lead (then the engine moves to it). Refused during a take: its input is being recorded.
+    /// unless it's the lead (then the engine moves to it). A DAW strip on a cable stays on one.
     fn pick_strip_device(&mut self, strip: StripId, id: &str, st: &impl Storage) -> Vec<EngineChange> {
-        if self.taking.0 {
-            return vec![];
-        }
         let d = self.listed().iter().find(|d| d.id == id && d.inputs > 0).cloned();
         let i = self.at(strip).filter(|&i| self.strips[i].input.app.is_none());
         let (Some(d), Some(i)) = (d, i) else {
             return vec![];
         };
+        let cable = self.strips[i].daw() && is_cable(&d.name);
         let input = &mut self.strips[i].input;
         input.rest.remove("cable");
-        input.channel = (d.inputs == 1).then_some(0.0);
+        if cable {
+            input.rest.insert("cable".into(), d.id.clone().into());
+        }
+        input.channel = (d.inputs == 1 && !cable).then_some(0.0);
         input.id = d.id;
         input.label = Some(d.name);
         self.save_inputs(st);
