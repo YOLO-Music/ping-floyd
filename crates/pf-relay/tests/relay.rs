@@ -288,3 +288,38 @@ async fn a_room_nobody_joined_for_90_days_starts_empty() {
         .any(|e| e.file_name().to_string_lossy().contains(".bad-"));
     assert!(!set_aside);
 }
+
+#[tokio::test]
+async fn a_songs_system_lines_survive_a_restart_and_no_one_can_send_one() {
+    let data = dir("system-lines").join("chat.json");
+    let r = start(&data).await;
+    let mut a = open(&r).await;
+    join(&mut a, "alice", "pw").await;
+    let send = |v: Value| Message::text(v.to_string());
+    a.send(send(
+        json!({"t": "chat", "channel": "general", "text": "hi", "system": "take"}),
+    ))
+    .await
+    .unwrap();
+    let said = next_t(&mut a, "chat").await.unwrap();
+    assert_eq!(said["msg"].get("system"), None);
+    a.send(send(json!({"t": "jam", "do": "new", "name": "Riff"})))
+        .await
+        .unwrap();
+    let line = next_t(&mut a, "system").await.unwrap()["msg"].clone();
+    assert_eq!(
+        (&line["system"], &line["text"]),
+        (&json!("song"), &json!("alice made this song"))
+    );
+    drop(a);
+    r.close().await;
+    let r = start(&data).await;
+    let mut a = open(&r).await;
+    join(&mut a, "alice", "pw").await;
+    let song = line["channel"].as_str().unwrap().strip_prefix("jam:").unwrap();
+    a.send(send(json!({"t": "jam", "do": "open", "song": song})))
+        .await
+        .unwrap();
+    let chat = next_t(&mut a, "jamChat").await.unwrap();
+    assert_eq!((&chat["msgs"], &chat["system"]), (&json!([]), &json!([line])));
+}

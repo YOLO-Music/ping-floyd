@@ -154,6 +154,7 @@ A **lite welcome** has `v`, `id`, `lite: true`, `channels`, `voiceChannels`, `hi
 | `moved` | | your account joined voice on another device (#560): this socket is out of voice now, still in the room |
 | `open` | `open: boolean` | an admin opened or closed the room |
 | `roomLook` | `name?`, `pic?` | the display name or picture changed: both as they are now, an absent one unset. Older apps skip it |
+| `system` | `msg` | a jam event as a line in the song chat `jam:<id>` (#637): a chat message with `system`: `song` (made or copied), `voice` (someone joined its jam voice; once per 10 minutes a song) or `take` (an upload that landed, not a bounce or a move). Never a `chat`, so older apps skip it; no react, edit, delete, pin or forward, and search leaves it out. A person can't send `system` |
 | `babytalk` | `on`, `seed?` | baby talk turned on (a new seed each time) or off |
 | `ee` | `ee: string[]` | the room's extra surprise phrases, to everyone after each change (`eeChange`); the answer to `admin ee` |
 | `channels` | `channels, topics` | text channels or topics changed |
@@ -263,7 +264,7 @@ The song document and every change are decided by rules.ts (`jamChange`, `jamAdd
 
 | `do` | Fields | Who |
 |---|---|---|
-| `open` | `song` | anyone: `{t:'jamChat', channel: 'jam:<id>', msgs, mine}` (the song chat's newest `SEND`) then `{t:'jamSong', song}` (`jamSongFor`: no `byKey`, with `mine`); an unknown song gets `{t:'jamSong', song: {id, deleted: true}}`. `LIMITS.open` (10 a minute per member): over it the chat comes as `{t:'jamChat', channel, rationed: true}` |
+| `open` | `song` | anyone: `{t:'jamChat', channel: 'jam:<id>', msgs, mine}` (the song chat's newest `SEND`; its system lines come beside them in `system`, which older apps ignore) then `{t:'jamSong', song}` (`jamSongFor`: no `byKey`, with `mine`); an unknown song gets `{t:'jamSong', song: {id, deleted: true}}`. `LIMITS.open` (10 a minute per member): over it the chat comes as `{t:'jamChat', channel, rationed: true}` |
 | `new` | `name?` (40), `bpm?` (30 to 300), `beats?` (1 to 12) | anyone; at most `JAM.SONGS` (20) |
 | `dupsong`, `edit` (`name, bpm, beats, text`), `delsong` | `song` | anyone; `delsong` its maker or an admin |
 | `addtrack` (`name, sound?`), `track` (`track, name, gain, pan, stereo, mute, color, eq, sound`), `deltrack`, `order` (`tracks`) | `song` | anyone; `deltrack` an empty track, or its recorder, or an admin. At most `JAM.TRACKS` (16) |

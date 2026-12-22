@@ -156,6 +156,8 @@ pub struct MessageVm {
     pub file: Option<FileVm>,
     /// A riff: its player's data (the bytes come from `url`).
     pub riff: Option<RiffVm>,
+    /// A jam event the room said (#637): a small grey line, with no actions, never unread.
+    pub system: bool,
 }
 
 /// A riff's player: its length and 100 peaks, and where its audio downloads from.

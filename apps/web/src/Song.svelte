@@ -105,7 +105,7 @@
     <section class="song-chat" aria-label="Song chat">
       <h3><Icon name="message-square" /> Song chat</h3>
       <ul class="found">
-        {#each chat?.messages ?? [] as m (m.key)}<li><b>{m.name}</b> <Linked text={m.text} /></li>{:else}<li class="empty">No messages about this song yet.</li>{/each}
+        {#each chat?.messages ?? [] as m (m.key)}<li class:system={m.system}>{#if m.system}{m.text}{:else}<b>{m.name}</b> <Linked text={m.text} />{/if}</li>{:else}<li class="empty">No messages about this song yet.</li>{/each}
       </ul>
       <form class="search" onsubmit={sendChat}>
         <input bind:value={text} aria-label="Message about this song" placeholder="Message about this song" autocomplete="off" enterkeyhint="send" />
@@ -116,6 +116,7 @@
 </div>
 
 <style>
+  .found li.system { color: var(--muted); font-size: 12px; }
   .song-head { display: flex; align-items: center; gap: 8px; padding: 8px; }
   .song-head h2 { font-size: 17px; margin: 0; overflow-wrap: anywhere; }
   .transport { display: flex; align-items: center; gap: 12px; padding: 8px 12px; }

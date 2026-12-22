@@ -104,6 +104,9 @@ pub struct StoredMessage {
     pub drive: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive_size: Option<u32>,
+    /// A jam event the room itself said (#637): `song`, `voice` or `take`. Nobody owns it or can act on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
 }
 
 /// What a delete leaves, so ids are never reused.

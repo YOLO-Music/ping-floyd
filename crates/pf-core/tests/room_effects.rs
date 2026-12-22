@@ -109,3 +109,27 @@ async fn live_messages_set_off_room_effects_and_baby_talk_its_fanfare() {
     assert_eq!(core.events.recv().await, Some(Event::Babytalk(true)));
     core.room.wait_for(|r| r.baby_seed == Some(9)).await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_songs_system_lines_show_and_are_never_unread_or_yours() {
+    let (mut core, s) = joined().await;
+    let line = |id: u32, from: u32| {
+        json!({"id": id, "channel": "jam:s1", "from": from, "name": "bob", "text": "@everyone added a take",
+            "ts": 2_000_000_000_000_u64 + u64::from(id), "system": "take"})
+    };
+    s.to_client
+        .send(json!({"t": "jamChat", "channel": "jam:s1", "msgs": [], "mine": [], "system": [line(1, 2)]}).to_string())
+        .unwrap();
+    s.to_client
+        .send(json!({"t": "system", "msg": line(2, 1)}).to_string())
+        .unwrap();
+    let chat = core
+        .chat
+        .wait_for(|c| c.songs.iter().any(|s| s.messages.len() == 2))
+        .await
+        .unwrap()
+        .clone();
+    let s = &chat.songs[0];
+    assert!(s.messages.iter().all(|m| m.system && !m.mine && !m.mentions_me));
+    assert_eq!((s.unread, s.mentions), (0, 0));
+}
