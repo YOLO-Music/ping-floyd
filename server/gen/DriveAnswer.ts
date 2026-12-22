@@ -3,4 +3,16 @@
 /**
  * Worker: whether the room's Google Drive is linked, or (after `link`) the consent page.
  */
-export type DriveAnswer = { linked?: boolean, email?: string, error?: string, url?: string, };
+export type DriveAnswer = { linked?: boolean, email?: string, error?: string, url?: string, 
+/**
+ * Bytes the room's audio and files take on the server, of `max` (#644).
+ */
+used?: number, max?: number, 
+/**
+ * The linked Drive's room budget.
+ */
+driveUsed?: number, driveMax?: number, 
+/**
+ * This server isn't set up for Google Drive: offer no Link.
+ */
+unset?: boolean, };
