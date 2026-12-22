@@ -7,10 +7,20 @@ use gpui::{Context, IntoElement, Styled, prelude::*};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
-/// The dry take a piece plays: its file is `dry/<take>.flac` (the core's plan for a Dry region).
-pub(super) fn dry_take(path: &str) -> Option<String> {
+/// The dry take a piece of region `clip` plays, from its file (the core's plan for a Dry region): `dry/<take>.flac`
+/// recorded here, or an uploaded one in the cache under its blob (#476).
+pub(super) fn dry_take(path: &str, clip: &Value) -> Option<String> {
     let path = std::path::Path::new(path);
-    (path.parent()?.file_name()? == "dry").then(|| path.file_stem().map(|k| k.to_string_lossy().into_owned()))?
+    let stem = path.file_stem()?.to_string_lossy();
+    if path.parent()?.file_name()? == "dry" {
+        return Some(stem.into_owned());
+    }
+    let lanes = clip.get("lanes").and_then(Value::as_array).into_iter().flatten();
+    std::iter::once(clip)
+        .chain(lanes)
+        .filter_map(|x| x.get("dry"))
+        .find(|d| d.get("blob").and_then(Value::as_str) == Some(&*stem))
+        .and_then(|d| d.get("key")?.as_str().map(str::to_owned))
 }
 
 impl JamView {
@@ -51,7 +61,7 @@ impl JamView {
             self.status = Some(NOT_DRY.into());
             return cx.notify();
         }
-        let Some(dry) = dry_take(&p.path) else {
+        let Some(dry) = dry_take(&p.path, &c.raw) else {
             self.status = Some("Its dry copy isn't playing yet: try again in a moment.".into());
             return cx.notify();
         };
