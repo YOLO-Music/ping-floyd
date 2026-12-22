@@ -1,0 +1,343 @@
+//! The call in room-a (we are 1, bob is 2) while room-b is on screen (we are 2, 1 is cat).
+#![allow(clippy::unwrap_used)] // test code
+use gpui::{TestAppContext, VisualTestContext};
+use pf_core::jam::vm::JamVm;
+use pf_core::{ChannelVm, ChatVm, MixerCommand, PersonVm, Problem};
+use pf_proto::{MemberId, Ms, Voice};
+use tokio::sync::mpsc;
+
+use super::super::harness::{Harness, shell};
+use super::*;
+
+const SERVER: &str = "ws://127.0.0.1:1";
+
+fn url(room: &str) -> RoomUrl {
+    crate::rooms::room_url(SERVER, room)
+}
+
+fn person(id: u32, name: &str, me: bool, voice: Voice) -> PersonVm {
+    PersonVm {
+        id: MemberId(id),
+        name: name.into(),
+        is_me: me,
+        admin: false,
+        voice,
+        muted: me,
+        deafened: false,
+        status: None,
+        emoji: None,
+        presence: None,
+        activity: None,
+        ghost: false,
+        pic: None,
+        profile: None,
+        guest: false,
+        ears: pf_core::Ears::default(),
+        devices: Vec::new(),
+        who: None,
+    }
+}
+
+fn roster(room: &str, members: Vec<PersonVm>) -> PeopleVm {
+    PeopleVm {
+        room: Some(url(room)),
+        members,
+        ..PeopleVm::default()
+    }
+}
+
+fn people_a() -> PeopleVm {
+    let lounge = || Voice::In("lounge".into());
+    roster(
+        "room-a",
+        vec![person(1, "ann", true, lounge()), person(2, "bob", false, lounge())],
+    )
+}
+
+fn people_b() -> PeopleVm {
+    roster(
+        "room-b",
+        vec![person(2, "ann", true, Voice::Out), person(1, "cat", false, Voice::Out)],
+    )
+}
+
+fn room(name: &str, me: u32, phase: Phase) -> RoomVm {
+    let mut r = RoomVm {
+        room: Some(url(name)),
+        phase,
+        me: Some(MemberId(me)),
+        voice_channels: vec!["lounge".into()],
+        ..RoomVm::default()
+    };
+    r.call.voice = Some("lounge".into());
+    r.call.muted = true;
+    r
+}
+
+fn kicked() -> Problem {
+    Problem {
+        message: "You were kicked.".into(),
+        code: None,
+    }
+}
+
+/// What the core holds of room-a while it is off screen.
+struct A {
+    room: watch::Sender<RoomVm>,
+    chat: watch::Sender<ChatVm>,
+    people: watch::Sender<PeopleVm>,
+    _jam: watch::Sender<JamVm>,
+    commands: mpsc::UnboundedReceiver<Command>,
+    mixer: mpsc::UnboundedReceiver<MixerCommand>,
+}
+
+impl A {
+    fn left_channel(&mut self) -> bool {
+        std::iter::from_fn(|| self.mixer.try_recv().ok()).any(|c| matches!(c, MixerCommand::LeftChannel))
+    }
+}
+
+fn sent(h: &mut Harness) -> Vec<Command> {
+    std::iter::from_fn(|| h.commands.try_recv().ok()).collect()
+}
+
+fn joins(sent: &[Command]) -> Vec<RoomUrl> {
+    let url = |c: &Command| match c {
+        Command::Join(r) => Some(r.url.clone()),
+        _ => None,
+    };
+    sent.iter().filter_map(url).collect()
+}
+
+/// In voice in room-a, then a click on room-b in the rail. The harness has no background sessions to give (it panics),
+/// so room-a running as one too would fail every test here.
+fn apart(name: &str, cx: &mut TestAppContext) -> (Harness, A) {
+    let mut h = shell(name, false, cx);
+    let (mixer_tx, mixer) = mpsc::unbounded_channel();
+    h.window
+        .update(cx, |s, _, cx| {
+            s.mixer.commands = mixer_tx;
+            for r in ["room-b", "room-a"] {
+                s.saved.remember(r, "pw", "ann", 1).unwrap();
+            }
+            // both saved, neither opened in the background by itself: that is the core's connections' to do here
+            s.lite.refused.insert("room-b".into());
+            s.name.update(cx, |t, cx| t.set_text("ann", cx));
+            s.join("ann", "room-a", "pw", false, cx);
+            s.set_room(room("room-a", 1, Phase::Joined), cx);
+            s.set_people(people_a(), cx);
+            s.switch_to("room-b", cx);
+            assert!(s.confirm.is_none(), "the call goes on: nothing to ask");
+        })
+        .unwrap();
+    assert_eq!(joins(&sent(&mut h)), [url("room-a"), url("room-b")]);
+    let (commands, from_shell) = mpsc::unbounded_channel();
+    let a = A {
+        room: watch::channel(room("room-a", 1, Phase::Joined)).0,
+        chat: watch::channel(ChatVm {
+            room: Some(url("room-a")),
+            ..ChatVm::default()
+        })
+        .0,
+        people: watch::channel(people_a()).0,
+        _jam: watch::channel(JamVm::default()).0,
+        commands: from_shell,
+        mixer,
+    };
+    h.apart.send_replace(Some(Apart {
+        url: url("room-a"),
+        commands,
+        room: a.room.subscribe(),
+        chat: a.chat.subscribe(),
+        people: a.people.subscribe(),
+        jam: a._jam.subscribe(),
+    }));
+    h.window
+        .update(cx, |s, _, cx| {
+            s.set_room(room("room-b", 2, Phase::Joined), cx);
+            s.set_people(people_b(), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    sent(&mut h);
+    (h, a)
+}
+
+#[gpui::test]
+fn the_call_stays_the_other_rooms_whatever_is_on_screen(cx: &mut TestAppContext) {
+    let (mut h, mut a) = apart("vr-stays", cx);
+    assert!(!a.left_channel(), "looking elsewhere leaves nothing");
+    h.window
+        .update(cx, |s, _, cx| {
+            assert!(s.call_apart());
+            assert_eq!(s.people.members[1].name, "cat");
+            assert_eq!(s.voice_people().members[1].name, "bob");
+            // room-a's late words change nothing of room-b
+            s.set_people(people_a(), cx);
+            s.set_room(room("room-a", 1, Phase::Failed(kicked())), cx);
+            assert_eq!(s.people.members[1].name, "cat");
+            assert_eq!(s.current.as_deref(), Some("room-b"));
+            // bob (2) talking lights nobody here, where 2 is us
+            s.voice_ui.feed.speaking.insert(MemberId(2));
+            assert!(s.view_feed().speaking.is_empty());
+            s.keys.ptt = Some("F8".into());
+            let down = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("f8").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            s.ptt_down(&down, false);
+        })
+        .unwrap();
+    let mics = |c: &Command| matches!(c, Command::SetMic { muted: false, .. });
+    assert!(
+        sent(&mut h).iter().any(mics),
+        "push to talk opens the call's microphone"
+    );
+    // someone joins there: the shell hears it from the call's roster
+    let mut more = people_a();
+    more.members.push(person(3, "dee", false, Voice::In("lounge".into())));
+    a.people.send_replace(more);
+    cx.run_until_parked();
+    h.window
+        .update(cx, |s, _, _| assert_eq!(s.voice_people().members.len(), 3))
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_take_is_asked_about_before_the_other_room_opens(cx: &mut TestAppContext) {
+    let (mut h, _a) = apart("vr-take", cx);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.jam.update(cx, |j, _| j.pretend_taking());
+            s.switch_to("room-a", cx);
+            assert!(s.confirm.as_ref().unwrap().text.starts_with("Stop recording?"));
+            s.confirm = None;
+            s.open_voice_room(cx);
+            assert!(s.confirm.is_some(), "the voice panel's way back asks too");
+        })
+        .unwrap();
+    assert!(joins(&sent(&mut h)).is_empty());
+}
+
+#[gpui::test]
+fn the_calls_room_is_a_background_room_on_its_own_connection(cx: &mut TestAppContext) {
+    let (h, mut a) = apart("vr-lite", cx);
+    a.chat.send_replace(ChatVm {
+        room: Some(url("room-a")),
+        channels: vec![ChannelVm {
+            name: "general".into(),
+            unread: 2,
+            was: None,
+            topic: String::new(),
+            messages: Vec::new(),
+            read: Ms(0),
+            mentions: 0,
+            typing: Vec::new(),
+            pins: Vec::new(),
+        }],
+        ..ChatVm::default()
+    });
+    cx.run_until_parked();
+    h.window
+        .update(cx, |s, _, cx| {
+            assert!(s.lite_live("room-a"));
+            assert!(s.lite_pill("room-a").0, "its unread shows in the rail");
+            s.lite_sync(cx);
+            s.lite_restart(cx);
+            assert!(s.lite_live("room-a"));
+        })
+        .unwrap();
+    let left = std::iter::from_fn(|| a.commands.try_recv().ok()).any(|c| matches!(c, Command::Leave));
+    assert!(!left, "nothing closes the call's connection");
+}
+
+#[gpui::test]
+fn an_event_of_one_room_is_never_handled_as_the_others(cx: &mut TestAppContext) {
+    let (h, _a) = apart("vr-events", cx);
+    let ring = || Event::Ring {
+        from: MemberId(2),
+        channel: "lounge".into(),
+    };
+    h.window
+        .update(cx, |s, _, cx| {
+            s.room_event(Some(&url("room-a")), ring(), cx);
+            assert!(s.voice_ui.ringing.is_none(), "a toast, not this room's ring dialog");
+            s.room_event(Some(&url("room-a")), Event::Notice("Slow down.".into()), cx);
+            assert_eq!(s.notice.as_deref(), Some("room-a: Slow down."));
+            s.notice = None;
+            s.room_event(Some(&url("room-c")), Event::Notice("Bye.".into()), cx);
+            assert_eq!(s.notice, None, "a room we left");
+            s.room_event(Some(&url("room-a")), Event::Key("k-a".into()), cx);
+            assert_eq!(s.saved.key_for(&url("room-b").0), None);
+            assert_eq!(s.saved.key_for(&url("room-a").0).as_deref(), Some("k-a"));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_voice_panel_names_the_calls_room_and_goes_back_to_it(cx: &mut TestAppContext) {
+    let (mut h, mut a) = apart("vr-panel", cx);
+    let mut v = VisualTestContext::from_window(h.window.into(), cx);
+    v.run_until_parked();
+    let at = v.debug_bounds("voice-room").expect("a way back").center();
+    v.simulate_click(at, gpui::Modifiers::default());
+    v.run_until_parked();
+    assert_eq!(joins(&sent(&mut h)), [url("room-a")]);
+    h.window
+        .update(cx, |s, _, cx| {
+            // at once: its connection never went, though the core's word isn't here yet
+            assert_eq!(s.current.as_deref(), Some("room-a"));
+            assert_eq!(s.people.members[1].name, "bob");
+            assert!(!s.call_apart() && s.switching.is_none());
+            s.set_people(people_b(), cx);
+            assert_eq!(s.people.members[1].name, "bob", "room-b's last words");
+        })
+        .unwrap();
+    h.apart.send_replace(None);
+    cx.run_until_parked();
+    assert!(!a.left_channel(), "the same call all along");
+    let mut v = VisualTestContext::from_window(h.window.into(), cx);
+    assert!(v.debug_bounds("voice-room").is_none());
+}
+
+#[gpui::test]
+fn a_kick_from_the_calls_room_ends_the_call_and_nothing_else(cx: &mut TestAppContext) {
+    let (mut h, mut a) = apart("vr-kick-a", cx);
+    a.room.send_replace(room("room-a", 1, Phase::Removed(kicked())));
+    h.apart.send_replace(None);
+    cx.run_until_parked();
+    assert!(a.left_channel());
+    assert!(joins(&sent(&mut h)).is_empty());
+    h.window
+        .update(cx, |s, _, _| {
+            assert_eq!(s.notice.as_deref(), Some("room-a: You were kicked."));
+            assert_eq!(s.current.as_deref(), Some("room-b"));
+            assert!(!s.call_apart() && !s.lite_live("room-a"));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_kick_from_the_room_on_screen_goes_back_to_the_call(cx: &mut TestAppContext) {
+    let (mut h, mut a) = apart("vr-kick-b", cx);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.set_room(room("room-b", 2, Phase::Removed(kicked())), cx);
+            assert!(s.notice.as_deref().unwrap().starts_with("room-b: "));
+            assert_eq!(s.current.as_deref(), Some("room-a"));
+            assert!(s.entered);
+        })
+        .unwrap();
+    assert_eq!(joins(&sent(&mut h)), [url("room-a")]);
+    assert!(!a.left_channel());
+}
+
+#[gpui::test]
+fn leaving_the_room_on_screen_goes_back_to_the_call(cx: &mut TestAppContext) {
+    let (mut h, _a) = apart("vr-leave", cx);
+    h.window.update(cx, |s, _, cx| s.leave_room(cx)).unwrap();
+    let sent = sent(&mut h);
+    assert!(sent.contains(&Command::Leave) && !sent.contains(&Command::SetVoice(None)));
+    assert_eq!(joins(&sent), [url("room-a")]);
+}

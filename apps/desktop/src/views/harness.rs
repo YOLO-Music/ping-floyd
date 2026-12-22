@@ -14,7 +14,7 @@ pub(super) struct Harness {
     pub room: watch::Sender<RoomVm>,
     pub commands: mpsc::UnboundedReceiver<Command>,
     pub jam: watch::Sender<pf_core::jam::vm::JamVm>,
-    pub events: mpsc::UnboundedSender<(Option<pf_core::RoomUrl>, Event)>,
+    _events: mpsc::UnboundedSender<(Option<pf_core::RoomUrl>, Event)>,
     pub apart: watch::Sender<Option<pf_core::Apart>>,
     /// The store (and with it the calls and their engine) ends when this drops.
     _store: mpsc::UnboundedSender<Command>,
@@ -134,7 +134,7 @@ pub(super) fn shell(name: &str, engine: bool, cx: &mut TestAppContext) -> Harnes
         room,
         commands,
         jam,
-        events,
+        _events: events,
         apart,
         _store: core.commands,
         _mixer: mixer_tx,

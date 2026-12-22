@@ -420,6 +420,16 @@ async fn a_take_here_mutes_the_call_there_and_lets_it_go() {
     assert_eq!(got(&mut a), [json!({"t":"mic","muted":false,"deafened":false})]);
 }
 
+/// A take that is saved only after you left its room lets go of the record lock there.
+#[tokio::test(start_paused = true)]
+async fn the_record_lock_is_let_go_in_the_room_left() {
+    let (r, mut net) = start();
+    let (mut a, _b) = apart(&r, &mut net).await;
+    send(&r, Command::Jam(JamCmd::Unlock));
+    settle().await;
+    assert_eq!(got(&mut a)[0]["do"], "unlock");
+}
+
 /// A song's jam voice goes on too, its click with it, and the click stops with the call.
 #[tokio::test(start_paused = true)]
 async fn jam_voice_and_its_click_go_on() {

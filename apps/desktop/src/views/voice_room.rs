@@ -14,7 +14,6 @@ use super::call_model::{CallFeed, my_channel, my_company};
 use super::phase::{forgets_room, in_voice, problem_text};
 use super::{Pane, Shell, pal};
 use crate::rooms::room_id;
-use crate::widgets::a11y::focus_ring;
 use crate::widgets::icon;
 
 pub(super) struct VoiceRoom {
@@ -187,10 +186,11 @@ impl Shell {
 
     /// A room the server deleted is forgotten here too (#772).
     fn forget_deleted(&mut self, phase: &Phase, address: &str) {
-        if forgets_room(phase)
-            && let Err(e) = self.saved.forget(address)
-        {
-            self.not_saved("your rooms", &e);
+        if forgets_room(phase) {
+            if let Err(e) = self.saved.forget(address) {
+                self.not_saved("your rooms", &e);
+            }
+            self.acct.forgot(address); // else the account's list brings it back
         }
     }
 
@@ -264,14 +264,14 @@ impl Shell {
         }
         self.apart_sync(cx);
         self.voice_ui.forget_people();
+        if self.jam.read(cx).open_id().is_some() {
+            self.jam.update(cx, |j, _| j.close_song());
+        }
         if self.call_apart() {
             return self.voice_room.held.as_ref().is_some_and(|h| h.apart.url == *to);
         }
         if self.me_in_voice().is_some() {
             self.voice_room.from = self.current.clone();
-            if self.jam.read(cx).open_id().is_some() {
-                self.jam.update(cx, |j, _| j.close_song());
-            }
         }
         false
     }
@@ -380,16 +380,13 @@ impl Shell {
         let Some(title) = title else {
             return lines.into_any_element();
         };
-        focus_ring(lines.id("voice-room"))
+        crate::widgets::button::face_btn("voice-room", format!("Back to {title}, where your call is"), false)
             .debug_selector(|| "voice-room".into())
-            .role(Role::Button)
-            .aria_label(format!("Back to {title}, where your call is"))
             .tooltip(crate::widgets::tooltip::tip(format!("Back to {title}")))
-            .focusable()
-            .tab_stop(true)
-            .cursor_pointer()
-            .rounded(gpui::rems(4. / 16.))
-            .hover(move |s| s.bg(rgb(p.row)))
+            // its face, as wide as the panel and as high as its two lines
+            .w_full()
+            .h_auto()
+            .child(lines.flex_1().min_w(px(0.)))
             .on_click(cx.listener(|s, _, _, cx| s.open_voice_room(cx)))
             .into_any_element()
     }
@@ -419,3 +416,7 @@ impl Shell {
         cx.notify();
     }
 }
+
+#[cfg(test)]
+#[path = "voice_room_tests.rs"]
+mod tests;

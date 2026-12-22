@@ -238,7 +238,8 @@ impl<F: Fn() -> Core> Hub<F> {
             Command::Signal { .. } | Command::CallState { .. } | Command::SetVoice(None) | Command::LeaveJamVoice => {
                 self.call_side().send(c);
             }
-            // yours in every room, and the answers of file transfers, which name the one that asked
+            // yours in every room, the answers of file transfers, which name the one that asked, and the record lock let
+            // go: a take still being saved as you leave its room gives it up from the next one
             Command::SetMic { .. }
             | Command::SetStatus { .. }
             | Command::SetAvatar(_)
@@ -250,7 +251,9 @@ impl<F: Fn() -> Core> Hub<F> {
             | Command::SetMaxEverything(_)
             | Command::SetVoiceBuffer(_)
             | Command::FlushReads
-            | Command::Jam(JamCmd::Uploaded { .. } | JamCmd::Fetched { .. } | JamCmd::FetchFailed { .. }) => {
+            | Command::Jam(
+                JamCmd::Uploaded { .. } | JamCmd::Fetched { .. } | JamCmd::FetchFailed { .. } | JamCmd::Unlock,
+            ) => {
                 if let Some(p) = &self.parked {
                     p.side.send(c.clone());
                 }
