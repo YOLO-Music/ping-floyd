@@ -334,6 +334,11 @@ pub enum ServerMsg {
         channel: String,
         msgs: Vec<ChatMessage>,
     },
+    /// The answer to `songNews`: each song chat's newer messages (songs with none are left out).
+    SongNews {
+        history: BTreeMap<String, Vec<ChatMessage>>,
+        mine: Vec<MsgId>,
+    },
     Search(SearchAnswer),
     Typing {
         id: MemberId,

@@ -368,6 +368,22 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
       const error = adminError(me, msg, them) ?? (msg.do === 'ban' && them.ip === me.ip ? 'They share your internet connection: kick them instead.' : null);
       return error ? notice(me, error) : op(me, msg, them);
     },
+    // the song chats' messages since the app last read them (#631), for its unread and @-counts: its own marks or the
+    // account's, else `since`. Reads only, no write; rationed like opening a song
+    songNews(me, msg) {
+      if (limit('news', me, LIMITS.open, me.id)) return;
+      const sent = readsOf(msg.reads, isJamVoice),
+        stored = (me.who && port.reads.get(me.who)) || {},
+        since = Number.isSafeInteger(msg.since) && msg.since > 0 ? msg.since : 0;
+      const news: Record<string, any> = {};
+      for (const { id } of port.jam.songs()) {
+        const c = `jam:${id}`,
+          from = Math.max(sent[c] ?? 0, stored[c] ?? 0) || since;
+        const found = from ? port.chat.after(c, from) : [];
+        if (found.length) news[c] = found;
+      }
+      if (Object.keys(news).length) port.send(me, { t: 'songNews', ...historyFor(news, me) });
+    },
     // the jam room: a song opened (its chat, then the song), an edit (each a save), the record lock, an upload's ticket
     async jam(me, msg) {
       if (typeof msg.do !== 'string') return;
@@ -687,7 +703,7 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     },
     // a member left: its own counts go (a new id never reuses them)
     forget(id: number) {
-      for (const kind of ['time', 'signal', 'typing', 'open']) times[kind]?.delete(id);
+      for (const kind of ['time', 'signal', 'typing', 'open', 'news']) times[kind]?.delete(id);
     },
     types: Object.keys(handlers), // what it answers (test/shared.test.js: with each server's own, the same on both)
     adminOps: Object.keys(admins),

@@ -399,6 +399,13 @@ pub enum ClientMsg {
     Read {
         reads: BTreeMap<String, Ms>,
     },
+    /// Asked once after a welcome: the song chats' messages since they were read, for the unread counts (#631). `reads`:
+    /// this device's marks on song chats; `since`: for a song with no mark here or on the account.
+    SongNews {
+        reads: BTreeMap<String, Ms>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<Ms>,
+    },
     Dm(Dm),
     Rename {
         name: String,

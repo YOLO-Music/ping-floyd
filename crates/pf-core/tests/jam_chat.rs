@@ -86,3 +86,37 @@ async fn a_songs_chat_is_kept_apart_counts_unread_and_goes_with_the_song() {
     let c = core.chat.wait_for(|c| c.songs.is_empty()).await.unwrap().clone();
     assert_eq!(c.channels.len(), 1);
 }
+
+/// #631: after a join, the songs' chats said since we last read them are asked for, and count like a channel's.
+#[tokio::test(start_paused = true)]
+async fn a_songs_messages_from_before_the_join_are_counted() {
+    let (mut core, mut s) = joined().await;
+    let jam = json!({"id":"s1","name":"Song","bpm":120,"beats":4,"by":"bob","ts":1,"changed":1,"trackCount":0});
+    s.to_client
+        .send(json!({"t":"jamChat","channel":"jam:s1","msgs":[msg(1, 2, "old")],"mine":[]}).to_string())
+        .unwrap();
+    core.chat.wait_for(|c| !c.songs.is_empty()).await.unwrap();
+    core.commands
+        .send(Command::MarkRead {
+            channel: "jam:s1".into(),
+        })
+        .unwrap();
+    core.chat.wait_for(|c| c.songs[0].unread == 0).await.unwrap();
+    // the next welcome
+    let again = json!({"t":"welcome","v":2,"id":5,"channels":["general"],"topics":{},"voiceChannels":[],
+        "history":{"general":[]},"pics":{},"profiles":{},"board":[],"emoji":[],"jams":[jam]});
+    s.to_client.send(again.to_string()).unwrap();
+    let asked = loop {
+        let sent: serde_json::Value =
+            serde_json::from_str(&s.from_client.recv().await.unwrap()).unwrap_or_default();
+        if sent["t"] == "songNews" {
+            break sent;
+        }
+    };
+    assert_eq!(asked, json!({"t":"songNews","reads":{"jam:s1":5001},"since":5001}));
+    s.to_client
+        .send(json!({"t":"songNews","history":{"jam:s1":[msg(2, 2, "@alice listen")]},"mine":[]}).to_string())
+        .unwrap();
+    let c = core.chat.wait_for(|c| c.songs.first().is_some_and(|s| s.unread == 1)).await.unwrap().clone();
+    assert_eq!(c.songs[0].mentions, 1);
+}

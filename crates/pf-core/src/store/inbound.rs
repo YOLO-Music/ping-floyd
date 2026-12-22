@@ -199,6 +199,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.chat.previews.insert(a.url, v);
             }
             ServerMsg::JamChat(c) => self.song_chat(&c),
+            ServerMsg::SongNews { history, mine } => self.song_news(history, mine),
             ServerMsg::Jams { jams } => {
                 // a deleted song takes its chat with it
                 self.chat.songs.retain(|c| {
@@ -432,6 +433,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             .extend(f.pics.into_iter().filter_map(|(k, v)| Some((by_id(k)?, v))));
         self.profiles
             .extend(f.profiles.into_iter().filter_map(|(k, v)| Some((by_id(k)?, v))));
+        if !f.jams.is_empty() {
+            self.ask_song_news();
+        }
         self.accounts = f.offline.is_some();
         self.offline = f
             .offline

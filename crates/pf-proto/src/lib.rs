@@ -47,7 +47,7 @@ pub(crate) mod double_option {
 
 /// Every `t` a client sends, and every `jam` `do`. Anything else is a message from a newer app: ignore it.
 pub(crate) const CLIENT_T: &[&str] = &[
-    "join", "chat", "forward", "react", "edit", "delete", "pin", "vote", "pins", "search", "typing", "read", "dm",
+    "join", "chat", "forward", "react", "edit", "delete", "pin", "vote", "pins", "search", "typing", "read", "songNews", "dm",
     "rename", "avatar", "profile", "status", "leave", "voice", "mic", "clip", "signal", "ring", "sound", "time",
     "click", "play", "sounds", "board", "emoji", "sticker", "event", "gifs", "preview", "grant", "drive", "admin",
     "jam",
@@ -93,7 +93,7 @@ pub(crate) const SERVER_T: &[&str] = &[
     "drive",
     "magic",
     "access",
-    "jamChat",
+    "jamChat", "songNews",
     "jamSong",
     "jamTicket",
     "ee",
