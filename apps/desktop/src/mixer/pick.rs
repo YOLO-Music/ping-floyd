@@ -22,7 +22,8 @@ fn sections(list: &[DeviceChoiceVm], inputs: bool, row: impl Fn(pf_core::DeviceR
 }
 
 /// The strip's button and its devices. `None` for an app's sound, which has no device.
-#[allow(clippy::too_many_lines)] // one button and its list, top to bottom pub(super) fn input(vm: &MixerVm, s: &StripVm) -> Option<Content> {
+#[allow(clippy::too_many_lines)] // one button and its list, top to bottom
+pub(super) fn input(vm: &MixerVm, s: &StripVm) -> Option<Content> {
     s.record_dry?;
     let n = s.number;
     // the strip's own device is the picked one here (a cable has no `source_id`: it's known by its name)
