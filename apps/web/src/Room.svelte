@@ -1,4 +1,5 @@
 <script>
+  import Rename from './ui/Rename.svelte';
   import Question from './ui/Question.svelte';
   // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
@@ -116,13 +117,6 @@
     channelMenu = voiceMenu = null;
     await tick(); // the menu hands focus back first
     renaming = { voice, name };
-  }
-  function renamed(keep, e) {
-    if (!renaming) return;
-    const { voice, name } = renaming,
-      to = e.target.value.trim();
-    renaming = null;
-    if (keep && to && to !== name) send('admin', { do: voice ? 'renamevoice' : 'renamechannel', name, to });
   }
   // a channel that's gone (or none picked yet): the first one
   let shownDm = null;
@@ -299,8 +293,7 @@
 {/snippet}
 
 {#snippet field(voice, name)}
-  <input class="rename" aria-label={voice ? 'Voice channel name' : 'Channel name'} value={name} maxlength="24" autocomplete="off" enterkeyhint="done" {@attach (i) => { i.focus(); i.select(); }} onblur={(e) => renamed(true, e)}
-    onkeydown={(e) => (e.key === 'Enter' ? renamed(true, e) : e.key === 'Escape' && (e.preventDefault(), e.stopPropagation(), renamed(false, e)))} />
+  <Rename value={name} label={voice ? 'Voice channel name' : 'Channel name'} max={24} done={() => (renaming = null)} save={(to) => send('admin', { do: voice ? 'renamevoice' : 'renamechannel', name, to })} />
 {/snippet}
 
 <div class="app" style:height>
