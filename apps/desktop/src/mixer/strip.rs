@@ -2026,13 +2026,14 @@ fn set_slot(
         .focusable()
         .tab_stop(true)
         .map(focus_ring)
-        .flex_auto() // by their words: "Noise" is wider than "Gate"
-        .min_w(gpui::rems(46. / 16.))
+        .flex_basis(gpui::relative(0.4)) // two to a row, whatever the strip's width; a lone one takes it all
+        .flex_grow(1.)
+        .min_w(px(0.))
         .overflow_hidden()
         .whitespace_nowrap()
         .flex()
         .flex_col()
-        .px(gpui::rems(4. / 16.))
+        .px(gpui::rems(3. / 16.))
         .py(gpui::rems(2. / 16.))
         .bg(rgb(pal().bg))
         .text_size(gpui::rems(10. / 16.))
