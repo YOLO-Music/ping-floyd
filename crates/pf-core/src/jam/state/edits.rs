@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::jam::edit::{Dir, Edit, EditKind, Whole, clip_edit, copy_ref, edit_step, step_sent};
+use crate::jam::edit::{Dir, Edit, EditKind, Whole, clip_edit, copy_ref, edit_step, group_edits, step_sent};
 
 use crate::jam::js::{deep_eq, get, has, list, n, nan, same, str_of};
 
@@ -25,9 +25,27 @@ fn op_of(msg: &Value) -> &str {
     str_of(msg, "do").unwrap_or("")
 }
 
+/// A group's volume move (#672): its tracks' gains, each op naming the group.
+fn gain_move(msg: &Value) -> Option<Vec<(&Value, &Value)>> {
+    let ops = match op_of(msg) {
+        "batch" => list(msg, "ops"),
+        _ => std::slice::from_ref(msg),
+    };
+    ops.iter()
+        .map(|o| {
+            let gain = op_of(o) == "track" && has(o, "gain");
+            get(o, "group").filter(|_| gain).zip(get(o, "track"))
+        })
+        .collect()
+}
+
 /// The later queued op replaces the earlier: the same target and the same plain fields (a `clip` with `start` alone is
 /// a move, with `in`/`length` a window edit: merged, one would mean the other).
 fn coalesces(a: &Value, b: &Value) -> bool {
+    // a group's fader still moving: the later volumes replace the earlier
+    if op_of(a) == "batch" && op_of(b) == "batch" {
+        return gain_move(a).is_some_and(|x| gain_move(b) == Some(x));
+    }
     let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
         return false;
     };
@@ -117,12 +135,48 @@ fn order_edit(shown: &Value, msg: &Value) -> Option<Edit> {
     })
 }
 
+/// One fader drag is one undo step: volumes of the same tracks under a second after the last join it.
+fn merged(top: &mut Step, edits: &[Edit], reqs: &[u32]) -> bool {
+    let same_drag = top.edits.len() == edits.len()
+        && top.edits.iter().zip(edits).all(|(a, b)| {
+            a.kind == EditKind::Gain
+                && b.kind == EditKind::Gain
+                && a.track == b.track
+                && b.at.unwrap_or(0.0) - a.at.unwrap_or(0.0) < 1000.0
+        });
+    if same_drag {
+        for (a, b) in top.edits.iter_mut().zip(edits) {
+            a.after.clone_from(&b.after);
+            a.at = b.at;
+        }
+        top.reqs.extend(reqs.iter().copied());
+        top.reqs.dedup();
+    }
+    same_drag
+}
+
 /// The undo entry for an op the user made, from the song as shown (clip edits, splits and joins: today's undo).
 fn edit_of(shown: &Value, msg: &Value, copies: f64) -> Option<Edit> {
     if op_of(msg) == "order" {
         return order_edit(shown, msg);
     }
     let track = get(msg, "track")?;
+    if op_of(msg) == "track" {
+        // only a group's volume move is undone; one track's own fader isn't
+        gain_move(msg)?;
+        let t = list(shown, "tracks").iter().find(|t| same(get(t, "id"), Some(track)))?;
+        let gain = |v: &Value| Some(Map::from_iter([("gain".to_owned(), get(v, "gain").cloned()?)]));
+        return Some(Edit {
+            kind: EditKind::Gain,
+            track: track.clone(),
+            clip: Value::Null,
+            before: gain(t).or_else(|| Some(Map::from_iter([("gain".to_owned(), json!(1))]))),
+            after: gain(msg),
+            at: None,
+            whole: None,
+            part: None,
+        });
+    }
     let clips = list(shown, "tracks")
         .iter()
         .find(|t| same(get(t, "id"), Some(track)))
@@ -320,19 +374,29 @@ impl JamState {
         let ops = ops.as_slice();
         // refused here as the room would: nothing queued, its words shown
         let whole = self.group(ops.to_vec());
-        if let Err(e) = self.fold(&shown, &whole, now, &mut made) {
-            self.status = Some(e);
-            return;
-        }
+        let after = match self.fold(&shown, &whole, now, &mut made) {
+            Ok(a) => a,
+            Err(e) => {
+                self.status = Some(e);
+                return;
+            }
+        };
         let mut copies = 0.0;
-        let edits: Vec<Edit> = ops
-            .iter()
-            .filter_map(|m| {
-                let e = edit_of(&shown, m, copies);
-                copies += f64::from(u8::from(op_of(m) == "copy"));
-                e
-            })
-            .collect();
+        let mut edits: Vec<Edit> = if ops.iter().any(|o| op_of(o) == "group") {
+            group_edits(&shown, &after)
+        } else {
+            ops.iter()
+                .filter_map(|m| {
+                    let e = edit_of(&shown, m, copies);
+                    copies += f64::from(u8::from(op_of(m) == "copy"));
+                    e
+                })
+                .collect()
+        };
+        #[allow(clippy::cast_precision_loss)] // ms since 1970 fit an f64 exactly
+        for e in edits.iter_mut().filter(|e| e.kind == EditKind::Gain) {
+            e.at = Some(now as f64);
+        }
         let reqs = self.queue(whole, &id);
         if let Some(o) = &mut self.open {
             // a copy's new id is a guess (the song's next): remapped to the room's once the song shows it
@@ -342,7 +406,7 @@ impl JamState {
                     .filter(|(m, _)| op_of(m) == "copy")
                     .filter_map(|(m, e)| copy_ref(e, m)),
             );
-            if !edits.is_empty() {
+            if !edits.is_empty() && !o.undo.last_mut().is_some_and(|top| merged(top, &edits, &reqs)) {
                 o.undo.push(Step { edits, reqs });
                 if o.undo.len() > UNDO_MAX {
                     o.undo.remove(0);
@@ -419,7 +483,7 @@ impl JamState {
             self.status = Some("Someone changed that take since: nothing to undo there.".into());
             return;
         };
-        let bodies: Vec<Value> = msgs
+        let mut bodies: Vec<Value> = msgs
             .iter()
             .cloned()
             .map(|mut m| {
@@ -429,6 +493,12 @@ impl JamState {
                 m
             })
             .collect();
+        // groups that go, then those that come back, then the tracks' order
+        bodies.sort_by_key(|m| match op_of(m) {
+            "group" if m.get("tracks").and_then(Value::as_array).is_some_and(Vec::is_empty) => 0,
+            "order" => 2,
+            _ => 1,
+        });
         let whole = self.group(bodies);
         if let Err(e) = self.fold(&shown, &whole, now, &mut made) {
             // refused here (a friend's record lock, say): the step stays, to try once that's over

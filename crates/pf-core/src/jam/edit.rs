@@ -20,7 +20,7 @@ use super::pass::Pass;
 /// `whole`: the take before the split, `part`: the second part's id once joined), a move to another track (`track`:
 /// the track it left, `part`: the one it went to, `before`/`after`: its start) or a copy (`track`, `clip`: the new
 /// region, `at`: its start, `before`: the source's `track`, `clip` and `blob`), or a track moved to another place
-/// (`track`: its id, `before`/`after`: its place, `at`; no `clip`).
+/// (`track`: its id, `before`/`after`: its place, `at`; no `clip`), or a group's (see `EditKind`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Edit {
     pub kind: EditKind,
@@ -47,6 +47,12 @@ pub enum EditKind {
     Move,
     Copy,
     Order,
+    /// A track group (#672): `track` its number, `before`/`after` what it was (`None`: there was none).
+    Group,
+    /// Tracks reordered along with a group change: `before`/`after` `{order}`.
+    Arrange,
+    /// One track's volume, of a group's volume move (`before`/`after` `{gain}`, `at` when).
+    Gain,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -165,6 +171,9 @@ fn find<'a>(song: &'a Value, track: &Value, clip: &Value) -> Option<(&'a [Value]
 
 /// The message that takes `e` back (undo) or again (redo), or `None` when the take changed since.
 pub fn edit_step(song: &Value, e: &Edit, dir: Dir) -> Option<Value> {
+    if matches!(e.kind, EditKind::Group | EditKind::Arrange | EditKind::Gain) {
+        return group_step(song, e, dir);
+    }
     if e.kind == EditKind::Order {
         let (before, after) = (e.before.as_ref()?, e.after.as_ref()?);
         let (from, to) = if dir == Dir::Undo {
@@ -280,6 +289,95 @@ pub fn edit_step(song: &Value, e: &Edit, dir: Dir) -> Option<Value> {
     head.insert("do".to_owned(), json!("join"));
     head.insert("with".to_owned(), get(b.1, "id").cloned().unwrap_or(Value::Null));
     Some(Value::Object(head))
+}
+
+fn group_of(song: &Value, id: &Value) -> Option<Map<String, Value>> {
+    let g = list(song, "groups").iter().find(|g| same(get(g, "id"), Some(id)))?;
+    let mut g = g.as_object()?.clone();
+    g.remove("id");
+    Some(g)
+}
+
+fn order_of(song: &Value) -> Vec<Value> {
+    list(song, "tracks")
+        .iter()
+        .filter_map(|t| get(t, "id").cloned())
+        .collect()
+}
+
+fn one(k: &str, v: Value) -> Option<Map<String, Value>> {
+    Some(Map::from_iter([(k.to_owned(), v)]))
+}
+
+/// The undo entries of a change to the song's groups, from the song before and after it.
+pub fn group_edits(a: &Value, b: &Value) -> Vec<Edit> {
+    let entry = |kind, track: Value, before, after| Edit {
+        kind,
+        track,
+        clip: Value::Null,
+        before,
+        after,
+        at: None,
+        whole: None,
+        part: None,
+    };
+    let mut ids: Vec<&Value> = Vec::new();
+    for id in [a, b]
+        .iter()
+        .flat_map(|s| list(s, "groups"))
+        .filter_map(|g| get(g, "id"))
+    {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let mut out: Vec<Edit> = ids
+        .into_iter()
+        .filter_map(|id| {
+            let (x, y) = (group_of(a, id), group_of(b, id));
+            (x != y).then(|| entry(EditKind::Group, id.clone(), x, y))
+        })
+        .collect();
+    let (x, y) = (order_of(a), order_of(b));
+    if x != y {
+        let (x, y) = (one("order", x.into()), one("order", y.into()));
+        out.push(entry(EditKind::Arrange, Value::Null, x, y));
+    }
+    out
+}
+
+fn group_step(song: &Value, e: &Edit, dir: Dir) -> Option<Value> {
+    let (from, to) = if dir == Dir::Undo {
+        (&e.after, &e.before)
+    } else {
+        (&e.before, &e.after)
+    };
+    match e.kind {
+        EditKind::Arrange => {
+            let order = |m: &Option<Map<String, Value>>| m.as_ref()?.get("order")?.as_array().cloned();
+            (order_of(song) == order(from)?).then(|| json!({ "do": "order", "tracks": order(to) }))
+        }
+        EditKind::Gain => {
+            let t = list(song, "tracks")
+                .iter()
+                .find(|t| same(get(t, "id"), Some(&e.track)))?;
+            let gain = |m: &Option<Map<String, Value>>| m.as_ref()?.get("gain").cloned();
+            same(Some(&field(t, "gain")), gain(from).as_ref())
+                .then(|| json!({ "do": "track", "track": e.track, "gain": gain(to) }))
+        }
+        _ => {
+            if group_of(song, &e.track) != *from {
+                return None;
+            }
+            let mut m = to.clone().unwrap_or_else(|| {
+                // there was none before: ungroup
+                Map::from_iter([("tracks".to_owned(), json!([]))])
+            });
+            m.insert("do".to_owned(), json!("group"));
+            m.insert("group".to_owned(), e.track.clone());
+            Some(Value::Object(m))
+        }
+    }
 }
 
 /// What `remap_part` needs to find a split's new second part in the room's reply.
