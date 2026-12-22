@@ -260,6 +260,16 @@ fn a_lock_always_carries_its_tracks_and_offline_edits_wait() {
 }
 
 #[test]
+fn no_takes_ask_for_no_lock() {
+    let (mut r, _) = Room::new();
+    let l = r.cmd(JamCmd::Lock {
+        tracks: vec![],
+        takes: 0,
+    });
+    assert!(l.send.is_empty(), "{:?}", l.send);
+}
+
+#[test]
 fn a_reconnect_asks_for_our_record_lock_again() {
     let (mut r, _) = Room::new();
     r.cmd(JamCmd::Lock {
@@ -605,4 +615,35 @@ fn a_copy_shares_the_file_and_undoes_as_a_delete_and_redoes_as_a_copy() {
         ),
         (json!(1), json!(2), json!(4), json!(200_000))
     );
+}
+
+#[test]
+fn a_take_that_ends_offline_leaves_no_lock_behind() {
+    let (mut r, _) = Room::new();
+    r.cmd(JamCmd::Lock {
+        tracks: vec![],
+        takes: 1,
+    });
+    let me = |rec: Value| -> pf_proto::Member {
+        serde_json::from_value(json!({ "id": ME, "name": "ann", "admin": false, "voice": false, "rec": rec })).unwrap()
+    };
+    r.jam.roster(&[me(json!("s1"))], 100);
+    assert_eq!(r.jam.my_take().as_deref(), Some("s1"));
+    r.jam.offline();
+    r.cmd(JamCmd::Unlock);
+    assert_eq!(r.jam.vm().status, None, "nothing over what the take itself says");
+    assert_eq!(
+        r.jam.my_take(),
+        None,
+        "let go here at once: a take's voice mute ends with it"
+    );
+    // the room may have carried the old lock over: it's told again, and never asked for it
+    let back = r.jam.welcome(MemberId(ME), "ann", "ws://room", Vec::new(), 500);
+    assert!(back.send.iter().any(|m| m["do"] == "unlock"));
+    assert!(!back.send.iter().any(|m| m["do"] == "lock"));
+    // once a roster shows it gone, it isn't sent again
+    r.jam.roster(&[me(Value::Null)], 600);
+    r.jam.offline();
+    let again = r.jam.welcome(MemberId(ME), "ann", "ws://room", Vec::new(), 900);
+    assert!(!again.send.iter().any(|m| m["do"] == "unlock"));
 }

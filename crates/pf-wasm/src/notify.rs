@@ -43,6 +43,9 @@ enum Change {
         url: String,
         level: String,
     },
+    SongLevel {
+        level: String,
+    },
     /// `ms`: none unmutes, 0 until turned back on.
     Mute {
         url: String,
@@ -106,6 +109,7 @@ impl Host {
             .iter()
             .map(|l| json!({"key": l.key(), "name": l.name()}))
             .collect();
+        v["songLevel"] = n.song_level().key().into();
         tell(&self.cb, "notifyVm", &v);
     }
 
@@ -127,6 +131,7 @@ impl Host {
             match c {
                 Change::Level { url, channel, level: l } => n.set_level(&url, &channel, level(&l)?),
                 Change::RoomLevel { url, level: l } => n.set_room_level(&url, level(&l)?),
+                Change::SongLevel { level: l } => n.set_song_level(level(&l)?),
                 Change::Mute { url, channel, ms } => n.mute(&url, channel.as_deref(), ms, now()),
                 Change::Switch { key, on } => {
                     let s = Switch::ALL.into_iter().find(|s| s.key() == key);

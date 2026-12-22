@@ -8,6 +8,9 @@ import { put } from './core.svelte.js';
 const RATE = 48000;
 /** Decoded audio of a song's takes, summed (~0.4 MB a second): past this a phone runs out of memory (shortcut: decode on demand to lift it). */
 const MAX_SECONDS = 400;
+const TOO_BIG = 'This song is too big to play on a phone: open it on a computer.';
+/** How far ahead the loop's passes are laid: a hidden tab's timer runs once a second. */
+const LEAD = 2.5;
 
 // a `jam:<song>@<bar>` chat link waiting for its song to open (Song.svelte seeks to the bar)
 export const want = $state({ id: '', bar: 0 });
@@ -23,6 +26,8 @@ let sources = [];
 let passes = []; // {at: context time it starts, t0: context time of the song's 0}, oldest first
 let next = null; // when the loop's next pass is due (context time), once a pass ends at the loop's end
 let frame = 0;
+let timer = 0; // lays the loop while the tab is hidden (no frames then)
+let press = 0; // which Play press is waiting for the takes
 let urlOf = null;
 let key = ''; // the plan and mix last used: an update that changes neither keeps playing untouched
 let gen = 0; // bumped when the song goes or a load is cancelled: what finishes after it plays nothing
@@ -102,9 +107,12 @@ export function use(song, blobUrl) {
 export function release() {
   forget();
   player.song = null;
+  ctx?.close().catch(() => {});
+  ctx = null;
 }
 
 export function setLoop(from, to, on = true) {
+  if (on && player.loopOn && player.loop?.[0] === from && player.loop[1] === to) return; // a drag within a bar
   const at = here();
   player.loop = [from, to];
   player.loopOn = on;
@@ -150,15 +158,21 @@ function load() {
     const used = new Map(); // blob -> seconds of it that play
     for (const p of plan.flat()) used.set(p.blob, Math.max(used.get(p.blob) ?? 0, (p.in + p.length) / RATE));
     for (const b of buffers.keys()) if (!used.has(b)) (buffers.delete(b), peakCache.delete(b)); // a replaced take
-    if ([...used.values()].reduce((a, b) => a + b, 0) > MAX_SECONDS) throw new Error('This song is too big to play on a phone: open it on a computer.');
+    if ([...used.values()].reduce((a, b) => a + b, 0) > MAX_SECONDS) throw new Error(TOO_BIG);
+    // whole files are decoded, however little of them plays
+    const held = () => [...buffers.values()].reduce((a, b) => a + b.duration, 0);
+    if (held() > MAX_SECONDS) throw new Error(TOO_BIG);
     const wanted = [...used.keys()].filter((b) => !buffers.has(b));
     for (let i = 0; i < wanted.length && mine === gen; i += 3)
       await Promise.all(
         wanted.slice(i, i + 3).map(async (blob) => {
           const r = await fetch(urlOf.replace('{blob}', encodeURIComponent(blob)));
           if (!r.ok) throw new Error(`A take didn't download (${r.status}).`);
-          const decoded = await context().decodeAudioData(await r.arrayBuffer());
+          const bytes = await r.arrayBuffer();
+          if (mine !== gen) return; // left: no new context for a song that is gone
+          const decoded = await context().decodeAudioData(bytes);
           if (mine !== gen) return;
+          if (held() + decoded.duration > MAX_SECONDS) throw new Error(TOO_BIG);
           buffers.set(blob, decoded);
           player.decoded++;
         })
@@ -231,15 +245,23 @@ function here() {
   return pass ? Math.max(0, Math.min(end(), ctx.currentTime - pass.t0)) : player.pos;
 }
 
-function tick() {
-  if (next !== null && ctx.currentTime > next - 0.3) {
-    // the next pass is laid before this one ends, so the loop has no gap
+/** The next passes are laid before this one ends, so the loop has no gap; true if it had to start over. */
+function lay() {
+  if (next === null) return false;
+  // slept through it (a phone froze the tab): the missed passes must not all play at once
+  if (ctx.currentTime >= next) return (restart(player.loop[0]), true);
+  while (ctx.currentTime > next - LEAD) {
     const [from, to] = player.loop;
     schedule(from, to, next);
     next += to - from;
-    passes.splice(0, passes.length - 2);
     sources.splice(0, sources.length - 2000);
   }
+  while (passes.length > 1 && passes[1].at <= ctx.currentTime) passes.shift();
+  return false;
+}
+
+function tick() {
+  if (lay()) return;
   player.pos = here();
   if (next === null && player.pos >= end()) return stop(); // the end: back to the start
   frame = requestAnimationFrame(tick);
@@ -247,6 +269,7 @@ function tick() {
 
 function halt() {
   cancelAnimationFrame(frame);
+  clearInterval(timer);
   for (const s of sources.splice(0)) {
     try {
       s.stop();
@@ -262,6 +285,7 @@ function restart(from = player.pos) {
   const loop = looping(from);
   schedule(from, loop ? loop[1] : Infinity, at);
   next = loop ? at + loop[1] - from : null;
+  if (loop) timer = setInterval(lay, 500);
   frame = requestAnimationFrame(tick);
 }
 
@@ -271,14 +295,15 @@ export async function play() {
   player.error = '';
   player.loading = true;
   const mine = gen;
+  const mineToo = ++press;
   try {
     await context().resume();
     await load();
   } catch (e) {
-    if (mine === gen) (player.error = e?.message || String(e)), (player.loading = false);
+    if (mine === gen && mineToo === press) (player.error = e?.message || String(e)), (player.loading = false);
     return;
   }
-  if (mine !== gen) return; // the song was left, or the press taken back, while its takes came down
+  if (mine !== gen || mineToo !== press) return; // the song was left, or the press taken back, while its takes came down
   player.loading = false;
   if (!plan.flat().length && !player.click) return void (player.error = 'Nothing to play yet.');
   player.playing = true;
@@ -287,7 +312,7 @@ export async function play() {
 }
 
 export function pause() {
-  if (player.loading) return void (gen++, (player.loading = false), (fetching = null)); // not playing yet: it mustn't start
+  if (player.loading) return void (press++, (player.loading = false)); // not playing yet: it mustn't start (the takes still load)
   if (!player.playing) return;
   player.pos = here();
   halt();

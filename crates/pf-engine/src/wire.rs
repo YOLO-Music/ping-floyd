@@ -658,7 +658,7 @@ pub struct MixSpec {
 }
 
 /// What sits in one slot.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SlotSpec {
     /// The plug-in's uid, as racks save it (pf-audio's `SavedInsert::uid`).
@@ -674,7 +674,7 @@ pub struct SlotSpec {
 }
 
 /// How to make an insert.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum InsertSpec {
     /// A VST3 plug-in from a scanned bundle.

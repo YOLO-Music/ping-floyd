@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -641,9 +642,15 @@ impl JamState {
         let msg = &r.payload["msg"];
         str_of(&r.payload, "take")?;
         let track = joined.or_else(|| get(msg, "track"))?;
-        let song = (self.open.as_ref())
-            .filter(|o| Some(o.id.as_str()) == str_of(&r.payload, "song"))
-            .and_then(|o| o.shown.clone())?;
+        let id = str_of(&r.payload, "song")?;
+        // its song closed (← mid-take, another song opened, a relaunch): this computer's copy of it
+        let open = (self.open.as_ref())
+            .filter(|o| o.id == id)
+            .and_then(|o| o.shown.clone());
+        let song = match open {
+            Some(s) => s,
+            None => Arc::new(serde_json::from_str(&self.db.0.as_ref()?.song(&r.room, id).ok()??.json).ok()?),
+        };
         let span = |v: &Value| Some((v.get("start")?.as_f64()?, v.get("length")?.as_f64()?));
         let lanes = list(msg, "lanes");
         let passes: Vec<(f64, f64)> = if lanes.is_empty() {

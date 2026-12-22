@@ -215,6 +215,24 @@ pub(crate) use shortcuts::{
     ChannelNext, ChannelPrev, OpenSettings, OpenShortcuts, OpenSwitcher, UnreadNext, UnreadPrev,
 };
 
+/// Quitting in a call hangs up first, so friends don't hold our tile while the link times out.
+pub fn hang_up_on_quit(commands: mpsc::UnboundedSender<pf_core::Command>, cx: &mut App) {
+    cx.on_app_quit(move |cx| {
+        let _ = commands.send(pf_core::Command::SetVoice(None));
+        cx.background_executor().timer(std::time::Duration::from_millis(80))
+    })
+    .detach();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn quitting_hangs_up(cx: &mut gpui::TestAppContext) {
+    let (commands, mut sent) = mpsc::unbounded_channel();
+    cx.update(|cx| hang_up_on_quit(commands, cx));
+    cx.quit();
+    assert!(matches!(sent.try_recv(), Ok(pf_core::Command::SetVoice(None))));
+}
+
 /// Binds Tab and Shift-Tab to the focus order (GPUI never moves focus on Tab by itself).
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -817,6 +835,11 @@ impl Shell {
     /// The update box's button: Restart when ready, else check.
     fn press_update(&self) {
         if matches!(self.update, UpdateState::Ready { .. }) {
+            // the restart exits at once, with no quit hook: hang up first, so friends don't hold our tile
+            if self.me_in_voice().is_some() {
+                self.send_command(pf_core::Command::SetVoice(None));
+                std::thread::sleep(std::time::Duration::from_millis(80)); // the core's thread sends it
+            }
             self.updater.restart_to_update();
         } else {
             self.updater.check();

@@ -44,6 +44,7 @@ const STALE_MS: f64 = 1000.0;
 
 /// What the page holds of the call's media: the mic it opened in a tap, and how friends play.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // switches of their own, not one state
 pub(crate) struct Media {
     mic: Option<MediaStream>,
     /// Friends through Web Audio (the iPhone's loudspeaker) instead of an `<audio>` each (its earpiece).
@@ -64,6 +65,8 @@ pub(crate) struct Media {
     shares: HashMap<u32, MediaStream>,
     /// What the mixer's graph (the page's `mic-chain.js`) sends in place of the mic itself, while Trim, the gate or pan need it.
     sent: Option<MediaStreamTrack>,
+    /// Send is off: with no graph track the calls send nothing, never the mic itself.
+    hold: bool,
     /// The friends watching our share now (they said so), for the sharer's chips.
     watchers: Vec<u32>,
     /// Each connected friend's `(round trip ms, the loss they report on our audio 0 to 1)`, from `getStats` every [`STATS`].
@@ -224,6 +227,12 @@ impl Handle {
     /// in place (`replaceTrack`), so the page calls this only when the path changes, not on every slider move.
     pub(crate) fn set_sent(&self, track: Option<MediaStreamTrack>) {
         self.media.borrow_mut().sent = track;
+        let _ = self.tx.send(In::Trim);
+    }
+
+    /// The mixer's Send is off (`true`): until the graph's track is up, the calls send nothing.
+    pub(crate) fn set_hold(&self, on: bool) {
+        self.media.borrow_mut().hold = on;
         let _ = self.tx.send(In::Trim);
     }
 
@@ -610,8 +619,8 @@ impl Calls {
             In::Trim => {
                 let track = self.sent_track();
                 for peer in self.peers.values() {
-                    if let (Some(sender), Some(track)) = (&peer.voice, &track) {
-                        let swap = JsFuture::from(sender.replace_track(Some(track)));
+                    if let Some(sender) = &peer.voice {
+                        let swap = JsFuture::from(sender.replace_track(track.as_ref()));
                         spawn_local(async move {
                             let _ = swap.await;
                         });
@@ -709,11 +718,14 @@ impl Calls {
         }
     }
 
-    /// The track the calls send as our voice: the mic, or the mixer graph's output.
+    /// The track the calls send as our voice: the mic, or the mixer graph's output; none while Send is off without it.
     fn sent_track(&self) -> Option<MediaStreamTrack> {
         let m = self.media.borrow();
         if let Some(t) = &m.sent {
             return Some(t.clone());
+        }
+        if m.hold {
+            return None;
         }
         m.mic.as_ref()?.get_audio_tracks().get(0).dyn_into().ok()
     }
@@ -757,7 +769,15 @@ impl Calls {
         let voice = self.media.borrow().mic.as_ref().and_then(|mic| {
             let raw = mic.get_audio_tracks().get(0).dyn_into::<MediaStreamTrack>().ok()?;
             raw.set_enabled(!self.muted); // a mic opened after Mute (a reload's rejoin)
-            Some(pc.add_track_0(sent.as_ref().unwrap_or(&raw), mic))
+            let sender = pc.add_track_0(sent.as_ref().unwrap_or(&raw), mic);
+            if sent.is_none() {
+                // held: the sender stays, so the graph's track can take it over; nothing is connected yet
+                let swap = JsFuture::from(sender.replace_track(None));
+                spawn_local(async move {
+                    let _ = swap.await;
+                });
+            }
+            Some(sender)
         });
         if !polite {
             let (tx, i) = (self.tx.clone(), id.clone());

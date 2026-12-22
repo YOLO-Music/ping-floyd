@@ -75,6 +75,17 @@ pub struct MixerWiring {
 
 pub use friends::{FriendsLink, carry_mute};
 
+/// What the last redraw showed ([`MixerWindow::drawn`]).
+#[derive(Default, PartialEq)]
+pub(crate) struct Drawn {
+    levels: Vec<i32>,
+    warned: (usize, Vec<u32>),
+    friends: usize,
+    drops: u64,
+    loss: Option<String>,
+    backing: pf_engine::Backing,
+}
+
 /// What's open under a strip or a slot (one at a time, like a popover).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Open {
@@ -138,6 +149,7 @@ pub struct MixerWindow {
     pub(crate) master: Meter,
     /// Protect's gain reduction this frame, dB (≤ 0).
     reduction: f32,
+    drawn: Drawn,
     pub(crate) open: Option<Open>,
     pub(crate) adding: bool,
     /// Add app's chooser, while open: the running apps (empty while looking), or why there are none.
@@ -383,6 +395,7 @@ impl MixerWindow {
             auto_db: vec![0.0; n],
             master: Meter::default(),
             reduction: 0.0,
+            drawn: Drawn::default(),
             open: None,
             adding: false,
             apps: None,
@@ -653,7 +666,45 @@ impl MixerWindow {
             self.lane
                 .set_offset(gpui::point((at.x + px(self.edge)).clamp(-max.x, px(0.)), at.y));
         }
-        cx.notify();
+        let drawn = self.drawn(now);
+        if self.drawn != drawn || self.edge != 0.0 {
+            self.drawn = drawn;
+            cx.notify();
+        }
+    }
+
+    /// What the meters and warnings show now, in steps a pixel or a readout can tell apart: the window redraws only
+    /// when it changes (friends leave it open while they play, and plug-ins want the CPU).
+    #[allow(clippy::cast_possible_truncation)] // dB, clamped at the bottom
+    fn drawn(&self, now: Instant) -> Drawn {
+        let step = |db: f64, per: f64| (db.max(-60.0) * per).round() as i32;
+        let mut levels = Vec::new();
+        for m in (self.meters.iter())
+            .chain([&self.master, &self.song.meter])
+            .chain(self.friend_meters.values())
+        {
+            let clip = i32::from(m.clipping(now));
+            levels.extend([step(m.now_db, 4.0), step(m.held_db, 4.0), step(m.max_db, 10.0), clip]);
+        }
+        // the gate's live level shows only in a strip's settings
+        if matches!(self.open, Some(Open::Settings(_))) {
+            levels.extend(self.inputs.iter().map(|d| step(*d, 4.0)));
+        }
+        levels.extend(self.auto_db.iter().map(|d| step(f64::from(*d), 10.0)));
+        levels.push(step(f64::from(self.reduction), 4.0));
+        let mut warned: Vec<_> = self.clips.keys().chain(self.hot.keys()).map(|id| id.0).collect();
+        warned.sort_unstable();
+        Drawn {
+            levels,
+            warned: (self.clips.len(), warned),
+            friends: self.friend_meters.len(),
+            drops: self.drops.0,
+            loss: self.loss.clone(),
+            backing: pf_engine::Backing {
+                peak: 0.0,
+                ..self.song.now
+            },
+        }
     }
 
     pub(crate) fn send(&self, c: MixerCommand) {
@@ -1049,7 +1100,7 @@ impl Render for MixerWindow {
             mixer.child(console(
                 self.open.is_some(),
                 compact,
-                lane,
+                crate::widgets::scroll_tracked("lane-bar", &self.lane, lane),
                 self.render_master(compact, cx),
             ))
         };
@@ -1449,10 +1500,10 @@ fn lane(compact: bool) -> gpui::Stateful<gpui::Div> {
 fn console(
     open: bool,
     compact: bool,
-    lane: gpui::Stateful<gpui::Div>,
+    lane: crate::widgets::Scrollbar,
     pinned: gpui::Stateful<gpui::Div>,
-) -> gpui::Stateful<gpui::Div> {
-    div()
+) -> crate::widgets::Scrollbar {
+    let rows = div()
         .id("rows")
         .flex_1()
         .min_h(px(0.))
@@ -1467,7 +1518,8 @@ fn console(
                 .flex()
                 .child(lane)
                 .child(pinned),
-        )
+        );
+    crate::widgets::scroll("rows-bar", rows)
 }
 
 fn track_chip(name: &'static str, strips: usize) -> impl IntoElement {

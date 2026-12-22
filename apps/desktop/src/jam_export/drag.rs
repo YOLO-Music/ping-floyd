@@ -76,7 +76,9 @@ impl Region {
             // and as its inserts and Dry flips (a plug-in's state is long: hashed)
             let id = self.track["id"].to_string();
             let mut h = DefaultHasher::new();
-            format!("{:?}{:?}", self.heard.racks.iter().find(|r| r.0 == id), self.heard.dry).hash(&mut h);
+            // the bytes as they are: writing a state of several MB out as text on each hover stalls the window
+            self.heard.racks.iter().find(|r| r.0 == id).hash(&mut h);
+            self.heard.dry.hash(&mut h);
             key += &h.finish().to_string();
         }
         key
@@ -302,7 +304,9 @@ pub fn grip(
             o1.update(cx, |d, _| d.hover.clone_from(&key));
             let (Some(r), Some(key)) = (r, key) else { return };
             // a long one is rendered only when asked for
-            if (r.clip.is_null() || !plain_clip(&r.clip)) && r.length() > HOVER_MAX {
+            // a MIDI region is a .mid of its notes: nothing to render, whatever its length
+            let midi = r.clip.get("notes").is_some_and(|n| !n.is_null());
+            if (r.clip.is_null() || !(midi || plain_clip(&r.clip))) && r.length() > HOVER_MAX {
                 return;
             }
             let o = o1.clone();

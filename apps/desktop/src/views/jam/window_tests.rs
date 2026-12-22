@@ -286,3 +286,31 @@ fn a_bounce_is_imported_into_its_own_song_or_says_it_wasnt(cx: &mut TestAppConte
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// #1372 review 7 and 8, #1380 review 3: an R for a strip that's gone isn't lit, + Track waits out a take, and the
+/// press after a lost input never disarms the one pressed.
+#[gpui::test]
+fn arms_hold_still_when_a_strip_is_gone_or_a_take_runs(cx: &mut TestAppContext) {
+    let h = shell("jam-arm-rules", false, cx);
+    set(&h, open(&json!([track(1, "")])), cx);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.jam.update(cx, |j, cx| {
+                // a mixer with one input, "mic"
+                let mut vm = pf_core::Mixer::load(&pf_core::testing::MemStorage::default()).vm();
+                vm.strips.truncate(1);
+                vm.strips[0].arm = "mic".into();
+                j.player = super::play::Player::new(None, None, Some(tokio::sync::watch::channel(vm).1));
+                j.rec.arms = vec![("gone".into(), Some(json!(1))), ("mic".into(), None)];
+                assert_eq!(j.armed_here(&json!(1)), None);
+                j.press_arm("mic", cx);
+                assert_eq!(j.rec.arms, vec![("mic".to_owned(), None)]);
+                j.press_arm("mic", cx);
+                assert_eq!(j.rec.arms, vec![]);
+                j.wait_for_lock();
+                j.add_armed_track("mic", cx);
+                assert!(j.rec.arm_next.is_none());
+            });
+        })
+        .unwrap();
+}

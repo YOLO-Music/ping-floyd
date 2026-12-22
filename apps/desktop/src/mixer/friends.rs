@@ -135,7 +135,12 @@ impl MixerWindow {
             .overflow_x_scroll()
             .children(strips)
             .children(empty);
-        super::console(false, compact, lane, self.you_hear(compact, cx))
+        super::console(
+            false,
+            compact,
+            crate::widgets::scroll("lane-bar", lane),
+            self.you_hear(compact, cx),
+        )
     }
 
     /// A friend's strip: Voice, and Instrument beside it while they send one.
@@ -367,7 +372,7 @@ impl MixerWindow {
                 });
             }));
         super::pinned("you-hear", "You hear", compact, (look::LED_LISTEN, look::LED_LISTEN))
-            .child(picks)
+            .child(crate::widgets::scroll("you-hear-bar", picks))
             .child(super::pinned_foot(compact).child(instruments).child(deafen))
     }
 

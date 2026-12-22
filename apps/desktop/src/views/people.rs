@@ -596,7 +596,7 @@ impl Shell {
                 }));
             }
         }
-        out
+        crate::widgets::scroll("members-bar", out)
     }
 
     /// Your own row: picture (the status menu), name (click to rename) and status line.

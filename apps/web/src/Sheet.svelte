@@ -10,7 +10,7 @@
   // opened it (a long press) picks nothing as it lifts; the focus goes back where it was.
   import { onMount } from 'svelte';
 
-  let { label, onclose, children, at = null } = $props(); // at: a computer opens it beside this rect
+  let { label, onclose, children, at = null, keep = false } = $props(); // at: a computer opens it beside this rect; keep: only its own buttons close it
   let dialog = $state();
   let body = $state();
   let armed = false; // a press went down on the sheet itself: only then does a click inside count
@@ -70,6 +70,7 @@
   aria-label={label}
   bind:this={dialog}
   {oncancel}
+  onclose={() => keep && dialog?.isConnected && dialog.showModal()}
   {onpointerdown}
   {onclickcapture}
   ontouchstart={(e) => (startY = body.scrollTop > 0 ? null : e.touches[0].clientY)}

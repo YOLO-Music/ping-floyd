@@ -332,3 +332,31 @@ async fn a_mute_sent_while_a_take_has_you_muted_outlasts_the_take() {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn leaving_the_songs_jam_voice_mid_take_mutes_you() {
+    let (core, mut net) = start();
+    let mut s = joined(&core, &mut net).await;
+    set_voice(&core, &mut s, "jam:s1").await;
+    taking(&s, "jam:s1", Some("s1")); // heard live here
+    set_voice(&core, &mut s, "lounge").await;
+    taking(&s, "lounge", Some("s1"));
+    assert_eq!(next_mic(&mut s).await, (true, false));
+    taking(&s, "lounge", None);
+    assert_eq!(next_mic(&mut s).await, (false, false));
+}
+
+#[tokio::test(start_paused = true)]
+async fn deafen_and_undeafen_during_a_take_leave_its_mute_to_end_with_it() {
+    let (core, mut net) = start();
+    let mut s = joined(&core, &mut net).await;
+    set_voice(&core, &mut s, "lounge").await;
+    taking(&s, "lounge", Some("s1"));
+    assert_eq!(next_mic(&mut s).await, (true, false));
+    mic(&core, true, true);
+    assert_eq!(next_mic(&mut s).await, (true, true));
+    mic(&core, true, false);
+    assert_eq!(next_mic(&mut s).await, (true, false));
+    taking(&s, "lounge", None);
+    assert_eq!(next_mic(&mut s).await, (false, false));
+}

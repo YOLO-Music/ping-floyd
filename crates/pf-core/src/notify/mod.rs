@@ -307,6 +307,11 @@ impl<S: Storage> Notifier<S> {
         self.st.set(&format!("notifyRoom:{url}"), level.key());
     }
 
+    /// The default for every song's chat and notes.
+    pub fn set_song_level(&self, level: Level) {
+        self.st.set("songLevel", level.key());
+    }
+
     /// Mutes a channel (or with `None` the room) for `ms` (0: until turned back on); `None` unmutes. Ended mutes are
     /// swept as today.
     pub fn mute(&self, url: &str, channel: Option<&str>, ms: Option<u64>, now: u64) {

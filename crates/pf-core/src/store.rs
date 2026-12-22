@@ -601,8 +601,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             return;
         }
         let (muted, deafened) = self.mic.unwrap_or_default();
+        let jam_voice = (take.as_ref()).is_some_and(|song| self.voice.as_deref() == Some(&format!("jam:{song}")));
         match &take {
-            Some(song) if !muted && self.voice.as_deref() != Some(&format!("jam:{song}")) => {
+            Some(_) if !muted && !jam_voice => {
                 self.mic = Some((true, deafened));
                 self.send(&ClientMsg::Mic { muted: true, deafened });
                 self.rec_mute.1 = true;
@@ -613,7 +614,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             }
             _ => {}
         }
-        self.rec_mute.0 = take;
+        // heard live in its song's jam voice: not handled, so moving to another channel mid-take still mutes
+        self.rec_mute.0 = take.filter(|_| !jam_voice);
         self.jam.set_rec_muted(self.rec_mute.1);
     }
 
@@ -731,10 +733,13 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.jam_effects(fx);
             }
             Command::SetMic { muted, deafened } => {
-                self.mic = Some((muted, deafened));
-                // your own Mute or Unmute now: a take's end doesn't undo it
-                self.rec_mute.1 = false;
-                self.jam.set_rec_muted(false);
+                let (was_muted, was_deafened) = self.mic.replace((muted, deafened)).unwrap_or_default();
+                // your own Mute or Unmute now: a take's end doesn't undo it. Deafen alone leaves the take's mute to
+                // end with the take; the mixer's carried Mute changes neither, and counts.
+                if muted != was_muted || deafened == was_deafened {
+                    self.rec_mute.1 = false;
+                    self.jam.set_rec_muted(false);
+                }
                 self.send(&ClientMsg::Mic { muted, deafened });
                 // the click for everyone is silent while deafened
                 let fx = self

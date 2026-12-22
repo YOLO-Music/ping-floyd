@@ -15,7 +15,6 @@ let g = null; // { ctx, mic, track, nodes… }
 let building = null;
 let via = false; // the sent track is the graph's
 
-// shortcut: until the graph is built (a reload with Send off, or a browser that can't build it) the raw mic is sent; fix if Send needs a hard guarantee
 const needed = () => want.trim !== 0 || want.gate || want.pan !== 0 || !want.send; // Send off silences the sent track: it needs the graph
 const active = () => needed() || want.listen || want.solo || want.awake;
 
@@ -23,7 +22,9 @@ export const init = (a, h) => ((app = a), (hooks = h));
 
 /** Changes what is wanted (any of `want`'s keys) and brings the graph to it. */
 export function set(patch) {
+  const was = want.send;
   Object.assign(want, patch);
+  if (want.send !== was) app?.holdMic(!want.send); // only on a change: it swaps the sent track
   return sync();
 }
 
@@ -33,7 +34,8 @@ export async function sync() {
   if (g && g.mic !== mic) drop(); // another mic: the graph listens to the new one
   if (!g) {
     g = await (building ??= build(mic).finally(() => (building = null)));
-    if (!g || !active() || g.mic !== app.micStream()) return drop(); // it changed while the worklets loaded
+    if (g && g.mic !== app.micStream()) return (drop(), sync()); // the mic changed while the worklets loaded
+    if (!g || !active()) return drop();
   }
   apply();
 }

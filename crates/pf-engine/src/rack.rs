@@ -47,6 +47,13 @@ pub struct Rack {
     slots: Vec<SlotSpec>,
 }
 
+/// The inserts and their states as they are (the drag grip's file key).
+impl std::hash::Hash for Rack {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.slots.hash(state);
+    }
+}
+
 /// What the process is told, as JSON in a file.
 #[derive(Serialize, Deserialize)]
 struct Task {
