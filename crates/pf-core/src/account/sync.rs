@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-use super::seal;
+use super::{rooms_cut, rooms_kept, seal};
 use crate::Storage;
 
 const SYNC_KEYS: &[&str] = &[
@@ -55,7 +55,6 @@ const SYNC_PREFIXES: &[&str] = &["adminKey:", "notify:", "notifyRoom:", "mute:"]
 /// Merged, never replaced: scenes and strip presets (minus the deleted ids) and Your rooms (minus the forgotten ones).
 pub(crate) const UNITED: &[&str] = &["presetsGone", "scenes", "stripPresets", "roomsGone", "rooms"];
 
-const ROOMS_MAX: usize = 10;
 const ROOMS_GONE_MAX: usize = 30;
 const SCENES_MAX: usize = 12;
 const PRESETS_MAX: usize = 24;
@@ -164,8 +163,9 @@ fn js_number(t: f64) -> serde_json::Value {
 }
 
 /// Two devices' saved rooms united (`roomsUnion`): per room the later join, with the password saved later (joining again
-/// proves nothing about it), minus the rooms forgotten since; newest first, the account's first among equal ones, 10 kept.
-pub(crate) fn rooms_union(remote: Option<&str>, local: Option<&str>, gone: &str) -> String {
+/// proves nothing about it), minus the rooms forgotten since; newest first, the account's first among equal ones.
+/// As many as are kept (`rooms_kept`), and the addresses of the rest.
+pub(crate) fn rooms_union(remote: Option<&str>, local: Option<&str>, gone: &str) -> (String, Vec<String>) {
     let forgot: Vec<Dated> = items(Some(gone)).iter().filter_map(|r| dated(r)).collect();
     // address, last joined, password saved, the item
     let mut by: Vec<(String, f64, f64, Box<RawValue>)> = Vec::new();
@@ -187,8 +187,10 @@ pub(crate) fn rooms_union(remote: Option<&str>, local: Option<&str>, gone: &str)
     by.retain(|(a, t, ..)| !forgot.iter().any(|g| &g.address == a && g.t.is_some_and(|gt| gt >= *t)));
     // stable, as Array.prototype.sort
     by.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let kept: Vec<&RawValue> = by.iter().take(ROOMS_MAX).map(|(.., r)| &**r).collect();
-    join(&kept)
+    let all: Vec<&RawValue> = by.iter().map(|(.., r)| &**r).collect();
+    let n = rooms_kept(&all.iter().map(|r| r.get()).collect::<Vec<_>>());
+    let kept = join(&all[..n]);
+    (kept, by.drain(n..).map(|(a, ..)| a).collect())
 }
 
 /// A saved room with its last join at `t`, its password saved at `p`.
@@ -606,7 +608,7 @@ pub(crate) fn apply(st: &impl Storage, stamps: &mut Stamps, remote: &Doc, first:
         }
     }
     let lists = unite(st, stamps, remote, now);
-    let rooms = unite_rooms(st, stamps, remote, now);
+    let rooms = unite_rooms(st, stamps, remote, first, now);
     if first {
         for k in st.keys() {
             if scope.synced(&k)
@@ -625,8 +627,10 @@ pub(crate) fn apply(st: &impl Storage, stamps: &mut Stamps, remote: &Doc, first:
 }
 
 /// The account's forgotten rooms and saved rooms (opened) united into this device's, as the lists are (`unite`). True
-/// when anything here changed.
-pub(crate) fn unite_rooms(st: &impl Storage, stamps: &mut Stamps, remote: &Doc, now: u64) -> bool {
+/// when anything here changed. A room the account's list lacks with no forget was cut by today's app, which keeps 10: it
+/// stays, and goes up again. One dropped here for the limit is told (`roomsCut`), but not one only the account had, unless
+/// this is the `first` time they meet: today's app may send an old one back again and again.
+pub(crate) fn unite_rooms(st: &impl Storage, stamps: &mut Stamps, remote: &Doc, first: bool, now: u64) -> bool {
     let scope = Scope::of(st);
     let v = |k: &str| remote.get(k).and_then(|e| e.v.as_deref());
     let rooms_gone = rooms_gone_union(v("roomsGone"), st.get("roomsGone").as_deref());
@@ -644,8 +648,8 @@ pub(crate) fn unite_rooms(st: &impl Storage, stamps: &mut Stamps, remote: &Doc, 
             if k == "rooms" && rv.is_none_or(str::is_empty) {
                 break;
             }
-            let value = match k {
-                "roomsGone" => rooms_gone.clone(),
+            let (value, mut cut) = match k {
+                "roomsGone" => (rooms_gone.clone(), Vec::new()),
                 _ => rooms_union(rv, local.as_deref(), &rooms_gone),
             };
             if st.get(k) != local {
@@ -654,6 +658,13 @@ pub(crate) fn unite_rooms(st: &impl Storage, stamps: &mut Stamps, remote: &Doc, 
             if local.as_deref() != Some(value.as_str()) {
                 st.set(k, &value);
                 changed = true;
+            }
+            if !cut.is_empty() && st.get(k).as_deref() == Some(value.as_str()) {
+                let had: Vec<Dated> = items(local.as_deref()).iter().filter_map(|r| dated(r)).collect();
+                cut.retain(|a| first || had.iter().any(|r| r.address == *a));
+                if let Some(said) = rooms_cut(&cut) {
+                    st.set("roomsCut", &said);
+                }
             }
             let held = rv == Some(value.as_str());
             if !held && already_sent(stamps, k, &value, r) {
@@ -812,6 +823,7 @@ pub(crate) fn open_secrets(key: Option<&str>, remote: &Doc) -> (Doc, Vec<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ROOMS_MAX;
     use crate::testing::MemStorage;
 
     #[test]
@@ -854,22 +866,29 @@ mod tests {
     }
 
     #[test]
-    fn rooms_are_united_newer_save_wins_minus_forgotten_ten_kept() {
+    fn rooms_are_united_newer_save_wins_minus_forgotten_and_the_oldest_past_the_limit() {
         let remote = r#"[{"address":"a","password":"old","t":1},{"address":"b","password":"b","t":5}]"#;
         let local = r#"[{"address":"a","password":"new","t":3},{"address":"c","password":"c"}]"#;
         let gone = r#"[{"address":"b","t":6}]"#;
         assert_eq!(
-            rooms_union(Some(remote), Some(local), gone),
+            rooms_union(Some(remote), Some(local), gone).0,
             r#"[{"address":"a","password":"new","t":3},{"address":"c","password":"c"}]"#
         );
         // a forget older than the save keeps the room
-        assert!(rooms_union(Some(remote), None, r#"[{"address":"b","t":4}]"#).contains(r#""address":"b""#));
-        let many: Vec<String> = (0..15).map(|i| format!(r#"{{"address":"r{i}","t":{i}}}"#)).collect();
+        assert!(
+            rooms_union(Some(remote), None, r#"[{"address":"b","t":4}]"#)
+                .0
+                .contains(r#""address":"b""#)
+        );
+        let many: Vec<String> = (0..ROOMS_MAX + 2)
+            .map(|i| format!(r#"{{"address":"r{i}","t":{i}}}"#))
+            .collect();
         let all = format!("[{}]", many.join(","));
-        let out: Vec<serde_json::Value> =
-            serde_json::from_str(&rooms_union(Some(&all), None, "[]")).unwrap_or_default();
-        assert_eq!(out.len(), 10);
-        assert_eq!(out[0]["address"], "r14");
+        let (kept, cut) = rooms_union(Some(&all), None, "[]");
+        let out: Vec<serde_json::Value> = serde_json::from_str(&kept).unwrap_or_default();
+        assert_eq!(out.len(), ROOMS_MAX);
+        assert_eq!(out[0]["address"], format!("r{}", ROOMS_MAX + 1));
+        assert_eq!(cut, ["r1", "r0"]);
         assert_eq!(
             rooms_gone_union(
                 Some(r#"[{"address":"a","t":2}]"#),

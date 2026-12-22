@@ -1,10 +1,11 @@
 //! `jamChange` (rules.ts): one change to one song. Kept one function, so the two read side by side.
 
 use super::{
-    CLIPS, COLORS, COMP, GAIN_MAX, HELD, HOUR, Lock, MARKERS, Me, Opts, SEGMENTS, SONG_NOTES, SONG_TEXT, SONGS, TRACKS,
-    bpm_of, by_key_of, clips_of, comment, comment_at, comp_of, cut_comp, end_of, eq_of, eq_on, err, files_of,
-    fit_fades, freed_of, instrument_of, is_midi, jam_batch, lock_has, mine, new_track, notes_bad, notes_in, notes_of,
-    notes_where, pick_lane, piece, place_of, rebase, restale, segments_of, settle, ticks_of, tracks_of, upload,
+    CLIPS, CLOSED, COLORS, COMP, GAIN_MAX, HELD, HOUR, LOOP_BARS, Lock, MARKERS, Me, Opts, SEGMENTS, SONG_NOTES,
+    SONG_TEXT, SONGS, TRACKS, bpm_of, by_key_of, clips_of, comment, comment_at, comp_of, cut_comp, end_of, eq_of,
+    eq_on, err, files_of, fit_fades, freed_of, instrument_of, is_midi, jam_batch, lock_has, mine, new_track, notes_bad,
+    notes_in, notes_of, notes_where, pick_lane, piece, place_of, rebase, restale, segments_of, settle, ticks_of,
+    tracks_of, upload,
 };
 use crate::jam::js::{
     chars, deep_eq, def, del, get, has, int_in, lines_clean, list, n, nan, num, num_in, obj, or0, plain, put, round,
@@ -46,6 +47,11 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Me, o: &Opts) -> Value {
         return err("That song is gone.");
     };
     let song = &songs[si];
+    // as the room: notes (talk) and a copy stay open; delsong has its own, stricter rule
+    if str_of(song, "editors") == Some("creator") && !mine(song, me) && !matches!(op, "comment" | "dupsong" | "delsong")
+    {
+        return err(CLOSED);
+    }
     let next = nan(song, "next");
     let tracks = tracks_of(song);
     let ti = tracks.iter().position(|t| same(get(t, "id"), get(msg, "track")));
@@ -293,6 +299,60 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Me, o: &Opts) -> Value {
             let Ok(text) = text else {
                 return err(format!("Song notes are text up to {SONG_TEXT} characters."));
             };
+            // the settings (#629): absent keeps, '' / null / 'everyone' clears
+            let key = match get(msg, "key") {
+                None if !has(msg, "key") => get(song, "key").cloned(),
+                Some(Value::String(_)) => Some(plain(get(msg, "key"), 12))
+                    .filter(|k| !k.is_empty())
+                    .map(Value::String),
+                _ => return err("A key is a short text."),
+            };
+            let count_in = match msg.get("countIn") {
+                None => get(song, "countIn").cloned(),
+                Some(Value::Null) => None,
+                v => match int_in(v, 0.0, 2.0) {
+                    Some(x) => Some(n(x)),
+                    None => return err("The count-in is 0, 1 or 2 bars."),
+                },
+            };
+            let loop_ = match msg.get("loop") {
+                None => get(song, "loop").cloned(),
+                Some(Value::Null) => None,
+                Some(v) => {
+                    let from = int_in(v.get("from"), 0.0, LOOP_BARS - 1.0);
+                    let to = int_in(v.get("to"), from.unwrap_or(0.0) + 1.0, LOOP_BARS);
+                    let (Some(from), Some(to)) = (from, to) else {
+                        return err("A loop goes from one bar to a later one.");
+                    };
+                    Some(json!({ "from": n(from), "to": n(to) }))
+                }
+            };
+            let editors = match msg.get("editors") {
+                None => get(song, "editors").cloned(),
+                Some(v) => {
+                    let Some(who @ ("everyone" | "creator")) = v.as_str() else {
+                        return err("Everyone, or the maker and admins.");
+                    };
+                    if !mine(song, me) {
+                        return err("Only the song's maker or a room admin can change who records and edits.");
+                    }
+                    (who == "creator").then(|| v.clone())
+                }
+            };
+            if let Some(b) = busy.first() {
+                let was = [
+                    ("key", &key),
+                    ("countIn", &count_in),
+                    ("loop", &loop_),
+                    ("editors", &editors),
+                ];
+                if was.iter().any(|(k, v)| get(song, k) != v.as_ref()) {
+                    return err(format!(
+                        "{} is recording: the song's settings wait for the take.",
+                        b.name
+                    ));
+                }
+            }
             let old_bpm = nan(song, "bpm");
             if let Some(b) = busy.first()
                 && (bpm != old_bpm || beats != nan(song, "beats"))
@@ -339,6 +399,10 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Me, o: &Opts) -> Value {
                     ("bpm", Some(n(bpm))),
                     ("beats", Some(n(beats))),
                     ("text", text),
+                    ("key", key),
+                    ("countIn", count_in),
+                    ("loop", loop_),
+                    ("editors", editors),
                 ],
             )
         }
@@ -348,6 +412,7 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Me, o: &Opts) -> Value {
             }
             let mut copy = song.clone();
             del(&mut copy, "byKey");
+            del(&mut copy, "editors");
             set(&mut copy, "id", json!(o.uuid));
             set(&mut copy, "name", format!("{} copy", plain(get(song, "name"), 35)));
             set(&mut copy, "by", me.name.clone());

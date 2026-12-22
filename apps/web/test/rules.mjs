@@ -5,7 +5,7 @@ import { delayOf, bars, average } from '../src/delay-math.js';
 import { ride, AUTO } from '../src/autolevel.js';
 import { wanted } from '../src/lite-rules.js';
 import { launchNote } from '../src/whats-new.js';
-import { joined } from '../src/room-rules.js';
+import { joined, forgotten } from '../src/room-rules.js';
 
 export function rules(check) {
   const off = { muted: false, deafened: false };
@@ -22,6 +22,7 @@ export function rules(check) {
   const old = joined([], 'jam', 'old', 1);
   const again = joined(old, 'jam', 'old', 5);
   check("your rooms: joining again never makes the saved password newer; another one is", again[0].t === 5 && again[0].p === 1 && joined(again, 'jam', '', 6)[0].password === 'old' && joined(again, 'jam', '', 6)[0].p === 1 && joined(again, 'jam', 'new', 7)[0].p === undefined && joined(again, 'jam', 'new', 7).length === 1);
+  check('your rooms: more than 10 are kept (how many is pf-core\'s), and a forget is noted once, the newest first', joined(many.map((address, t) => ({ address, password: '', t })), 'new', '', 99).length === 13 && JSON.stringify(forgotten([{ address: 'a', t: 1 }, { address: 'b', t: 2 }], 'a', 3)) === '[{"address":"a","t":3},{"address":"b","t":2}]');
   // auto level (#1244): target -20 dBFS, -12 to +24 dB, 3 dB/s up, 12 dB/s down, hold below -45 dBFS
   check('auto level: too quiet rises at 3 dB a second, never past the gap to the target', ride(0, -30, 1) === 3 && ride(0, -21, 1) === 1 && ride(0, -20, 1) === 0);
   check('auto level: too loud falls at 12 dB a second, never past the target', ride(0, -10, 1) === -10 && ride(0, -10, 0.5) === -6 && ride(0, -18, 1) === -2);

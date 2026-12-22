@@ -65,7 +65,7 @@ impl Shell {
             .border_color(rgb(crate::mixer::look::line()))
             .shadow_lg()
             .bg(rgb(p.panel))
-            .child(crate::widgets::notice::line("notice", text))
+            .child(crate::widgets::notice::line("notice", text).min_w_0()) // a long one wraps
             .child(close);
         Some(
             gpui::deferred(
