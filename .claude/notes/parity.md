@@ -597,7 +597,7 @@ When a feature lands on main while the rewrite runs, add its row here in the sam
 
 ## Parked, not parity
 
-Issues labelled `after-rewrite`: the rewrite builds these after parity, not before. They aren't rows above.
+Issues labelled `after-rewrite`: the rewrite builds these in the order on the board (#991). They aren't rows above.
 
 - #1387 Jam room: VST3 instruments on instrument tracks. Moved here from the rows above (2026-12-21): today's app doesn't offer them either; the built-in Keys, Bass, Pad and Drums are done.
 - #868 Phones and the web app: basic recording in the jam room

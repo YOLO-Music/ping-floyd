@@ -24,7 +24,7 @@ for how a feature should behave, never as a map of the Rust code.
 - **It is a play-around app for a few friends.** No spell check and no more screen-reader work. Keep plain labels and keyboard use. Offer to cut polish nobody asked for; don't cut features on your own.
 - **Decide open calls yourself,** then say what you decided. Ask only about money, secrets, org settings, releases, or deleting something you didn't make.
 - **Short updates in plain words,** about every 30 minutes while work is running. The owner often reads them on a phone.
-- **Pictures as you go.** Show visible changes in screenshots with made-up names only. The page so far is private to the owner's account: https://claude.ai/artifact/VqohgTayW6e4jGQ2QfH956
+- **Pictures as you go.** Show visible changes in screenshots with made-up names only. The page is public, so look at every picture before adding it: https://claude.ai/artifact/VqohgTayW6e4jGQ2QfH956
 
 ## Rules that are easy to miss
 - **At most 4 desktop builders and 1 web builder,** one area each, one PR per area. No watcher scripts, no auto-merge.
@@ -32,7 +32,7 @@ for how a feature should behave, never as a map of the Rust code.
 - **Never:** merge or push to `main`, release, start a production deploy, spend money (Cloudflare stays on the free plan), or send PRs, issues or forks to other repos.
 - **Test copies run with `--mute-audio`** and bind 127.0.0.1 only. Ask before anything that plays through a real interface.
 - **Licences:** only permissive ones in what ships (ADR-050).
-- **`on-hold` issues are off limits,** and `after-rewrite` ones wait.
+- **`on-hold` issues are off limits.** `after-rewrite` ones are part of this work since 2026-12-21, in the order on the board (#991): one that replaces something unfinished is built once, the new way; the rest come after the port.
 - **Keep the old app's folders as they are** on `rewrite`: `desktop/`, `renderer/`, `native/`, `scripts/`.
 
 ## Build and test on the Mac
