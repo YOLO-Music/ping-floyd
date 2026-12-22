@@ -6,7 +6,7 @@ use base64::Engine as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _, ObjectFit,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, WeakEntity,
-    div, img, px, rgb,
+    div, img, prelude::FluentBuilder as _, px, rgb,
 };
 use image::AnimationDecoder as _;
 use pf_core::chat::{Sticker, sticker_of};
@@ -188,16 +188,19 @@ impl Shell {
         if list.is_empty() {
             have = have.child(div().text_color(rgb(pal().muted)).child("No stickers yet."));
         }
+        let mut grid = div().flex().flex_wrap().gap_3();
         for (i, sticker) in list.iter().enumerate() {
             let name = sticker.name.clone();
             let picture = sticker_picture(&rich, sticker, cx);
-            have = have.child(
+            grid = grid.child(
                 div()
+                    .w(px(TILE + 24.))
                     .flex()
-                    .gap_2()
+                    .flex_col()
+                    .gap_1()
                     .items_center()
                     .child(div().size(px(TILE)).children(picture))
-                    .child(name.clone())
+                    .child(div().max_w_full().truncate().child(name.clone()))
                     .child(
                         quiet(("del-sticker", i), "Delete")
                             .aria_label(format!("Delete sticker {name}"))
@@ -213,6 +216,7 @@ impl Shell {
                     ),
             );
         }
+        have = have.when(!list.is_empty(), |d| d.child(grid));
         let form = self.settings_ui.as_ref().map(|u| &u.sticker);
         let chosen = form.and_then(|f| f.pic.as_ref().map(|(_, file)| file.clone()));
         let add = card("Add a sticker")
@@ -228,9 +232,18 @@ impl Shell {
                     .child(quiet("sticker-pick", "Choose sticker…").on_click(click(this, |_, cx| pick(cx))))
                     .child(chosen.unwrap_or_else(|| "No picture chosen".into())),
             )
-            .child(quiet("sticker-add", "Add sticker").on_click(click(this, |s, cx| {
+            .child(quiet("sticker-add", "Add sticker").self_start().on_click(click(this, |s, cx| {
                 let Some(u) = &mut s.settings_ui else { return };
                 let name = u.sticker.name.read(cx).text().trim().to_lowercase();
+                // the room's own refusals, said before the chosen picture is let go
+                if s.chat.stickers.iter().flatten().any(|t| t.name == name) {
+                    s.notice = Some(format!("The sticker {name} already exists."));
+                    return;
+                }
+                if !(2..=32).contains(&name.len()) || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+                    s.notice = Some("Give it a name of 2 to 32 letters, numbers or _.".into());
+                    return;
+                }
                 let Some((pic, _)) = u.sticker.pic.take() else {
                     s.notice = Some("Choose a picture for it first.".into());
                     return;

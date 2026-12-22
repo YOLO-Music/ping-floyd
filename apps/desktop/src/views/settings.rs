@@ -1086,7 +1086,7 @@ impl Shell {
                     .child(quiet("emoji-pick", "Choose picture…").on_click(click(this, |_, cx| Self::pick_room_emoji(cx))))
                     .child(chosen.unwrap_or_else(|| "No picture chosen".into())),
             )
-            .child(quiet("emoji-add", "Add emoji").on_click(click(this, |s, cx| {
+            .child(quiet("emoji-add", "Add emoji").self_start().on_click(click(this, |s, cx| {
                 let Some(u) = &s.settings_ui else { return };
                 let name = u
                     .emoji_name

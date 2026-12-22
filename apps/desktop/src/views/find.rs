@@ -202,7 +202,7 @@ impl Shell {
                                 .id("find-error")
                                 .role(Role::Alert)
                                 .aria_label(e.clone())
-                                .text_color(rgb(pal().error))
+                                .text_color(rgb(if stickers { pal().muted } else { pal().error }))
                                 .child(e),
                         )
                         .into_any_element();

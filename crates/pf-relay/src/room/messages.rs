@@ -55,6 +55,7 @@ impl Room {
                 let mut v = json!({"t": "gifs", "q": str_of(msg.get("q")), "error": "GIF search works in rooms on the room server. Pasted GIF links still show."});
                 if msg.get("stickers") == Some(&Value::Bool(true)) {
                     v["stickers"] = true.into();
+                    v["error"] = "Searching for more stickers works in rooms on the room server.".into();
                 }
                 self.send(id, &v);
             }
