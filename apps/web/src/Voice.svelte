@@ -3,6 +3,7 @@
   // focused). In a call: who's in it and the controls.
   // A friend's tile opens the quick popover: your own mix of them.
   import { tick } from 'svelte';
+  import { baby } from './effects.svelte.js';
   import { fade } from 'svelte/transition';
   import { core, send, myVoice, camera, myCamera, cameraOf, switchCamera, phoneCamera, lossHint, linkStats } from './core.svelte.js';
   import { colorOf } from './pkg/pf_wasm.js';
@@ -69,7 +70,7 @@
 
 {#snippet face(m)}
   {#if m.isMe ? camera.on : core.room.call.cameras.includes(m.callId)}{@render video(m)}{:else}
-  <span class="avatar" class:speaking={core.room.call.speaking.includes(m.callId)} aria-hidden="true">{#if m.pic}<img src={m.pic} alt="" />{:else}{m.name.slice(0, 1).toUpperCase()}{/if}</span>
+  <span class="avatar" {@attach baby(m.name)} class:speaking={core.room.call.speaking.includes(m.callId)} aria-hidden="true">{#if m.pic}<img src={m.pic} alt="" />{:else}{m.name.slice(0, 1).toUpperCase()}{/if}</span>
   {/if}
   <span class="who">{m.name}{#if m.isMe}<span class="you">{' (you)'}</span>{/if}</span>
   {#if !m.isMe}<Delay id={m.callId} />{/if}
