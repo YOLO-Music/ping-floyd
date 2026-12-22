@@ -63,5 +63,6 @@ fn writes_only_inside_its_settings_folder() {
             p.display()
         );
     }
-    fs::remove_dir_all(&tmp).unwrap();
+    // the audio engine finishes after the app has gone (its pipe closes) and may still be writing its log
+    let _ = fs::remove_dir_all(&tmp);
 }

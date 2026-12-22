@@ -7,7 +7,7 @@ import { onTicket } from './record.svelte.js';
 import { onEffects } from './effects.svelte.js';
 import * as chain from './mic-chain.js';
 import { readInvite, codeFor, inviteAnswer } from './invite.svelte.js';
-import { inviteStep, invited } from './inviting.svelte.js';
+import { inviting, inviteStep, invited, waited } from './inviting.svelte.js';
 export { fileLine, fileKind, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind }; // pf-core's chat format and message box (pf-wasm chat.rs)
 
 export const core = $state({
@@ -154,7 +154,8 @@ function onAccount({ t, c }) {
     signin.recovery = c.code; // the reload waits for I saved it
     if (c.reload) settingsCame();
   }
-  else if (t === 'signedOut') signin.dialog = null;
+  else if (t === 'invites') waited(c);
+  else if (t === 'signedOut') (signin.dialog = null), (inviting.cards = []);
 }
 
 const deviceLabel = () => {

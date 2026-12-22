@@ -288,3 +288,19 @@ fn a_key_plays_the_note_and_an_edit_of_anothers_region_is_bounced_here(cx: &mut 
     set(&h, open(&json!([{ "id": 1, "name": "Keys", "clips": [] }])), cx);
     assert!(jam(&h, &mut v, |j, _, _| j.roll.open.is_none()));
 }
+
+/// A line that comes up while drawing ("X is still loading.", "Uploading…") moved the next click to another pitch.
+#[gpui::test]
+fn a_status_line_moves_neither_the_roll_nor_the_tracks(cx: &mut TestAppContext) {
+    let (h, mut v) = rolled("roll-status", cx);
+    let was = jam(&h, &mut v, |j, _, _| (j.roll.bounds.get(), j.bounds.get()));
+    jam(&h, &mut v, |j, _, cx| {
+        j.status = Some("Drums is still loading.".into());
+        cx.notify();
+    });
+    draw(&mut v);
+    let now = jam(&h, &mut v, |j, _, _| (j.roll.bounds.get(), j.bounds.get()));
+    assert_eq!(now.0, was.0);
+    assert_eq!(now.1.origin, was.1.origin);
+    assert!(now.1.size.height < was.1.size.height, "the tracks' end gave way");
+}

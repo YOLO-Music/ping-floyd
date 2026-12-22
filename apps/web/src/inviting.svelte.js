@@ -1,6 +1,6 @@
 // The / commands, and inviting someone by who they are (#547; pf-core decides, over JSON): their room gives them access, then
 // a room you share tells them. An invite names a room, always one on this page's own server.
-import { core, session, send, me, notice, titleOf } from './core.svelte.js';
+import { core, session, send, me, notice, titleOf, account } from './core.svelte.js';
 import { lite, liteSend } from './lite.svelte.js';
 import { Slash, slashSuggestions, inviteRooms } from './pkg/pf_wasm.js';
 
@@ -12,8 +12,11 @@ export const inviting = $state({
 const WAITING_MAX = 5;
 let slash;
 
-// as pf-core's near_people: someone invisible counts as not there
-const people = () => core.people.members.filter((p) => !p.isMe && !p.ghost && (p.lite || p.presence !== 'invisible')).map(({ name, who }) => ({ name, who }));
+// as pf-core's near_people: someone invisible is away like anyone offline (an invite waits for them)
+const people = () => [
+  ...core.people.members.filter((p) => !p.isMe && !p.ghost).map((p) => ({ name: p.name, who: p.who, away: !p.lite && p.presence === 'invisible' })),
+  ...core.people.offline.map(({ name, who }) => ({ name, who, away: true }))
+].filter((p) => !p.away || p.who?.startsWith('a:'));
 const near = () => [
   ...(core.room.phase.kind === 'joined' ? [{ room: session.address, title: titleOf(session.address), may: core.room.mayInvite, people: people() }] : []),
   ...Object.entries(lite.near)
@@ -59,16 +62,25 @@ export function inviteStep(room, { who, error }) {
   if (next) step(JSON.parse(next));
 }
 
+/** We're in `room` now. */
+export const isIn = (room) => near().some((n) => n.room === room);
+
 /** Someone gave us access to `room`; not from someone blocked, nor to a room we're in. */
 export function invited({ who, name, room }) {
   if (!who || inviting.blocked[who] || inviting.cards.length >= WAITING_MAX) return;
-  if (near().some((n) => n.room === room) || inviting.cards.some((c) => c.room === room)) return;
+  if (isIn(room) || inviting.cards.some((c) => c.room === room)) return;
   inviting.cards.push({ who, name, room });
 }
-export const answered = (room) => (inviting.cards = inviting.cards.filter((c) => c.room !== room));
+/** The ones that waited on the account server (#548): [{ room, by, name }]. They come again at each look until answered. */
+export const waited = (list) => list.forEach(({ room, by, name }) => invited({ who: by, name, room }));
+/** Accepted or declined: it stops waiting there too. `by`: only that person's. */
+export function answered(room, by = null) {
+  inviting.cards = inviting.cards.filter((c) => c.room !== room || (by && c.who !== by));
+  account('answerInvite', { room, by });
+}
 export function setBlocked(who, name, on) {
   if (on) inviting.blocked[who] = name;
   else delete inviting.blocked[who];
   localStorage.inviteBlocks = JSON.stringify(inviting.blocked);
-  if (on) inviting.cards = inviting.cards.filter((c) => c.who !== who);
+  if (on) for (const c of inviting.cards.filter((c) => c.who === who)) answered(c.room, who);
 }

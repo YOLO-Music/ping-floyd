@@ -309,13 +309,12 @@ impl MixerWindow {
             .child(note("Output", pal().muted))
             .child(picker)
             .when(wear, |d| {
+                let say = "Wear headphones while you record: from speakers the song bleeds into the mic.";
                 d.child(
-                    note(
-                        "Wear headphones while you record: from speakers the song bleeds into the mic.",
-                        pal().muted,
-                    )
-                    .id("wear-headphones")
-                    .role(Role::Status),
+                    note(say, pal().muted)
+                        .id("wear-headphones")
+                        .role(Role::Status)
+                        .aria_label(say),
                 )
             });
         let instruments = lamp(

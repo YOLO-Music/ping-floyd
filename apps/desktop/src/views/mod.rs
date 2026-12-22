@@ -460,6 +460,11 @@ impl Shell {
             self.riff_drop_recording(); // nothing keeps recording behind the join screen
             self.joining = None;
             self.current = None;
+            // put out of the room: its settings page and its last news don't stay over the join screen
+            if self.entered {
+                self.close_settings(cx);
+                self.notice = None;
+            }
             self.entered = false;
             self.focus = Some(Focus::Join);
             self.switching = None;

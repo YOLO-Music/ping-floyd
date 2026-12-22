@@ -92,6 +92,64 @@ async fn a_launch_takes_newer_settings_before_the_app_joins() {
     assert_eq!(vm.signed_in.unwrap().user, "sam");
 }
 
+/// Invites that waited (#548): asked for at launch, by room name only; an answer is told, and told again until it's heard.
+#[tokio::test(start_paused = true)]
+async fn invites_that_waited_come_at_launch_and_an_answer_is_told_until_heard() {
+    let up = Arc::new(AtomicBool::new(true));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (server, log) = (up.clone(), asked.clone());
+    let http = FakeHttp::new(move |url, body| {
+        let (what, body) = what(url, body);
+        match what.as_str() {
+            "refresh" => ok(json!({"user": "sam", "device": "d"})),
+            "settings" => ok(json!({"settings": {}, "ksalt": SALT})),
+            "invites" => {
+                log.lock().unwrap().push(body["answered"].clone());
+                if !server.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let gone = body["answered"].as_array().is_some_and(|a| !a.is_empty());
+                let one = |room: &str| json!({"room": room, "by": "a:ann", "name": "Ann"});
+                ok(json!({"invites": if gone { vec![] } else { vec![one("den"), one("wss://evil.example/room/x")] }}))
+            }
+            _ => None,
+        }
+    });
+    let mut core = start(http, signed_in("pw pw pw pw"));
+    let AccountEvent::Invites(got) = next_event(&mut core).await else {
+        panic!("not the invites")
+    };
+    assert_eq!(got.iter().map(|i| i.room.as_str()).collect::<Vec<_>>(), ["den"]);
+    up.store(false, Ordering::Relaxed);
+    let send = |c| core.commands.send(c).unwrap();
+    let den = || json!({"room": "den", "by": null});
+    let times = |n: usize| {
+        let asked = asked.clone();
+        async move {
+            while asked.lock().unwrap().len() < n {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            asked.lock().unwrap().last().unwrap().clone()
+        }
+    };
+    send(AccountCommand::AnswerInvite {
+        room: "den".into(),
+        by: None,
+    });
+    assert_eq!(times(2).await, json!([den()]));
+    up.store(true, Ordering::Relaxed);
+    let band = json!({"room": "band", "by": "a:ann"});
+    send(AccountCommand::AnswerInvite {
+        room: "band".into(),
+        by: Some("a:ann".into()),
+    });
+    assert_eq!(times(3).await, json!([den(), band]));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    send(AccountCommand::LookForInvites); // just looked
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(asked.lock().unwrap().len(), 3);
+}
+
 #[tokio::test(start_paused = true)]
 async fn effect_racks_are_taken_up_only_from_a_server_that_says_it_keeps_them() {
     for (answer, taken) in [

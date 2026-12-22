@@ -10,9 +10,11 @@ mod window_tests;
 use std::collections::BTreeSet;
 
 use gpui::{Context, Modifiers, Window};
+use pf_core::SlotAt;
 use pf_core::jam::state::JamCmd;
 use serde_json::{Value, json};
 
+use super::mix::rack_key;
 use super::model::{Row, Song, Track, mute_op, rows, volume_db, volume_op};
 use super::track::{COLOR_NAMES, Naming};
 use super::{COLORS, JamView};
@@ -390,6 +392,51 @@ impl JamView {
         };
         let items = vec![rename, MenuItem::sub("Color", colors), ungroup];
         self.open_menu(format!("Group {}", g.name), at, items, w, cx);
+    }
+
+    /// Group `id`'s effects (its rack, yours alone): each insert's own menu, and adding one.
+    pub(super) fn group_fx(
+        &mut self,
+        id: &Value,
+        at: gpui::Point<gpui::Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = self.song.clone() else { return };
+        let Some(g) = s.groups.iter().find(|g| g.id == *id) else {
+            return;
+        };
+        let key = rack_key(&g.id);
+        let rack = self.mix.racks.iter().find(|r| r.track == key);
+        let slots = (rack.into_iter()).flat_map(|r| r.slots.iter().map(move |s| (r.id, s)));
+        let mut items: Vec<MenuItem> = slots
+            .filter_map(|(strip, slot)| {
+                let name = slot.name.clone()?;
+                let at = SlotAt {
+                    strip,
+                    slot: slot.index,
+                };
+                Some(MenuItem::sub(name, self.slot_items(at, cx)))
+            })
+            .collect();
+        let regions = s.members(g).iter().any(|t| !t.clips.is_empty());
+        if regions && rack.is_none_or(|r| r.slots.iter().any(|s| s.name.is_none())) {
+            let (me, key) = (cx.weak_entity(), key.clone());
+            items.push(MenuItem::new("Add effect…", move |w, cx| {
+                me.update(cx, |s, cx| s.pick_plugin(&key, None, at, w, cx)).ok();
+            }));
+        }
+        let note = if self.mix.over.contains(&key) {
+            "No free strip for the group's rack (16 in use)"
+        } else if regions {
+            "Volume and mute act before these effects"
+        } else {
+            "Effects go on once a track of the group has a region"
+        };
+        self.open_menu(format!("Effects on group {}", g.name), at, items, w, cx);
+        if let Some(m) = &self.menu {
+            m.menu.update(cx, |m, _| m.notes = vec![note.into()]);
+        }
     }
 
     /// The group entries of track `i`'s menu.
