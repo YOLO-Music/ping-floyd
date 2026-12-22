@@ -66,6 +66,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 // ending one when its call drops (today's app), if that's ever noticed.
                 self.ghost_timer = Some(Box::pin(self.clock.sleep(GHOST)));
                 self.ghosts.extend(dropped);
+                self.signals_lost = true;
             }
         }
         self.ghosts.retain(|g| {
@@ -74,7 +75,11 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 .iter()
                 .find(|m| m.id == g.id)
                 .is_some_and(|m| m.voice != Voice::Out || g.voice == Voice::Out);
-            Some(&g.id) != gone && !back && !members.iter().any(|m| m.id != g.id && m.name.to_lowercase() == name)
+            // an account can have another device here, under the same name: only one in voice is them back
+            let account = g.who.as_deref().is_some_and(|w| w.starts_with("a:"));
+            let other = (members.iter())
+                .any(|m| m.id != g.id && m.name.to_lowercase() == name && (m.voice != Voice::Out || !account));
+            Some(&g.id) != gone && !back && !other
         });
         if self.ghosts.is_empty() {
             self.ghost_timer = None;
@@ -107,7 +112,21 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.jam_effects(fx);
         self.paint_people();
         self.paint_typing();
+        self.find_dms();
         self.paint_dms();
+    }
+
+    /// Everyone here by device, ghosts too (true), and the voice each counts in: one back in the room but not yet in
+    /// voice again is still in the call, as before the drop.
+    pub(super) fn present(&self) -> impl Iterator<Item = (&Member, bool, &Voice)> {
+        let ghost = |id: &MemberId| self.ghosts.iter().find(|g| g.id == *id);
+        (self.raw.iter())
+            .map(move |m| (m, false, ghost(&m.id).map_or(&m.voice, |g| &g.voice)))
+            .chain(
+                (self.ghosts.iter())
+                    .filter(|g| !self.raw.iter().any(|m| m.id == g.id))
+                    .map(|g| (g, true, &g.voice)),
+            )
     }
 
     pub(super) fn paint_people(&mut self) {
@@ -128,32 +147,32 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             pic: self.pics.get(&m.id).cloned(),
             profile: self.profiles.get(&m.id).cloned(),
             guest: self.accounts && !m.who.as_deref().is_some_and(|w| w.starts_with("a:")),
-            ears: self.ears.get(&m.name.to_lowercase()).copied().unwrap_or_default(),
+            ears: self.ears_for(&m.name),
             devices: Vec::new(),
             who: m.who.clone(),
             lite: m.lite == Some(true),
         };
         let rows = self
-            .raw
-            .iter()
-            // back in the room but not yet in voice again: still shown in the call, as before the drop
-            .map(|m| {
-                let voice = self
-                    .ghosts
-                    .iter()
-                    .find(|g| g.id == m.id)
-                    .map_or_else(|| m.voice.clone(), |g| g.voice.clone());
-                person(m, false, voice)
-            })
-            .chain(
-                self.ghosts
-                    .iter()
-                    .filter(|g| !self.raw.iter().any(|m| m.id == g.id))
-                    .map(|g| person(g, true, g.voice.clone())),
-            )
+            .present()
+            .map(|(m, ghost, v)| person(m, ghost, v.clone()))
             .collect();
         let known: Vec<&Member> = self.raw.iter().chain(&self.ghosts).collect();
         self.people.members = crate::account::one_per_person(rows, &known);
+        // the same first device in voice whose voice the merged row shows
+        let who = |id: &MemberId| {
+            let who = known.iter().find(|m| m.id == *id)?.who.as_deref()?;
+            who.starts_with("a:").then_some(who)
+        };
+        let calls = (self.people.members.iter())
+            .filter(|p| !p.is_me && p.voice != Voice::Out)
+            .filter_map(|p| {
+                let account = who(&p.id)?;
+                let (m, ..) =
+                    (self.present()).find(|(m, _, v)| **v != Voice::Out && m.who.as_deref() == Some(account))?;
+                (m.id != p.id).then(|| (p.id.clone(), m.id.clone()))
+            })
+            .collect();
+        self.people.calls = calls;
         // our merged row borrows any device's voice: say when it isn't this one's (by the roster, as the row is)
         let mine = self.raw.iter().find(|m| Some(&m.id) == me.as_ref());
         self.people.elsewhere = mine

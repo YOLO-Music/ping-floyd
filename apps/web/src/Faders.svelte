@@ -11,14 +11,14 @@
   const set = (change) => send('setEars', { name: friend.name, ears: { ...friend.ears, ...change } });
   const channels = $derived([
     ['Voice', 'volume', 'muted', 0],
-    ...(core.room.call.instruments.includes(friend.id) ? [['Instrument', 'instrument_volume', 'instrument_muted', 1]] : [])
+    ...(core.room.call.instruments.includes(friend.callId) ? [['Instrument', 'instrument_volume', 'instrument_muted', 1]] : [])
   ]);
   let levels = $state([0, 0]);
   // iOS ignores an <audio>'s volume, the earpiece's path: only mute works there
   const fixed = $derived(iphone && !speaker.on);
   $effect(() => {
     if (!ui.visible) return;
-    const t = setInterval(() => (levels = friendLevels()[friend.id] ?? [0, 0]), 100);
+    const t = setInterval(() => (levels = friendLevels()[friend.callId] ?? [0, 0]), 100);
     return () => clearInterval(t);
   });
 </script>

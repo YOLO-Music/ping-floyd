@@ -14,8 +14,8 @@ use crate::command::Command;
 use super::{GHOST, Link, NO_PROFILE, Store, TYPING, blank_channel};
 use crate::platform::{Clock, Identity, ReadStore, Socket};
 use crate::vm::{
-    ChatVm, Delivery, DriveVm, Event, MessageVm, OfflineVm, PeopleVm, Phase, PreviewVm, Problem, RoomVm, SearchVm,
-    SoundsVm,
+    ChannelVm, ChatVm, Delivery, DmVm, DriveVm, Event, MessageVm, OfflineVm, PeopleVm, Phase, PreviewVm, Problem,
+    RoomVm, SearchVm, SoundsVm,
 };
 
 impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
@@ -268,7 +268,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     /// A board sound: played only in voice, not deafened, and not from someone muted for us (Mute for me covers their
     /// sounds too, as soundboard.ts `gotSound`).
     fn sound(&self, from: MemberId, name: String, url: String) {
-        let muted = (self.people.members.iter()).any(|p| p.id == from && p.ears.muted);
+        let muted = (self.raw.iter()).any(|m| m.id == from && self.ears_for(&m.name).muted);
         if self.voice.is_some() && !self.room.call.deafened && !muted {
             self.event(Event::Sound { from, name, url });
         }
@@ -300,22 +300,20 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         let same = resumed && self.room.me.as_ref() == Some(&id);
         // a lite session carries on across a reconnect (it never resumes, and its history is only the newest)
         if self.joined && !same && !lite {
-            // a new id (an older server, a secret the room forgot): nothing carries over
+            // a new id (an older server, a secret the room forgot): nothing carries over but what we haven't sent
+            let unsent = self.unsent(&id);
             let (key, lite) = (self.room.key.clone(), self.room.lite);
             self.raw.clear();
             self.mine.clear();
             self.pics.clear();
             self.profiles.clear();
-            self.chat = ChatVm {
-                room: self.chat.room.take(),
-                ..ChatVm::default()
-            };
+            self.chat = unsent;
+            self.ghosts.clear();
+            self.ghost_timer = None;
             self.people = PeopleVm {
                 room: self.people.room.take(),
                 ..PeopleVm::default()
             };
-            self.outgoing.clear();
-            self.dm_outgoing.clear();
             // read times are per channel, not per member: they survive a new id
             self.read_out.clear();
             self.pins_known.clear();
@@ -331,7 +329,13 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             self.event(Event::SessionReset);
         }
         if same {
-            self.ghosts.clone_from(&self.raw);
+            // one already held stays held, in the voice they had
+            self.ghosts
+                .retain(|g| !self.raw.iter().any(|m| m.id == g.id && m.voice != pf_proto::Voice::Out));
+            let more = self.raw.iter().filter(|m| !self.ghosts.iter().any(|g| g.id == m.id));
+            let more: Vec<_> = more.cloned().collect();
+            self.ghosts.extend(more);
+            self.signals_lost = true;
             self.ghost_timer = Some(Box::pin(self.clock.sleep(GHOST)));
         }
         self.reconnecting = 0;
@@ -532,25 +536,127 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             for m in &stored {
                 self.put(m, None, false);
             }
-            let mut taken = BTreeSet::new();
-            for mut row in local {
-                let hit = self.outgoing.get(&row.key).and_then(|o| {
-                    stored.iter().position(|m| {
-                        let ours = Some(&m.from) == self.room.me.as_ref() || self.mine.contains(&m.id);
-                        !taken.contains(&m.id.0) && ours && m.text == o.chat.text && m.ts.0 >= o.sent_ms
-                    })
-                });
+            let left = self.not_stored(local, &stored);
+            for mut row in left {
                 self.deadlines.retain(|(n, _)| *n != row.key);
-                if let Some(i) = hit {
-                    taken.insert(stored[i].id.0);
-                    self.outgoing.remove(&row.key);
-                    continue;
-                }
                 row.delivery = Delivery::Failed;
                 if let Some(ch) = self.chat.channels.iter_mut().find(|c| c.name == name) {
                     ch.messages.push(row);
                 }
             }
         }
+        // a song's chat comes on its own later (`song_stored`), but its echoes are as lost
+        let waiting: Vec<String> = (self.chat.songs.iter())
+            .flat_map(|s| &s.messages)
+            .filter(|m| m.id.is_none())
+            .map(|m| m.key.clone())
+            .collect();
+        for key in waiting {
+            self.deadlines.retain(|(n, _)| *n != key);
+            self.mark(&key, Delivery::Failed);
+        }
+    }
+
+    /// Of our own rows without an id, those the room doesn't have: one among `stored` was taken, its echo lost.
+    fn not_stored(&mut self, local: Vec<MessageVm>, stored: &[StoredMessage]) -> Vec<MessageVm> {
+        let mut taken = BTreeSet::new();
+        let mut left = Vec::new();
+        for row in local {
+            let hit = self.outgoing.get(&row.key).and_then(|o| {
+                stored.iter().position(|m| {
+                    let ours = Some(&m.from) == self.room.me.as_ref() || self.mine.contains(&m.id);
+                    !taken.contains(&m.id.0) && ours && m.text == o.chat.text && m.ts.0 >= o.sent_ms
+                })
+            });
+            if let Some(i) = hit {
+                taken.insert(stored[i].id.0);
+                self.deadlines.retain(|(n, _)| *n != row.key);
+                self.outgoing.remove(&row.key);
+            } else {
+                left.push(row);
+            }
+        }
+        left
+    }
+
+    /// A song chat's messages as the room has them; ours that turn out to be among them aren't unsent any more.
+    pub(super) fn song_stored(&mut self, channel: &str, msgs: &[StoredMessage]) {
+        for m in msgs {
+            self.put(m, None, false);
+        }
+        let Some(s) = self.chat.songs.iter_mut().find(|s| s.name == channel) else {
+            return;
+        };
+        let (local, kept) = std::mem::take(&mut s.messages)
+            .into_iter()
+            .partition(|m| m.id.is_none());
+        s.messages = kept;
+        let left = self.not_stored(local, msgs);
+        if let Some(s) = self.chat.songs.iter_mut().find(|s| s.name == channel) {
+            s.messages.extend(left);
+        }
+    }
+
+    /// The chat with only what the room never took, all "Not sent", for a session whose ids start over: ours from now
+    /// on under `me`. A channel's and a song's go back to where they were; a conversation gets a stand-in id until its
+    /// friend is found (`find_dms`), since its old one may be someone else now.
+    fn unsent(&mut self, me: &MemberId) -> ChatVm {
+        let old = std::mem::take(&mut self.chat);
+        let keep = |messages: Vec<MessageVm>| -> Vec<MessageVm> {
+            (messages.into_iter())
+                .filter(|m| m.id.is_none() && m.mine && m.delivery != Delivery::Sent)
+                .map(|m| MessageVm {
+                    from: Some(me.clone()),
+                    delivery: Delivery::Failed,
+                    ..m
+                })
+                .collect()
+        };
+        let rows = |list: Vec<ChannelVm>| -> Vec<ChannelVm> {
+            (list.into_iter())
+                .map(|c| ChannelVm {
+                    messages: keep(c.messages),
+                    ..blank_channel(&c.name)
+                })
+                .filter(|c| !c.messages.is_empty())
+                .collect()
+        };
+        let mut chat = ChatVm {
+            room: old.room,
+            channels: rows(old.channels),
+            songs: rows(old.songs),
+            ..ChatVm::default()
+        };
+        let mut lost = BTreeMap::new();
+        for d in old.dms {
+            let messages = keep(d.messages);
+            if messages.is_empty() {
+                continue;
+            }
+            // kept as it was if the room starts over twice before they're back
+            let known = self.lost_dms.get(&d.with).cloned();
+            let who = known.unwrap_or_else(|| {
+                let m = self.raw.iter().chain(&self.ghosts).find(|m| m.id == d.with);
+                m.and_then(|m| m.who.clone())
+            });
+            let with = MemberId(u32::MAX - lost.len() as u32); // a room counts its ids up from 1
+            lost.insert(with.clone(), who);
+            chat.dms.push(DmVm {
+                with,
+                messages,
+                unread: 0,
+                gone: true,
+                ..d
+            });
+        }
+        self.lost_dms = lost;
+        let kept = |key: &String| {
+            let mut all = (chat.channels.iter().chain(&chat.songs).flat_map(|c| &c.messages))
+                .chain(chat.dms.iter().flat_map(|d| &d.messages));
+            all.any(|m| m.key == *key)
+        };
+        self.outgoing.retain(|key, _| kept(key));
+        self.dm_outgoing.retain(|_, (key, _)| kept(key));
+        chat
     }
 }

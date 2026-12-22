@@ -623,3 +623,160 @@ fn a_share_and_a_camera_arrive_as_pictures_and_a_stopped_share_ends() {
     assert!(picture(&mut camera_frames).is_some(), "the camera goes on");
     hang_up(&runtime, &stop, relays, vec![a, b]);
 }
+
+/// The room's socket was down while both added their instrument, so both offers, their labels and candidates are gone
+/// (`Store::send` drops them). `Resend`, once everyone is back, sends them again: the lower id's wins, the higher id
+/// yields and then offers its own, whichever hears first.
+#[test]
+fn offers_lost_while_the_room_was_away_go_again_and_still_settle_a_collision() {
+    let _one = one_at_a_time();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    // who goes first when the room says everyone is back; `None`: nobody says it, and an offer goes again by itself
+    for polite_first in [Some(true), Some(false), None] {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tracks, _) = mpsc::channel();
+        let (a, a_out) = side(1, 440.0, &stop, tracks.clone());
+        let (b, b_out) = side(2, 880.0, &stop, tracks);
+        let (a, b) = (Arc::new(a), Arc::new(b));
+        let (away, open) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(true)));
+        let mut relays = Vec::new();
+        let mut rooms = Vec::new();
+        let mut seen = Vec::new();
+        for (out, me, other) in [(a_out, 1, &b), (b_out, 2, &a)] {
+            let (tx, rx) = mpsc::channel();
+            relays.push(relay(&runtime, out, me, None, (&open, &stop), Some(tx)));
+            let (to, away) = (Arc::clone(other), Arc::clone(&away));
+            let (copy_tx, copy) = mpsc::channel();
+            rooms.push(std::thread::spawn(move || {
+                while let Ok(s) = rx.recv() {
+                    if let Seen::Signal(data) = &s
+                        && !away.load(Ordering::Relaxed)
+                    {
+                        let (from, data) = (MemberId(me), data.clone());
+                        let _ = to.send(Input::Server(ServerMsg::Signal { from, data }));
+                    }
+                    let _ = copy_tx.send(s);
+                }
+            }));
+            seen.push(copy);
+        }
+        a.send(Input::Members(vec![MemberId(2)])).unwrap();
+        b.send(Input::Members(vec![MemberId(1)])).unwrap();
+        for s in &seen {
+            next(s, 20, "connected", |s| matches!(s, Seen::Connected));
+        }
+        away.store(true, Ordering::Relaxed);
+        for side in [&a, &b] {
+            let (bus, ring) = RingBuffer::new(FRAME * CHANNELS * 10);
+            tone(bus, 660.0, Arc::clone(&stop));
+            side.send(Input::Instrument(Box::new(ring))).unwrap();
+        }
+        for s in &seen {
+            next(s, 5, "a lost offer", offer);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        // a reconnect's new logins end nothing
+        for side in [&a, &b] {
+            side.send(Input::IceServers(Vec::new())).unwrap();
+        }
+        away.store(false, Ordering::Relaxed);
+        let order = match polite_first {
+            Some(true) => vec![&b, &a],
+            Some(false) => vec![&a, &b],
+            None => vec![],
+        };
+        for side in order {
+            side.send(Input::Resend).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        for s in &seen {
+            next(s, 20, "the other's instrument", |s| {
+                assert!(!matches!(s, Seen::Signal(Signal::Reset { .. })), "a call was rebuilt");
+                matches!(s, Seen::Track(TrackKind::Instrument))
+            });
+        }
+        // the relays let go of `seen`, so the rooms end, and let go of the calls
+        stop.store(true, Ordering::Relaxed);
+        runtime.block_on(async {
+            for r in relays {
+                r.await.unwrap();
+            }
+        });
+        for r in rooms {
+            r.join().unwrap();
+        }
+        hang_up(&runtime, &stop, vec![], vec![a, b]);
+    }
+}
+
+/// The second instrument and the second camera of a call arrive too, whoever was first: libwebrtc would put them in the
+/// slot the friend's made, already negotiated, so nothing was offered. And one camera going off leaves the other on.
+#[test]
+fn the_second_instrument_and_camera_arrive_and_outlast_the_first() {
+    let _one = one_at_a_time();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    for lower_first in [true, false] {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tracks, _) = mpsc::channel();
+        let (a, a_out) = side(1, 440.0, &stop, tracks.clone());
+        let (b, b_out) = side(2, 880.0, &stop, tracks);
+        let (a, b) = (Arc::new(a), Arc::new(b));
+        let (a_seen_tx, a_seen) = mpsc::channel();
+        let (b_seen_tx, b_seen) = mpsc::channel();
+        let open = Arc::new(AtomicBool::new(true));
+        let (to_a, to_b) = (Some(Arc::clone(&a)), Some(Arc::clone(&b)));
+        let relays = vec![
+            relay(&runtime, a_out, 1, to_b, (&open, &stop), Some(a_seen_tx)),
+            relay(&runtime, b_out, 2, to_a, (&open, &stop), Some(b_seen_tx)),
+        ];
+        a.send(Input::Members(vec![MemberId(2)])).unwrap();
+        b.send(Input::Members(vec![MemberId(1)])).unwrap();
+        next(&a_seen, 20, "a connected", |s| matches!(s, Seen::Connected));
+        next(&b_seen, 20, "b connected", |s| matches!(s, Seen::Connected));
+
+        let mut order = [(&a, &b_seen, "a's"), (&b, &a_seen, "b's")]; // who sends, where it arrives
+        if !lower_first {
+            order.reverse();
+        }
+        for (side, there, whose) in order {
+            let (bus, ring) = RingBuffer::new(FRAME * CHANNELS * 10);
+            tone(bus, 660.0, Arc::clone(&stop));
+            side.send(Input::Instrument(Box::new(ring))).unwrap();
+            next(there, 12, &format!("{whose} instrument"), |s| {
+                matches!(s, Seen::Track(TrackKind::Instrument))
+            });
+        }
+        let mut cameras = Vec::new();
+        for (side, there, whose) in order {
+            let feed = VideoFeed::default();
+            frames(feed.clone(), false, Arc::clone(&stop));
+            let (kind, bitrate, fps) = (VideoKind::Camera, 2_000_000, 30);
+            let send = Some(VideoSend { feed, bitrate, fps });
+            side.send(Input::Video { kind, send }).unwrap();
+            let end = Instant::now() + Duration::from_secs(12);
+            cameras.push(loop {
+                let left = end.saturating_duration_since(Instant::now());
+                let seen = there
+                    .recv_timeout(left)
+                    .unwrap_or_else(|e| panic!("no {whose} camera within 12 s: {e}"));
+                if let Seen::Video(VideoKind::Camera, pictures) = seen {
+                    break pictures;
+                }
+            });
+        }
+        let kind = VideoKind::Camera;
+        order[0].0.send(Input::Video { kind, send: None }).unwrap();
+        let end = Instant::now() + Duration::from_secs(15);
+        while picture(&mut cameras[0]).is_some() {
+            assert!(
+                Instant::now() < end,
+                "the first camera still sends 15 s after it stopped"
+            );
+        }
+        while cameras[1].try_recv().is_ok() {}
+        assert!(picture(&mut cameras[1]).is_some(), "the second camera goes on");
+        hang_up(&runtime, &stop, relays, vec![a, b]);
+    }
+}

@@ -39,6 +39,11 @@ const GHOST: Duration = Duration::from_secs(20);
 const JAM_VOICE: Duration = Duration::from_secs(5);
 /// A quiet connection isn't dropped as idle.
 const PING: Duration = Duration::from_secs(30);
+/// How long the second, last ping of a silent connection waits (`connection::Ping`).
+const ANSWER: Duration = Duration::from_secs(15);
+/// A timer this late means the computer slept or the page was frozen. Above the minute a browser's hidden tab may
+/// hold a timer back.
+const LATE_MS: u64 = 90_000;
 /// Where a chat file ask's `req` counts from: far above the jam room's, which counts the same socket's `jamTicket`s.
 const FILE_REQ: u32 = 1_000_000_000;
 /// A sent message the room hasn't echoed by now is "Not sent" (as `sendChat` today).
@@ -118,6 +123,8 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
         link: Link::Down,
         ghost_timer: None,
         voice_back: None,
+        signals_lost: false,
+        lost_dms: BTreeMap::new(),
         jam_voice_timer: None,
         deadlines: Vec::new(),
         typing: Vec::new(),
@@ -215,6 +222,11 @@ struct Store<S, C, I, R> {
     ghost_timer: Option<Sleep>,
     /// The voice channel we were in before a song's jam voice.
     voice_back: Option<String>,
+    /// The room or a friend was away: signals may be lost, so the calls hear `Back` once nobody is missing.
+    signals_lost: bool,
+    /// Conversations kept for their unsent messages when the ids started over, by the stand-in id each has until its
+    /// friend is found (`find_dms`): who they were, if the room said.
+    lost_dms: BTreeMap<MemberId, Option<String>>,
     /// When a jam voice we joined must show us in the roster.
     jam_voice_timer: Option<Sleep>,
     /// One per message awaiting its echo, by nonce.

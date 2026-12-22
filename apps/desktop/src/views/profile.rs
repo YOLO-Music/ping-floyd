@@ -230,7 +230,7 @@ impl Shell {
             return items;
         }
         if p.voice != pf_proto::Voice::Out {
-            let id = p.id.clone();
+            let id = self.voice_people().call_id(&p.id).clone();
             items.push(act(cx, "Disconnect from voice", move |s, _, _| {
                 s.send_command(Command::Admin(AdminReq::Disconnect { id: id.clone() }));
             }));

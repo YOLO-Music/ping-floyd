@@ -192,6 +192,8 @@ export async function start() {
   app = new App(
     (kind, json) => {
       const v = JSON.parse(json);
+      // what the calls know (up, speaking, cameras, shares, levels, delays) goes by the device in voice, not the row
+      if (kind === 'people') for (const m of v.members) m.callId = v.calls[m.id] ?? m.id;
       if (kind === 'event') onEvent(v);
       else if (kind === 'notifyAlerts') showAlerts(v);
       else if (kind === 'accountEvent') onAccount(v);

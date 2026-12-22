@@ -176,6 +176,29 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         }
     }
 
+    /// A conversation left from before the ids started over goes on with the same friend once they're here, by who they
+    /// are: a name can be someone else's by now. Without that (an older server) it stays readable, but can't be sent.
+    pub(super) fn find_dms(&mut self) {
+        for (stand_in, who) in self.lost_dms.clone() {
+            let Some(id) = (who.as_ref())
+                .and_then(|who| self.raw.iter().find(|m| m.who.as_ref() == Some(who)))
+                .map(|m| m.id.clone())
+            else {
+                continue;
+            };
+            self.lost_dms.remove(&stand_in);
+            let Some(i) = self.chat.dms.iter().position(|d| d.with == stand_in) else {
+                continue; // closed meanwhile
+            };
+            let old = self.chat.dms.remove(i);
+            for (_, dm) in self.dm_outgoing.values_mut().filter(|(_, dm)| dm.to == stand_in) {
+                dm.to = id.clone();
+            }
+            let i = self.dm_at(&id);
+            self.chat.dms[i].messages.extend(old.messages);
+        }
+    }
+
     /// A conversation's name follows the roster; one with someone who left is over.
     pub(super) fn paint_dms(&mut self) {
         for d in &mut self.chat.dms {

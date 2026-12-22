@@ -12,6 +12,9 @@ use crate::{Clock, Conn, Error, Socket};
 #[derive(Clone, Copy, Default)]
 pub struct TokioClock;
 
+/// How often a longer sleep looks at the wall clock.
+const WAKE: Duration = Duration::from_secs(5);
+
 impl Clock for TokioClock {
     fn now_ms(&self) -> u64 {
         SystemTime::now()
@@ -20,7 +23,18 @@ impl Clock for TokioClock {
     }
 
     fn sleep(&self, d: Duration) -> impl Future<Output = ()> + Send + use<> {
-        tokio::time::sleep(d)
+        // tokio's clock stands still while a Mac sleeps: what fell due meanwhile is due at once on waking
+        let end = SystemTime::now() + d;
+        async move {
+            let sleep = tokio::time::sleep(d);
+            tokio::pin!(sleep);
+            loop {
+                tokio::select! {
+                    () = &mut sleep => break,
+                    () = tokio::time::sleep(WAKE), if d > WAKE => if SystemTime::now() >= end { break },
+                }
+            }
+        }
     }
 }
 

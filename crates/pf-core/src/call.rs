@@ -10,7 +10,8 @@ use pf_proto::{IceServer, MemberId, Signal};
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallEvent {
     /// Who else is in our voice channel while the roster has us there too (empty when we're not, or once we
-    /// leave): calls follow it. `ice_servers` are the room's (`welcome.iceServers`).
+    /// leave): calls follow it. `ice_servers` are the room's (`welcome.iceServers`), with new logins after every
+    /// reconnect: for new calls and ICE restarts, never a reason to end a call. Only a new `me` is.
     Peers {
         me: MemberId,
         members: Vec<MemberId>,
@@ -18,6 +19,9 @@ pub enum CallEvent {
     },
     /// A friend's `signal`, as the room relayed it.
     Signal { from: MemberId, data: Signal },
+    /// The room was away, or a friend was, and everyone is back: what was sent meanwhile is lost, so an offer still
+    /// without its answer goes out again.
+    Back,
     /// Muted or deafened: our tracks send nothing at all.
     Muted(bool),
     /// Each friend's playback gains, with Deafen, their Mute for me and Mute friends' instruments applied.

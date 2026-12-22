@@ -454,11 +454,12 @@ fn mic_of(p: &PersonVm, feed: &CallFeed) -> (bool, bool) {
     }
 }
 
-fn tile(p: &PersonVm, feed: &CallFeed, with_me: bool) -> TileVm {
+fn tile(people: &PeopleVm, p: &PersonVm, feed: &CallFeed, with_me: bool) -> TileVm {
+    let call = people.call_id(&p.id);
     // a friend's delay only means something when we share a call
     // a call still connecting has no numbers worth showing
     let link = (with_me && !p.is_me)
-        .then(|| feed.links.get(&p.id))
+        .then(|| feed.links.get(call))
         .flatten()
         .filter(|l| l.connected);
     let (muted, deafened) = mic_of(p, feed);
@@ -469,7 +470,7 @@ fn tile(p: &PersonVm, feed: &CallFeed, with_me: bool) -> TileVm {
         initial: letter_of(&p.name),
         color: color_of(&p.name),
         pic: p.pic.clone(),
-        speaking: feed.speaking.contains(&p.id),
+        speaking: feed.speaking.contains(call),
         shown: presence_of(p.presence.as_ref()),
         connecting: with_me && !p.is_me && link.is_none(),
         mic: Mic::of(muted, deafened),
@@ -488,7 +489,7 @@ pub fn call_screen(people: &PeopleVm, feed: &CallFeed) -> Option<CallScreen> {
         .members
         .iter()
         .filter(|p| p.voice == Voice::In(channel.to_string()))
-        .map(|p| tile(p, feed, true))
+        .map(|p| tile(people, p, feed, true))
         .collect();
     let mic = me(people).map_or((false, false), |p| mic_of(p, feed));
     Some(CallScreen {
@@ -522,7 +523,7 @@ pub fn voice_list(channels: &[String], people: &PeopleVm, feed: &CallFeed) -> Ve
                     .iter()
                     .filter(|p| matches!(&p.voice, Voice::In(c) if c == name))
                     .map(|p| {
-                        let mut t = tile(p, feed, here);
+                        let mut t = tile(people, p, feed, here);
                         if elsewhere && t.you {
                             t.name.push_str(" (on another device)");
                         }

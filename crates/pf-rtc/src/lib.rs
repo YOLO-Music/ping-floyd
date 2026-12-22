@@ -25,7 +25,7 @@ pub use error::Error;
 pub use files::{Data, Dest, FileInput, FileOutput, Files, Shared};
 pub use frame::{CHANNELS, FRAME, SAMPLES, pop_frame};
 pub use inbound::{Inbound, Incoming, RING, STALL, TARGET, ring};
-pub use sdp::munge_opus;
+pub use sdp::{ice_ufrag, munge_opus};
 pub use video::{Frame, Picture, Pixels, VideoFeed, VideoKind, VideoSend, camera_bitrate, share_bitrate};
 
 #[cfg(test)]

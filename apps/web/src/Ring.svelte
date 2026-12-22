@@ -25,7 +25,7 @@
     const c = ringed.call;
     if (!c) return;
     ringed.call = null;
-    const caller = core.people.members.find((m) => m.id === c.from);
+    const caller = core.people.members.find((m) => m.callId === c.from);
     if (!caller || caller.voice !== c.channel || myVoice() === c.channel) return;
     stop();
     const quiet = me()?.presence === 'dnd' || core.notifyVm.muted != null || caller.ears?.muted;
@@ -37,7 +37,7 @@
 
   // each roster: the caller left or moved, or you joined them yourself
   $effect(() => {
-    if (ringing && (core.people.members.find((m) => m.id === ringing.from)?.voice !== ringing.channel || myVoice() === ringing.channel)) stop();
+    if (ringing && (core.people.members.find((m) => m.callId === ringing.from)?.voice !== ringing.channel || myVoice() === ringing.channel)) stop();
   });
 
   function join() {

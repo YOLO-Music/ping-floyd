@@ -315,8 +315,8 @@ impl Shell {
     }
 
     fn name_of(&self, id: &MemberId) -> String {
-        (self.voice_people().members.iter())
-            .find(|p| p.id == *id)
+        self.voice_people()
+            .caller(id)
             .map_or_else(|| "Someone".into(), |p| p.name.clone())
     }
 
@@ -334,11 +334,14 @@ impl Shell {
     pub(super) fn call_extras(&self, me: Option<MemberId>, window: &mut Window, cx: &mut Context<Self>) -> Extras {
         let vm = &self.share.vm;
         let r = &self.share.remote;
+        // the tiles go by a friend's row, the calls by their device
+        let people = self.voice_people();
+        let row = |id: &MemberId| people.caller(id).map_or_else(|| id.clone(), |p| p.id.clone());
         let mut cameras: std::collections::BTreeMap<_, _> = (r.pictures.iter())
             .filter(|((_, kind), _)| *kind == VideoKind::Camera)
-            .map(|((id, _), p)| (id.clone(), p.clone()))
+            .map(|((id, _), p)| (row(id), p.clone()))
             .collect();
-        let mut live: std::collections::BTreeSet<_> = self.sharers().into_iter().collect();
+        let mut live: std::collections::BTreeSet<_> = self.sharers().iter().map(row).collect();
         if let Some(me) = me {
             if vm.camera.is_some()
                 && let Some(p) = &self.share.camera
@@ -427,6 +430,7 @@ impl Shell {
         id: &MemberId,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<gpui::Div>> {
+        let id = self.voice_people().call_id(id);
         let on = self.share.remote.live.contains_key(&(id.clone(), VideoKind::Camera));
         on.then(|| button("card-full-screen", "Full screen").on_click(open_friend(id, VideoKind::Camera, true, cx)))
     }
@@ -687,7 +691,7 @@ impl Shell {
 
     /// A friend's share sound: its own mute and volume (today's `shareVolume`/`shareMuted`); Deafen still wins.
     fn share_sound(&self, id: &MemberId, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let p = self.voice_people().members.iter().find(|p| p.id == *id)?;
+        let p = self.voice_people().caller(id)?;
         let (name, ears) = (p.name.clone(), p.ears);
         let this = cx.weak_entity();
         let set = |ears: pf_core::Ears| {

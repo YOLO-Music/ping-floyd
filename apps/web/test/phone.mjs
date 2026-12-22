@@ -968,9 +968,16 @@ async function pianoRoll() {
     }
     const tag = phone ? 'phone' : 'computer';
     await p.until(`return !!$('.region .midi i')`, 15000);
+    // this tap has failed on a loaded computer, cause unknown (#1589): a failure says what it hit
+    await p.evaluate(`window.__tap = []; for (const t of ['touchstart', 'touchend', 'touchcancel', 'click', 'contextmenu', 'scroll']) addEventListener(t, (e) => { const r = $('.region[role=button]')?.getBoundingClientRect(); __tap.push([Math.round(performance.now()), t, e.target.className ?? e.target.nodeName, r?.x | 0, r?.y | 0].join(' ')); }, true)`);
     await p.tap('.region[role=button]');
     const seen = `const r = $('.roll'); if (!r) return 'none'; const v = r.querySelector('.view').getBoundingClientRect(), n = [...r.querySelectorAll('.notes i')].map((i) => i.getBoundingClientRect()); return JSON.stringify([n.length, n.filter((q) => q.top >= v.top && q.bottom <= v.bottom && q.left < v.right).length, [...r.querySelectorAll('.ruler span')].map((s) => s.textContent).join(), [...r.querySelectorAll('.notes i')].map((i) => i.style.opacity.slice(0, 4)).join(), /Edit in the desktop app/.test(r.textContent), r.querySelectorAll('input, .notes button').length, document.documentElement.scrollWidth - innerWidth])`;
     check(`piano roll (${tag}): a tap on a MIDI region opens its notes in view, velocity as shade, the song's bar numbers, read only`, await p.until(`const got = (() => { ${seen} })(); if (got === 'none') return false; const [all, inView, bars, shade, says, controls, wide] = JSON.parse(got); return all === 4 && inView >= 3 && bars.startsWith('2,3') && shade.startsWith('1,0.81') && says && controls === 0 && wide <= 0`, 10000), await p.evaluate(seen));
+    if (!(await p.evaluate(`return !!$('.roll')`))) {
+      console.log(await p.evaluate(`return ['the tap', ...__tap, 'over it', $$('dialog, .toast, .toast-card').map((d) => d.textContent.slice(0, 80)).join()].join(' | ')`));
+      await p.close();
+      continue;
+    }
     const width = `return $('.roll .notes i').getBoundingClientRect().width`;
     const before = await p.evaluate(width);
     if (phone) {
@@ -2401,6 +2408,24 @@ try {
   await camDialog();
   await a.tap('dialog.sheet[aria-label=Camera] .stop');
   await b.until(`return !$('.tile video')`, 10000);
+  // the room's socket goes just as A's camera is offered (#1448): the offer is lost, and goes again once everyone is back
+  const pcs = async () => JSON.stringify([await a.evaluate(`return __pcs.length`), await b.evaluate(`return __pcs.length`)]);
+  const calls = await pcs();
+  // and a friend's own dead connection, which nobody hears of: it goes again by itself
+  for (const [what, end] of [['An offer lost with the room connection goes again after the reconnect', '__room.close()'], ['An offer lost in a friend\'s dead connection goes again by itself', '']]) {
+    await a.evaluate(`window.__send = WebSocket.prototype.send; window.__lost = 0; WebSocket.prototype.send = function (d) { if (/"t":"signal"/.test(d)) { __lost++; window.__room = this; } else __send.call(this, d); }`);
+    await camDialog();
+    await a.until(`return $('dialog.sheet[aria-label=Camera] video')?.videoWidth > 0`, 15000);
+    await a.tap('dialog.sheet[aria-label=Camera] .primary');
+    const lost = await a.until(`return __lost > 1`, 10000);
+    await sleep(1500);
+    const none = await b.evaluate(`return !$('.tile video')`);
+    await a.evaluate(`WebSocket.prototype.send = __send; ${end}`);
+    check(`${what}: B receives the camera, on the same calls`, lost && none && (await b.until(`const v = $('.tile video:not(.mine)'); return !!v && v.videoWidth > 0`, 30000)) && (await pcs()) === calls, JSON.stringify([lost, none, calls, await pcs()]));
+    await camDialog();
+    await a.tap('dialog.sheet[aria-label=Camera] .stop');
+    await b.until(`return !$('.tile video')`, 10000);
+  }
   // the screen share (#978; a fake screen only, never kept): the iPhone has none to send, B shares, A watches it
   await a.tap('.voice-bar .share-btn');
   check("Screen share: an iPhone can't send one (no Share screen), and says nobody is sharing", (await a.until(`return !!$('dialog.sheet[aria-label="Screen share"]')`)) && (await a.evaluate(`return !$('.share .primary') && $('.share .card .empty')?.textContent.includes('Nobody')`)));

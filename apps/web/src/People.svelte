@@ -31,7 +31,7 @@
           <span class="avatar" aria-hidden="true">{#if p.pic}<img src={p.pic} alt="" />{:else}{p.name.slice(0, 1).toUpperCase()}{/if}</span>
           <span class="who">{p.name}{p.isMe ? ' (you)' : ''}</span>
           {#if p.voice !== false}<span class="state" title="In voice"><Icon name="volume-2" /></span>{/if}
-          {#if p.voice !== false && !p.isMe}<Delay id={p.id} />{/if}
+          {#if p.voice !== false && !p.isMe}<Delay id={p.callId} />{/if}
           <LiveTag member={p} />
           {#if p.status}<span class="status">{p.emoji ?? ''} {p.status}</span>{/if}
         </button>

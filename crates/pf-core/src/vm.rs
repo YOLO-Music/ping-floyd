@@ -406,10 +406,25 @@ pub struct PeopleVm {
     /// The voice another device of our account is in while this one is out (#1545). Our own row, one per account,
     /// shows that voice as anyone's does, so ask [`Self::my_voice`] whether *this* device is in a call.
     pub elsewhere: Option<String>,
+    /// A friend's row to the device of theirs that is in voice, where that isn't the row's own: what the calls know
+    /// (speaking, links, levels, cameras, shares) goes by the device. Ask [`Self::call_id`] and [`Self::caller`].
+    pub calls: std::collections::BTreeMap<MemberId, MemberId>,
 }
 revised!(PeopleVm);
 
 impl PeopleVm {
+    /// The id the calls have for the friend whose row is `id`.
+    #[must_use]
+    pub fn call_id<'a>(&'a self, id: &'a MemberId) -> &'a MemberId {
+        self.calls.get(id).unwrap_or(id)
+    }
+
+    /// The row of the friend the calls know as `id`.
+    #[must_use]
+    pub fn caller(&self, id: &MemberId) -> Option<&PersonVm> {
+        self.members.iter().find(|m| self.call_id(&m.id) == id)
+    }
+
     /// The voice this device is in, by the roster.
     #[must_use]
     pub fn my_voice(&self) -> Option<&str> {

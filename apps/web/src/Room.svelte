@@ -58,7 +58,7 @@
     return () => clearTimeout(t);
   });
   // a friend in our channel whose call isn't up yet: the voice bar turns amber
-  const connecting = $derived(!!here && core.people.members.some((m) => !m.isMe && !m.ghost && m.voice === here && !core.room.call.up.includes(m.id)));
+  const connecting = $derived(!!here && core.people.members.some((m) => !m.isMe && !m.ghost && m.voice === here && !core.room.call.up.includes(m.callId)));
   const channels = $derived(core.chat.channels);
   const news = $derived(channels.some((c) => c.unread > 0) || core.inbox.unread > 0);
   const inbox = $derived(ui.view.kind === 'dm');

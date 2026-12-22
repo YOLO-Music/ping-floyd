@@ -5,15 +5,19 @@ use libwebrtc::media_stream_track::MediaStreamTrack;
 use libwebrtc::peer_connection::TrackEvent;
 use libwebrtc::prelude::{
     AnswerOptions, IceCandidate, OfferOptions, PeerConnection, PeerConnectionFactory, PeerConnectionState,
-    RtcAudioTrack, RtcConfiguration, RtpSender, RtpTransceiverDirection, SdpType, SessionDescription, SignalingState,
+    RtcAudioTrack, RtcConfiguration, RtpSender, RtpTransceiver, RtpTransceiverDirection, RtpTransceiverInit, SdpType,
+    SessionDescription, SignalingState,
 };
-use pf_proto::MemberId;
+use pf_proto::{MemberId, Signal};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 
 use super::TrackKind;
 use crate::Error;
-use crate::sdp::munge_opus;
+use crate::sdp::{ice_ufrag, munge_opus};
+
+/// About 10 s.
+const RESEND_POLLS: u32 = 5;
 
 /// What libwebrtc's callbacks tell the calls task, tagged with the peer's generation so a rebuilt peer
 /// ignores its predecessor's late callbacks.
@@ -42,6 +46,14 @@ pub(crate) struct Peer {
     pub(crate) connected: bool,
     /// It is connected now (the tile's): off while ICE is disconnected or failed.
     pub(crate) live: bool,
+    /// Our offer and its candidates, as sent, for [`Peer::unanswered`].
+    offered: Vec<Signal>,
+    /// An ICE restart wanted while an offer waited for its answer: made after it.
+    pub(crate) restart: bool,
+    /// Our last offer was an ICE restart.
+    restarting: bool,
+    /// Stats polls our offer has waited for its answer.
+    waited: u32,
     pub(crate) voice: Option<RtpSender>,
     pub(crate) instrument: Option<RtpSender>,
     /// The tasks pumping its received tracks into the engine's rings.
@@ -85,6 +97,10 @@ impl Peer {
             ignore_offer: false,
             connected: false,
             live: false,
+            offered: Vec::new(),
+            restart: false,
+            restarting: false,
+            waited: 0,
             voice: None,
             instrument: None,
             receiving: Vec::new(),
@@ -94,9 +110,23 @@ impl Peer {
         })
     }
 
+    /// Our voice: `add_track`, so the answering side's goes in the slot the starter's offer made for it.
     pub(crate) fn add(&self, sent: &Sent) -> Result<RtpSender, Error> {
         self.pc
             .add_track(MediaStreamTrack::Audio(sent.track.clone()), &[sent.stream.as_str()])
+            .map_err(|e| Error::WebRtc(e.to_string()))
+    }
+
+    /// Any other track of ours, in a slot of its own. `add_track` would take the one a friend's track made: it has a
+    /// mid already, so `offer` saw nothing new, and stopping a share or camera would end the friend's track with it.
+    pub(crate) fn add_own(&self, track: MediaStreamTrack, stream: &str) -> Result<RtpTransceiver, Error> {
+        let init = RtpTransceiverInit {
+            direction: RtpTransceiverDirection::SendRecv,
+            stream_ids: vec![stream.to_owned()],
+            send_encodings: Vec::new(),
+        };
+        self.pc
+            .add_transceiver(track, init)
             .map_err(|e| Error::WebRtc(e.to_string()))
     }
 
@@ -104,7 +134,7 @@ impl Peer {
     /// nothing new, or the connection isn't stable: it's asked again after each description.
     /// We decide this ourselves: libwebrtc's negotiation-needed event can be stale (its freshness check isn't
     /// exposed), and a stale offer from the answering side raced the starter's (a silent track, 1 run in 3).
-    pub(crate) async fn offer(&self, ice_restart: bool) -> Result<Option<String>, Error> {
+    pub(crate) async fn offer(&mut self, ice_restart: bool) -> Result<Option<String>, Error> {
         // a new track (no mid yet) or a stopped share or camera needs an offer: libwebrtc drops a stopped
         // transceiver once that's negotiated. Never `current_direction`: unset, it aborts the process.
         let due = self
@@ -112,9 +142,15 @@ impl Peer {
             .transceivers()
             .iter()
             .any(|t| t.mid().is_none() || t.direction() == RtpTransceiverDirection::Stopped);
-        if self.pc.signaling_state() != SignalingState::Stable || (!ice_restart && !due) {
+        if self.pc.signaling_state() != SignalingState::Stable {
+            self.restart |= ice_restart;
             return Ok(None);
         }
+        if !ice_restart && !due {
+            return Ok(None);
+        }
+        (self.restarting, self.waited) = (ice_restart, 0);
+        self.offered.clear(); // the candidates it gathers from here on are its own
         // offer_to_receive_audio: None keeps our sendrecv transceivers receiving (the default would stop them)
         let options = OfferOptions {
             ice_restart,
@@ -129,11 +165,42 @@ impl Peer {
         self.set_local(offer, SdpType::Offer).await.map(Some)
     }
 
+    /// Keeps what went out with our offer.
+    pub(crate) fn sent(&mut self, signal: &Signal) {
+        if self.pc.signaling_state() == SignalingState::HaveLocalOffer {
+            self.offered.push(signal.clone());
+        }
+    }
+
+    /// Our offer still without its answer, to send again: it, the answer or some candidates may have been lost.
+    pub(crate) fn unanswered(&self) -> &[Signal] {
+        if self.pc.signaling_state() == SignalingState::HaveLocalOffer {
+            &self.offered
+        } else {
+            &[]
+        }
+    }
+
+    /// Every [`RESEND_POLLS`] stats polls without an answer: our offer may have gone into a friend's dead connection,
+    /// which nobody hears of when they resume in time. Before the first connect the watchdog rebuilds the call instead.
+    pub(crate) fn overdue(&mut self) -> bool {
+        let waits = self.connected && self.pc.signaling_state() == SignalingState::HaveLocalOffer;
+        self.waited = if waits { self.waited + 1 } else { 0 };
+        waits && self.waited.is_multiple_of(RESEND_POLLS)
+    }
+
     /// Takes a friend's description (munged); answers an offer. `None` when there's nothing to send back.
     pub(crate) async fn take(&mut self, kind: SdpType, sdp: &str) -> Result<Option<String>, Error> {
         let collision = kind == SdpType::Offer && self.pc.signaling_state() != SignalingState::Stable;
         self.ignore_offer = !self.polite && collision;
         if self.ignore_offer {
+            return Ok(None);
+        }
+        // an offer sent twice can be answered twice: the second answer isn't the one to a restart made since
+        if kind == SdpType::Answer
+            && self.restarting
+            && (self.pc.current_remote_description()).is_some_and(|d| ice_ufrag(&d.to_string()) == ice_ufrag(sdp))
+        {
             return Ok(None);
         }
         if collision {
@@ -187,5 +254,94 @@ impl Peer {
         self.pc.close();
         tasks.append(&mut self.receiving);
         tasks
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
+
+    use super::*;
+
+    fn ufrag(sdp: &str) -> &str {
+        sdp.lines().find(|l| l.starts_with("a=ice-ufrag:")).unwrap()
+    }
+
+    /// An ICE restart whose offer was lost is sent again, not stuck behind its missing answer; and one wanted while an
+    /// offer waits is remembered.
+    #[tokio::test]
+    async fn a_lost_ice_restart_goes_again() {
+        let factory = PeerConnectionFactory::default();
+        let (events, _keep) = tokio::sync::mpsc::unbounded_channel();
+        let config = || crate::call::rtc_config(&[]);
+        let peer = |id: u32| {
+            let peer = Peer::try_new(&factory, config(), &MemberId(id), id == 1, 1, &events).unwrap();
+            let track = factory.create_audio_track("voice", crate::call::source());
+            let stream = "s".into();
+            peer.add(&Sent { track, stream }).unwrap();
+            peer
+        };
+        let (mut a, mut b) = (peer(2), peer(1));
+        let first = a.offer(false).await.unwrap().unwrap();
+        let answer = b.take(SdpType::Offer, &first).await.unwrap().unwrap();
+        a.take(SdpType::Answer, &answer).await.unwrap();
+        assert_eq!(a.unanswered(), []);
+
+        a.pc.set_configuration(config()).unwrap();
+        let restart = a.offer(true).await.unwrap().unwrap();
+        assert_ne!(ufrag(&restart), ufrag(&first));
+        a.sent(&crate::call::described("offer", restart.clone())); // and lost
+        assert_eq!(a.offer(true).await.unwrap(), None);
+        assert!(std::mem::take(&mut a.restart), "wanted again: made after this one");
+        let Some(Signal::Description { description }) = a.unanswered().first().cloned() else {
+            panic!("nothing to send again");
+        };
+        assert_eq!(description.sdp, restart);
+        let answer = b.take(SdpType::Offer, &description.sdp).await.unwrap().unwrap();
+        a.take(SdpType::Answer, &answer).await.unwrap();
+        assert_eq!(a.pc.signaling_state(), SignalingState::Stable);
+        assert_eq!(a.unanswered(), []);
+        a.close();
+        b.close();
+    }
+
+    /// An offer that was only slow is taken twice and answered twice: neither end breaks, and the spare answer isn't
+    /// taken for the one to a restart made since.
+    #[tokio::test]
+    async fn an_offer_and_its_answer_arriving_twice_do_no_harm() {
+        let factory = PeerConnectionFactory::default();
+        let (events, _keep) = tokio::sync::mpsc::unbounded_channel();
+        let peer = |id: u32| {
+            let config = crate::call::rtc_config(&[]);
+            let peer = Peer::try_new(&factory, config, &MemberId(id), id == 1, 1, &events).unwrap();
+            let track = factory.create_audio_track("voice", crate::call::source());
+            let stream = "s".into();
+            peer.add(&Sent { track, stream }).unwrap();
+            peer
+        };
+        let (mut a, mut b) = (peer(2), peer(1));
+        let offer = a.offer(false).await.unwrap().unwrap();
+        assert!(
+            (0..20).all(|_| !a.overdue()),
+            "the watchdog's, before the first connect"
+        );
+        a.connected = true;
+        assert_eq!((1..=10).filter(|_| a.overdue()).count(), 2);
+        let answer = b.take(SdpType::Offer, &offer).await.unwrap().unwrap();
+        let spare = b.take(SdpType::Offer, &offer).await.unwrap().unwrap();
+        assert_eq!(ice_ufrag(&answer), ice_ufrag(&spare));
+        a.take(SdpType::Answer, &answer).await.unwrap();
+        assert!(a.take(SdpType::Answer, &spare).await.is_err(), "refused");
+        assert_eq!(a.pc.signaling_state(), SignalingState::Stable, "and nothing changed");
+
+        let restart = a.offer(true).await.unwrap().unwrap();
+        a.take(SdpType::Answer, &spare).await.unwrap();
+        assert_eq!(a.pc.signaling_state(), SignalingState::HaveLocalOffer, "still waiting");
+        let answer = b.take(SdpType::Offer, &restart).await.unwrap().unwrap();
+        a.take(SdpType::Answer, &answer).await.unwrap();
+        assert_eq!(a.pc.signaling_state(), SignalingState::Stable);
+        a.close();
+        b.close();
     }
 }

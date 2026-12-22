@@ -2,9 +2,9 @@
 
 use pf_core::{Clock, Command, UpLoss};
 use pf_proto::{MemberId, SessionDescription, Signal, StreamKind};
-use pf_rtc::munge_opus;
+use pf_rtc::{ice_ufrag, munge_opus};
 
-use super::{Calls, Handler, In, Peer, WATCHDOG, warn};
+use super::{Calls, Handler, In, Peer, RESEND_POLLS, WATCHDOG, warn};
 use crate::browser::WebClock;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -49,17 +49,53 @@ fn described(kind: &str, sdp: String) -> Signal {
 }
 
 impl Calls {
+    fn config(&self) -> RtcConfiguration {
+        let config: RtcConfiguration = js_sys::Object::new().unchecked_into();
+        if let Ok(Ok(ice)) = serde_json::to_string(&self.ice).map(|j| js_sys::JSON::parse(&j)) {
+            config.set_ice_servers(&ice);
+        }
+        config
+    }
+
+    /// The room (or a friend) was away and everyone is back: signals sent meanwhile are lost, so offers still without
+    /// their answer go out again, with the candidates found since.
+    pub(super) fn resend(&self, id: &MemberId, peer: &Peer) {
+        if peer.pc.signaling_state() != RtcSignalingState::HaveLocalOffer {
+            return;
+        }
+        let Some(offer) = peer.pc.local_description() else {
+            return;
+        };
+        // the label that names its camera went just before it, so may be lost too
+        if peer.cam_out.is_some()
+            && let Some(cam) = &self.media.borrow().cam
+        {
+            self.label_camera(id, cam);
+        }
+        self.send(id, described("offer", offer.sdp()));
+    }
+
+    /// An offer that got no answer for `RESEND_POLLS` may have gone into a friend's dead connection, which nobody hears
+    /// of when they resume in time. Before the first connect the watchdog rebuilds the call instead.
+    pub(super) fn resend_overdue(&mut self) {
+        for peer in self.peers.values_mut() {
+            let waits = peer.connected && peer.pc.signaling_state() == RtcSignalingState::HaveLocalOffer;
+            peer.waited = if waits { peer.waited + 1 } else { 0 };
+        }
+        for (id, peer) in &self.peers {
+            if peer.waited > 0 && peer.waited.is_multiple_of(RESEND_POLLS) {
+                self.resend(id, peer);
+            }
+        }
+    }
+
     /// Makes our end of a call: as its starter (the lower id), or for a friend's offer.
     pub(super) fn open(&mut self, id: &MemberId) {
         let Some(me) = &self.me else { return };
         self.generation += 1;
         let generation = self.generation;
         let polite = me > id;
-        let config: RtcConfiguration = js_sys::Object::new().unchecked_into();
-        if let Ok(Ok(ice)) = serde_json::to_string(&self.ice).map(|j| js_sys::JSON::parse(&j)) {
-            config.set_ice_servers(&ice);
-        }
-        let pc = match RtcPeerConnection::new_with_configuration(&config) {
+        let pc = match RtcPeerConnection::new_with_configuration(&self.config()) {
             Ok(pc) => pc,
             Err(e) => return warn(&format!("call to {}", id.0), &e),
         };
@@ -116,6 +152,9 @@ impl Calls {
                 voice,
                 cam_out: None,
                 pending: false,
+                restart: false,
+                restarting: false,
+                waited: 0,
                 cam_in: None,
                 share_out: Vec::new(),
                 share_in: None,
@@ -215,6 +254,14 @@ impl Calls {
         if peer.ignore_offer {
             return;
         }
+        // an offer sent twice can be answered twice: the second answer isn't the one to a restart made since
+        if kind == RtcSdpType::Answer
+            && peer.restarting
+            && (peer.pc.current_remote_description())
+                .is_some_and(|d| ice_ufrag(&d.sdp()) == ice_ufrag(&description.sdp))
+        {
+            return;
+        }
         // the polite side's own offer is rolled back by the browser (implicit rollback)
         let pc = peer.pc.clone();
         let remote = RtcSessionDescriptionInit::new(kind);
@@ -232,12 +279,11 @@ impl Calls {
             self.tune(peer);
         }
         self.negotiate(&from, false).await; // what was added while that exchange ran
-        if self
-            .peers
-            .get_mut(&from)
-            .is_some_and(|p| std::mem::take(&mut p.pending))
+        if let Some(peer) = self.peers.get_mut(&from)
+            && std::mem::take(&mut peer.pending)
         {
-            self.offer(&from, false).await;
+            let restart = std::mem::take(&mut peer.restart);
+            self.offer(&from, restart).await;
         }
     }
 
@@ -262,7 +308,13 @@ impl Calls {
         let pc = peer.pc.clone();
         if pc.signaling_state() != RtcSignalingState::Stable {
             peer.pending = true;
+            peer.restart |= restart;
             return;
+        }
+        (peer.restarting, peer.waited) = (restart, 0);
+        // the logins this call began with may have run out by now
+        if restart && let Err(e) = pc.set_configuration_with_configuration(&self.config()) {
+            warn(&format!("new ICE servers for {}", id.0), &e);
         }
         let options = RtcOfferOptions::new();
         options.set_ice_restart(restart);

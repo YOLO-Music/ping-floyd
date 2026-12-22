@@ -45,6 +45,16 @@ pub(crate) fn blank(key: String, from: Option<MemberId>, name: String, text: Str
     }
 }
 
+/// The messages that weren't deleted.
+fn stored<'a>(msgs: impl IntoIterator<Item = &'a ChatMessage>) -> Vec<StoredMessage> {
+    (msgs.into_iter())
+        .filter_map(|m| match m {
+            ChatMessage::Stored(m) => Some((**m).clone()),
+            ChatMessage::Deleted(_) => None,
+        })
+        .collect()
+}
+
 /// A file card's data from the message: its `📎 name (size)` line (the name must match what the sender serves) and
 /// the `[file:id]` tag (`FILE_LINE`, `FILE_TAG` in renderer/files.ts).
 fn file_of(text: &str, stored: Option<&FileRef>) -> Option<FileVm> {
@@ -220,11 +230,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         if let Some(s) = self.chat.songs.iter_mut().find(|s| s.name == c.channel) {
             s.messages.retain(|m| m.id.is_none());
         }
-        for m in c.msgs.iter().chain(&c.system).flatten() {
-            if let ChatMessage::Stored(m) = m {
-                self.put(m, None, false);
-            }
-        }
+        let msgs = stored(c.msgs.iter().chain(&c.system).flatten());
+        self.song_stored(&c.channel, &msgs);
         self.recount(&c.channel);
     }
 
@@ -232,11 +239,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     pub(super) fn song_news(&mut self, history: BTreeMap<String, Vec<ChatMessage>>, mine: Vec<MsgId>) {
         self.mine.extend(mine);
         for (channel, msgs) in history {
-            for m in &msgs {
-                if let ChatMessage::Stored(m) = m {
-                    self.put(m, None, false);
-                }
-            }
+            self.song_stored(&channel, &stored(&msgs));
             self.recount(&channel);
         }
     }
@@ -495,7 +498,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 m.delivery = d;
             }
         }
-        for ch in &mut self.chat.channels {
+        for ch in self.chat.channels.iter_mut().chain(&mut self.chat.songs) {
             for m in ch
                 .messages
                 .iter_mut()

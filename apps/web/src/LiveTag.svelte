@@ -4,7 +4,7 @@
   import { ui } from './page.svelte.js';
 
   let { member } = $props();
-  const live = $derived(member.isMe ? share.on && !!myVoice() : core.room.call.shares.includes(member.id));
+  const live = $derived(member.isMe ? share.on && !!myVoice() : core.room.call.shares.includes(member.callId));
   function open(e) {
     e.stopPropagation();
     ui.tab = 'voice';

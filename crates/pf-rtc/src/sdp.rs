@@ -1,5 +1,11 @@
 //! The Opus SDP munge, today's `mungeOpus` (renderer/sdp.ts).
 
+/// The ICE user name an SDP starts with (its bundle's): new after an ICE restart, and only then.
+#[must_use]
+pub fn ice_ufrag(sdp: &str) -> Option<&str> {
+    sdp.lines().find_map(|l| l.strip_prefix("a=ice-ufrag:"))
+}
+
 /// Edits an SDP so Opus runs stereo at a constant rate (up to 510 kbps) in 10 ms packets.
 ///
 /// Goes on both descriptions: the remote one tells our encoder what to send, our own tells a Chromium

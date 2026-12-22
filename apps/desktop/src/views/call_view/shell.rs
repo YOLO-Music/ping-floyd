@@ -91,7 +91,10 @@ impl Shell {
             CallAction::ChannelMenu(name) => self.voice_menu(name, at, window, cx),
             CallAction::PersonMenu(id) => {
                 self.person_menu(id, at, window, cx);
-                if let (Some(l), Some(m)) = (self.voice_ui.feed.links.get(id), &self.menu) {
+                if let (Some(l), Some(m)) = (
+                    self.voice_ui.feed.links.get(self.voice_people().call_id(id)),
+                    &self.menu,
+                ) {
                     let (chips, info) = (l.chips(), l.tip());
                     let t: crate::widgets::Tooltip = Rc::new(tip(info.clone()));
                     m.menu.update(cx, |m, _| m.chips(chips, info, t));
@@ -159,7 +162,7 @@ impl Shell {
         let (Some((id, _)), Some(pop)) = (&self.voice_ui.ears_open, &self.voice_ui.pop) else {
             return;
         };
-        let levels = crate::views::ears::levels_of(&self.voice_ui.feed, id);
+        let levels = crate::views::ears::levels_of(&self.voice_ui.feed, self.voice_people().call_id(id));
         pop.update(cx, |p, cx| {
             if let Some(vm) = p.vm.as_mut().filter(|vm| vm.levels != levels) {
                 vm.levels = levels;

@@ -463,11 +463,31 @@ async fn the_next_person_gets_a_new_id_and_none_of_the_last_ones_direct_messages
         next_json(&mut s).await;
         s.to_client.send(welcome(5, "s1", false, json!([]))).unwrap();
         core.room.wait_for(|r| r.phase == Phase::Joined).await.unwrap();
+        let song = json!({"t":"jamChat","channel":"jam:s1","msgs":[],"mine":[]});
+        s.to_client.send(song.to_string()).unwrap();
+        core.chat.wait_for(|c| !c.songs.is_empty()).await.unwrap();
         core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
         assert_eq!(next_json(&mut s).await["t"], "voice");
         let dm = json!({"t": "dm", "msg": {"from": 6, "to": 5, "name": "bob", "text": "to ann", "ts": 9}});
         s.to_client.send(dm.to_string()).unwrap();
         core.chat.wait_for(|c| !c.dms.is_empty()).await.unwrap();
+        for channel in ["general", "jam:s1"] {
+            let (channel, text) = (channel.into(), "ann's, not sent".into());
+            let say = Command::SendChat {
+                channel,
+                text,
+                reply: None,
+            };
+            core.commands.send(say).unwrap();
+        }
+        let unsent = |c: &pf_core::ChatVm| {
+            let all = c.channels.iter().chain(&c.songs).flat_map(|c| &c.messages);
+            all.filter(|m| m.text.starts_with("ann's")).count()
+        };
+        for _ in 0..2 {
+            assert_eq!(next_json(&mut s).await["t"], "chat");
+        }
+        core.chat.wait_for(|c| unsent(c) == 2).await.unwrap();
         *who.0.lock().unwrap() = Some("zoe");
         if asked {
             let key = Some("zoes".to_owned());
@@ -492,5 +512,6 @@ async fn the_next_person_gets_a_new_id_and_none_of_the_last_ones_direct_messages
             (&json!("voice"), &json!(true)),
             "the call goes on"
         );
+        assert_eq!(unsent(&core.chat.borrow()), 0, "zoe never gets ann's to send");
     }
 }

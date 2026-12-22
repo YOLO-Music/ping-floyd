@@ -35,6 +35,8 @@ const WATCHDOG: Duration = Duration::from_secs(10);
 const SMOOTHEST_MS: f64 = 60.0;
 /// How often each call's `getStats` is read (pf-rtc's `POLL`).
 const STATS: Duration = Duration::from_secs(2);
+/// Stats polls before an offer without its answer goes again, about 10 s (pf-rtc's `RESEND_POLLS`).
+const RESEND_POLLS: u32 = 5;
 /// How often the tiles' state (connected, speaking) is read. A level read is one packet's, so a sound shorter than this
 /// can slip between two reads and never light the ring.
 const TICK: Duration = Duration::from_millis(50);
@@ -198,6 +200,12 @@ struct Peer {
     cam_out: Option<RtcRtpSender>,
     /// An offer wanted while an exchange ran: made when it ends.
     pending: bool,
+    /// That offer is to restart ICE.
+    restart: bool,
+    /// Our last offer was an ICE restart (pf-rtc's `Peer`, as `waited`).
+    restarting: bool,
+    /// Stats polls our offer has waited for its answer.
+    waited: u32,
     cam_in: Option<(MediaStream, RtcRtpTransceiver)>,
     /// Our share's senders (its picture and sound), and the friend's share we receive.
     share_out: Vec<RtcRtpSender>,
@@ -301,7 +309,10 @@ impl Calls {
                 }
             }
             In::Tick => self.report(),
-            In::Stats => self.poll_stats(),
+            In::Stats => {
+                self.poll_stats();
+                self.resend_overdue();
+            }
             In::Link(id, generation, rtt_ms, lost) => {
                 if let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) {
                     peer.rtt_ms = rtt_ms;
@@ -355,7 +366,7 @@ impl Calls {
                 ice_servers,
             } => {
                 // a new id is a new session; new ICE servers (a reconnect's fresh TURN credentials) only go to new
-                // calls, so working ones stay up
+                // calls and ICE restarts, so working ones stay up
                 if self.me.as_ref() != Some(&me) {
                     let ids: Vec<MemberId> = self.peers.keys().cloned().collect();
                     for id in ids {
@@ -380,6 +391,7 @@ impl Calls {
                     self.close(&id);
                 }
             }
+            CallEvent::Back => self.peers.iter().for_each(|(id, peer)| self.resend(id, peer)),
             CallEvent::Signal { from, data } => self.signal(from, data).await,
             CallEvent::Muted(muted) => {
                 self.muted = muted;
