@@ -184,7 +184,7 @@ impl JamView {
 
     /// Arms the armed strips, each into a new take (and its dry copy where that's on), whose sidecars go to the room;
     /// `after`: each strip's take before these (a device reopen cut it), whose new track they join.
-    fn rec_arm(
+    pub(super) fn rec_arm(
         &mut self,
         song: &str,
         dir: &std::path::Path,
@@ -193,6 +193,10 @@ impl JamView {
         after: &[(String, String)],
     ) -> Vec<Take> {
         let (mut takes, mut arm) = (Vec::new(), Vec::new());
+        // one id for all a recording makes, its pieces after a device reopen too (they come with `after`)
+        if after.is_empty() {
+            self.rec.asking = self.rec.ask_upload.then(record::take_id);
+        }
         for (strip, key, track) in self.armed() {
             let join = (track.is_none())
                 .then(|| after.iter().find(|a| a.0 == key).map(|a| a.1.clone()))
@@ -222,6 +226,7 @@ impl JamView {
                 done: false,
                 offline: false,
                 join,
+                ask: self.rec.asking.clone(),
             }));
             arm.push(JamArmTake {
                 strip,
