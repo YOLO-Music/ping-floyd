@@ -107,6 +107,8 @@ pub struct RoomVm {
     pub file_max: Option<u32>,
     /// The room makes invite links that work once (`Command::InviteLink`); else an invite carries the password.
     pub links: bool,
+    /// We may invite people here (`Command::GiveAccess`), as the room said when we joined; it checks again each time.
+    pub may_invite: bool,
     /// The room's Google Drive is linked (a room server only).
     pub drive_linked: bool,
     /// The room's linked Google Drive in full: who linked it, and why it broke.
@@ -440,6 +442,11 @@ pub enum Event {
     InviteLink(String),
     /// No invite link, and why.
     InviteRefused(String),
+    /// What this room says to our `Command::GiveAccess` or `Command::Invite` about `who`: done, or why not.
+    InviteAnswer { who: String, error: Option<String> },
+    /// Someone here gave us access to another room on this server (its name). The app must drop it from a room that isn't
+    /// on our own room server: a hosted one can say anything.
+    Invited { from: MemberId, room: String },
     /// Google's sign-in page for linking the room's Drive: open it in the system browser (Google refuses embedded ones).
     DriveSignIn(String),
     /// A friend rings us into their voice channel.

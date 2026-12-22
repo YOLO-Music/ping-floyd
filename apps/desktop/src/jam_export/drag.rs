@@ -148,17 +148,17 @@ impl DragOut {
             this.update(cx, |d, cx| {
                 d.making.remove(&key);
                 match made {
-                    Ok(f) => {
+                    Ok((f, late)) => {
                         d.ready.push_back((key, f));
                         while d.ready.len() > READY {
                             if let Some((_, old)) = d.ready.pop_front() {
                                 let _ = std::fs::remove_dir_all(old.parent().unwrap_or(&old));
                             }
                         }
-                        if then {
-                            cx.emit(DragNote(
-                                "Ready: drag it onto your desktop, a folder or your DAW.".into(),
-                            ));
+                        if then || !late.is_empty() {
+                            cx.emit(DragNote(format!(
+                                "{late}Ready: drag it onto your desktop, a folder or your DAW."
+                            )));
                         }
                     }
                     Err(e) => cx.emit(DragNote(format!("Couldn't make the file to drag: {e}"))),
@@ -181,8 +181,8 @@ impl DragOut {
     }
 }
 
-/// The region's file under `<base>/<id>/` (dragging: `<dir>/drag`; a paste keeps its own), `dir` the jam folder.
-pub(crate) fn make(dir: &Path, base: &Path, r: &Region) -> anyhow::Result<PathBuf> {
+/// The region's file, and what to say of instruments that never finished loading (or nothing), under `<base>/<id>/` (dragging: `<dir>/drag`; a paste keeps its own), `dir` the jam folder.
+pub(crate) fn make(dir: &Path, base: &Path, r: &Region) -> anyhow::Result<(PathBuf, String)> {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let (name, one, from, to) = region(&r.song, &r.track, &r.clip);
     let id = format!(
@@ -209,13 +209,13 @@ pub(crate) fn make(dir: &Path, base: &Path, r: &Region) -> anyhow::Result<PathBu
         anyhow::ensure!(!notes.is_empty(), "the region has no notes");
         let to = folder.join(format!("{}.mid", file_name(&name)));
         std::fs::write(&to, midi_file::write(part, drums, &notes, bpm, beats))?;
-        return Ok(to);
+        return Ok((to, String::new()));
     }
     if !whole && plain_clip(&r.clip) {
         let from = cache_file(dir, blob, ext).ok_or_else(|| anyhow::anyhow!("the take has a bad name"))?;
         let to = folder.join(format!("{}.{ext}", file_name(&name)));
         std::fs::copy(&from, &to).map_err(|_| anyhow::anyhow!(DOWNLOADING))?; // a copy: a DAW that edits it leaves the cache alone
-        return Ok(to);
+        return Ok((to, String::new()));
     }
     // the whole track is its stem, the Export popover's own work: from bar 1 so it lines up in a DAW
     if whole {
@@ -253,7 +253,7 @@ pub(crate) fn make(dir: &Path, base: &Path, r: &Region) -> anyhow::Result<PathBu
         run::start(ask, Dest::File(to.clone()), tx);
         while let Some(note) = rx.blocking_recv() {
             match note {
-                Note::Done { .. } => return Ok(to),
+                Note::Done { late, .. } => return Ok((to, late)),
                 Note::Failed(e) => anyhow::bail!(e),
                 Note::Doing(_) | Note::Canceled { .. } => {}
             }
@@ -275,7 +275,7 @@ pub(crate) fn make(dir: &Path, base: &Path, r: &Region) -> anyhow::Result<PathBu
     let (bytes, _) = encode(channels, Format::Wav24, false, &mut |_| {})?;
     let to = folder.join(format!("{}.wav", file_name(&name)));
     std::fs::write(&to, bytes)?;
-    Ok(to)
+    Ok((to, String::new()))
 }
 
 /// What the drag carries: nothing, each grip knows its own region.
@@ -371,7 +371,7 @@ mod tests {
             clip: json!({ "id": 2, "start": 0, "length": 24_000, "notes": [0, 960, 60, 100, 960, 480, 62, 100] }),
             heard: Heard::default(),
         };
-        let f = make(&dir, &dir.join("drag"), &region).unwrap();
+        let f = make(&dir, &dir.join("drag"), &region).unwrap().0;
         assert_eq!(f.file_name().unwrap(), "Tune - Keys - bar 1.mid");
         let got = midi_file::read(&std::fs::read(f).unwrap()).unwrap();
         assert_eq!(got.parts[0].notes, [0.0, 480.0, 60.0, 100.0]);
@@ -393,7 +393,7 @@ mod tests {
             clip: json!({ "id": 1, "blob": "b1", "ext": "wav", "start": 96_000, "length": 9600 }),
             heard: Heard::default(),
         };
-        let f = make(&dir, &dir.join("drag"), &plain).unwrap();
+        let f = make(&dir, &dir.join("drag"), &plain).unwrap().0;
         assert_eq!(f.file_name().unwrap(), "Tune - Gtr_Lead - bar 2.wav");
         assert_eq!(std::fs::read(&f).unwrap(), wav, "its own file, as is");
 
@@ -411,14 +411,14 @@ mod tests {
             }
             .key()
         );
-        let f = make(&dir, &dir.join("drag"), &edited).unwrap();
+        let f = make(&dir, &dir.join("drag"), &edited).unwrap().0;
         let b = std::fs::read(&f).unwrap();
         assert_eq!(b.len(), 44 + 4800 * 2 * 3, "stereo 24-bit, unity and centre");
         assert_eq!(u16::from_le_bytes([b[34], b[35]]), 24);
 
         let mut d = DragOut::new(dir.clone());
         assert!(!dir.join("drag").exists(), "emptied at launch");
-        let f = make(&dir, &dir.join("drag"), &edited).unwrap();
+        let f = make(&dir, &dir.join("drag"), &edited).unwrap().0;
         d.ready.push_back(("k".into(), f));
         let out = d.hand_out("k").unwrap();
         assert!(out.starts_with(dir.join("dragged")) && out.exists());
@@ -443,7 +443,7 @@ mod tests {
             clip: Value::Null,
             heard: Heard::default(),
         };
-        let f = make(&dir, &dir.join("drag"), &r).unwrap();
+        let f = make(&dir, &dir.join("drag"), &r).unwrap().0;
         assert_eq!(f.file_name().unwrap(), "Tune - Gtr.wav");
         assert_eq!(std::fs::read(&f).unwrap().len(), 44 + 14_400 * 2 * 3);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -498,7 +498,7 @@ mod tests {
             dry_key,
             "a file made without the inserts is not handed out with them"
         );
-        let f = make(&dir, &dir.join("drag"), &r).unwrap();
+        let f = make(&dir, &dir.join("drag"), &r).unwrap().0;
         assert!(
             std::fs::metadata(&f).unwrap().len() > 44 + 4800 * 2 * 3,
             "the echo rings on"

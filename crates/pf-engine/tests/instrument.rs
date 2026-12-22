@@ -135,6 +135,7 @@ fn an_instrument_plays_its_track_and_live_keys_and_keeps_its_state_through_a_res
         mute: false,
         pieces: Vec::new(),
         stem: Some(3),
+        rack: 0,
         notes: (0..40).map(|i| note(f64::from(i) * 4_800.0, 2_400.0, 64)).collect(),
     };
     jam.send(&Request::JamSong {
@@ -247,7 +248,8 @@ fn an_instrument_track_bounces_on_the_sample_with_its_tail_or_says_why_not() {
         ];
         jam.rack(strip).unwrap().render_notes(notes, 10_000, tail, &dir, &never)
     };
-    let [l, r] = bounce(0, 480_000).unwrap().unwrap();
+    let ([l, r], late) = bounce(0, 480_000).unwrap().unwrap();
+    assert!(!late);
     let said =
         |side: &[f32]| -> Vec<(usize, f32)> { side.iter().copied().enumerate().filter(|(_, x)| *x != 0.0).collect() };
     assert_eq!(said(&l), [(0, 0.5), (5_000, 0.25), (9_000, 0.75)]);
@@ -263,7 +265,7 @@ fn an_instrument_track_bounces_on_the_sample_with_its_tail_or_says_why_not() {
         ]
     );
     assert_eq!(l.len(), 14_801, "to the tail's last sound");
-    assert_eq!(bounce(0, 0).unwrap().unwrap()[0].len(), 10_000, "no tail (a Cycle)");
+    assert_eq!(bounce(0, 0).unwrap().unwrap().0[0].len(), 10_000, "no tail (a Cycle)");
     assert_eq!(bounce(1, 0).unwrap_err(), "a plug-in crashed");
     assert_eq!(
         bounce(2, 0).unwrap_err(),
@@ -273,4 +275,67 @@ fn an_instrument_track_bounces_on_the_sample_with_its_tail_or_says_why_not() {
     let audio = [vec![0.5; 100], vec![0.5; 100]];
     let refused = jam.rack(0).unwrap().render(audio, 0, &dir, &never).unwrap_err();
     assert_eq!(refused, "an instrument plays notes, not audio");
+}
+
+#[test]
+fn an_instrument_in_a_track_group_sounds_through_the_groups_rack() {
+    let (client, notices) = start("groupsynth");
+    let member = strip(InputSpec::JamInto(3, 5), instrument("pf-engine:test", "synth"));
+    let mut group = strip(InputSpec::Bus(5), instrument("pf-engine:test", "synth"));
+    group.slots.clear();
+    client.send(&Request::Strips {
+        strips: vec![member, group],
+    });
+    let jam = client.jam();
+    let track = JamTrack {
+        gain: 1.0,
+        pan: 0.0,
+        mono: false,
+        mute: false,
+        pieces: Vec::new(),
+        stem: Some(3),
+        rack: 0,
+        notes: (0..40).map(|i| note(f64::from(i) * 4_800.0, 2_400.0, 64)).collect(),
+    };
+    jam.send(&Request::JamSong {
+        tracks: vec![track],
+        private: false,
+    });
+    open(&client);
+    wait_for(&notices, opened);
+    jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
+    let (mut peak, end) = (0f32, Instant::now() + Duration::from_secs(5));
+    while peak < 0.5 && Instant::now() < end {
+        peak = peak.max(client.strip_level(1).map_or(0.0, |l| l.peak));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(peak, 0.5, "the member's notes, on the group's strip");
+}
+
+#[test]
+fn a_bounce_waits_for_the_sounds_an_instrument_loads_and_says_when_they_never_came() {
+    let (client, _notices) = start("synthloads");
+    let dir = client.1.clone();
+    // its state: how many ms its sounds take, on a thread of its own; the stand-ins get 8 s in all
+    let loads = |ms: u32| {
+        let mut slot = instrument("pf-engine:test", "loads");
+        if let InsertSpec::Vst3 { component, .. } = &mut slot.insert {
+            *component = ms.to_le_bytes().to_vec();
+        }
+        strip(InputSpec::Jam(0), slot)
+    };
+    client.send(&Request::Strips {
+        strips: vec![loads(4_500), loads(60_000)],
+    });
+    let (jam, never) = (client.jam(), AtomicBool::new(false));
+    let bounce = |strip: usize| {
+        let rack = jam.rack(strip).unwrap();
+        rack.render_notes(vec![note(0.0, 100.0, 64)], 10_000, 0, &dir, &never)
+            .unwrap()
+            .unwrap()
+    };
+    let ([l, _], late) = bounce(0);
+    assert_eq!((l[0], late), (0.5, false), "its first note");
+    let ([l, _], late) = bounce(1);
+    assert_eq!((l[0], late), (0.0, true));
 }

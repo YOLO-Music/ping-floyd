@@ -20,6 +20,8 @@ use crate::os::{self, Job};
 use crate::render::{MAX_FRAMES, err_path, refuse};
 use crate::wire::{JamNote, SlotSpec};
 
+mod quiet;
+
 /// The longest tail a rack rings on past its file: 10 s.
 pub const MAX_TAIL: u64 = 480_000;
 /// Silence this long after the file ends the tail (2 s: an echo's repeats are closer)…
@@ -32,7 +34,8 @@ const WINDOW: u32 = 24_000;
 /// …within 1 dB, and all under −40 dBFS. It's cut where the hiss alone begins.
 const ALIKE: f64 = 1.12;
 const HISS: f64 = 0.01;
-/// How long the plug-ins get to finish loading in the background (an amp's model) before the first block.
+/// How long effects get to finish loading in the background (an amp's model) before the first block; an instrument has
+/// until it's quiet ([`quiet`]).
 /// One that takes longer and says so is run again ([`TURNS`]).
 /// shortcut: a fixed time; one that loads longer and says nothing renders its first blocks without its model.
 const SETTLE: Duration = Duration::from_secs(1);
@@ -40,6 +43,10 @@ const SETTLE: Duration = Duration::from_secs(1);
 const TURNS: usize = 3;
 /// Bytes of a frame.
 const FRAME: usize = 8;
+
+/// What an instrument played ([left, right] at 48 kHz), and whether it was still loading its sounds after a minute: notes
+/// may be missing then.
+pub type Rendered = ([Vec<f32>; 2], bool);
 
 /// A strip's inserts as they were when asked ([`crate::JamHandle::rack`]), to run files through.
 #[derive(Clone, Debug)]
@@ -108,7 +115,8 @@ impl Rack {
         if self.plays_notes() {
             return Err("an instrument plays notes, not audio".into()); // its render would be silence
         }
-        self.start(Some(audio), None, tail, dir, cancel)
+        let done = self.start(Some(audio), None, tail, dir, cancel)?;
+        Ok(done.map(|d| d.0))
     }
 
     /// [`Self::render`] for an instrument track: its instrument plays `notes` (positions from the first frame) over
@@ -120,7 +128,7 @@ impl Rack {
         tail: u64,
         dir: &Path,
         cancel: &AtomicBool,
-    ) -> Result<Option<[Vec<f32>; 2]>, String> {
+    ) -> Result<Option<Rendered>, String> {
         if !self.plays_notes() {
             return Err("no instrument is on".into());
         }
@@ -142,7 +150,7 @@ impl Rack {
         tail: u64,
         dir: &Path,
         cancel: &AtomicBool,
-    ) -> Result<Option<[Vec<f32>; 2]>, String> {
+    ) -> Result<Option<Rendered>, String> {
         let task = Task {
             source: dir.join("rack-in.f32"),
             out: dir.join("rack-out.f32"),
@@ -151,7 +159,16 @@ impl Rack {
             part: notes,
         };
         let told = dir.join("rack.json");
-        let files = [&task.source, &task.out, &err_path(&task.out), &part(&task.out), &told].map(Clone::clone);
+        let late = late_path(&task.out);
+        let files = [
+            &task.source,
+            &task.out,
+            &err_path(&task.out),
+            &part(&task.out),
+            &late,
+            &told,
+        ]
+        .map(Clone::clone);
         let clean = || {
             for f in &files {
                 let _ = std::fs::remove_file(f); // most aren't there
@@ -166,7 +183,7 @@ impl Rack {
             .and_then(|()| self.run(&told, &task.out, cancel))
             .and_then(|whole| {
                 Ok(if whole {
-                    Some(read_raw(&task.out).map_err(|e| e.to_string())?)
+                    Some((read_raw(&task.out).map_err(|e| e.to_string())?, late.exists()))
                 } else {
                     None
                 })
@@ -224,6 +241,13 @@ fn why(said: Option<String>, code: Option<i32>) -> String {
         }
         .into()
     })
+}
+
+/// `<out>.late`, there with it when an instrument never finished loading.
+fn late_path(out: &Path) -> PathBuf {
+    let mut p = out.as_os_str().to_owned();
+    p.push(".late");
+    p.into()
 }
 
 /// `<out>.part`, until it's whole.
@@ -292,7 +316,7 @@ fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
     let mut asked = None;
     let mut late = [None; TURNS];
     for turn in 0..TURNS {
-        let chain = set_up(&mut instances, &task.slots)?;
+        let (chain, loaded) = set_up(&mut instances, &task.slots, test_inserts)?;
         late[turn] = Some(latency(&chain));
         run_through(task, &lanes, chain)?;
         if let Some((_, slot)) = (instances.iter().zip(&task.slots)).find(|(i, _)| i.silenced_blocks() > 0) {
@@ -314,9 +338,12 @@ fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
         let settled = |instances: &mut [_]| -> Result<bool, String> {
             Ok(turn + 1 == TURNS
                 && late[turn] == late[turn - 1]
-                && late[turn] == Some(latency(&set_up(instances, &task.slots)?)))
+                && late[turn] == Some(latency(&set_up(instances, &task.slots, test_inserts)?.0)))
         };
         if asked.is_none() || settled(&mut instances)? {
+            if !loaded {
+                std::fs::write(late_path(&task.out), "").map_err(|e| e.to_string())?;
+            }
             return std::fs::rename(part(&task.out), &task.out).map_err(|e| e.to_string());
         }
     }
@@ -331,28 +358,44 @@ fn latency(chain: &[Box<dyn Insert>]) -> usize {
     chain.iter().map(|i| i.latency_frames()).sum()
 }
 
-/// Every plug-in's processor, once they had their time to load.
-fn set_up(instances: &mut [Box<dyn Instance>], slots: &[SlotSpec]) -> Result<Vec<Box<dyn Insert>>, String> {
+/// Every plug-in's processor, once they had their time to load; false: an instrument still wasn't done.
+fn set_up(
+    instances: &mut [Box<dyn Instance>],
+    slots: &[SlotSpec],
+    test_inserts: bool,
+) -> Result<(Vec<Box<dyn Insert>>, bool), String> {
     let mut chain = Vec::new();
     for (i, slot) in instances.iter_mut().zip(slots) {
         let made = i.activate(Arc::new(()));
         chain.push(made.map_err(|e| format!("{} won't start: {e}", slot.name))?);
     }
-    let until = Instant::now() + SETTLE;
-    while Instant::now() < until {
-        os::pump_windows();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let plays = slots.iter().any(|s| s.insert.is_instrument());
+    let settle = || {
+        if plays {
+            return quiet::wait(test_inserts);
+        }
+        let until = Instant::now() + SETTLE;
+        while Instant::now() < until {
+            os::pump_windows();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    };
+    let (mut loaded, mut again) = (settle(), false);
     for ((i, slot), insert) in instances.iter_mut().zip(slots).zip(&mut chain) {
         if i.needs_reactivation() {
             // set up again, as live (its latency changed once it had loaded); its processor goes first
+            again = true;
             *insert = Box::new(crate::insert::Silent);
             *insert = i
                 .activate(Arc::new(()))
                 .map_err(|e| format!("{} won't start: {e}", slot.name))?;
         }
     }
-    Ok(chain)
+    if again && plays {
+        loaded = settle(); // set up again, it may load its sounds again
+    }
+    Ok((chain, loaded))
 }
 
 /// The source through `chain`, into the output's `.part`.

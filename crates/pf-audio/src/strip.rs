@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use pf_dsp::{AutoLevel, Denoise, Fx, Gate, GateParams};
 
-use crate::meter::{StripMeter, Window};
+use crate::meter::{MAX_STRIPS, StripMeter, Window};
 use crate::{Insert, Planar, SampleRate};
 
 /// Insert slots per strip, Logic's count.
@@ -186,6 +186,10 @@ pub struct Strip {
     pub(crate) instrument: bool,
     /// A jam track's rack ([`Strip::on_jam_track`]).
     pub(crate) jam: bool,
+    /// The bus its output goes into instead of the jam tracks' ([`Strip::into_bus`]).
+    pub(crate) into: Option<usize>,
+    /// The bus it sums, and where that bus's own audio comes from ([`Strip::summing`]).
+    pub(crate) sums: Option<(usize, InputRoute)>,
     /// Off the call at once, whatever its mix says ([`Strip::with_cut`]).
     cut: Arc<AtomicBool>,
     /// A mic strip's noise gate, after the trim and before the slots (today's place for it).
@@ -227,6 +231,8 @@ impl Strip {
             carry: None,
             instrument: false,
             jam: false,
+            into: None,
+            sums: None,
             cut: Arc::default(),
             gate: None,
             denoise: None,
@@ -263,6 +269,42 @@ impl Strip {
     pub fn on_jam_track(mut self) -> Self {
         self.jam = true;
         self
+    }
+
+    /// Sends this jam strip's output into bus `bus`, after its fader and pan, for the strip [`Strip::summing`] it;
+    /// with none, it goes where it did. A bus past the last is ignored.
+    #[must_use]
+    pub fn into_bus(mut self, bus: usize) -> Self {
+        self.into = (bus < MAX_STRIPS).then_some(bus);
+        self.on_jam_track()
+    }
+
+    /// Makes this the jam strip that sums bus `bus` (a track group's rack): it hears its own input plus every strip
+    /// sent [`Strip::into_bus`], in the same block. A bus past the last is ignored.
+    #[must_use]
+    pub fn summing(mut self, bus: usize) -> Self {
+        if bus < MAX_STRIPS {
+            self.sums = Some((bus, self.input));
+            self.input = InputRoute::Stereo(0); // the bus's own pair
+        }
+        self.on_jam_track()
+    }
+
+    /// A second strip on a bus: it sums nothing and reads no input.
+    pub(crate) fn sum_nothing(&mut self) {
+        self.sums = None;
+        self.input = InputRoute::Stereo(u16::MAX - 1);
+    }
+
+    /// The channels a bus's own audio comes from.
+    pub(crate) fn fill_bus(from: InputRoute, input: &Planar<'_>, offset: usize, bus: &mut [f32]) {
+        let (first, second) = match from {
+            InputRoute::Mono(c) => (usize::from(c), usize::from(c)),
+            InputRoute::Stereo(c) => (usize::from(c), usize::from(c) + 1),
+        };
+        let (l, r) = bus.split_at_mut(bus.len() / 2);
+        read_input(input, first, offset, l);
+        read_input(input, second, offset, r);
     }
 
     /// Gives a mic strip its noise gate, after the trim and before the slots (it never takes one of the 15). Its

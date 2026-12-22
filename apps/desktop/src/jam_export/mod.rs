@@ -63,6 +63,8 @@ pub struct Bounced {
     pub start: u64,
     /// It went over full scale and was cut there.
     pub clipped: bool,
+    /// What to say of instruments that never finished loading, or nothing.
+    pub late: String,
 }
 
 /// The formats offered, in order.
@@ -217,16 +219,16 @@ impl ExportPopover {
             run::start(ask, dest, tx);
             while let Some(n) = notes.recv().await {
                 let s = match n {
-                    Note::Done { saved, clipped } if bounce => {
+                    Note::Done { saved, clipped, late } if bounce => {
                         let path = saved.into_iter().next_back().unwrap_or_default();
-                        this.update(cx, |p, cx| p.bounced(path, from, clipped, cx)).ok();
+                        this.update(cx, |p, cx| p.bounced(path, from, clipped, late, cx)).ok();
                         return;
                     }
                     Note::Canceled { saved: 0 } => Status::Idle,
                     Note::Canceled { saved } => Status::Failed(format!("Canceled: {saved} of the stems are saved.")),
                     Note::Doing(t) => Status::Busy(t),
-                    Note::Done { saved, clipped } => Status::Saved {
-                        text: done_text(&saved, clipped),
+                    Note::Done { saved, clipped, late } => Status::Saved {
+                        text: done_text(&saved, clipped, &late),
                         last: saved.last().cloned().unwrap_or_default(),
                     },
                     Note::Failed(e) => Status::Failed(e),
@@ -337,7 +339,7 @@ impl ExportPopover {
     }
 
     /// The mixdown is made: to the song, if it still takes a file of that size.
-    fn bounced(&mut self, path: PathBuf, start: u64, clipped: bool, cx: &mut Context<Self>) {
+    fn bounced(&mut self, path: PathBuf, start: u64, clipped: bool, late: String, cx: &mut Context<Self>) {
         if self.cancel.load(Relaxed) {
             // pressed once the file was already being written
             let _ = std::fs::remove_file(&path);
@@ -349,7 +351,12 @@ impl ExportPopover {
             return self.say(Status::Failed(e), cx);
         }
         self.status = Status::Idle;
-        cx.emit(Bounced { path, start, clipped });
+        cx.emit(Bounced {
+            path,
+            start,
+            clipped,
+            late,
+        });
         cx.emit(DismissEvent);
     }
 
@@ -558,7 +565,7 @@ mod tests {
             std::fs::write(&file, b"x").unwrap();
             pop.update(cx, |p, cx| {
                 p.cancel.store(cancel, Relaxed);
-                p.bounced(file.clone(), 0, false, cx);
+                p.bounced(file.clone(), 0, false, String::new(), cx);
             });
             cx.run_until_parked();
             assert_eq!((added.get(), file.exists()), (tracks, !cancel));

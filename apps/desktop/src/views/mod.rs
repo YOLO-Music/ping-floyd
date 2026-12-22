@@ -15,6 +15,7 @@ mod frame;
 pub(crate) mod harness;
 mod host;
 mod inbox;
+mod inviting;
 pub mod jam;
 mod join;
 mod lite;
@@ -370,11 +371,12 @@ pub struct Shell {
     asked: Option<String>,
     /// A pasted invite link, until its room lets us in.
     invite: Option<pf_core::invite::Invite>,
+    inviting: inviting::InviteUi,
     /// "+" in the rail: the join card over the room we are in.
     adding: bool,
     /// The room we are leaving for, while it connects (the room view's "Connecting to …" pill).
     switching: Option<String>,
-    /// A line that is not a problem ("Invite link copied").
+    /// A line that is not a problem, for the join screen and Settings (a room shows `notice`).
     info: Option<String>,
     /// A password we asked the room to change to, kept once it says it did.
     new_password: Option<String>,
@@ -620,7 +622,7 @@ impl Shell {
                 cx.notify();
             }
             // an invite: `room_event` has it, with its room
-            Event::InviteLink(_) | Event::InviteRefused(_) => {}
+            Event::InviteLink(_) | Event::InviteRefused(_) | Event::InviteAnswer { .. } | Event::Invited { .. } => {}
             Event::Effects(_) if self.notify_ui.hidden => {}
             Event::Effects(e) => {
                 let sounds = self.notify_ui.fx.play(&e);
@@ -705,38 +707,10 @@ impl Shell {
         if text.is_empty() {
             return;
         }
-        let members: Vec<_> = self
-            .people
-            .members
-            .iter()
-            .filter(|p| !p.ghost)
-            .map(|p| (p.id.clone(), p.name.clone()))
-            .collect();
-        let here = pf_core::chat::slash::Here {
-            am_admin: self.am_admin(),
-            room_has_admin: self.people.members.iter().any(|p| p.admin),
-            channel: Some(&channel),
-            members: &members,
-            babytalk: self.room.babytalk,
-        };
-        match pf_core::chat::slash::run(&text, &here) {
-            pf_core::chat::slash::Outcome::Chat => {}
-            pf_core::chat::slash::Outcome::Run(c) => {
-                self.notice = None;
-                // a new password is saved here once the room says it changed (`got_notice`)
-                if let Command::Admin(pf_proto::AdminReq::Password { password }) = &*c {
-                    self.new_password = Some(password.clone());
-                }
-                self.send_command(*c);
-                self.clear_box(&text, cx);
-                cx.notify();
-                return;
-            }
-            pf_core::chat::slash::Outcome::Say(s) => {
-                self.notice = Some(s);
-                cx.notify();
-                return;
-            }
+        match self.run_slash(&text, Some(&channel), cx) {
+            inviting::Slashed::Message => {}
+            inviting::Slashed::Done => return self.clear_box(&text, cx),
+            inviting::Slashed::Refused => return,
         }
         if self.room.phase != Phase::Joined {
             // the text stays in the box (chat-send.ts)
@@ -749,7 +723,7 @@ impl Shell {
         let reply = self.reply.take();
         self.send_command(Command::SendChat {
             channel,
-            text: text.clone(),
+            text: pf_core::chat::slash::literal(&text).to_owned(),
             reply,
         });
         self.clear_box(&text, cx);

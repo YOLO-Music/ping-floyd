@@ -132,6 +132,7 @@ impl Render for Shell {
             .children(settings)
             .children(self.render_signin_hint(cx))
             .children(self.render_whats_new(cx))
+            .children(self.render_invited(cx))
             .child(self.announcer.element())
             .children(dialog)
             .children(overlays)

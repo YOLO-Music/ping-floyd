@@ -61,6 +61,7 @@ impl App {
                 mute: false,
                 pieces: Vec::new(),
                 stem: Some(0),
+                rack: 0,
                 notes: notes.collect(),
             }],
             private: false,

@@ -28,6 +28,7 @@ fn track(stem: usize, notes: &[JamNote]) -> JamTrack {
         mute: false,
         pieces: Vec::new(),
         stem: Some(stem),
+        rack: 0,
         notes: notes.to_vec(),
     }
 }
