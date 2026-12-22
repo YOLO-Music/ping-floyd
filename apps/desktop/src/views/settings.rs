@@ -12,9 +12,10 @@ use pf_proto::{AdminReq, DriveReq, EmojiReq, Invites, MagicChange, MagicOp};
 use super::{Shell, pal, quiet};
 use crate::palette::{self, ACCENTS, Palette, Theme};
 use crate::prefs::{Prefs, ZOOMS};
-use crate::settings_nav::{self, Section};
+use crate::settings_nav::{self, Group, Section};
 use crate::update::update_box;
 use crate::widgets::button::pick;
+use crate::widgets::meter::usage;
 use crate::widgets::picker::Picker;
 use crate::widgets::segmented::segment as choice;
 pub(super) use crate::widgets::switch::{info, switch, titled};
@@ -293,6 +294,7 @@ impl Shell {
                     .text_size(gpui::rems(20. / 16.))
                     .child(section.label()),
             )
+            .children((section.group() == Group::Room).then(|| self.space.clone()))
             .child(body);
         if let Some(n) = &self.info {
             col = col.child(div().id("settings-info").role(Role::Status).child(n.clone()));
@@ -935,6 +937,10 @@ impl Shell {
         if to == Section::Account {
             self.account_opened();
         }
+        // the meters as they are now (a Link being waited on is left alone)
+        if to == Section::Storage && !self.room.drive.linking {
+            self.send_command(Command::Drive(DriveReq::Status));
+        }
         if to == Section::Magic && self.room.magic.is_none() && self.am_admin() {
             self.admin(AdminReq::Magic(MagicChange {
                 op: MagicOp::Get,
@@ -1141,6 +1147,7 @@ impl Shell {
     fn storage_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
         let p = pal();
         let d = &self.room.drive;
+        let linkable = self.room.file_max.is_some() && !d.space.unset;
         let state = if d.linked {
             format!(
                 "Linked{}",
@@ -1148,8 +1155,10 @@ impl Shell {
             )
         } else if d.linking {
             "Waiting for you to finish in your browser…".into()
-        } else if self.room.file_max.is_some() {
+        } else if linkable {
             "Not linked: takes and kept files go to the room's own storage (50 MB a file).".into()
+        } else if self.room.file_max.is_some() {
+            "This server isn't set up for Google Drive.".into()
         } else {
             "This room's host has no Google Drive: only a room on the room server can link one.".into()
         };
@@ -1162,7 +1171,11 @@ impl Shell {
         if let Some(e) = &d.error {
             c = c.child(div().text_color(rgb(p.error)).child(e.clone()));
         }
-        if self.room.file_max.is_some() {
+        let uses = [("space-server", &d.space.server), ("space-drive", &d.space.drive)];
+        for (id, u) in uses {
+            c = c.children(u.as_ref().map(|u| usage(id, u.text.clone(), u.full)));
+        }
+        if d.linked || linkable {
             c = c.child(if d.linked {
                 quiet("drive-unlink", "Unlink Google Drive").on_click(click(this, |s, cx| {
                     s.ask(

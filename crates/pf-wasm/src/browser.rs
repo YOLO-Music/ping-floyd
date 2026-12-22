@@ -144,6 +144,14 @@ impl ReadStore for LocalReads {
             let _ = s.set_item(&format!("seen:{}", url.0), &j);
         }
     }
+
+    fn people(&self) -> Option<String> {
+        LocalStore.get("people")
+    }
+
+    fn keep_people(&self, people: &str) {
+        LocalStore.set("people", people);
+    }
 }
 
 /// `fetch` to the account server (same origin: its Discord proof cookie goes too), as today's `accountCall`.

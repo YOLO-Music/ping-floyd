@@ -1,1 +1,1 @@
-[{"t":"drive","linked":true,"email":"a@example.com"},{"t":"drive","linked":false},{"t":"drive","url":"https://accounts.google.com/o/oauth2/auth"},{"t":"drive","error":"Drive is not set up."}]
+[{"t":"drive","linked":true,"email":"a@example.com"},{"t":"drive","linked":false,"used":640.0,"max":1024.0,"unset":true},{"t":"drive","linked":true,"used":0.0,"max":1024.0,"driveUsed":12.0,"driveMax":1024.0},{"t":"drive","url":"https://accounts.google.com/o/oauth2/auth"},{"t":"drive","error":"Drive is not set up."}]

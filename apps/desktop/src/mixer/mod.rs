@@ -6,7 +6,6 @@ mod daw;
 pub mod engine;
 mod friends;
 mod fx_install;
-pub(crate) mod knob;
 pub(crate) mod look;
 pub(crate) mod meter;
 mod pick;
@@ -15,7 +14,20 @@ mod saved;
 mod scenes;
 mod song;
 pub(crate) use song::plays_for_picker;
+mod console;
+mod header;
+mod open;
+mod rows;
+mod scan;
+mod settings;
+mod slots;
 mod strip;
+
+use console::{console, lane, pinned};
+use header::problem_line;
+pub use open::{MixerWiring, open};
+use open::{PLACE, Place};
+pub(crate) use open::{main_window, to_main};
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -26,12 +38,11 @@ use gpui::Focusable as _;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext as _, Bounds, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions,
-    div, point, px, rgb, size,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, div, px, rgb,
 };
 use pf_core::{AddGuess, MixerCommand, MixerVm, SlotAt, StripId};
 use pf_proto::MemberId;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 
 use self::engine::Engine;
 use self::meter::Meter;
@@ -42,12 +53,10 @@ use crate::views::{
     ChannelNext, ChannelPrev, FocusNext, FocusPrev, OpenSettings, OpenShortcuts, OpenSwitcher, Shell, UnreadNext,
     UnreadPrev, ZoomIn, ZoomOut, ZoomReset,
 };
-use crate::widgets::a11y::{Announcer, FocusRule, disclosure, focus_ring};
-use crate::widgets::icon;
+use crate::widgets::a11y::{Announcer, FocusRule};
+use crate::widgets::chip::{chip, face, icon_chip, menu_row, picked_chip, x_chip};
 use crate::widgets::picker::{Picked, Picker};
 use crate::widgets::rename::Rename;
-use crate::widgets::strip::readout_color;
-use crate::widgets::{fader, row_face};
 
 /// The meters' rate (ADR-026).
 const FRAME: Duration = Duration::from_millis(33);
@@ -59,23 +68,6 @@ const CLIP_HOLD: Duration = Duration::from_secs(5);
 const HOT_DB: f64 = -6.0;
 /// What the trim's popover says while the interface clips (today's).
 pub(crate) const CLIP_SAY: &str = "Your interface's input is clipping before the app: turn its gain knob down (or the mic level in your computer's sound settings).";
-
-/// What opening the mixer needs: the mixer task's ends and the app's engine.
-#[derive(Clone)]
-pub struct MixerWiring {
-    /// To the mixer's task.
-    pub commands: mpsc::UnboundedSender<MixerCommand>,
-    /// Its view model.
-    pub vm: watch::Receiver<MixerVm>,
-    /// The app's one engine.
-    pub engine: Arc<Engine>,
-    /// `--mute-audio`: the null device, and no plug-in scan.
-    pub mute_audio: bool,
-    /// Where the window's size and place are kept.
-    pub saved: FileStorage,
-    /// The room, for the Friends view.
-    pub friends: FriendsLink,
-}
 
 pub use friends::{FriendsLink, carry_mute};
 
@@ -228,111 +220,8 @@ pub struct MixerWindow {
 /// What's open: a popover, Add input's chooser, the Scenes panel.
 pub(crate) type Shown = (Option<Open>, bool, bool);
 
-/// The app's main window, for what is pressed or set here but lives there.
-pub(crate) fn main_window(cx: &App) -> Option<WindowHandle<Shell>> {
-    cx.windows().into_iter().find_map(|w| w.downcast::<Shell>())
-}
-
-/// An app shortcut pressed in this window runs in the main one, brought forward first when it opens something there.
-pub(crate) fn to_main<A: gpui::Action + Clone>(raise: bool) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-    move |a, _, cx| {
-        if let Some(main) = main_window(cx) {
-            let a = a.clone();
-            let _ = main.update(cx, |_, window, cx| {
-                if raise {
-                    window.activate_window();
-                }
-                window.dispatch_action(Box::new(a), cx);
-            });
-        }
-    }
-}
-
-/// A fader this tall still has 0, −12, −24 and −∞ clear of each other on the longest scale (+18).
-const SHORTEST: f32 = 80.0;
 /// How long a stream takes to start: a driver open usually misses a deadline, with nothing wrong.
 const STARTING: std::time::Duration = std::time::Duration::from_millis(1500);
-/// The longest: past it a tall window shows more slots.
-const TALLEST: f32 = 2.0 * fader::FADER_H;
-/// The key the window's last size and place are saved under.
-const PLACE: &str = "mixerWindow";
-/// The strips' rows need this much height with the faders at their shortest: a shorter window scrolls up and down.
-const ROWS_MIN: f32 = 440.0;
-/// The same for compact strips: their surface is short (640x440 shows it whole).
-const ROWS_COMPACT: f32 = 270.0;
-
-/// The window's last place: on which screen (its uuid), where on it, its size when not maximized, and maximized.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Place {
-    display: String,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    maximized: bool,
-}
-
-/// Where the window opens: its last size and place on the same screen, kept on that screen (smaller if it has to
-/// be); centred on the main screen at that size when that screen is gone; else centred at 940 × 750.
-fn place(saved: &FileStorage, cx: &App) -> (WindowBounds, Option<gpui::DisplayId>) {
-    use pf_core::Storage as _;
-    let first = size(px(940.), px(750.));
-    let last = saved
-        .get(PLACE)
-        .and_then(|t| serde_json::from_str::<Place>(&t).ok())
-        .filter(|p| [p.x, p.y, p.w, p.h].iter().all(|v| v.is_finite()) && p.w >= 300.0 && p.h >= 200.0);
-    let Some(last) = last else {
-        return (WindowBounds::Windowed(Bounds::centered(None, first, cx)), None);
-    };
-    let screen = cx
-        .displays()
-        .into_iter()
-        .find(|d| d.uuid().is_ok_and(|u| u.to_string() == last.display));
-    let (bounds, display) = match screen {
-        Some(screen) => {
-            // a screen's bounds start at 0, 0: the window's place is on its own screen
-            let room = screen.bounds().size;
-            let fit = size(px(last.w).min(room.width), px(last.h).min(room.height));
-            let at = point(
-                px(last.x).clamp(px(0.), room.width - fit.width),
-                px(last.y).clamp(px(0.), room.height - fit.height),
-            );
-            (Bounds::new(at, fit), Some(screen.id()))
-        }
-        None => (Bounds::centered(None, size(px(last.w), px(last.h)), cx), None),
-    };
-    let bounds = if last.maximized {
-        WindowBounds::Maximized(bounds)
-    } else {
-        WindowBounds::Windowed(bounds)
-    };
-    (bounds, display)
-}
-
-/// Opens the mixer's window: its own, drag it anywhere, resize it, back at its last size and place (parity "The
-/// mixer opens in its own window").
-pub fn open(w: MixerWiring, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHandle<MixerWindow>>> {
-    // the window holds the device open: choosing an input or Low latency opens it, closing the window closes it
-    let _ = w.commands.send(MixerCommand::Shown);
-    if !w.engine.list_devices() {
-        let _ = w.commands.send(MixerCommand::Devices(Vec::new())); // no engine: nothing to run on
-    }
-    let (bounds, display_id) = place(&w.saved, cx);
-    let opts = WindowOptions {
-        window_bounds: Some(bounds),
-        display_id,
-        titlebar: Some(crate::widgets::title_bar::options("Mixer")),
-        ..Default::default()
-    };
-    let commands = w.commands.clone();
-    let opened = cx.open_window(opts, move |window, cx| cx.new(|cx| MixerWindow::new(w, window, cx)));
-    cx.spawn(async move |_| {
-        // no window, so nothing to close later: let the device go now
-        opened.await.inspect_err(|_| {
-            let _ = commands.send(MixerCommand::Closed);
-        })
-    })
-}
 
 impl MixerWindow {
     #[allow(clippy::too_many_lines)] // the window's wiring, one step after another
@@ -474,142 +363,6 @@ impl MixerWindow {
         m.song_open();
         m.scan(false, cx); // the first scan: the TONE3000 link waits for it
         m
-    }
-
-    /// Add app's chooser: the apps with a window, by name, looked for off the UI thread (a test copy lists none).
-    fn find_apps(&mut self, cx: &mut Context<Self>) {
-        self.apps = Some(Ok(Vec::new()));
-        let mute = self.mute_audio;
-        cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_executor()
-                .spawn(async move {
-                    if mute {
-                        return Err("No apps in a test copy".to_owned());
-                    }
-                    let list = pf_capture::list_sources().map_err(|e| format!("Apps can't be listed ({e})"))?;
-                    let mut apps: Vec<String> = (list.into_iter())
-                        .filter(|s| s.kind == pf_capture::SourceKind::Window && !s.app.is_empty())
-                        .map(|s| s.app)
-                        .filter(|a| a != "Ping Floyd")
-                        .collect();
-                    apps.sort_by_key(|a| a.to_lowercase());
-                    apps.dedup_by_key(|a| a.to_lowercase()); // the engine finds an app by name, case aside
-                    if apps.is_empty() {
-                        return Err("No app with a window is open: start one, then try again".to_owned());
-                    }
-                    Ok(apps)
-                })
-                .await;
-            this.update(cx, |m, cx| {
-                if m.apps.is_some() {
-                    m.apps = Some(found);
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Looks for a running DAW off the UI thread, for a DAW strip's steps.
-    fn find_daw(cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let found = cx.background_executor().spawn(async { daw::running() }).await;
-            this.update(cx, |m, cx| {
-                m.daw_app = found;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Rescan: the engine's devices again, and every plug-in bundle again (a plug-in installed since shows).
-    fn rescan(&mut self, cx: &mut Context<Self>) {
-        if self.scanning {
-            return;
-        }
-        if !self.engine.list_devices() {
-            self.send(MixerCommand::Devices(Vec::new()));
-        }
-        self.scan(true, cx);
-    }
-
-    /// The plug-in scan off the UI thread; `scanning` holds until its list is in.
-    fn scan(&mut self, again: bool, cx: &mut Context<Self>) {
-        if self.mute_audio {
-            return; // a test copy scans nothing
-        }
-        self.scanning = true;
-        cx.notify();
-        let engine = self.engine.clone();
-        // a plain thread, as the first scan: it waits on child processes for up to 20 s a bundle
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(engine.scan(again));
-        });
-        cx.spawn(async move |this, cx| {
-            let list = rx.await.unwrap_or_default();
-            this.update(cx, |m, cx| {
-                m.send(MixerCommand::Plugins(list));
-                m.scanning = false;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Get free effects: downloads the pinned plug-ins off the UI thread, then rescans.
-    fn get_free_effects(&mut self, cx: &mut Context<Self>) {
-        if self.fx_busy {
-            return;
-        }
-        let Some(folders) = fx_install::Folders::user().filter(|_| !self.mute_audio) else {
-            // a test copy downloads nothing, as it scans nothing
-            self.fx_status = Some("Can't install here".into());
-            cx.notify();
-            return;
-        };
-        self.fx_busy = true;
-        self.fx_status = Some("Starting…".into());
-        cx.notify();
-        let (tx, mut rx) = mpsc::unbounded_channel::<Result<String, fx_install::Outcome>>();
-        std::thread::spawn(move || {
-            let outcome = fx_install::install(&fx_install::pinned(), &folders, &fx_install::agent(), &mut |t| {
-                let _ = tx.send(Ok(t));
-            });
-            let _ = tx.send(Err(outcome));
-        });
-        cx.spawn(async move |this, cx| {
-            while let Some(m) = rx.recv().await {
-                let done = m.is_err();
-                this.update(cx, |w, cx| {
-                    match m {
-                        Ok(text) => w.fx_status = Some(text),
-                        Err(o) => {
-                            w.fx_busy = false;
-                            w.fx_status = Some(fx_install::summary(&o));
-                            w.rescan(cx);
-                        }
-                    }
-                    cx.notify();
-                })
-                .ok();
-                if done {
-                    return;
-                }
-            }
-            // the thread ended without a result (it panicked): don't leave the button dead
-            this.update(cx, |w, cx| {
-                w.fx_busy = false;
-                w.fx_status = Some("Couldn't install".into());
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     fn set_vm(&mut self, vm: MixerVm, cx: &mut Context<Self>) {
@@ -921,83 +674,6 @@ where
     }
 }
 
-/// A small labelled button.
-pub(crate) fn chip(id: impl Into<gpui::ElementId>, label: String, text: String) -> gpui::Stateful<gpui::Div> {
-    picked_chip(id, label, text, false)
-}
-
-/// A `chip` that can be the picked one.
-pub(crate) fn picked_chip(
-    id: impl Into<gpui::ElementId>,
-    label: String,
-    text: String,
-    on: bool,
-) -> gpui::Stateful<gpui::Div> {
-    face(chip_of(id, label), on).child(text)
-}
-
-/// A chip with the Lucide `x` (remove, delete).
-pub(crate) fn x_chip(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
-    face(chip_of(id, label), false)
-        .px_1()
-        .child(icon("x", 12., rgb(pal().muted)))
-}
-
-fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
-    let named = label.clone();
-    div()
-        .id(id)
-        .debug_selector(move || named) // tests find it by its name
-        .role(Role::Button)
-        .aria_label(label)
-        .focusable()
-        .tab_stop(true)
-}
-
-/// A `chip` with an icon before its words (none: an icon-only chip).
-pub(crate) fn icon_chip(
-    id: impl Into<gpui::ElementId>,
-    label: String,
-    name: &'static str,
-    text: &'static str,
-) -> gpui::Stateful<gpui::Div> {
-    let chip = face(chip_of(id, label), false)
-        .gap_1()
-        .justify_center()
-        .child(icon(name, 12., rgb(pal().text)));
-    if text.is_empty() { chip.px_1() } else { chip.child(text) }
-}
-
-/// A small control of the console (a toolbar button or one choice of a row): the lamp's face, 22 px; `on` is picked.
-pub(crate) fn face<E>(e: E, on: bool) -> E
-where
-    E: FluentBuilder + gpui::StatefulInteractiveElement + gpui::Styled,
-{
-    lamp_look(e, on, pal().accent)
-        .flex_none()
-        .h(gpui::rems(22. / 16.))
-        .px_2()
-        .when(!on, |e| e.text_color(rgb(pal().text)))
-}
-
-/// A row of a list inside a panel: a menu row, as a button.
-pub(crate) fn menu_row(id: impl Into<gpui::ElementId>, label: String, text: String) -> gpui::Stateful<gpui::Div> {
-    menu_face(id, label).child(div().flex_1().min_w(px(0.)).truncate().child(text))
-}
-
-/// A `menu_row` with nothing in it yet.
-pub(crate) fn menu_face(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
-    let named = label.clone();
-    let row = div()
-        .id(id)
-        .debug_selector(move || named) // tests find it by its name
-        .role(Role::Button)
-        .aria_label(label)
-        .focusable()
-        .tab_stop(true);
-    focus_ring(row_face(row))
-}
-
 /// `#rrggbb` as a colour; anything else is the console's gray.
 pub(crate) fn hex(c: &str) -> u32 {
     c.strip_prefix('#')
@@ -1217,103 +893,7 @@ impl Render for MixerWindow {
     }
 }
 
-impl MixerWindow {
-    /// How many plug-ins strip `id` holds.
-    pub(crate) fn plug_ins(&self, id: StripId) -> usize {
-        let strip = self.vm.strips.iter().find(|s| s.id == id);
-        strip.map_or(0, |s| s.slots.iter().filter(|s| s.name.is_some()).count())
-    }
-
-    /// The header: Inputs and Friends, Scenes and Rescan; under them, what's wrong, each on a line of its own.
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.weak_entity();
-        let row = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .pt_2()
-            .child(self.render_tabs(cx))
-            .children(self.moved.clone().map(|t| {
-                div()
-                    .id("moved")
-                    .role(Role::Status)
-                    .text_color(rgb(pal().muted))
-                    // a long one must not push Scenes and Rescan off the window
-                    .min_w(px(0.))
-                    .truncate()
-                    .child(t)
-            }))
-            .children((self.drops.0 > self.drops.2).then(|| {
-                let n = self.drops.0 - self.drops.2;
-                let s = if n == 1 { "" } else { "s" };
-                chip(
-                    "dropouts",
-                    format!(
-                        "{n} audio dropout{s}: the device missed its deadline (a larger buffer may help). Tap to clear"
-                    ),
-                    format!("{n} dropout{s}"),
-                )
-                .text_color(rgb(look::ink(AMBER)))
-                .on_click(cx.listener(|m, _, _, cx| {
-                    m.drops.2 = m.drops.0;
-                    cx.notify();
-                }))
-            }))
-            .child(div().flex_1())
-            .child(disclosure(
-                picked_chip("scenes", "Scenes".into(), "Scenes".into(), self.scenes.is_some()),
-                self.scenes.is_some(),
-                {
-                    let this = this.clone();
-                    move |_, cx| {
-                        this.update(cx, MixerWindow::toggle_scenes).ok();
-                    }
-                },
-            ))
-            .child(
-                chip(
-                    "rescan",
-                    "Rescan devices and plug-ins".into(),
-                    if self.scanning { "Scanning…" } else { "Rescan" }.into(),
-                )
-                .aria_disabled(self.scanning)
-                .on_click(cx.listener(|m, _, _, cx| m.rescan(cx))),
-            );
-        // friends and Hear fell back to the strips' device (the Friends view says it by its Output)
-        let fell_back = self.vm.output_problem.clone().filter(|_| !self.friends_view);
-        let said = (self.vm.devices_text.clone().map(|t| (t, pal().muted)).into_iter())
-            .chain(fell_back.map(|t| (t, look::ink(AMBER))))
-            .enumerate()
-            .map(|(i, (text, color))| problem_line(("header-said", i), text, color).px_2());
-        div()
-            .flex()
-            .flex_col()
-            .child(row)
-            .children(
-                self.vm
-                    .engine_problem
-                    .clone()
-                    .map(|p| engine_problem(p, self.engine.client().is_some(), &this).px_2()),
-            )
-            .children(said)
-    }
-}
-
-/// A line that wraps, two at most, with the whole of it in its tooltip: a driver's error can be very long.
-fn problem_line(id: impl Into<gpui::ElementId>, text: String, color: u32) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .debug_selector(|| "problem-line".into())
-        .role(Role::Status)
-        .aria_label(text.clone())
-        .min_w(px(0.))
-        .w_full()
-        .line_clamp(2)
-        .text_color(rgb(color))
-        .child(text.clone())
-        .tooltip(crate::widgets::tooltip::tip(text))
-}
+impl MixerWindow {}
 
 /// The engine can't run: why, and Retry (an open starts a stopped engine again).
 fn engine_problem(p: String, retry: bool, this: &WeakEntity<MixerWindow>) -> gpui::Div {
@@ -1333,29 +913,6 @@ fn engine_problem(p: String, retry: bool, this: &WeakEntity<MixerWindow>) -> gpu
                     .on_click(sends(this, MixerCommand::Retry)),
             )
         })
-}
-
-impl MixerWindow {
-    /// Add app's chooser: one chip per running app.
-    fn render_apps(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let apps = self.apps.as_ref()?;
-        let list = div().flex().flex_col().gap_1().child("Which app?");
-        Some(match apps {
-            Ok(a) if a.is_empty() => list.child(div().text_color(rgb(pal().muted)).child("Looking for apps…")),
-            Ok(a) => list.children(a.iter().enumerate().map(|(i, name)| {
-                let pick = name.clone();
-                menu_row(("app", i), format!("Add {name}'s sound"), name.clone()).on_click(cx.listener(
-                    move |m, _, _, cx| {
-                        m.send(MixerCommand::AddApp(pick.clone()));
-                        m.adding = false;
-                        m.apps = None;
-                        cx.notify();
-                    },
-                ))
-            })),
-            Err(why) => list.child(div().text_color(rgb(pal().muted)).child(why.clone())),
-        })
-    }
 }
 
 fn add_input(
@@ -1378,219 +935,7 @@ fn add_input(
     }
 }
 
-impl MixerWindow {
-    /// A slot's menu or picker is open in a strip, which grows with it. (Settings and the mic list lie over the
-    /// console.)
-    pub(super) fn grows(&self) -> bool {
-        matches!(self.open, Some(Open::Actions(_) | Open::Picker(_)))
-    }
-
-    /// The top of the strips' scale: +6 dB, or +18 with a Low latency strip.
-    fn scale_top(&self) -> f64 {
-        self.vm.strips.first().map_or(6.0, |s| f64::from(s.fader_max_db))
-    }
-
-    /// Every fader's height in this window, so strips with more rows don't get shorter faders than their neighbours.
-    fn fader_height(&self, window: &Window) -> f32 {
-        // with a slot's menu open the console grows past the window and scrolls instead
-        if self.grows() {
-            return fader::FADER_H;
-        }
-        // the window less everything else a strip shows. Never so short that the scale loses a number that matters.
-        let rest = self.fit(window).1;
-        (f32::from(window.viewport_size().height) - rest * strip::zoom(window)).clamp(SHORTEST, TALLEST)
-    }
-
-    /// The empty slots each rack shows past its own, in a window taller than the longest fader takes.
-    fn spare_slots(&self, window: &Window) -> usize {
-        let (shown, rest) = self.fit(window);
-        let z = strip::zoom(window);
-        let spare = f32::from(window.viewport_size().height) - rest * z - TALLEST;
-        // the rack is the third row ([`strip::fit_rows`])
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // whole slots of a window's height
-        let slots = (spare / (strip::SLOT_H * z)).max(0.) as usize;
-        if shown < 3 { 0 } else { slots }
-    }
-
-    #[allow(clippy::too_many_lines)] // one strip's element tree
-    fn render_master(
-        &self,
-        height: f32,
-        compact: bool,
-        help: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let this = &cx.weak_entity();
-        let m = &self.vm.master;
-        let now = Instant::now();
-        let (peak, tone) = self.master.readout();
-        // the strips' scale with To call's own +6 as its top, so every 0 is level
-        let top = self.scale_top();
-        let content = pick::output(&self.vm);
-        self.out_picker.update(cx, |p, _| p.set(content));
-        pinned("master", "To call", (pal().accent, look::LED_LISTEN))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(gpui::rems(10. / 16.))
-                    .text_color(rgb(pal().muted))
-                    .child("You hear on"),
-            )
-            .child(div().flex_none().child(self.out_picker.clone()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_color(rgb(pal().muted))
-                            .text_size(gpui::rems(11. / 16.))
-                            .when(!help, gpui::Styled::hidden) // the notes fold away with the strips' rows
-                            .child(m.protect_text.clone()),
-                    )
-                    // a quiet warning, as the dropouts chip
-                    .children(self.loss.clone().map(|hint| {
-                        chip("packet-loss", hint.clone(), hint)
-                            .role(Role::Status)
-                            .text_color(rgb(look::ink(AMBER)))
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .when(!help, gpui::Styled::hidden)
-                            .child(track_chip("Voice track", m.voice_strips))
-                            .child(track_chip("Instrument track", m.instrument_strips)),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(pal().muted))
-                            .text_size(gpui::rems(11. / 16.))
-                            .when(!help, gpui::Styled::hidden)
-                            .child(m.fader_note.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .h(gpui::rems(look::READOUT_H / 16.))
-                    .flex_none()
-                    .text_color(rgb(readout_color(tone)))
-                    .child(peak),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .debug_selector(|| "fader-master".into())
-                    .gap(px(look::FADER_GAP))
-                    .h(px(height))
-                    .child(fader::scale(fader::Travel { top, limit: 6.0 }))
-                    .child(look::meter(
-                        "master-meter",
-                        "To call level".into(),
-                        self.master.now_db,
-                        self.master.held_db,
-                        self.master.clipping(now),
-                        top,
-                        look::METER_W,
-                        height,
-                    ))
-                    // Protect's gain reduction, hanging from the top: its full height is 24 dB
-                    .child(
-                        div()
-                            .id("protect-reduction")
-                            .role(Role::Meter)
-                            .aria_label("Protect gain reduction")
-                            .aria_numeric_value(f64::from(self.reduction))
-                            .w(px(6.))
-                            .h_full()
-                            .rounded(px(3.))
-                            .overflow_hidden()
-                            .bg(rgb(look::well_color()))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(gpui::relative((-self.reduction / 24.0).clamp(0.0, 1.0)))
-                                    .bg(rgb(AMBER)),
-                            ),
-                    ),
-            )
-            .child(
-                pinned_foot(compact)
-                    .child({
-                        let muted = self.friends.call.muted || self.friends.call.deafened;
-                        lamp("call-mute", "Mute to call".into(), "Mute", muted, look::LED_AMBER)
-                            .flex_none()
-                            .on_click(cx.listener(|m, _, _, _| m.toggle_call_mute()))
-                    })
-                    .child(
-                        lamp(
-                            "protect",
-                            "Protect from clipping".into(),
-                            "Protect",
-                            m.protect,
-                            look::LED_GREEN,
-                        )
-                        .flex_none()
-                        .when(compact, |d| d.h(px(look::TAG_H))) // two full lamps spill past a compact foot
-                        .on_click(sends(this, MixerCommand::Protect(!m.protect))),
-                    ),
-            )
-    }
-}
-
-/// The strip pinned at the right ("To call", "You hear"): its frame, colour bar and title.
-fn pinned(id: &'static str, title: &'static str, bar: (u32, u32)) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .role(Role::Group)
-        .aria_label(title)
-        .debug_selector(move || title.into())
-        .w(gpui::rems(crate::widgets::strip::WIDTH / 16.))
-        .flex_none()
-        .m_2() // the lane's padding, so it lines up with the strips
-        .flex()
-        .flex_col()
-        .gap_1()
-        .px_2()
-        .pt_2()
-        .pb_1() // the strips' bottom padding, so the foot rows line up
-        .rounded(px(10.))
-        .bg(gpui::linear_gradient(
-            180.,
-            gpui::linear_color_stop(rgb(pal().panel), 0.),
-            gpui::linear_color_stop(rgb(look::mix(pal().panel, 0x00_0000, 0.08)), 1.),
-        ))
-        .border_1()
-        .border_color(rgb(look::line()))
-        .shadow(vec![look::shadow(
-            4.,
-            12.,
-            if look::light() { 0.2 } else { 0.35 },
-            false,
-        )])
-        .child(
-            crate::widgets::strip::top_bar(gpui::linear_gradient(
-                90.,
-                gpui::linear_color_stop(rgb(bar.0), 0.),
-                gpui::linear_color_stop(rgb(bar.1), 1.),
-            ))
-            .mt(px(-8.))
-            .mx(px(-8.))
-            .mb(px(4.)),
-        )
-        .child(
-            div()
-                .text_size(gpui::rems(13. / 16.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title),
-        )
-}
+impl MixerWindow {}
 
 /// A pinned strip's lamps, at the strips' lamp rows.
 fn pinned_foot(compact: bool) -> gpui::Div {
@@ -1601,56 +946,6 @@ fn pinned_foot(compact: bool) -> gpui::Div {
         .flex()
         .flex_col()
         .gap_1()
-}
-
-/// The lane of strips: every one as tall as the tallest, so tops and rows line up.
-fn lane(compact: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id("lane")
-        .flex_1()
-        .min_w(px(0.))
-        .flex()
-        .items_stretch()
-        .gap(px(if compact { 4. } else { 6. }))
-        .p_2()
-}
-
-/// The console under the header: the lane and the pinned strip, as tall as the window (the faders shrinking to fit),
-/// never below what the strips need (then it scrolls). `open`: with a slot's menu or picker, it grows past the window
-/// instead.
-fn console(
-    open: bool,
-    compact: bool,
-    lane: crate::widgets::Scrollbar,
-    pinned: gpui::Stateful<gpui::Div>,
-) -> crate::widgets::Scrollbar {
-    let rows = div()
-        .id("rows")
-        .flex_1()
-        .min_h(px(0.))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .when(!open, |d| d.h_full().flex_none())
-                .when(open, |d| d.flex_grow(1.).flex_shrink_0())
-                .min_h(px(if compact { ROWS_COMPACT } else { ROWS_MIN }))
-                .flex()
-                .child(lane)
-                .child(pinned),
-        );
-    crate::widgets::scroll("rows-bar", rows)
-}
-
-fn track_chip(name: &'static str, strips: usize) -> impl IntoElement {
-    div()
-        .px_1()
-        .rounded(px(6.))
-        .text_size(gpui::rems(11. / 16.))
-        .bg(rgb(if strips > 0 { pal().row } else { pal().bg }))
-        .text_color(rgb(if strips > 0 { pal().text } else { pal().muted }))
-        .child(format!("{name} · {strips}"))
 }
 
 #[cfg(test)]
@@ -1668,7 +963,7 @@ mod tests {
 
     #[test]
     fn a_strip_shows_as_many_rows_as_fit_in_order() {
-        let shown = |height: f32, slots| strip::fit_rows(height, height < 600.0, slots).0;
+        let shown = |height: f32, slots| rows::fit_rows(height, height < 600.0, slots).0;
         // mic, noise and gate, effects, pan, channels, Low latency, track, what it says
         for (height, rows) in [(300., 0), (354., 1), (394., 2), (430., 3), (468., 4), (520., 6)] {
             assert_eq!(shown(height, 1), rows, "{height}");
@@ -1679,7 +974,7 @@ mod tests {
         assert_eq!(shown(750., 1), 7);
         for height in [342_u16, 520, 600, 640, 680, 750] {
             let h = f32::from(height);
-            let left = h - strip::fit_rows(h, h < 600.0, 1).1;
+            let left = h - rows::fit_rows(h, h < 600.0, 1).1;
             assert!(left >= 100.0, "{h}: a {left} px fader");
         }
     }

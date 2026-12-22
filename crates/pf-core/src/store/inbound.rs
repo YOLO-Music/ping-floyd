@@ -367,6 +367,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             return;
         }
         let linked = a.linked == Some(true);
+        let space = crate::RoomSpace::of(&a);
         let error = a.error;
         self.room.drive_linked = linked;
         self.jam.set_drive_linked(linked);
@@ -375,6 +376,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             email: a.email,
             error: error.clone(),
             linking: self.room.drive.linking && !linked && error.is_none(),
+            space,
         };
     }
 
