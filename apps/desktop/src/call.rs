@@ -403,14 +403,27 @@ pub struct CallView {
 /// How long the device stays held after a sound: a ring's next trill (every 3 s) or a quick second blip finds it open.
 const CUE_LINGER: Duration = Duration::from_secs(5);
 
-/// Holds the engine's device open (the mixer's `InCall`) while a call runs or a cue plays.
+/// Holds the engine's device open (the mixer's `InCall`) while a call runs, a cue plays or a riff records, and
+/// keeps macOS from napping the app for as long (`holding`).
 #[derive(Clone)]
 struct Hold(Arc<Mutex<Held>>);
 
 struct Held {
     call: bool,
     cues: usize,
-    tell: Box<dyn Fn(bool) + Send>,
+    tell: Box<dyn FnMut(bool) + Send>,
+}
+
+/// What `Hold` tells on each change: `begin`'s token lives while it holds.
+fn holding<T: Send + 'static>(
+    begin: impl Fn() -> T + Send + 'static,
+    in_call: impl Fn(bool) + Send + 'static,
+) -> Box<dyn FnMut(bool) + Send> {
+    let mut awake = None;
+    Box::new(move |on| {
+        drop(std::mem::replace(&mut awake, on.then(&begin)));
+        in_call(on);
+    })
 }
 
 impl Hold {
@@ -544,7 +557,7 @@ pub fn spawn(
     let hold = Hold(Arc::new(Mutex::new(Held {
         call: false,
         cues: 0,
-        tell: Box::new(in_call),
+        tell: holding(|| pf_mac::Activity::begin("In a call"), in_call),
     })));
     let muted = Arc::<AtomicBool>::default();
     let bus = taps.bus.map(|r| Bus::new(r, Arc::clone(&muted)));
@@ -1068,5 +1081,38 @@ mod tests {
         assert!(told.try_recv().is_err());
         assert!(lock(&paused).is_empty());
         assert_eq!(lock(&hold.0).cues, 0);
+    }
+
+    /// #1613: awake in a call, let go out of it, and never two activities at once.
+    #[test]
+    fn the_app_is_kept_awake_in_a_call_and_only_once() {
+        struct Token(Arc<Mutex<(u32, u32)>>);
+        impl Drop for Token {
+            fn drop(&mut self) {
+                lock(&self.0).1 += 1;
+            }
+        }
+        let seen = Arc::<Mutex<(u32, u32)>>::default(); // begun, ended
+        let s = Arc::clone(&seen);
+        let begin = move || {
+            lock(&s).0 += 1;
+            Token(Arc::clone(&s))
+        };
+        let hold = Hold(Arc::new(Mutex::new(Held {
+            call: false,
+            cues: 0,
+            tell: holding(begin, |_| {}),
+        })));
+        let now = || *lock(&seen);
+
+        hold.change(|h| h.call = true);
+        hold.change(|h| h.call = true); // another roster change
+        hold.change(|h| h.cues += 1); // a knock in the call
+        hold.change(|h| h.cues -= 1);
+        assert_eq!(now(), (1, 0), "held, once");
+        hold.change(|h| h.call = false);
+        assert_eq!(now(), (1, 1), "released");
+        hold.change(|h| h.call = false);
+        assert_eq!(now(), (1, 1));
     }
 }

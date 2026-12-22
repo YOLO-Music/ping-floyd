@@ -10,8 +10,9 @@ use crate::widgets::picker::{Picked, Picker};
 // shortcut: the pick lasts while the app runs, and a key passes through the window's thread (a few ms); keep it in the
 // jam `Layout` and send from the MIDI thread if people play on it for real
 pub(super) struct Keyboard {
-    /// Open while an input is picked: it lets the input go when it drops.
-    input: Option<pf_midi::Pedal>,
+    /// Open while an input is picked: it lets the input go when it drops. Its keys pass through this process, so
+    /// App Nap is off as long (#1613).
+    input: Option<(pf_midi::Pedal, pf_mac::Activity)>,
     name: Option<String>,
     devices: Vec<String>,
     picker: Entity<Picker>,
@@ -80,7 +81,7 @@ impl JamView {
             match pf_midi::Pedal::open(&name, move |m| {
                 let _ = tx.send(m);
             }) {
-                Ok(p) => self.keyboard.input = Some(p),
+                Ok(p) => self.keyboard.input = Some((p, pf_mac::Activity::begin("Playing a MIDI keyboard"))),
                 Err(e) => {
                     self.keyboard.name = None;
                     self.status = Some(e);
