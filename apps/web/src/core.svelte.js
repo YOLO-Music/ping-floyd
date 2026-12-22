@@ -1,6 +1,6 @@
 // The page's end of pf-core (ADR-026): the latest view models, commands out. Nothing here decides what the room is.
 import { joined, forgotten } from './room-rules.js';
-import init, { App, roomUrl, roomsKept, roomsCut, fileLine, fileKind, scenesFrom, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind } from './pkg/pf_wasm.js';
+import init, { App, roomUrl, roomsMax, roomsCut, fileLine, fileKind, scenesFrom, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind } from './pkg/pf_wasm.js';
 import { showAlerts, applyVm } from './notify.svelte.js';
 import { onFileEvent } from './upload.svelte.js';
 import { onTicket } from './record.svelte.js';
@@ -554,7 +554,7 @@ export function setLook(address, name, pic) {
 }
 export function saveRoom(address, password) {
   const all = joined(saved.rooms, address, password, Date.now());
-  const n = roomsKept(all.map((r) => JSON.stringify(r)));
+  const n = roomsMax();
   keep(all.slice(0, n));
   const said = roomsCut(all.slice(n).map((r) => r.address));
   if (said) notice(said);
