@@ -1,7 +1,5 @@
 //! Searching the chat.
 
-#![allow(clippy::ref_option, clippy::many_single_char_names)]
-
 use serde_json::{Map, Value, json};
 
 use super::{IMAGE_EXT, LINK, SEARCH_HAS, js_len, js_trim, test, truthy};

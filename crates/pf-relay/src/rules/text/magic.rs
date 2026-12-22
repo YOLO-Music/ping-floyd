@@ -1,6 +1,5 @@
 //! Magic words: their list, changes and what a message sets off.
 
-#![allow(clippy::ref_option, clippy::many_single_char_names)]
 use crate::rules::chat::reaction_ok;
 use fancy_regex::{Regex, escape};
 use serde_json::{Map, Value, json};

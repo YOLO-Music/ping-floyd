@@ -1,26 +1,5 @@
 //! Reading and writing the song's JSON as the TypeScript does.
 
-#![allow(
-    missing_docs,
-    clippy::too_many_lines,
-    clippy::float_cmp,
-    clippy::similar_names,
-    clippy::many_single_char_names,
-    clippy::needless_pass_by_value,
-    clippy::items_after_statements,
-    clippy::type_complexity,
-    clippy::too_many_arguments,
-    clippy::unnecessary_wraps,
-    clippy::collapsible_if,
-    clippy::collapsible_else_if,
-    clippy::manual_clamp,
-    clippy::cast_possible_wrap,
-    clippy::option_option,
-    clippy::chunks_exact_to_as_chunks,
-    clippy::doc_markdown,
-    clippy::map_unwrap_or,
-    clippy::single_match_else
-)]
 use crate::rules::{Who, put_by_key};
 
 use serde_json::{Value, json};

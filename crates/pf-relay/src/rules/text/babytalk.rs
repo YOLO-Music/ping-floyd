@@ -1,6 +1,5 @@
 //! Babytalk: how a message reads while it's on.
 
-#![allow(clippy::ref_option, clippy::many_single_char_names)]
 use fancy_regex::{Regex, escape};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
