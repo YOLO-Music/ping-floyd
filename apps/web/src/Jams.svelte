@@ -31,7 +31,7 @@
 
 <section class="jams" aria-label="Jams">
   {#if jam.open && !list}
-    <Song onback={close} />
+    {#key jam.open.id}<Song onback={close} />{/key}
   {:else}
     <Schedule />
     <h3>Songs</h3>

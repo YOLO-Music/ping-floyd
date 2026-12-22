@@ -7,7 +7,10 @@ use crate::platform::Storage;
 /// Most inputs a strip can pick (and the engine opens): In 1 to In 8.
 const CHANNELS: u16 = 8;
 
-/// A device the engine listed.
+/// Before an ASIO driver's name in its id (`pf_audio_io::policy::ASIO_ID`): the engine opens it, no list has it.
+const ASIO_ID: &str = "asio:";
+
+/// A device the engine listed, or an ASIO driver it opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AudioDevice {
     /// The engine's id for it.
@@ -57,12 +60,23 @@ impl Mixer {
                 self.twins.insert(a.id.clone());
             }
         }
+        let outputs: Vec<_> = list.iter().filter(|d| d.outputs > 0).collect();
+        for (a, b) in outputs.iter().flat_map(|a| outputs.iter().map(move |b| (a, b))) {
+            if a.id != b.id && a.name == b.name {
+                self.twins.insert(format!("out:{}", a.id));
+            }
+        }
         if self.twins.len() > known
             && let Ok(text) = serde_json::to_string(&self.twins)
         {
             st.set("twins", &text);
         }
         self.devices = Some(list);
+        self.gone_drivers.clear(); // tried again
+        if let Some(id) = self.picked_output().filter(|id| self.output_pick.as_ref() != Some(id)) {
+            st.set("monitorDevice", &id); // found by its name: its id from now on
+            self.output_pick = Some(id);
+        }
         self.keep_ids(st);
         self.aux_back(st);
         // one unplugged, or back
@@ -212,6 +226,46 @@ impl Mixer {
         self.save_inputs(st);
     }
 
+    /// Remembers the ASIO driver the engine opened, with its channels as they are now: its id.
+    pub(super) fn keep_driver(&mut self, name: &str, inputs: u16, outputs: u16, st: &impl Storage) -> String {
+        let now = driver(name, inputs, outputs);
+        let id = now.id.clone();
+        if !self.drivers.contains(&now) {
+            self.drivers.retain(|d| d.id != id);
+            self.drivers.push(now);
+            let all: Vec<_> = (self.drivers.iter()).map(|d| (&d.name, d.inputs, d.outputs)).collect();
+            if let Ok(text) = serde_json::to_string(&all) {
+                st.set("drivers", &text);
+            }
+        }
+        id
+    }
+
+    /// The device `id` a strip can run on: a listed one, or an ASIO driver.
+    fn input_device(&self, id: &str) -> Option<&AudioDevice> {
+        (self.listed().iter().chain(self.drivers_here())).find(|d| d.id == id && d.inputs > 0)
+    }
+
+    /// The ASIO drivers the picker offers: those opened on this computer before, but none that just didn't open.
+    fn drivers_here(&self) -> impl Iterator<Item = &AudioDevice> {
+        (self.drivers.iter()).filter(|d| !self.gone_drivers.contains_key(&d.id))
+    }
+
+    /// The output picked, while it's there: by its id, else the only one with its name (a USB one has another id in
+    /// another port), unless either was ever connected beside one named the same.
+    fn picked_output(&self) -> Option<String> {
+        let id = self.output_pick.as_ref()?;
+        let outputs = || self.outputs_now().iter().filter(|d| d.outputs > 0);
+        if outputs().any(|d| d.id == *id) {
+            return Some(id.clone());
+        }
+        let twin = |id: &str| self.twins.contains(&format!("out:{id}"));
+        let mut like = outputs().filter(|d| !d.name.is_empty() && Some(&d.name) == self.output_name.as_ref());
+        like.next()
+            .filter(|d| like.next().is_none() && !twin(id) && !twin(&d.id))
+            .map(|d| d.id.clone())
+    }
+
     /// The devices friends can play on: as plugged in now, also while a take holds back what concerns the inputs.
     fn outputs_now(&self) -> &[AudioDevice] {
         self.held_list.as_deref().unwrap_or(self.listed())
@@ -221,17 +275,18 @@ impl Mixer {
     /// for a device without an output pair (a built-in mic), the system's default output, else (a platform that
     /// can't say) the first listed one with a pair. During a take, the one in use for as long as it's there.
     pub(super) fn output_device(&self) -> Option<String> {
-        let own = self.own_device()?.id.clone();
+        let Some(own) = self.own_device().map(|d| d.id.clone()) else {
+            return self.picked_output();
+        };
         let list = self.outputs_now();
         match &self.take_output {
             Some(id) if id.is_empty() && self.own_pair() => return None,
             Some(id) if list.iter().any(|d| d.id == *id && d.outputs > 0) => return Some(id.clone()),
             _ => {}
         }
-        let picked =
-            (self.output_pick.as_ref()).filter(|id| **id != own && list.iter().any(|d| d.id == **id && d.outputs > 0));
+        let picked = self.picked_output().filter(|id| *id != own);
         if picked.is_some() {
-            return picked.cloned();
+            return picked;
         }
         if self.own_pair() {
             return None;
@@ -260,9 +315,7 @@ impl Mixer {
 
     /// The device picked for friends isn't there: which one, and where they play meanwhile.
     pub(super) fn output_unplugged(&self) -> Option<String> {
-        let id = self.output_pick.as_ref()?;
-        let list = self.outputs_now();
-        if list.is_empty() || list.iter().any(|d| d.id == *id && d.outputs > 0) {
+        if self.output_pick.is_none() || self.outputs_now().is_empty() || self.picked_output().is_some() {
             return None;
         }
         let name = self.output_name.as_deref().unwrap_or("The output you picked");
@@ -272,19 +325,19 @@ impl Mixer {
 
     /// The devices friends can play on, as chips: the strips' own (when it has an output pair), then the others.
     pub(super) fn output_devices_vm(&self) -> Vec<DeviceChoiceVm> {
-        let Some(own) = self.own_device() else {
-            return vec![];
-        };
+        let own = self.own_device();
+        let is_own = |d: &AudioDevice| own.is_some_and(|o| o.id == d.id);
         let elsewhere = self.output_device();
-        self.outputs_now()
-            .iter()
-            .filter(|d| if d.id == own.id { d.outputs >= 2 } else { d.outputs > 0 })
+        // an ASIO driver is in no list; only the strips' own can play friends
+        (own.filter(|d| is_driver(&d.id)).into_iter())
+            .chain(self.outputs_now())
+            .filter(|d| if is_own(d) { d.outputs >= 2 } else { d.outputs > 0 })
             .map(|d| {
-                let picked = elsewhere.as_ref().map_or(d.id == own.id, |e| *e == d.id);
+                let picked = elsewhere.as_ref().map_or(is_own(d), |e| *e == d.id);
                 DeviceChoiceVm {
                     label: format!("Hear friends on {}", d.name),
                     // empty: back on the device the strips run on
-                    id: if d.id == own.id { String::new() } else { d.id.clone() },
+                    id: if is_own(d) { String::new() } else { d.id.clone() },
                     name: d.name.clone(),
                     detail: if d.default_output {
                         format!("{} out · system default", d.outputs)
@@ -300,7 +353,7 @@ impl Mixer {
     /// Runs the strips on the device `id`: every device strip's source becomes it, and an input it doesn't have goes
     /// back to In 1 + 2 (In 1 on a one-input device).
     fn pick_device(&mut self, id: &str, st: &impl Storage) -> Vec<EngineChange> {
-        let Some(d) = self.listed().iter().find(|d| d.id == id && d.inputs > 0).cloned() else {
+        let Some(d) = self.input_device(id).cloned() else {
             return vec![];
         };
         for s in self.strips.iter_mut().filter(|s| s.aux().is_none()) {
@@ -322,12 +375,12 @@ impl Mixer {
     /// Strip `strip` alone on the device `id`, In 1 + 2 of it: another one than the others' plays in an aux slot,
     /// unless it's the lead (then the engine moves to it). A DAW strip on a cable stays on one.
     fn pick_strip_device(&mut self, strip: StripId, id: &str, st: &impl Storage) -> Vec<EngineChange> {
-        let d = self.listed().iter().find(|d| d.id == id && d.inputs > 0).cloned();
+        let d = self.input_device(id).cloned();
         let i = self.at(strip).filter(|&i| self.strips[i].input.app.is_none());
         let (Some(d), Some(i)) = (d, i) else {
             return vec![];
         };
-        let cable = self.strips[i].daw() && is_cable(&d.name);
+        let cable = self.strips[i].daw() && is_cable(&d.name) && !is_driver(&d.id);
         let input = &mut self.strips[i].input;
         input.rest.remove("cable");
         if cable {
@@ -347,6 +400,9 @@ impl Mixer {
     /// named the same. A replugged mic under Windows' new number ("2- …") can't be told from a second one alike: the
     /// strip asks ([`Self::pick_mic`]).
     fn find_input(&self, id: &str, label: &str) -> Option<&AudioDevice> {
+        if is_driver(id) {
+            return self.drivers_here().find(|d| d.id == id);
+        }
         let by_id = (self.listed().iter()).find(|d| d.inputs > 0 && !id.is_empty() && d.id == id);
         by_id.or_else(|| {
             let named =
@@ -387,6 +443,9 @@ impl Mixer {
     /// system's default, or not picked yet, is only while there's no input at all.
     pub(super) fn missing(&self, s: &super::Strip) -> bool {
         let named = s.input.label.as_ref().is_some_and(|l| !l.is_empty()) && !follows_default(&s.input);
+        if s.aux().is_none() && self.gone_drivers.contains_key(&s.input.id) {
+            return true; // before the list too, or it would be opened again and again
+        }
         s.aux().is_none()
             && !self.listed().is_empty()
             && (named || !self.listed().iter().any(|d| d.inputs > 0))
@@ -470,18 +529,18 @@ impl Mixer {
         self.devices.as_deref().unwrap_or_default()
     }
 
-    /// The listed device the strips run on: the one the engine opened (its name can be another API's, an ASIO
-    /// driver's, so only a listed one), else the one the lead strip asks for, by id, then by name.
+    /// The device the strips run on: the listed one the engine opened, else the one the lead strip asks for, by id, then
+    /// by name (its ASIO driver may run in its place), else the ASIO driver the engine opened by itself.
     pub(super) fn current_device(&self) -> Option<&AudioDevice> {
         let list = self.listed();
         // of two named alike, the lead's
         let by_name =
             |n: &str| (self.lead_device().filter(|d| d.name == n)).or_else(|| list.iter().find(|d| d.name == n));
-        self.device
-            .name
-            .as_deref()
+        let driver = self.device.driver.as_ref();
+        (self.device.name.as_deref().filter(|_| driver.is_none()))
             .and_then(by_name)
             .or_else(|| self.lead_device())
+            .or_else(|| self.drivers.iter().find(|d| Some(&d.id) == driver))
     }
 
     /// The listed device the lead strip asks for (by id, then name): what the next open is for, whatever the engine
@@ -548,7 +607,7 @@ impl Mixer {
 
     pub(super) fn devices_vm(&self) -> (Vec<DeviceChoiceVm>, Option<String>) {
         let on = self.current_device().map(|d| d.id.clone());
-        let list: Vec<_> = (self.listed().iter())
+        let list: Vec<_> = (self.listed().iter().chain(self.drivers_here()))
             .filter(|d| d.inputs > 0)
             .map(|d| {
                 let detail = format!("{} in · {} out", d.inputs, d.outputs);
@@ -610,6 +669,31 @@ impl Mixer {
         }
         out
     }
+}
+
+/// An ASIO driver's id.
+pub(super) fn is_driver(id: &str) -> bool {
+    id.starts_with(ASIO_ID)
+}
+
+fn driver(name: &str, inputs: u16, outputs: u16) -> AudioDevice {
+    AudioDevice {
+        id: format!("{ASIO_ID}{name}"),
+        name: name.to_owned(),
+        inputs,
+        outputs,
+        loopback: None,
+        default_output: false,
+        default_input: false,
+    }
+}
+
+/// The ASIO drivers opened before, as [`Mixer::keep_driver`] saved them.
+pub(super) fn saved_drivers(st: &impl Storage) -> Vec<AudioDevice> {
+    let all: Vec<(String, u16, u16)> = (st.get("drivers"))
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    all.iter().map(|(n, i, o)| driver(n, *i, *o)).collect()
 }
 
 /// A device's name without the number Windows puts before a device it saw on another port ("Microphone (2- Scarlett Solo

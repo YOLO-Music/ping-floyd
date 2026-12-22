@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use super::rail::{rail_icons, room_face};
 use super::{Focus, Shell, button, pal, problem_text, quiet, retry_text};
 use crate::account_store::SyncStorage;
-use crate::rooms::{Saved, SavedRoom, room_id};
+use crate::rooms::{SavedRoom, room_id};
 use crate::settings_nav::Section;
 use crate::update::update_box;
 use crate::widgets::TextInput;
@@ -144,8 +144,12 @@ impl Shell {
         if self.acct.vm.ready
             && let Some(r) = self.acct.launch.take()
         {
-            let name = self.saved.name.clone();
-            self.join(&name, &r.address, &r.password, true, cx);
+            // the sync may have brought a new password, or forgotten the room elsewhere: then the join screen stays
+            self.reload_saved(cx);
+            if let Some(r) = self.saved.find(&r.address).cloned() {
+                let name = self.saved.name.clone();
+                self.join(&name, &r.address, &r.password, true, cx);
+            }
         }
         cx.notify();
     }
@@ -231,7 +235,7 @@ impl Shell {
                 );
             }
             AccountEvent::SettingsChanged => self.reload_synced(cx),
-            AccountEvent::ListsChanged => self.lists_changed(),
+            AccountEvent::ListsChanged => self.lists_changed(cx),
             AccountEvent::SignedOut => {
                 self.reload_synced(cx); // "remove my rooms" may have emptied them
                 self.account_mode(super::account::Mode::SignIn, cx); // not left on Create account
@@ -257,9 +261,29 @@ impl Shell {
     }
 
     /// Rooms added elsewhere arrive with the lists.
-    fn lists_changed(&mut self) {
-        self.saved = Saved::load(&self.settings);
+    fn lists_changed(&mut self, cx: &mut Context<Self>) {
+        self.reload_saved(cx);
         self.reread_mixer();
+    }
+
+    /// Your rooms, the name and admin keys again. A password changed on another computer replaces the old one in the
+    /// form and in a join on its way too: joining with the old one must not pass for a newly typed password.
+    fn reload_saved(&mut self, cx: &mut Context<Self>) {
+        let was = self.saved.clone();
+        self.saved.reload();
+        let changed = |address: &str, password: &str| {
+            let (old, new) = (was.find(address)?, self.saved.find(address)?);
+            (password == old.password && new.password != old.password).then(|| new.password.clone())
+        };
+        let typed = self.address.read(cx).text().to_string();
+        let in_form = changed(&typed, self.password.read(cx).text());
+        let joining = (self.joining.as_ref()).and_then(|j| changed(&j.address, &j.password));
+        if let (Some(j), Some(pw)) = (self.joining.as_mut(), joining) {
+            j.password = pw;
+        }
+        if let Some(pw) = in_form {
+            self.password.update(cx, |t, cx| t.set_text(&pw, cx));
+        }
     }
 
     /// The mixer reads its saved scenes, presets and account racks again: a sync may have changed them.
@@ -274,7 +298,7 @@ impl Shell {
     /// The account changed Your rooms or the name: read them again (the rejoin today's reload does isn't needed: the room
     /// you're in stays).
     fn reload_synced(&mut self, cx: &mut Context<Self>) {
-        self.saved = Saved::load(&self.settings);
+        self.reload_saved(cx);
         self.reread_mixer();
         // the account brought your status, chat font, picture, theme, accent and Saved: read them again
         let mut me = crate::me::MeFile::load(&self.settings);
@@ -1004,7 +1028,7 @@ mod shell_tests {
     use gpui::TestAppContext;
     use pf_core::{AccountEvent, AccountVm, Command, SignedInVm};
 
-    use super::super::harness::shell;
+    use super::super::harness::{harness_dir, shell};
 
     #[gpui::test]
     fn a_private_servers_card_folds_the_room_fields_and_remembers_opening_them(cx: &mut TestAppContext) {
@@ -1117,5 +1141,68 @@ mod shell_tests {
             })
             .collect();
         assert_eq!(joins, ["Cara"]);
+    }
+
+    /// Two computers, one account: the room's password was changed on the other one while this one was off.
+    #[gpui::test]
+    fn launch_joins_with_the_password_the_sync_brought_and_keeps_it(cx: &mut TestAppContext) {
+        let old = r#"[{"address":"jam","password":"old","t":1}]"#;
+        let dir = harness_dir("launch-pw");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("rooms.json"), old).unwrap();
+        std::fs::write(dir.join("name.txt"), "Ann").unwrap();
+        let mut h = shell("launch-pw", false, cx);
+        // the account's sync wrote it, then says it's ready; its event comes later
+        std::fs::write(dir.join("rooms.json"), r#"[{"address":"jam","password":"new","t":5}]"#).unwrap();
+        let ready = AccountVm {
+            ready: true,
+            ..AccountVm::default()
+        };
+        h.window.update(cx, |s, _, cx| s.set_account(ready, cx)).unwrap();
+        let join = std::iter::from_fn(|| h.commands.try_recv().ok())
+            .find_map(|c| if let Command::Join(j) = c { Some(j) } else { None })
+            .unwrap();
+        assert_eq!(join.password, "new");
+        h.window
+            .update(cx, |s, _, cx| {
+                let joined = || pf_core::RoomVm {
+                    phase: pf_core::Phase::Joined,
+                    ..pf_core::RoomVm::default()
+                };
+                s.set_room(joined(), cx);
+                let r = s.saved.rooms[0].clone();
+                assert_eq!((r.password.as_str(), r.p), ("new", Some(5)));
+                // changed again there, while a join with this one is on its way: the form and the join follow
+                s.join("Ann", "jam", "new", false, cx);
+                std::fs::write(
+                    dir.join("rooms.json"),
+                    r#"[{"address":"jam","password":"newer","t":9}]"#,
+                )
+                .unwrap();
+                s.lists_changed(cx);
+                assert_eq!(s.password.read(cx).text(), "newer");
+                s.set_room(joined(), cx);
+                let r = s.saved.rooms[0].clone();
+                assert_eq!((r.password.as_str(), r.p), ("newer", Some(9)));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_save_that_fails_is_said_and_saved_is_not(cx: &mut TestAppContext) {
+        let h = shell("not-saved", false, cx);
+        h.window
+            .update(cx, |s, _, _| {
+                std::fs::create_dir_all(&s.settings).unwrap();
+                std::fs::create_dir_all(s.settings.join("rooms.json")).unwrap(); // nothing can be written there
+                s.entered = true;
+                s.current = Some("jam".into());
+                s.new_password = Some("new".into());
+                s.info = None;
+                s.got_notice("Password changed. People here stay.");
+                assert!(s.notice.as_ref().unwrap().starts_with("Couldn't save the new password"));
+                assert_eq!(s.info, None);
+            })
+            .unwrap();
     }
 }

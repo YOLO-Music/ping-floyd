@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::{fs, io};
 
 use pf_core::RoomUrl;
@@ -23,6 +24,10 @@ pub struct SavedRoom {
     /// When it was saved (ms), as `t` in today's file.
     #[serde(default)]
     pub t: u64,
+    /// When this password was saved, if before `t`: joining again moves `t` but proves nothing about the password (the
+    /// server lets a remembered person in with any), so of two computers' passwords the later `p` is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p: Option<u64>,
 }
 
 /// The display name and picture a saved room last said it has (#621, #622), for the rail before connecting. Next's own
@@ -47,6 +52,8 @@ pub struct Saved {
     pub name: String,
     /// Admin keys by room URL.
     keys: BTreeMap<String, String>,
+    /// The room last joined on this computer. Not synced: the list's order follows every computer's joins.
+    last: String,
     /// Looks by room id.
     looks: BTreeMap<String, Look>,
 }
@@ -79,11 +86,10 @@ pub fn room_url(server: &str, address: &str) -> RoomUrl {
     })
 }
 
-/// Files that are there but couldn't be read: what's in them is unknown, so nothing writes over them until a restart.
+/// Files a copy in memory was to be made of, that couldn't be read: that copy is blank, so it's never written over them.
 static UNREADABLE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
-/// `path`'s bytes, trying again for a moment (a scanner or a backup may hold it). A file that still can't be read is
-/// never written this run (`writable`).
+/// `path`'s bytes, trying again for a moment (a scanner or a backup may hold it).
 pub(crate) fn read_settled(path: &Path) -> io::Result<Vec<u8>> {
     let mut tries = 0;
     loop {
@@ -92,9 +98,6 @@ pub(crate) fn read_settled(path: &Path) -> io::Result<Vec<u8>> {
                 tries += 1;
                 if tries == 4 {
                     tracing::warn!("reading {}: {e}; leaving it as it is", path.display());
-                    if let Ok(mut u) = UNREADABLE.lock() {
-                        u.insert(path.to_path_buf());
-                    }
                     return Err(e);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -104,9 +107,22 @@ pub(crate) fn read_settled(path: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
+/// Notes whether the copy in memory of `path` holds what the file does (`writable`).
+pub(crate) fn loaded(path: &Path, ok: bool) {
+    if let Ok(mut u) = UNREADABLE.lock() {
+        if ok {
+            u.remove(path);
+        } else {
+            u.insert(path.to_path_buf());
+        }
+    }
+}
+
 pub(crate) fn writable(path: &Path) -> io::Result<()> {
     if UNREADABLE.lock().is_ok_and(|u| u.contains(path)) {
-        return Err(io::Error::other("it couldn't be read, so it isn't written over"));
+        return Err(io::Error::other(
+            "the file couldn't be read, so it isn't written over. Restart the app to try again.",
+        ));
     }
     Ok(())
 }
@@ -125,30 +141,47 @@ pub(crate) fn cant_read(dir: &Path) -> Option<String> {
     })
 }
 
-/// Writes `bytes` to `path` through a temp file and a rename, so a crash leaves the old file or the new one, never half.
+/// Writes a copy kept in memory to its file (`write_fresh`), unless that copy never held what the file does.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     writable(path)?;
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)
+    write_fresh(path, bytes)
+}
+
+/// Writes `bytes` to `path` through a temp file and a rename, so a crash leaves the old file or the new one, never half.
+/// For what was just read from the file; a copy kept in memory goes by `write_atomic`.
+pub(crate) fn write_fresh(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // each write its own: the app and the account task may save one file at once
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let tmp = path.with_extension(format!("{}.tmp", NEXT.fetch_add(1, Ordering::Relaxed)));
+    let done = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// Reads a JSON file into a copy kept in memory: one that can't be read is the default, and is never written over.
+pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+    let read = read_fresh(path);
+    loaded(path, read.is_ok());
+    read.unwrap_or_default()
 }
 
 /// Reads a JSON file. A file that is missing is the default. One that won't parse is set aside as `<file>.bad-<ms>`
 /// (never overwritten by the next save) and the default is used.
-pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
-    let Ok(bytes) = read_settled(path) else {
-        return T::default();
+pub(crate) fn read_fresh<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+    let bytes = match read_settled(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
+        read => read?,
     };
-    serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+    serde_json::from_slice(&bytes).or_else(|e| {
         let ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
         let bad = path.with_extension(format!("json.bad-{ms}"));
         tracing::warn!("{} is damaged ({e}); kept as {}", path.display(), bad.display());
-        if let Err(e) = fs::rename(path, &bad) {
-            tracing::warn!("setting it aside: {e}");
-        }
-        T::default()
+        fs::rename(path, &bad)?;
+        Ok(T::default())
     })
 }
 
@@ -173,17 +206,31 @@ impl Saved {
     /// Reads `dir`. A missing file is an empty list; a damaged one is kept as `.bad-<time>` and not overwritten.
     #[must_use]
     pub fn load(dir: &Path) -> Self {
-        let name = fs::read_to_string(dir.join("name.txt"))
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+        let name = read_text(&dir.join("name.txt"));
+        loaded(&dir.join("name.txt"), name.is_ok());
         Self {
             dir: dir.to_path_buf(),
             rooms: read_json(&dir.join("rooms.json")),
-            name,
+            name: name.unwrap_or_default(),
             keys: read_json(&dir.join("admin-keys.json")),
+            last: read_text(&dir.join("last-room.txt")).unwrap_or_default(),
             looks: read_json(&dir.join("room-looks.json")),
         }
+    }
+
+    /// Reads the files again (the account may have changed them). What can't be read now stays as it is here.
+    pub fn reload(&mut self) {
+        fn again<T>(path: &Path, read: io::Result<T>, here: &mut T) {
+            if let Ok(new) = read {
+                *here = new;
+                loaded(path, true);
+            }
+        }
+        let at = |f: &str| self.dir.join(f);
+        let (rooms, name, keys) = (at("rooms.json"), at("name.txt"), at("admin-keys.json"));
+        again(&rooms, read_fresh(&rooms), &mut self.rooms);
+        again(&name, read_text(&name), &mut self.name);
+        again(&keys, read_fresh(&keys), &mut self.keys);
     }
 
     /// The saved room the user typed, ignoring case (a host's address is kept as typed).
@@ -193,30 +240,53 @@ impl Saved {
         self.rooms.iter().find(|r| r.address.eq_ignore_ascii_case(&id))
     }
 
-    /// The room to open at launch: the newest, if it is a named room (a friend's host is often off and would sit retrying
-    /// every launch) and a name is saved (boot.js).
+    /// The room to open at launch: the last joined here (else the newest), if it is a named room (a friend's host is often
+    /// off and would sit retrying every launch) and a name is saved (boot.js).
     #[must_use]
     pub fn launch(&self) -> Option<&SavedRoom> {
-        self.rooms
-            .first()
+        (self.rooms.iter().find(|r| r.address == self.last))
+            .or(self.rooms.first())
             .filter(|r| is_room(&r.address) && !self.name.is_empty())
     }
 
-    /// Puts a room first (replacing its older entry) and remembers the name.
+    /// Puts a joined room first (replacing its older entry) and remembers the name. Its saved password joining again, or
+    /// none typed, doesn't make that password any newer (`SavedRoom::p`).
     pub fn remember(&mut self, address: &str, password: &str, name: &str, now_ms: u64) -> io::Result<()> {
         let id = room_id(address);
+        let (password, p) = match self.find(&id) {
+            Some(had) if password.is_empty() || password == had.password => {
+                (had.password.clone(), Some(had.p.unwrap_or(had.t)))
+            }
+            _ => (password.to_string(), None),
+        };
         self.rooms.retain(|r| !r.address.eq_ignore_ascii_case(&id));
+        self.last.clone_from(&id);
         self.rooms.insert(
             0,
             SavedRoom {
                 address: id,
-                password: password.to_string(),
+                password,
                 t: now_ms,
+                p,
             },
         );
         self.rooms.truncate(KEEP);
+        self.write()?;
+        write_atomic(&self.dir.join("last-room.txt"), self.last.as_bytes())?;
+        self.set_name(name)
+    }
+
+    /// A password this computer set for the room, which the room took: newer than any other, even one saved before.
+    pub fn changed(&mut self, address: &str, password: &str, now_ms: u64) -> io::Result<()> {
+        let (id, name) = (room_id(address), self.name.clone());
+        self.rooms.retain(|r| r.address != id);
+        self.remember(&id, password, &name, now_ms)
+    }
+
+    /// Remembers the name.
+    pub fn set_name(&mut self, name: &str) -> io::Result<()> {
         self.name = name.trim().to_string();
-        self.write()
+        write_atomic(&self.dir.join("name.txt"), self.name.as_bytes())
     }
 
     /// Forgets a room (case-insensitively), with its admin key.
@@ -297,8 +367,15 @@ impl Saved {
         write_atomic(
             &self.dir.join("rooms.json"),
             serde_json::to_string(&self.rooms)?.as_bytes(),
-        )?;
-        write_atomic(&self.dir.join("name.txt"), self.name.as_bytes())
+        )
+    }
+}
+
+/// A text file, trimmed; a missing one is empty.
+fn read_text(path: &Path) -> io::Result<String> {
+    match read_settled(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        read => Ok(String::from_utf8_lossy(&read?).trim().to_string()),
     }
 }
 
@@ -401,7 +478,7 @@ mod tests {
         s.set_key("ws://h/room/jam", "k1").unwrap();
         let mut names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         names.sort();
-        assert_eq!(names, ["admin-keys.json", "name.txt", "rooms.json"]);
+        assert_eq!(names, ["admin-keys.json", "last-room.txt", "name.txt", "rooms.json"]);
         assert_eq!(Saved::load(&dir).key_for("ws://h/room/jam").as_deref(), Some("k1"));
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -432,6 +509,42 @@ mod tests {
     }
 
     #[test]
+    fn joining_again_never_makes_the_saved_password_newer() {
+        let dir = tmp("again");
+        let mut s = Saved::load(&dir);
+        s.remember("jam", "pw", "Ann", 1).unwrap();
+        s.remember("jam", "pw", "Ann", 5).unwrap();
+        s.remember("jam", "", "Ann", 6).unwrap();
+        let r = Saved::load(&dir).rooms[0].clone();
+        assert_eq!((r.password.as_str(), r.t, r.p), ("pw", 6, Some(1)));
+        s.remember("jam", "new", "Ann", 7).unwrap();
+        let r = Saved::load(&dir).rooms[0].clone();
+        assert_eq!((r.password.as_str(), r.t, r.p), ("new", 7, None));
+        s.remember("jam", "new", "Ann", 8).unwrap();
+        s.changed("jam", "new", 9).unwrap();
+        let r = Saved::load(&dir).rooms[0].clone();
+        assert_eq!((r.t, r.p), (9, None), "set again on purpose");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn launch_opens_the_room_last_joined_here_not_the_one_another_computer_joined() {
+        let dir = tmp("last");
+        let mut s = Saved::load(&dir);
+        s.remember("theirs", "pw", "Ann", 1).unwrap();
+        s.remember("ours", "pw", "Ann", 2).unwrap();
+        // a sync puts the other computer's newer join first
+        let synced = r#"[{"address":"theirs","password":"pw","t":9},{"address":"ours","password":"pw","t":2}]"#;
+        fs::write(dir.join("rooms.json"), synced).unwrap();
+        s.reload();
+        assert_eq!(s.launch().unwrap().address, "ours");
+        assert_eq!(Saved::load(&dir).launch().unwrap().address, "ours");
+        s.forget("ours").unwrap();
+        assert_eq!(s.launch().unwrap().address, "theirs");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn bad_addresses_get_todays_words() {
         assert!(address_error("jam").is_none());
         assert!(address_error("10.0.0.2:9000").is_none());
@@ -458,6 +571,19 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"a":"made-up"}"#);
         assert!(cant_read(&dir).unwrap().contains("admin-keys.json"));
+        // reading it again brings what it holds: then it can be saved
+        s.reload();
+        s.set_key("c", "k").unwrap();
+        let back = Saved::load(&dir);
+        assert_eq!(
+            (back.key_for("a"), back.key_for("c")),
+            (Some("made-up".into()), Some("k".into()))
+        );
+        // a copy that was read stays, and still saves, when a later read fails
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        s.reload();
+        s.set_key("d", "k").unwrap();
+        assert_eq!(Saved::load(&dir).key_for("a").as_deref(), Some("made-up"));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

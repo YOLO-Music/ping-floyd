@@ -490,6 +490,193 @@ async function recording() {
   await ph.close();
   await back.close();
 }
+// --- A song's chat and jam voice under it (#631), and notes pinned to a track (#836) ---
+async function songsAndNotes() {
+  const room = `tree${Date.now().toString(36)}`;
+  const enter = async (p, name, theme) => {
+    await p.go(SITE);
+    await p.evaluate(theme ? `localStorage.theme = ${JSON.stringify(theme)}` : `delete localStorage.theme`);
+    await p.go(SITE);
+    await p.until(`return !!$('.join-card') || !!$('.composer textarea')`, 15000);
+    if (await p.evaluate(`return !!$('.join-card')`)) await join(p, room, name);
+    await p.until(`return !!$('.composer textarea')`, 15000);
+  };
+  const r = await page(false, chromes[2]);
+  await enter(r, 'rio');
+  const sam = client(room, { port: WR });
+  await sam.join('sam', 'pf-web-test-pw');
+  await sam.next('welcome');
+  const made = async (name) => {
+    await sam.send({ t: 'jam', do: 'new', name, bpm: 120 });
+    return (await sam.next('jamSong')).song.id;
+  };
+  const demo = await made('Demo tape'),
+    night = await made('Night drive'),
+    sunday = await made('Sunday set');
+  // a 2 s take that starts at 2 s on Demo tape
+  await sam.send({ t: 'jam', do: 'open', song: demo });
+  await sam.next('jamSong');
+  const wav = Buffer.alloc(44 + 192000);
+  wav.write('RIFF');
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(48000, 24);
+  wav.writeUInt32LE(96000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(192000, 40);
+  await sam.send({ t: 'jam', do: 'upload', song: demo, ext: 'wav', size: wav.length, name: 'Keys', start: 96000, in: 0, length: 96000, req: 1 });
+  const { ticket } = await sam.next('jamTicket');
+  await fetch(`${SITE}/room/${room}/jam/${ticket}`, { method: 'POST', body: wav });
+  let song;
+  do song = (await sam.next('jamSong')).song;
+  while (!song.tracks[0]?.clips.length);
+  const [track] = song.tracks,
+    [clip] = track.clips;
+  await sam.send({ t: 'voice', joined: true, channel: `jam:${night}` });
+  await sam.send({ t: 'chat', channel: `jam:${sunday}`, text: 'set list is up @rio' });
+
+  const row = (kind, id) => `$('[data-row="${kind}:${id}"]')`;
+  const open = (p, id) => p.evaluate(`return ${row('song', id)}?.getAttribute('aria-expanded')`);
+  const setOpen = async (p, id, want) => ((await open(p, id)) !== String(want) && (await click(p, `[data-node="${id}"] .fold`)), sleep(100));
+  await r.until(`return ${row('voice', night)} && $('[data-node="${night}"] .in-voice-list li')`, 15000);
+  check('song tree: the songs are under Jams, with a song somebody is jamming in open and the others closed', (await open(r, night)) === 'true' && (await open(r, demo)) === 'false' && (await open(r, sunday)) === 'false', await r.evaluate(`return $('.song-tree')?.textContent ?? 'no tree'`));
+  check('song tree: who is in a song’s voice is listed under it', await r.evaluate(`return /sam/.test($('[data-node="${night}"] .song-people')?.textContent ?? '')`));
+  check('song tree: a closed song with an unread chat shows your @-count', await r.until(`return ${row('song', sunday)}.querySelector('.badge')?.textContent === '1' && ${row('song', sunday)}.classList.contains('unread')`, 10000), await r.evaluate(`return ${row('song', sunday)}.outerHTML`));
+  // the keyboard: one Tab stop, the arrows as a tree
+  const press = (k) => r.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: '${k}', bubbles: true, cancelable: true }))`);
+  const focused = () => r.evaluate(`return document.activeElement.dataset.row`);
+  check('song tree: it is one Tab stop', (await r.evaluate(`return $$('.song-tree [role=treeitem][tabindex="0"]').length === 1 && $$('.song-tree .fold').every((b) => b.tabIndex === -1)`)) === true);
+  const first = await r.evaluate(`return $('.song-tree [role=treeitem]').dataset.row.split(':')[1]`);
+  await r.evaluate(`$('.song-tree [role=treeitem]').focus()`);
+  const walked = [];
+  const step = async (k) => (await press(k), await sleep(150), walked.push(`${k}:${await focused()}:${await open(r, first)}`));
+  const before = await open(r, first);
+  if (before === 'true') await step('ArrowLeft');
+  walked.length = 0;
+  for (const k of ['ArrowRight', 'ArrowRight', 'ArrowLeft', 'ArrowLeft', 'ArrowDown', 'ArrowUp']) await step(k);
+  const [s0, c0] = [`song:${first}`, `chat:${first}`];
+  check('song tree: Right opens a song then goes into it, Left goes back up then closes it, Up and Down move', walked[0] === `ArrowRight:${s0}:true` && walked[1] === `ArrowRight:${c0}:true` && walked[2] === `ArrowLeft:${s0}:true` && walked[3] === `ArrowLeft:${s0}:false` && !walked[4].includes(s0) && walked[5] === `ArrowUp:${s0}:false`, walked.join(' '));
+  // closed by hand stays closed, on this device
+  await click(r, `[data-node="${night}"] .fold`);
+  await enter(r, 'rio');
+  await r.until(`return !!${row('song', night)}`, 15000);
+  await sleep(500);
+  check('song tree: a song closed by hand stays closed after a reload, and says how many are in its voice', (await open(r, night)) === 'false' && (await r.evaluate(`return ${row('song', night)}.querySelector('.in-count')?.textContent.trim()`)) === '1', await r.evaluate(`return ${row('song', night)}.outerHTML`));
+  await click(r, `[data-node="${night}"] .fold`);
+  await click(r, `[data-node="${demo}"] .fold`);
+  await r.until(`return !!${row('voice', demo)}`);
+  await r.evaluate(`${row('voice', demo)}.click()`);
+  check('song tree: Jam voice joins the song’s voice from the sidebar, without opening the song', await r.until(`return /rio/.test($('[data-node="${demo}"] .song-people')?.textContent ?? '') && ${row('voice', demo)}.getAttribute('aria-label') === 'Leave Demo tape jam voice' && !$('.main .song')`, 10000), await r.evaluate(`return $('[data-node="${demo}"]').textContent`));
+  await r.evaluate(`${row('voice', demo)}.click()`);
+  check('song tree: …and leaves it', await r.until(`return !/rio/.test($('[data-node="${demo}"] .song-people')?.textContent ?? '') && !$('.voice-bar')`, 10000));
+  // notes: on the region, on the track, on the whole song, a range on the track, and two close together
+  const note = (n) => sam.send({ t: 'jam', do: 'comment', song: demo, ...n });
+  await note({ at: 144000, track: track.id, clip: clip.id, text: 'late on the two' });
+  await note({ at: 24000, track: track.id, len: 24000, text: 'quiet here' });
+  await note({ at: 288000, text: 'ending drags' });
+  await note({ at: 240000, track: track.id, text: 'nice fill' });
+  await note({ at: 240500, track: track.id, text: 'agreed @rio' });
+  await setOpen(r, sunday, true);
+  await r.until(`return !!${row('chat', sunday)}`);
+  await r.evaluate(`${row('chat', sunday)}.click()`);
+  check('song tree: Chat opens the song at its chat, ready to type, and reads it', await r.until(`return $('.main .song h2')?.textContent === 'Sunday set' && document.activeElement === $('.song-chat input') && /set list is up/.test($('.song-chat').textContent) && !${row('chat', sunday)}.querySelector('.badge, .song-dot')`, 10000), await r.evaluate(`return [$('.main .song h2')?.textContent, document.activeElement.outerHTML.slice(0, 80), ${row('chat', sunday)}.outerHTML].join(' | ')`));
+  await r.evaluate(`${row('song', demo)}.click()`);
+  await r.until(`return $('.main .song h2')?.textContent === 'Demo tape' && $$('.lane .pin').length === 3`, 15000);
+  const marks = () =>
+    r.evaluate(`const lane = $('.lane').getBoundingClientRect(), px = $('.region').getBoundingClientRect(), at = (e) => e.getBoundingClientRect();
+      return { pins: $$('.lane .pin').map((p) => ({ x: at(p).x + at(p).width / 2 - lane.x, w: at(p).width, h: at(p).height, label: p.getAttribute('aria-label') })), per: (px.x - lane.x) / 2, flags: $$('.flag').map((f) => f.getAttribute('aria-label')), laneBands: $$('.lane-band').length, bands: $$('.band').length }`);
+  const drawnAs = await marks();
+  const late = drawnAs.pins.find((p) => /late on the two/.test(p.label));
+  check('notes: a region’s and a track’s notes are pins in the lane at their time; one for the whole song stays a ruler flag', Math.abs(late.x - 3 * drawnAs.per) < 2 && /on Keys at bar 2/.test(late.label) && drawnAs.flags.length === 1 && /ending drags/.test(drawnAs.flags[0]), JSON.stringify(drawnAs));
+  check('notes: a range note shades its own lane, and pins too close are one with a count, 44 px', drawnAs.laneBands === 1 && drawnAs.bands === 0 && drawnAs.pins.some((p) => p.label.startsWith('2 notes on Keys')) && drawnAs.pins.every((p) => p.w >= 44 && p.h >= 44), JSON.stringify(drawnAs));
+  check('notes: the list names the track', await r.evaluate(`return $$('.note').some((n) => /late on the two/.test(n.textContent) && /· Keys/.test(n.textContent)) && $$('.note').some((n) => /ending drags/.test(n.textContent) && !/· Keys/.test(n.textContent))`));
+  // the region moves: its note goes with it, the track's notes stay
+  await sam.send({ t: 'jam', do: 'clip', song: demo, track: track.id, clip: clip.id, start: 48000 });
+  const moved = await r.until(`const lane = $('.lane').getBoundingClientRect(), p = $('.pin[aria-label*="late on the two"]')?.getBoundingClientRect(), g = $('.region').getBoundingClientRect(); return !!p && Math.abs((p.x + p.width / 2 - lane.x) - (g.x - lane.x) * 2) < 2`, 10000);
+  check('notes: a region’s note follows the region', moved, JSON.stringify(await marks()));
+  await click(r, '.pin[aria-label*="late on the two"]');
+  check('notes: a tap on a pin opens its note with its actions', await r.until(`const d = $('dialog'); return !!d && /late on the two/.test(d.textContent) && ['Jump', 'Reply', 'Resolve', 'Share', 'Edit', 'Delete'].every((w) => [...d.querySelectorAll('.chip')].some((b) => b.textContent.trim() === w))`), await r.evaluate(`return $('dialog')?.textContent ?? 'no sheet'`));
+  await clickText(r, 'dialog .chip', 'Reply');
+  check('notes: Reply from a pin goes to the note box', await r.until(`return !$('dialog') && document.activeElement === $('.notes form input') && $('.notes form input').placeholder === 'Reply to the note'`), await r.evaluate(`return document.activeElement.outerHTML.slice(0, 120)`));
+  await fill(r, '.notes form input', 'on it');
+  await r.evaluate(`$('.notes form').requestSubmit()`);
+  check('notes: …and the reply lands on that note', await r.until(`return $('.pin[aria-label*="late on the two"]').getAttribute('aria-label').includes('1 reply')`, 10000));
+  await setOpen(r, night, false);
+  await setOpen(r, sunday, false);
+  await sam.send({ t: 'chat', channel: `jam:${sunday}`, text: 'bring the capo @rio' });
+  await r.until(`return !!${row('song', sunday)}.querySelector('.badge')`);
+  await r.evaluate(`$('.main .song-head').scrollIntoView()`);
+  await r.shot('web-631-desktop-dark');
+  await setOpen(r, night, true);
+  // Show notes off: nothing on the timeline but a note that names you; the count still says there are notes
+  await click(r, '.show-notes');
+  const hidden = await marks();
+  check('show notes off: no pins, flags or shading but the note that names you, and the count stays', hidden.pins.length === 1 && /agreed @rio/.test(hidden.pins[0].label) && !hidden.flags.length && !hidden.laneBands && (await r.evaluate(`return $('.show-notes').textContent.trim() === 'Notes hidden · 5' && $('.show-notes').getAttribute('aria-pressed') === 'false'`)), JSON.stringify(hidden));
+  await enter(r, 'rio');
+  await r.until(`return !!${row('song', demo)}`, 15000);
+  await r.evaluate(`${row('song', demo)}.click()`);
+  await r.until(`return !!$('.main .show-notes') && !!$('.lane .pin')`, 15000);
+  check('show notes off is remembered on this device', (await marks()).pins.length === 1);
+  await sam.send({ t: 'chat', channel: 'general', text: `listen jam:${demo}@2` });
+  await clickText(r, '.sidebar .chan', '# general');
+  await r.until(`return $$('.msg .chip').some((c) => c.textContent.trim() === 'Open at bar 2')`, 10000);
+  await r.evaluate(`$$('.msg .chip').find((c) => c.textContent.trim() === 'Open at bar 2').click()`);
+  check('show notes off: a chat link to a bar still shows that bar’s notes', await r.until(`return $$('.lane .pin').some((p) => /late on the two/.test(p.getAttribute('aria-label')))`, 15000), JSON.stringify(await marks()));
+  await click(r, '.show-notes');
+  // pictures: the same, light
+  await enter(r, 'rio', 'light');
+  await r.until(`return !!${row('song', demo)}`, 15000);
+  await r.evaluate(`${row('song', demo)}.click()`);
+  await r.until(`return !!$('.main .lane .pin')`, 15000);
+  await r.shot('web-631-desktop-light');
+  await click(r, '.pin[aria-label^="2 notes"]');
+  check('notes: a stack of pins opens them all', await r.until(`return $$('dialog .pin-note').length === 2`));
+  await r.shot('web-836-desktop-light-stack');
+  await r.close();
+  // phones: the drawer and the pins, at 390 and 320 px, dark and light
+  const ph = await page(true, chromes[2]);
+  const fits = () => ph.evaluate(`const small = [...$$('.song-tree button, .pin, .show-notes'), ...$$('dialog button')].filter((b) => { const q = b.getBoundingClientRect(); return q.width && (q.height < 44 || q.width < 44); }).map((b) => b.className + ' ' + Math.round(b.getBoundingClientRect().width) + 'x' + Math.round(b.getBoundingClientRect().height));
+    const over = [...$$('.song-tree [role=treeitem]')].filter((e) => [...e.children].some((c) => c.getBoundingClientRect().right > e.getBoundingClientRect().right + 1)).length;
+    return { small, over, wide: document.documentElement.scrollWidth - innerWidth }`);
+  for (const [width, theme] of [[390, ''], [390, 'light'], [320, ''], [320, 'light']]) {
+    const tag = `${width}-${theme || 'dark'}`;
+    await ph.send('Emulation.setDeviceMetricsOverride', { width, height: width === 320 ? 640 : 844, deviceScaleFactor: 2, mobile: true });
+    await enter(ph, 'pip', theme);
+    await click(ph, '.menu-btn');
+    await ph.until(`return !!${row('song', demo)}`, 15000);
+    await setOpen(ph, demo, true);
+    await setOpen(ph, night, false);
+    await setOpen(ph, sunday, false);
+    await sam.send({ t: 'chat', channel: `jam:${sunday}`, text: `bring the capo, ${tag} @pip` });
+    await ph.until(`return !!${row('song', sunday)}.querySelector('.badge')`);
+    await ph.evaluate(`$('.song-tree').scrollIntoView({ block: 'end' })`);
+    const drawer = await fits();
+    check(`phone ${tag}: the drawer nests chat and voice under each song, 44 px rows, nothing off the side`, !drawer.small.length && !drawer.over && drawer.wide <= 0 && (await ph.evaluate(`return !!${row('chat', demo)} && !!${row('voice', demo)}`)), JSON.stringify(drawer));
+    await ph.shot(`web-631-phone-drawer-${tag}`);
+    await ph.evaluate(`${row('song', demo)}.click()`);
+    await ph.until(`return !!$('.song .lane .pin') && !$('.drawer.open')`, 15000);
+    await ph.evaluate(`$('.zoom').scrollIntoView()`);
+    await sleep(400);
+    const lanes = await fits();
+    check(`phone ${tag}: pins and Show notes are finger-sized and the page doesn't scroll sideways`, !lanes.small.length && lanes.wide <= 0, JSON.stringify(lanes));
+    await ph.shot(`web-836-phone-pins-${tag}`);
+    await ph.tap('.pin');
+    await ph.until(`return !!$('dialog.sheet .pin-note')`);
+    await sleep(400);
+    const sheet = await fits();
+    check(`phone ${tag}: a tap on a pin opens its note in a bottom sheet with 44 px actions`, !sheet.small.length && sheet.wide <= 0 && (await ph.evaluate(`return $('dialog.sheet').getBoundingClientRect().bottom >= innerHeight - 1`)), JSON.stringify(sheet));
+    await ph.shot(`web-836-phone-note-${tag}`);
+    await ph.key('Escape');
+    await ph.until(`return !$('dialog')`);
+  }
+  await ph.close();
+  await sam.send({ t: 'voice', joined: false });
+}
 // Accounts and Sign in with Discord: they need the room server up and nothing from the two main pages
 async function accountAndDiscord(room) {
   // --- The account on the web (accounts.md): username and password, the recovery code, Manage, sign out, sign in again.
@@ -709,7 +896,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording(); // its own room, in the third Chrome
+  const takesDone = recording().then(songsAndNotes); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 

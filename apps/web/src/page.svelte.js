@@ -15,6 +15,7 @@ export const ui = $state({
   preview: '', // a voice channel picked in the drawer while out of a call (Voice tab)
   call: false, // a computer's main column shows the call, not the conversation
   jam: false, // …or the open song
+  songChat: '', // a song whose chat was asked for: it scrolls there once open
   ears: null, // the quick popover: { id, at: the clicked element's rect }
   card: null, // the person whose card is open
   rung: {}, // id -> when you last rang them

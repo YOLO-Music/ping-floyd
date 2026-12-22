@@ -248,9 +248,17 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
             Some(MixerCommand::OutputProblem(Some(reason)))
         }
         Notice::Engine(EngineEvent::OutputRunning { .. }) => Some(MixerCommand::OutputProblem(None)),
-        Notice::Engine(EngineEvent::Picked { device, path, refused }) => {
-            Some(MixerCommand::Picked { device, path, refused })
-        }
+        Notice::Engine(EngineEvent::Picked {
+            device,
+            path,
+            refused,
+            driver,
+        }) => Some(MixerCommand::Picked {
+            device,
+            path,
+            refused,
+            driver,
+        }),
         Notice::Engine(EngineEvent::Failed { what, reason, uid, .. }) if what == "open" => {
             Some(MixerCommand::OpenFailed { label: uid, reason })
         }

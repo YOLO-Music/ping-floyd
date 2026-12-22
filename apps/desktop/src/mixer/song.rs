@@ -15,7 +15,7 @@ use pf_engine::Request;
 use super::meter::Meter;
 use super::{GREEN, MixerWindow, icon_chip, lamp, lamp_look, look, strip, x_chip};
 use crate::palette::pal;
-use crate::widgets::fader::{FLOOR_DB, fader, scale_at};
+use crate::widgets::fader::{FLOOR_DB, fader, scale};
 use crate::widgets::{Slider, slider};
 
 /// Where the backing track is kept.
@@ -294,7 +294,7 @@ impl MixerWindow {
                 window,
                 cx,
             ))
-            .child(scale_at(TOP_DB, height))
+            .child(scale(TOP_DB))
             .child(look::meter(
                 "backing-meter",
                 "Backing track level".into(),

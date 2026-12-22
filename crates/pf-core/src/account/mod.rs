@@ -428,6 +428,17 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         if self.api.st.get("account").is_none() {
             return;
         }
+        // some of it can't be read: nothing goes up or is merged until it can
+        if self.api.st.unsure() {
+            if self.api.st.get("racksSaving").is_some_and(|s| !sync::racks_settled(&s)) {
+                self.racks_said("A settings file can't be read.");
+            }
+            if self.api.st.get("racksPull").is_some() {
+                self.api.st.remove("racksPull");
+                self.event(AccountEvent::ListsChanged);
+            }
+            return;
+        }
         let waited = self.stamps.values().any(|s| s.up);
         if self.wait > 0 {
             self.wait -= 1;

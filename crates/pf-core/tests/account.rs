@@ -42,7 +42,7 @@ fn what(url: &str, body: Option<&str>) -> (String, Value) {
     (what, body.map_or(Value::Null, |b| serde_json::from_str(b).unwrap()))
 }
 
-fn start(http: FakeHttp, st: MemStorage) -> AccountCore {
+fn start(http: FakeHttp, st: impl Storage + Sync) -> AccountCore {
     let (core, _identity, task) = spawn_account("wss://example.test", "Test app", http, st, TestClock::default());
     tokio::spawn(task);
     core
@@ -1466,4 +1466,356 @@ async fn a_rename_made_signed_out_is_kept() {
             .unwrap()
             .contains("New name")
     );
+}
+
+// The last ways a real account could lose something (#1093, the third review).
+
+/// Settings on a disk that can fail: `stuck` keys keep their old value, `blind` ones can't be read.
+#[derive(Clone, Default)]
+struct Failing {
+    st: MemStorage,
+    stuck: Shared<Vec<&'static str>>,
+    blind: Shared<Vec<&'static str>>,
+}
+
+impl Failing {
+    fn new(st: MemStorage) -> Self {
+        Self { st, ..Self::default() }
+    }
+    fn is(list: &Mutex<Vec<&'static str>>, k: &str) -> bool {
+        list.lock().unwrap().contains(&k)
+    }
+}
+
+impl Storage for Failing {
+    fn get(&self, k: &str) -> Option<String> {
+        self.st.get(k).filter(|_| !Self::is(&self.blind, k))
+    }
+    fn set(&self, k: &str, v: &str) {
+        if !Self::is(&self.stuck, k) && !Self::is(&self.blind, k) {
+            self.st.set(k, v);
+        }
+    }
+    fn remove(&self, k: &str) {
+        self.st.remove(k);
+    }
+    fn keys(&self) -> Vec<String> {
+        (self.st.keys().into_iter())
+            .filter(|k| !Self::is(&self.blind, k))
+            .collect()
+    }
+    fn unsure(&self) -> bool {
+        !self.blind.lock().unwrap().is_empty()
+    }
+}
+
+fn sealed(k: &str, name: &str, plain: &str, t: u64) -> Value {
+    json!({"v": seal(k, name, plain), "t": t})
+}
+
+const PW: &str = "pw pw pw pw";
+
+#[tokio::test(start_paused = true)]
+async fn an_old_password_that_only_got_in_again_never_replaces_the_new_one() {
+    let k = key(PW);
+    // changed on the other computer at 5; joined here at 9 with the old one, saved at 1
+    let new = r#"[{"address":"jam","password":"new","t":5}]"#;
+    let (http, doc, _, _) = server(json!({"rooms": sealed(&k, "rooms", new, 5)}), &[], LATER);
+    let st = signed_in(PW);
+    st.set("rooms", r#"[{"address":"jam","password":"old","t":9,"p":1}]"#);
+    let _core = synced(&st, http).await;
+    let want = json!([{"address": "jam", "password": "new", "t": 9, "p": 5}]);
+    for text in [st.get("rooms"), opened(&doc, &k, "rooms")] {
+        assert_eq!(serde_json::from_str::<Value>(&text.unwrap()).unwrap(), want);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_room_forgotten_elsewhere_and_joined_again_here_stays() {
+    let k = key(PW);
+    let gone = r#"[{"address":"jam","t":7}]"#;
+    let (http, doc, _, _) = server(
+        json!({"rooms": sealed(&k, "rooms", "[]", 7), "roomsGone": sealed(&k, "roomsGone", gone, 7)}),
+        &[],
+        LATER,
+    );
+    let st = signed_in(PW);
+    st.set("rooms", r#"[{"address":"jam","password":"pw","t":9,"p":1}]"#);
+    let _core = synced(&st, http).await;
+    assert!(st.get("rooms").unwrap().contains("jam"));
+    assert!(opened(&doc, &k, "rooms").unwrap().contains("jam"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn rooms_that_cannot_be_written_here_never_replace_the_accounts() {
+    let k = key(PW);
+    let theirs = r#"[{"address":"theirs","password":"pw","t":5}]"#;
+    let (http, doc, _, _) = server(json!({"rooms": sealed(&k, "rooms", theirs, 5)}), &[], LATER);
+    let st = Failing::new(signed_in(PW));
+    st.st.set("rooms", r#"[{"address":"mine","password":"pw","t":6}]"#);
+    st.stuck.lock().unwrap().push("rooms");
+    let mut core = start(http.clone(), st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert!(opened(&doc, &k, "rooms").unwrap().contains("theirs"));
+    let asked = http.requests().len();
+    assert!(asked < 12, "it backs off: {asked} requests in two minutes");
+    // a password change seals the account's, not what's left here
+    core.commands
+        .send(AccountCommand::ChangePassword {
+            current: PW.into(),
+            next: "new password!".into(),
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let (_, body) = (http.requests().into_iter())
+        .find(|(url, _)| url.ends_with("/password"))
+        .unwrap();
+    let sent: Value = serde_json::from_str(&body.unwrap()).unwrap();
+    let rooms = sent["set"]["rooms"]["v"].as_str().unwrap();
+    let rooms = testing::open(&key("new password!"), "rooms", rooms).unwrap();
+    assert!(rooms.contains("theirs"), "{rooms}");
+    // written again: both sides have both
+    let (http, doc, _, _) = server(json!({"rooms": sealed(&k, "rooms", theirs, 5)}), &[], LATER);
+    drop(core); // signed out: this server never answers a password change
+    st.stuck.lock().unwrap().clear();
+    st.st.set("account", TOKEN);
+    st.st.set("accountKsalt", SALT);
+    st.st.set("accountKey", &k);
+    let _core = synced(&st.st, http).await;
+    let held = opened(&doc, &k, "rooms").unwrap();
+    assert!(held.contains("theirs") && held.contains("mine"), "{held}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_cannot_be_read_is_not_sent_removed_or_signed_in_with() {
+    let k = key(PW);
+    let doc = json!({
+        "name": {"v": "sam", "t": 5}, "pic": {"v": "data:image/x", "t": 5}, "saved": {"v": "[1]", "t": 5},
+        "adminKey:jam": sealed(&k, "adminKey:jam", "made-up-admin", 5),
+    });
+    let (http, held, sets, _) = server(doc.clone(), &[], LATER);
+    let st = Failing::new(signed_in(PW));
+    let mut core = start(http.clone(), st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(st.get("name").as_deref(), Some("sam"));
+    // mid-session, then again
+    *st.blind.lock().unwrap() = vec!["name", "pic", "saved", "adminKey:jam"];
+    st.st.set("racksSaving", "1");
+    st.st.set("racks", "{}");
+    st.st.set("theme", "midnight"); // a change that waits with them
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(sets.lock().unwrap().is_empty());
+    assert!(
+        !matches!(st.get("racksSaving").as_deref(), Some("saved" | "1")),
+        "says why"
+    );
+    st.blind.lock().unwrap().clear();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    for k in ["name", "pic", "saved", "adminKey:jam"] {
+        assert_eq!(held.lock().unwrap()[k], doc[k], "{k} untouched");
+    }
+    assert_eq!(held.lock().unwrap()["theme"]["v"], "midnight");
+    assert_eq!(st.get("racksSaving").as_deref(), Some("saved"));
+    // one that fails while a sign-in's question is open: signed out, nothing sent
+    let (http, _, sets) = keeping(doc);
+    let st = Failing::default();
+    st.st.set("theme", "day");
+    st.st.set("rooms", r#"[{"address":"jam","password":"pw","t":1}]"#);
+    let mut core = start(http.clone(), st.clone());
+    core.commands
+        .send(AccountCommand::SignIn {
+            user: "sam".into(),
+            password: PW.into(),
+        })
+        .unwrap();
+    assert_eq!(next_event(&mut core).await, AccountEvent::AskAddRooms);
+    st.blind.lock().unwrap().push("theme");
+    core.commands.send(AccountCommand::AddRooms(true)).unwrap();
+    assert!(matches!(next_event(&mut core).await, AccountEvent::Error(m) if m.contains("signed out")));
+    st.blind.lock().unwrap().clear();
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!((st.get("account"), sets.lock().unwrap().len()), (None, 0));
+    // signed out: no sign-in on top of it
+    let st = Failing::default();
+    st.blind.lock().unwrap().push("rooms");
+    let mut core = start(http, st.clone());
+    core.commands
+        .send(AccountCommand::SignIn {
+            user: "sam".into(),
+            password: PW.into(),
+        })
+        .unwrap();
+    assert!(matches!(next_event(&mut core).await, AccountEvent::Error(_)));
+    assert_eq!(st.get("account"), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_older_file_never_replaces_newer_racks() {
+    let k = key(PW);
+    let (http, doc, _, _) = server(
+        json!({"racks": sealed(&k, "racks", r#"{"from":"PC","n":2}"#, 50)}),
+        &[],
+        LATER,
+    );
+    let st = signed_in(PW);
+    let core = synced(&st, http.clone()).await;
+    drop(core);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    // the write of mixer.json failed, or came after the app was gone: it still has the older save
+    st.set("racks", r#"{"from":"Mac","n":1}"#);
+    st.set("racksSaving", "saved");
+    let core = synced(&st, http.clone()).await;
+    assert_eq!(opened(&doc, &k, "racks"), Some(r#"{"from":"PC","n":2}"#.into()));
+    assert_eq!(st.get("racks"), Some(r#"{"from":"PC","n":2}"#.into()));
+    drop(core);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    // but a save that hadn't gone up yet still does
+    st.set("racks", r#"{"from":"Mac","n":3}"#);
+    st.set("racksSaving", "1");
+    let _core = synced(&st, http).await;
+    assert_eq!(opened(&doc, &k, "racks"), Some(r#"{"from":"Mac","n":3}"#.into()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sign_in_cut_off_at_its_question_starts_over() {
+    let k = key(PW);
+    let doc = json!({"name": {"v": "theirs", "t": 5}, "rooms": sealed(&k, "rooms", "[]", 5)});
+    // quit with the question open: a crash (what was stored then), and a window that closes under it
+    for crash in [true, false] {
+        let (http, _, sets) = keeping(doc.clone());
+        let st = MemStorage::default();
+        st.set("name", "mine");
+        st.set("rooms", r#"[{"address":"jam","password":"pw","t":1}]"#);
+        let mut core = start(http.clone(), st.clone());
+        core.commands
+            .send(AccountCommand::SignIn {
+                user: "sam".into(),
+                password: PW.into(),
+            })
+            .unwrap();
+        assert_eq!(next_event(&mut core).await, AccountEvent::AskAddRooms);
+        let then = MemStorage::default();
+        for key in st.keys() {
+            then.set(&key, &st.get(&key).unwrap());
+        }
+        drop(core);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let st = if crash { then } else { st };
+        let mut core = start(http, st.clone());
+        until(&mut core.vm, |v| v.ready).await;
+        assert!(matches!(next_event(&mut core).await, AccountEvent::Error(m) if m.contains("Sign in again")));
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert_eq!(st.get("account"), None);
+        assert!(st.get("rooms").unwrap().contains("jam"));
+        let sets = sets.lock().unwrap();
+        assert!(sets.is_empty(), "{sets:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_name_or_saved_list_is_not_a_removal_and_a_cleared_one_still_goes_up() {
+    let doc = json!({"name": {"v": "sam", "t": 5}, "saved": {"v": "[1]", "t": 5}});
+    let (http, held, sets, _) = server(doc, &[], LATER);
+    let st = signed_in(PW);
+    let _core = synced(&st, http).await;
+    st.remove("name");
+    st.remove("saved");
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert!(sets.lock().unwrap().is_empty());
+    st.set("saved", "[]");
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(held.lock().unwrap()["saved"]["v"], "[]");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_password_change_the_server_failed_on_may_have_gone_through() {
+    let http = FakeHttp::new(|url, body| match what(url, body).0.as_str() {
+        "refresh" => ok(json!({"user": "sam", "device": "d", "discord": false})),
+        "settings" => ok(json!({"settings": {}, "ksalt": SALT})),
+        "devices" => ok(json!({"devices": [], "pass": true, "discord": false})),
+        "password" => status(500, json!({"error": "The account server failed. Try again."})),
+        _ => None,
+    });
+    let st = signed_in(PW);
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    core.commands
+        .send(AccountCommand::ChangePassword {
+            current: PW.into(),
+            next: "new password!".into(),
+        })
+        .unwrap();
+    assert!(matches!(next_event(&mut core).await, AccountEvent::Error(m) if m.contains("Sign in again")));
+    assert_eq!((st.get("account"), st.get("accountKey")), (None, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_one_account_forgot_or_deleted_stays_on_the_next_one_here() {
+    let k = key(PW);
+    let st = signed_in(PW);
+    st.set("roomsGone", r#"[{"address":"jam","t":9}]"#);
+    st.set("presetsGone", &json!([id(1)]).to_string());
+    let (http, _, _, _) = keeping_while(json!({}));
+    let mut core = synced(&st, http).await;
+    core.commands
+        .send(AccountCommand::SignOut { everywhere: false })
+        .unwrap();
+    until(&mut core.vm, |v| v.signed_in.is_none()).await;
+    drop(core);
+    // the other account
+    st.set("account", TOKEN);
+    st.set("accountKsalt", SALT);
+    st.set("accountKey", &k);
+    let rooms = r#"[{"address":"jam","password":"pw","t":5}]"#;
+    let (http, doc, _, _) = server(
+        json!({"rooms": sealed(&k, "rooms", rooms, 5), "scenes": entry(&json!([scene(1, "Theirs")]))}),
+        &[],
+        LATER,
+    );
+    let _core = synced(&st, http).await;
+    assert!(opened(&doc, &k, "rooms").unwrap().contains("jam"));
+    assert_eq!(held(&doc, "scenes"), ["1"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_the_account_had_no_room_for_is_tried_again_at_the_next_launch() {
+    let st = signed_in(PW);
+    st.set("scenes", &json!([scene(1, "A")]).to_string());
+    let (http, _, sets, _) = server(json!({}), &["scenes"], LATER);
+    let core = synced(&st, http).await;
+    assert_eq!(sets.lock().unwrap().len(), 1);
+    drop(core);
+    let (http, doc, _, _) = server(json!({}), &[], LATER);
+    let _core = synced(&st, http).await;
+    assert_eq!(held(&doc, "scenes"), ["1"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_admin_key_here_never_replaces_the_accounts_at_a_first_sign_in() {
+    let k = key(PW);
+    let theirs = sealed(&k, "adminKey:jam", "made-up-newer", 5);
+    let (http, doc, _) = keeping(json!({"adminKey:jam": theirs}));
+    let st = MemStorage::default();
+    st.set("adminKey:jam", "made-up-older");
+    let mut core = start(http.clone(), st.clone());
+    core.commands
+        .send(AccountCommand::SignIn {
+            user: "sam".into(),
+            password: PW.into(),
+        })
+        .unwrap();
+    until(&mut core.vm, |v| v.signed_in.as_ref().is_some_and(|s| s.pass.is_some())).await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(opened(&doc, &k, "adminKey:jam"), Some("made-up-newer".into()));
+    assert_eq!(
+        st.get("adminKey:jam"),
+        Some("made-up-older".into()),
+        "it may be the one that works"
+    );
+    // one the room gives us from now on goes up
+    st.set("adminKey:jam", "made-up-newest");
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(opened(&doc, &k, "adminKey:jam"), Some("made-up-newest".into()));
 }

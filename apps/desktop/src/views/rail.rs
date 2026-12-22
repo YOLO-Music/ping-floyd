@@ -207,7 +207,7 @@ impl Shell {
             "Forget room",
             move |s, cx| {
                 if let Err(e) = s.saved.forget(&a) {
-                    tracing::warn!("forgetting the room: {e}");
+                    s.not_saved("your rooms", &e);
                 }
                 s.acct.forgot(&a); // signed in, it reaches your other devices
                 s.lite_sync(cx);
@@ -260,20 +260,19 @@ impl Shell {
     }
 
     /// A line from the room: it also keeps a password we changed once the room says it did.
-    pub(super) fn got_notice(&mut self, text: String) {
+    pub(super) fn got_notice(&mut self, text: &str) {
+        self.notice = Some(text.to_owned());
         if text.starts_with("Password changed.")
             && let (Some(p), Some(a)) = (self.new_password.take(), self.current.clone())
         {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
-            let name = self.saved.name.clone();
-            if let Err(e) = self.saved.remember(&a, &p, &name, now) {
-                tracing::warn!("saving the new password: {e}");
+            match self.saved.changed(&a, &p, now) {
+                Ok(()) => self.info = Some("Saved".into()),
+                Err(e) => self.not_saved("the new password", &e),
             }
-            self.info = Some("Saved".into());
         }
-        self.notice = Some(text);
     }
 
     /// The right-click menu of a room in the rail (Shift+F10 opens it by the icon).

@@ -1,13 +1,16 @@
 //! The core on the browser's own socket, timers and localStorage (ADR-012, ADR-021), and the one class the page uses.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+use pf_core::jam::tree;
+use pf_core::jam::vm::JamVm;
 use pf_core::{AccountCommand, Clock, Command, Conn, Error, Http, HttpAnswer, ReadStore, RoomUrl, Socket, Storage};
+use pf_core::{ChatVm, PeopleVm};
 use pf_proto::Ms;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -214,8 +217,27 @@ pub struct App {
     calls: crate::calls::Handle,
     files: crate::files::Files,
     notify: crate::notify::Host,
+    /// The view models the sidebar's song tree is made from.
+    jam: watch::Receiver<JamVm>,
+    chat: watch::Receiver<ChatVm>,
+    people: watch::Receiver<PeopleVm>,
     /// Who we are to a room, for the saved rooms kept live in the background.
     identity: pf_core::AccountIdentity<WebHttp, LocalStore, WebClock>,
+}
+
+impl App {
+    fn tree(&self, fold: &str, muted: &str) -> Vec<tree::SongNode> {
+        let (jam, chat, people) = (self.jam.borrow(), self.chat.borrow(), self.people.borrow());
+        tree::song_tree(
+            &jam.songs,
+            jam.open.as_ref().map(|o| o.id.as_str()),
+            people.members.iter().map(|p| (&p.id, &p.voice)),
+            people.members.iter().find(|p| p.is_me).map(|p| &p.id),
+            &chat.songs,
+            &serde_json::from_str::<BTreeSet<String>>(muted).unwrap_or_default(),
+            &serde_json::from_str::<BTreeMap<String, bool>>(fold).unwrap_or_default(),
+        )
+    }
 }
 
 #[wasm_bindgen]
@@ -243,6 +265,7 @@ impl App {
         }
         let notify = crate::notify::Host::spawn(core.chat.clone(), on_update.clone());
         let room = core.room.clone(); // the files' too: in voice, transfers pace themselves
+        let (jam, chat, people) = (core.jam.clone(), core.chat.clone(), core.people.clone());
         watch!(core.room, "room");
         watch!(core.jam, "jam");
         watch!(core.chat, "chat");
@@ -268,8 +291,38 @@ impl App {
             calls,
             files,
             notify,
+            jam,
+            chat,
+            people,
             identity,
         }
+    }
+
+    /// The sidebar's songs (#631, pf-core's `jam::tree`) as JSON. `fold`: the ones opened or closed by hand,
+    /// `{id: open}`; `muted`: the muted song chats.
+    #[wasm_bindgen(js_name = songTree)]
+    pub fn song_tree(&self, fold: &str, muted: &str) -> String {
+        let rows: Vec<_> = (self.tree(fold, muted).iter())
+            .map(|s| {
+                serde_json::json!({
+                    "id": s.id, "name": s.name, "news": s.news, "expanded": s.expanded, "unread": s.unread,
+                    "mentions": s.mentions, "voice": s.voice, "here": s.here,
+                })
+            })
+            .collect();
+        serde_json::Value::from(rows).to_string()
+    }
+
+    /// What an arrow key (`up`, `down`, `left`, `right`) does on the tree's `cursor`th row: `{to}`, `{fold, open}` or
+    /// `null`.
+    #[wasm_bindgen(js_name = songKey)]
+    pub fn song_key(&self, fold: &str, muted: &str, cursor: usize, key: &str) -> String {
+        match tree::key(&self.tree(fold, muted), cursor, key) {
+            Some(tree::Step::To(to)) => serde_json::json!({ "to": to }),
+            Some(tree::Step::Fold(id, open)) => serde_json::json!({ "fold": id, "open": open }),
+            None => serde_json::Value::Null,
+        }
+        .to_string()
     }
 
     /// Keeps a saved room live in the background (#543): its own lite session (no voice, only the newest history), given

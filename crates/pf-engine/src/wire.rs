@@ -425,6 +425,9 @@ pub enum EngineEvent {
         path: String,
         /// Why a better way was passed over (exclusive mode clicked), in plain words.
         refused: Option<String>,
+        /// An ASIO driver's input and output channels: no device list has it, so this is all the app hears of it.
+        #[serde(default)]
+        driver: Option<(u16, u16)>,
     },
     /// A round trip measured: input plus output latency, in frames; `None` when no click came back in a second.
     RoundTrip {

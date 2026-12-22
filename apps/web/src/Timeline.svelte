@@ -2,13 +2,17 @@
   // The open song as the desktop app draws it, to look at and listen to (today's web app): a bar ruler with the loop
   // brace, markers and note flags, a lane per track with its takes and their waveforms, and the playhead. Names and text
   // come from other people: always set as text.
-  import { untrack } from 'svelte';
+  import { untrack, tick } from 'svelte';
   import { rec, arm } from './record.svelte.js';
   import { core } from './core.svelte.js';
   import { player, seek, setLoop, toggleLoop, toggleSolo, piecesOf, peaksOf } from './jam-play.svelte.js';
   import { ui } from './page.svelte.js';
   import { dbText } from './db.js';
   import Sheet from './Sheet.svelte';
+  import NoteCard from './NoteCard.svelte';
+  import { notesView, toggleNotes, songNotes, drawn, barOf } from './jam-notes.svelte.js';
+  import { colorOf } from './tint.js';
+  import { onColor } from './appearance.js';
   import { longpress } from './longpress.js';
   import Icon from './Icon.svelte';
 
@@ -92,10 +96,44 @@
     drag = null;
   }
 
-  const startOf = (id) => song.tracks.flatMap((t) => t.clips ?? []).find((c) => c.id === id)?.start ?? 0;
-  const flags = $derived(
-    (song.comments ?? []).filter((c) => !c.done).map((c) => ({ id: c.id, text: c.text, by: c.by, at: (c.at + (c.clip === undefined ? 0 : startOf(c.clip))) / RATE, len: (c.len ?? 0) / RATE }))
+  // notes: one on a track or a region is a pin with its writer's face in that lane; the others are flags on the ruler
+  const notes = $derived(songNotes(song));
+  const openNotes = $derived(notes.filter((n) => !n.done).length);
+  const shownNotes = $derived(notes.filter((n) => drawn(song, n)));
+  const flags = $derived(shownNotes.filter((n) => n.lane === null && !n.done).map((n) => ({ id: n.id, text: n.text, by: n.by, at: n.from / RATE, len: (n.len ?? 0) / RATE })));
+  const PIN = 44; // a pin's target; pins closer than this in a lane are one, with a count
+  const pins = $derived(
+    song.tracks.map((t, i) => {
+      const groups = [];
+      for (const n of shownNotes.filter((n) => n.lane === i).sort((a, b) => a.from - b.from)) {
+        const x = (n.from / RATE) * pps;
+        const g = groups.at(-1);
+        if (g && x - g.x < PIN) g.of.push(n);
+        else groups.push({ x, of: [n] });
+      }
+      return groups;
+    })
   );
+  const bandsOf = (i) => shownNotes.filter((n) => n.lane === i && n.len > 0 && !n.done);
+  const faceOf = (n) => colorOf({ name: n.by });
+  const ringOf = (of) => (of.every((n) => n.done) ? 'var(--muted)' : (COLORS[of[0].color] ?? faceOf(of[0])));
+  const pinLabel = (g, t) => {
+    const n = g.of[0];
+    const at = `on ${t.name} at bar ${barOf(song, n.from)}`;
+    if (g.of.length > 1) return `${g.of.length} notes ${at}`;
+    const replies = n.replies?.length ? `, ${n.replies.length} ${n.replies.length === 1 ? 'reply' : 'replies'}` : '';
+    return `Note by ${n.by} ${at}: ${n.text}${replies}${n.done ? ', resolved' : ''}`;
+  };
+  let pinned = $state(null); // the ids of the pin tapped
+  const pinnedNotes = $derived(notes.filter((n) => pinned?.includes(n.id)));
+  async function acted(next) {
+    pinned = null;
+    if (!next) return;
+    await tick();
+    const box = document.querySelector(next === 'box' ? '.notes form input' : '.notes .confirm-bar button');
+    box?.scrollIntoView({ block: 'center' });
+    box?.focus({ preventScroll: true });
+  }
 
   /** A region's waveform: the pieces that play inside it, as bars in a 0..n by -1..1 box. */
   function wave(i, c, px) {
@@ -148,6 +186,7 @@
 
 <div class="zoom">
   <span class="hint">{song.tracks.length} {song.tracks.length === 1 ? 'track' : 'tracks'}</span>
+  <button class="chip show-notes" aria-pressed={!notesView.hidden} onclick={toggleNotes} title="Pins and flags on the timeline, on this device only"><Icon name="message-square" /> {notesView.hidden ? 'Notes hidden' : 'Notes'}{openNotes ? ` · ${openNotes}` : ''}</button>
   <button class="chip" aria-label="Zoom out" disabled={zoom <= 1} onclick={() => (zoom = Math.max(1, zoom / 2))}>−</button>
   <button class="chip" aria-label="Zoom in" disabled={zoom >= 16} onclick={() => (zoom *= 2)}>+</button>
 </div>
@@ -220,6 +259,20 @@
                   {/if}
                 </div>
               {/each}
+              {#each bandsOf(i) as n (n.id)}<div class="lane-band" style:left="{(n.from / RATE) * pps}px" style:width="{(n.len / RATE) * pps}px"></div>{/each}
+              {#each pins[i] as g (g.of[0].id)}
+                <button
+                  class="pin"
+                  data-pin={g.of[0].id}
+                  style:left="{Math.max(0, Math.min(width - PIN, g.x - PIN / 2))}px"
+                  aria-haspopup="dialog"
+                  aria-label={pinLabel(g, t)}
+                  onclick={(e) => (e.stopPropagation(), (pinned = g.of.map((n) => n.id)))}
+                >
+                  <span class="face" style:background={faceOf(g.of[0])} style:color={onColor(faceOf(g.of[0]))} style:border-color={ringOf(g.of)}>{g.of[0].by.slice(0, 1).toUpperCase()}</span>
+                  {#if g.of.length > 1}<span class="count">{g.of.length}</span>{/if}
+                </button>
+              {/each}
             </div>
           </div>
           {#if shown[t.id] && !ui.phone}<ul class="takes">{@render takeRows(t)}</ul>{/if}
@@ -233,6 +286,14 @@
 </div>
 <p class="hint where">{time(player.len)} long. Edit and import in the desktop app.</p>
 
+{#if pinnedNotes.length}
+  <Sheet label={pinnedNotes.length > 1 ? 'Notes here' : `Note by ${pinnedNotes[0].by}`} onclose={() => (pinned = null)}>
+    <div class="pin-sheet">
+      {#each pinnedNotes as n (n.id)}<div class="pin-note" data-note={n.id}><NoteCard {n} open={core.jam.open} onact={acted} /></div>{/each}
+    </div>
+  </Sheet>
+{/if}
+
 {#if ui.phone && sheeted}
   <!-- a phone's track: its takes in a bottom sheet, rows a finger can hit -->
   <Sheet label={sheeted.name} onclose={() => (sheet = null)}>
@@ -245,6 +306,14 @@
 <style>
   .zoom { display: flex; align-items: center; gap: 8px; padding: 0 12px 4px; }
   .zoom .hint { margin-right: auto; }
+  .show-notes { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .show-notes[aria-pressed='true'] { border-color: var(--accent); }
+  .pin { position: absolute; bottom: 0; width: 44px; height: 44px; padding: 0; background: none; display: grid; place-items: center; z-index: 1; }
+  .face { width: 24px; height: 24px; box-sizing: border-box; border-radius: 50%; border: 2px solid; display: grid; place-items: center; font-size: 11px; font-weight: 700; box-shadow: 0 0 0 1px var(--bg-2); }
+  .count { position: absolute; top: 2px; right: 0; min-width: 16px; border-radius: 8px; background: var(--bg-3); color: var(--fg); font-size: 11px; line-height: 16px; }
+  .lane-band { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 22%, transparent); border-inline: 2px solid var(--accent); pointer-events: none; }
+  .pin-sheet { display: grid; gap: 8px; }
+  .pin-note + .pin-note { border-top: 1px solid var(--bg-3); padding-top: 8px; }
   .timeline { overflow-x: auto; flex: none; margin: 0 0 4px; border-block: 1px solid var(--bg-3); }
   .sheet-of { position: relative; }
   .row { display: flex; }

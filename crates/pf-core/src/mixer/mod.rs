@@ -291,11 +291,13 @@ pub enum MixerCommand {
     },
     /// Measure the round trip: a loud click out on Out 1, found again on the device strip's input (a cable).
     Measure,
-    /// The engine opened the device: its name, its API's, and why exclusive mode was passed over.
+    /// The engine opened the device: its name, its API's, and why exclusive mode was passed over; an ASIO driver's
+    /// input and output channels, as no list has it.
     Picked {
         device: String,
         path: String,
         refused: Option<String>,
+        driver: Option<(u16, u16)>,
     },
     /// The driver's reported latency (input plus output) in frames at 48 kHz, or `None` if it reports nothing.
     Reported(Option<u32>),
@@ -581,6 +583,8 @@ struct Device {
     reported: Option<u32>,
     /// The engine opened it in WASAPI exclusive mode.
     exclusive: bool,
+    /// It's an ASIO driver: its id in [`Mixer::drivers`].
+    driver: Option<String>,
 }
 
 /// A saved input, mixer.js's fields; the ones the mixer doesn't use yet ride along in `rest`.
@@ -763,6 +767,10 @@ pub struct Mixer {
     /// The engine's input devices; `None` until it lists them.
     devices: Option<Vec<AudioDevice>>,
     device: Device,
+    /// The ASIO drivers the engine opened: Windows' list has none. Saved under `drivers`, on this computer only.
+    drivers: Vec<AudioDevice>,
+    /// The saved drivers that didn't open, and why: their strips are silent until the next list tries them again.
+    gone_drivers: std::collections::BTreeMap<String, String>,
     /// Who needs the device open: (the window, a call, the jam room), as today's `rtc.hold`.
     held: (bool, bool, bool),
     channel: Option<bool>,
@@ -773,7 +781,8 @@ pub struct Mixer {
     /// Where friends play during a take ([`Mixer::output_device`]'s answer, empty: the strips' own device): it moves
     /// only once that device is gone.
     take_output: Option<String>,
-    /// The ids of devices ever seen connected beside another with the same name: neither is the other come back.
+    /// The ids of devices ever seen connected beside another with the same name (an output's after `out:`): neither is
+    /// the other come back.
     /// Saved under `twins`, on this computer only.
     twins: std::collections::HashSet<String>,
     /// Frames per callback the device opens with. Saved under `buffer`.
@@ -888,6 +897,8 @@ impl Mixer {
             scanned: false,
             devices: None,
             device: Device::default(),
+            drivers: device::saved_drivers(st),
+            gone_drivers: std::collections::BTreeMap::new(),
             output_pick: st.get("monitorDevice").filter(|d| !d.is_empty()),
             output_name: st.get("monitorDeviceName").filter(|d| !d.is_empty()),
             output_problem: None,
@@ -1351,7 +1362,10 @@ impl Mixer {
                 self.buffer = b;
                 self.buffer_note = None;
                 st.set("buffer", &b.to_string());
-                return self.reopen();
+                self.gone_drivers.clear(); // a driver may refuse one size and take another
+                let mut out = vec![self.layout()];
+                out.extend(self.reopen());
+                return out;
             }
             C::Shared(on) => {
                 let Some((_, open)) = self.wanted() else { return vec![] };
@@ -1449,7 +1463,7 @@ impl Mixer {
             | C::TrackDelay(_)
             | C::DeviceProblem(_)
             | C::OpenFailed { .. }
-            | C::Measured(_) => return self.device_command(cmd),
+            | C::Measured(_) => return self.device_command(cmd, st),
             C::Taking(_)
             | C::Devices(_)
             | C::DevicesFailed
@@ -1667,7 +1681,7 @@ impl Mixer {
     }
 
     /// The window and calls holding the device, Measure, and what the engine says of the device.
-    fn device_command(&mut self, cmd: MixerCommand) -> Vec<EngineChange> {
+    fn device_command(&mut self, cmd: MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
         use MixerCommand as C;
         match cmd {
             C::Shown => {
@@ -1713,7 +1727,13 @@ impl Mixer {
                     input: usize::from(input),
                 }]
             }
-            C::Picked { device, path, refused } => {
+            C::Picked {
+                device,
+                path,
+                refused,
+                driver,
+            } => {
+                self.device.driver = driver.map(|(inputs, outputs)| self.keep_driver(&device, inputs, outputs, st));
                 self.device.exclusive = path == "WASAPI exclusive";
                 self.device.running = Some(format!("Running on {device} · {path}"));
                 self.device.name = Some(device);
@@ -1726,6 +1746,18 @@ impl Mixer {
                     .is_some_and(|o| l != if self.device.by_name { &*o.label } else { &*o.id }) =>
             {
                 vec![]
+            }
+            C::OpenFailed { reason, .. }
+                if let Some(id) = (self.device.asked.as_ref())
+                    .map(|o| o.id.clone())
+                    .filter(|id| device::is_driver(id)) =>
+            {
+                // no list says a driver is gone: its open does, and what's left opens
+                self.device = Device::default();
+                self.gone_drivers.insert(id, reason);
+                let mut out = vec![self.layout()];
+                out.extend(self.reopen());
+                out
             }
             C::DeviceProblem(reason) | C::OpenFailed { reason, .. } => {
                 self.device = Device {
@@ -1796,8 +1828,13 @@ impl Mixer {
         Some((lead, open))
     }
 
-    /// The strip whose input the device is: the first Low latency strip that's plugged in, else the first device strip.
+    /// The strip whose input the device is: one on an ASIO driver (it can't play beside another device), else the first
+    /// Low latency strip that's plugged in, else the first device strip.
     fn lead(&self) -> Option<usize> {
+        let driver = |s: &Strip| s.aux().is_none() && device::is_driver(&s.input.id) && !self.missing(s);
+        if let Some(i) = self.strips.iter().position(driver) {
+            return Some(i);
+        }
         let first = |low: bool| {
             (self.strips.iter()).position(|s| s.aux().is_none() && (!low || s.low_latency()) && !self.missing(s))
         };
