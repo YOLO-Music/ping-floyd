@@ -134,7 +134,6 @@ const LONG_FILES: &[(&str, &str)] = &[
         "crates/pf-relay/src/rules/jam/change.rs",
         "#1452: `jam_change` is one function, read side by side with rules.ts",
     ),
-    ("crates/pf-rtc/src/files.rs", "#1452: not split yet"),
     ("crates/pf-wasm/src/calls.rs", "#1452: not split yet"),
 ];
 
