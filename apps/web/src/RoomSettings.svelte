@@ -26,6 +26,8 @@
   const confirm = (text, label, run) => (ask = { text, label, run });
   const room = $derived(core.room);
   const members = $derived(core.people.members);
+  // someone here by that id is named; else the account's name, or a guest with the id's start to tell them apart
+  const who = (g) => members.find((m) => m.who === g.who)?.name ?? (g.who.startsWith('a:') ? g.who.slice(2) : `Guest ${g.who.slice(2, 6)}`);
   const go = (k) => {
     page = k;
     ask = null;
@@ -194,7 +196,7 @@
     <p class="hint">Once you've joined with the password you get back in without it.</p>
     <ul class="rs-list">
       {#each room.grants as g (g.who)}
-        <li><span>{g.who}</span><button class="icon" aria-label={`Remove access for ${g.who}`} onclick={() => access({ do: 'revoke', who: g.who })}><Icon name="x" /></button></li>
+        <li><span>{who(g)}<small class="hint">{g.by === 'password' ? 'joined with the password' : g.by === 'admin' ? 'admin' : 'invited'}, {new Date(g.at).toLocaleDateString([], { month: 'short', day: 'numeric' })}</small></span><button class="icon" aria-label={`Remove access for ${who(g)}`} onclick={() => access({ do: 'revoke', who: g.who })}><Icon name="x" /></button></li>
       {:else}<li class="empty">Nobody has remembered access.</li>{/each}
     </ul>
     <div class="chips-row"><button class="chip" onclick={() => confirm("Remove everyone's remembered access? They'll need the password again.", 'Remove access', () => access({ do: 'revokeall' }))}>Remove everyone's access</button></div>
@@ -251,7 +253,9 @@
   .rs-head { display: flex; align-items: center; }
   .rs-list { list-style: none; margin: 0; padding: 0 8px; display: grid; gap: 4px; }
   .rs-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: var(--tap); overflow-wrap: anywhere; }
-  .rs-list li > span:first-child { display: inline-flex; align-items: center; gap: 6px; }
+  .rs-list li { flex-wrap: wrap; }
+  .rs-list li > span:first-child { display: inline-flex; flex: 1; min-width: 8em; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .rs-list li > :last-child:not(:first-child) { flex: none; margin-left: auto; }
   .rs-list .chips-row { padding: 0; }
   .rs-form { display: grid; gap: 8px; padding: 8px; }
   .rs-pad { padding: 0 8px; }

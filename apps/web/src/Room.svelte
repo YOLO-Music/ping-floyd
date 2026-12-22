@@ -66,6 +66,7 @@
     ui.call = false;
   });
   const calling = $derived(!ui.phone && ui.call && !!(here || ui.preview));
+  const onCall = $derived(calling || (ui.phone && ui.tab === 'voice')); // the call is what's on screen
   // its chat view keeps the call's controls in the sidebar; the call view docks them under the tiles
   const side = $derived(!ui.phone && !!here && !calling);
 
@@ -265,7 +266,7 @@
       <ul>
         {#each channels as c (c.name)}
           <li>
-            <button class="chan" class:here={ui.view.kind === 'channel' && ui.view.name === c.name} class:unread={c.unread > 0 && !muted(c.name)} class:muted={muted(c.name)} onclick={() => pickChannel(c.name)}>
+            <button class="chan" class:here={!onCall && ui.view.kind === 'channel' && ui.view.name === c.name} class:unread={c.unread > 0 && !muted(c.name)} class:muted={muted(c.name)} onclick={() => pickChannel(c.name)}>
               # {c.name}{#if draftOf(c.name)}<span class="draft-mark" title="You have an unsent draft here">✎</span>{/if}{#if c.mentions}<span class="badge">{c.mentions}</span>{/if}
             </button>
           </li>
@@ -276,7 +277,7 @@
         <ul>
           {#each core.chat.dms as d (d.with)}
             <li>
-              <button class="chan" class:here={dm?.with === d.with} class:unread={d.unread > 0} onclick={() => pickDm(d.with)}>
+              <button class="chan" class:here={!onCall && dm?.with === d.with} class:unread={d.unread > 0} onclick={() => pickDm(d.with)}>
                 @ {d.name}{#if d.unread}<span class="badge">{d.unread}</span>{/if}
               </button>
             </li>
@@ -287,7 +288,7 @@
       <ul>
         {#each core.room.voiceChannels as c (c)}
           <li>
-            <button class="chan voice-chan" class:here={here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}><Icon name="volume-2" /> {c}</button>
+            <button class="chan voice-chan" class:here={onCall && here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}><Icon name="volume-2" /> {c}</button>
             <ul class="in-voice-list">
               {#each core.people.members.filter((m) => m.voice === c) as m (m.id)}
                 <li>
