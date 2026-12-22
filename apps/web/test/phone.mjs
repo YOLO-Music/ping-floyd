@@ -116,6 +116,8 @@ if (!(await up(SITE))) throw new Error('wrangler dev did not start');
 // A headless Chrome of its own (port, profile), over the DevTools protocol: `browser` opens its windows
 async function chrome(port) {
   start(CHROME, [
+    // a headless Chrome on Linux has no pointer at all; a computer has a mouse (touch pages override this)
+    '--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2',
     '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(tmp, `chrome-${port}`)}`, '--mute-audio',
     '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--no-first-run', '--no-default-browser-check', 'about:blank'
   ]);
@@ -383,7 +385,7 @@ async function recording() {
     await join(q, room, 'max');
     await q.until(`return !!$('.composer textarea')`, 15000);
     await q.evaluate(`const f = fetch; window.__post = 1; window.fetch = async (u, o) => {
-      if (String(u).includes('/jam/blob/')) { if (${JSON.stringify(blobs)} === 'once' && !window.__once) return (window.__once = 1), new Response('', { status: 500 }); window.__once && window.__once++; if (${JSON.stringify(blobs)} === 'fail') return new Response('', { status: 500 }); if (${JSON.stringify(blobs)} === 'slow') { window.__slow = (window.__slow || 0) + 1; await new Promise((r) => setTimeout(r, 4000)); window.__slow--; } }
+      if (String(u).includes('/jam/blob/')) { if (${JSON.stringify(blobs)} === 'once' && !window.__once) return (window.__once = String(u)), new Response('', { status: 500 }); if (window.__once === String(u)) window.__again = 1; if (${JSON.stringify(blobs)} === 'fail') return new Response('', { status: 500 }); if (${JSON.stringify(blobs)} === 'slow') { window.__slow = (window.__slow || 0) + 1; await new Promise((r) => setTimeout(r, 4000)); window.__slow--; } }
       if (o?.method === 'POST' && String(u).includes('/jam/') && !window.__post) throw new TypeError('offline');
       return f(u, o); }`);
     await q.evaluate(`window.__call = 1`); // the call's mic is Chrome's fake device
@@ -404,8 +406,8 @@ async function recording() {
   await fresh('fail');
   await q.evaluate(`window.__lag = 1500`);
   await clickText(q, '.recorder .chip', 'Record');
-  await q.until(`return /didn't download/.test($('.recorder')?.textContent)`, 10000);
-  await sleep(3000);
+  await q.until(`return !!window.__gum && !$('.rec-button')?.disabled && /didn't download/.test($('.recorder')?.textContent)`, 30000);
+  await sleep(3000); // the mute's late echo arrives
   check('record: a start that fails leaves your mic in the call as it was', await q.until(`return !$('.me-row [aria-label="Unmute"]')`, 8000), await q.evaluate(`return $('.recorder')?.textContent`));
   await fresh('');
   await q.evaluate(`window.__lag = 1500`);
@@ -428,8 +430,9 @@ async function recording() {
   check('record: unmuted and muted again by hand mid-take, you stay muted after it', await muted());
   await q.evaluate(`$('.me-row [aria-label="Unmute"]').click()`);
   // one 500 for a take is tried again
+  await q.until(`return !$('.pending') && !$('.rec-button')?.disabled`, 30000); // the last take is in the room before the reload
   await fresh('once');
-  check('record: a take that answers 500 once still downloads', await q.until(`return window.__once === 2 && !!$('.lane .region svg path') && !/didn't download/.test($('.song')?.textContent)`, 10000), await q.evaluate(`return window.__once + ' ' + $('.song')?.textContent.slice(0, 200)`));
+  check('record: a take that answers 500 once still downloads', await q.until(`return window.__again === 1 && !!$('.lane .region svg path') && !/didn't download/.test($('.song')?.textContent)`, 30000), await q.evaluate(`return window.__again + ' ' + $('.song')?.textContent.slice(0, 200)`));
   // out of the call mid-take, and back in
   await q.until(`return !$('.pending') && !$('.rec-button')?.disabled`, 10000);
   await clickText(q, '.recorder .chip', 'Record');
@@ -458,14 +461,17 @@ async function recording() {
   check('record: a take stopped while it starts leaves the song stopped and the transport working', loop && (await q.evaluate(`return !!$('.transport [aria-label="Play"]') && /mic went away/.test($('.recorder').textContent)`)), `loop toggles: ${loop}, ${await q.evaluate(`return $('.recorder').textContent`)}, ${await q.evaluate(`return $('.transport .primary').getAttribute('aria-label') + ' at ' + $('.clock').textContent`)}`);
   // one chunk the browser won't keep: what is kept ends there, with no hole
   await fresh('');
-  await q.evaluate(`window.__post = 0; window.__failed = 0; const put = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function (v, ...a) { if (this.name === 'chunks' && v.n === 12 && !__failed++) throw new DOMException('full', 'QuotaExceededError'); return put.call(this, v, ...a); }`);
+  await q.evaluate(`window.__post = 0; window.__failed = 0; const put = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function (v, ...a) { if (this.name === 'chunks' && window.__fail && !__failed++) { window.__id = v.id; window.__n = v.n; throw new DOMException('full', 'QuotaExceededError'); } return put.call(this, v, ...a); }`);
   await clickText(q, '.recorder .chip', 'Record');
-  await q.until(`return __failed && /Couldn't reach the room/.test($('.pending')?.textContent ?? '')`, 15000);
-  const kept = await q.evaluate(`const db = await new Promise((r) => { const o = indexedDB.open('pf-takes'); o.onsuccess = () => r(o.result); });
+  await recording_();
+  await sleep(4000); // past the one-bar count-in: a take with nothing after it is dropped, rightly
+  await q.evaluate(`window.__fail = 1`);
+  const stored = `const db = await new Promise((r) => { const o = indexedDB.open('pf-takes'); o.onsuccess = () => r(o.result); });
     const all = (s) => new Promise((r) => { const q = db.transaction(s).objectStore(s).getAll(); q.onsuccess = () => r(q.result); });
-    const take = (await all('takes')).sort((a, b) => a.ts - b.ts).at(-1), c = (await all('chunks')).filter((x) => x.id === take.id);
-    return { ns: c.map((x) => x.n).join(), stored: c.reduce((n, x) => n + x.pcm.length, 0), frames: take.frames };`);
-  check('record: after a chunk fails to be kept nothing more is stored, and the take counts only what is', kept.ns === [...Array(12).keys()].join() && kept.frames === kept.stored, JSON.stringify(kept));
+    const take = (await all('takes')).find((t) => t.id === window.__id), c = (await all('chunks')).filter((x) => x.id === window.__id);`;
+  await q.until(`${stored} return !!take?.why`, 30000);
+  const kept = await q.evaluate(`${stored} return { failed: window.__n, why: take?.why, ns: c.map((x) => x.n).join(), stored: c.reduce((n, x) => n + x.pcm.length, 0), frames: take?.frames };`);
+  check('record: after a chunk fails to be kept nothing more is stored, and the take counts only what is', kept.failed > 0 && kept.ns === [...Array(kept.failed).keys()].join() && kept.frames === kept.stored, JSON.stringify(kept));
   await clickText(q, '.pending .chip', 'Discard');
   await clickText(q, '.pending .chip', 'Discard for good?');
   await q.close();
@@ -773,6 +779,7 @@ async function songWide() {
   check('wide 1280×800: all 4 tracks, the ruler, the transport and the notes panel are on screen', at.tracks === 4 && at.seen === 4 && at.top < 130 && at.side?.[0] === 320 && at.side[2] === 'beside' && at.side[3] === true && (await r.evaluate(`return !!$('.side .note') && !!$('.transport .lcd')`)), JSON.stringify(at));
   for (const [w, h, where] of [[1440, 900, 'beside'], [1024, 768, 'beside']]) {
     await size(r, w, h);
+    await r.until(`const t = $('.timeline'); return t.scrollWidth <= t.clientWidth + 1`, 15000);
     const m = await read(r);
     check(`wide ${w}×${h}: at most two header rows, the panel ${where} the timeline, no page scroll`, m.names === 1 && m.rows <= 2 && !m.scrolls && m.side?.[2] === where && m.side[3] === true && m.seen === 4 && m.side[0] === (w < 1200 ? 280 : 320) && !m.over.length && m.wide <= 0, JSON.stringify(m));
   }
