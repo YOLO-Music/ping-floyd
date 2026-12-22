@@ -158,5 +158,31 @@ async fn a_used_ticket_gets_its_blob_again_and_a_bad_one_is_refused() {
         (status, body["error"].as_str()),
         (403, Some("That upload ticket was used, or is unknown."))
     );
+
+    // the room deleted meanwhile (its folder goes, and the part in it): said as it is, as the Worker does
+    let ticket_id = ticket(&mut alice, 4).await;
+    let mut late = open_post(port, &ticket_id, 2000).await;
+    late.write_all(&mp3()[..1000]).await.unwrap();
+    let under_way = || {
+        let files = std::fs::read_dir(data.join("jam")).into_iter().flatten().flatten();
+        files
+            .into_iter()
+            .any(|f| f.path().extension().is_some_and(|e| e == "part"))
+    };
+    let mut tries = 0;
+    while !under_way() {
+        tries += 1;
+        assert!(tries < 300, "the upload never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    send(&mut alice, json!({"t": "admin", "do": "deleteroom"})).await;
+    while under_way() {
+        tries += 1;
+        assert!(tries < 600, "the room was never deleted");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    late.write_all(&mp3()[1000..]).await.unwrap();
+    let (status, body) = answer(late).await;
+    assert_eq!((status, body["error"].as_str()), (410, Some("The room was deleted.")));
     r.close().await;
 }
