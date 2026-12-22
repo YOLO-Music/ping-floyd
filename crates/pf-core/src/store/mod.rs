@@ -19,13 +19,15 @@ use crate::vm::{ChannelVm, ChatVm, Delivery, Event, OfflineVm, PeopleVm, Phase, 
 
 mod connection;
 mod direct;
+mod ears;
 mod inbound;
 mod messages;
 mod people;
 mod reads;
 mod voice;
 use connection::Link;
-use messages::{blank, pic_ok};
+pub(crate) use messages::blank;
+use messages::pic_ok;
 use people::NO_PROFILE;
 use voice::Told;
 
@@ -273,7 +275,6 @@ struct Store<S, C, I, R> {
     profile_at: u64,
     profile_timer: Option<Sleep>,
     /// Our own mix of each friend, by lowercase name (names are unique in a room); the user's, so kept across joins.
-    // shortcut: kept for this run only; save it with pf-core's settings (SQLite).
     ears: BTreeMap<String, Ears>,
     /// The room's TURN/STUN servers, from the last full welcome.
     ice_servers: Vec<IceServer>,

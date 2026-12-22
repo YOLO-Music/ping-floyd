@@ -12,6 +12,7 @@ mod call;
 pub mod chat;
 mod command;
 mod error;
+pub mod inbox;
 pub mod jam;
 mod js;
 pub(crate) mod jsre;
@@ -35,8 +36,8 @@ pub mod testing;
 mod vm;
 
 pub use account::{
-    AccessVm, AccountCommand, AccountCore, AccountEvent, AccountIdentity, AccountVm, DeviceVm, SignedInVm,
-    spawn_account,
+    AccessVm, AccountCommand, AccountCore, AccountEvent, AccountIdentity, AccountVm, DeviceVm, ROOMS_MAX, SignedInVm,
+    http_url, is_ours, rooms_cut, rooms_kept, spawn_account,
 };
 pub use alerts::{Alert, AlertIn, Badge, Level, alert_of, badge_of, mentions, mute_on};
 pub use call::{AudioQuality, CallEvent, CallVm, Ears, Gains, VoiceBuffer};
@@ -54,7 +55,7 @@ pub use mixer::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{TokioClock, UreqHttp, WsSocket};
 pub use platform::{
-    Clock, Conn, Http, HttpAnswer, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket, Storage,
+    Clock, Conn, Http, HttpAnswer, Identity, KeepPeople, MaybeSend, NoIdentity, NoReads, ReadStore, Socket, Storage,
 };
 pub use room_space::{RoomSpace, Usage};
 pub use share::{

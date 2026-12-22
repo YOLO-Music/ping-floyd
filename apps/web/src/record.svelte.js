@@ -42,6 +42,9 @@ export function arm(song, track) {
 }
 export const phonesSeen = () => ((localStorage.jamHeadphones = '1'), (rec.askPhones = false));
 
+/** Bars counted in: the song's (#629), else your own. */
+export const countIn = (song) => song.countIn ?? rec.countIn;
+
 export function cycleCountIn() {
   rec.countIn = (rec.countIn + 1) % 3;
   localStorage.jamCountIn = rec.countIn;
@@ -106,7 +109,8 @@ export async function record() {
     stillHere();
     const bar = (((song.beats || 4) * 60) / (song.bpm || 120)) * RATE;
     const loop = player.loopOn && player.loop ? player.loop.map((s) => s * RATE) : [0, 0];
-    const at = JSON.parse(takeStart(player.pos * RATE, bar, rec.countIn, ...loop));
+    const lead = countIn(song);
+    const at = JSON.parse(takeStart(player.pos * RATE, bar, lead, ...loop));
     const id = crypto.randomUUID().replaceAll('-', '');
     release = await hold(id);
     const meta = { id, room: session.url, song: song.id, songName: song.name, track: track?.id ?? null, trackName: track?.name ?? 'a new track', clips: (track?.clips ?? []).filter((c) => !c.notes).map((c) => ({ id: c.id, start: c.start, length: c.length })), at: at.at, loop, rate: ctx.sampleRate, head: null, frames: 0, latency: 0, ts: Date.now() };
@@ -114,7 +118,7 @@ export async function record() {
     t = take = { meta, input, release, n: 0, got: 0, t0: null, writes: Promise.resolve(), early: [] };
     input.on((c) => chunk(t, c));
     input.lost.onended = () => stop('The mic went away. ');
-    t.t0 = await playTake(at.from / RATE, at.lead / RATE, at.at / RATE - (rec.countIn * bar) / RATE, at.at / RATE, () => !t.stopped);
+    t.t0 = await playTake(at.from / RATE, at.lead / RATE, at.at / RATE - (lead * bar) / RATE, at.at / RATE, () => !t.stopped);
     if (t.stopped) return; // while it was starting: stop() has it
     meta.latency = Math.round((rec.latency ?? ctx.outputLatency + ctx.baseLatency + input.latency) * RATE);
     t.early.splice(0).forEach((c) => chunk(t, c));

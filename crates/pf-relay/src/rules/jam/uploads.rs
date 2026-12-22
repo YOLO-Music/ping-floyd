@@ -5,11 +5,11 @@ use crate::rules::{Who, my_key, plain, str_of};
 use serde_json::{Value, json};
 
 use super::{
-    Cx, HOUR, JAM_CLIPS, JAM_DRIVE_MAX, JAM_EXTS, JAM_FILE_MAX, JAM_LANES, JAM_PRE_MAX, JAM_SEGMENTS, JAM_TAIL_MAX,
-    JAM_TRACKS, JamCaps, Lock, Place, by_key_into, byk, clips_arr, clips_of, del, dry_key, dry_stored, eqv, err,
-    files_of, fnum, freed_of, into_folder, is_int, is_midi, jam_files, jam_int, jam_room, lanes_of, mb, new_track, nn,
-    numv, place_msg, place_val, replace_at, room_check, segments_of, set, set_f, set_opt, tracks_of, truthy,
-    with_notes,
+    CLOSED, Cx, HOUR, JAM_CLIPS, JAM_DRIVE_MAX, JAM_EXTS, JAM_FILE_MAX, JAM_LANES, JAM_PRE_MAX, JAM_SEGMENTS,
+    JAM_TAIL_MAX, JAM_TRACKS, JamCaps, Lock, Place, by_key_into, byk, clips_arr, clips_of, del, dry_key, dry_stored,
+    eqv, err, files_of, fnum, freed_of, into_folder, is_int, is_midi, jam_files, jam_int, jam_room, lanes_of, mb,
+    new_track, nn, numv, place_msg, place_val, replace_at, room_check, segments_of, set, set_f, set_opt, tracks_of,
+    truthy, with_notes,
 };
 
 /// An announced upload size that fits a file (the room's, or its Drive's), else the words.
@@ -74,6 +74,10 @@ pub(super) fn dry_change(cx: &Cx, songs: &[Value], msg: &Value, me: &Who, caps: 
     if caps.drive {
         set(&mut u, "drive", Value::Bool(true));
     }
+    // passed `jam_change`'s rule, so an editor: jam_add asks again when the bytes land
+    if str_of(cx.song.get("editors")) == "creator" {
+        set(&mut u, "editor", Value::Bool(true));
+    }
     json!({ "upload": u })
 }
 
@@ -87,9 +91,13 @@ pub(super) fn upload_change(cx: &Cx, songs: &[Value], msg: &Value, me: &Who, cap
     let size_error = || size_of(msg, caps).err().unwrap_or_default();
     let sid = song.get("id").cloned().unwrap_or(Value::Null);
     let name = plain(msg.get("name"), 40);
-    let drive_flag = |o: &mut Value| {
+    // `editor`: said on the ticket, as jam_add and jam_move check again when the bytes land
+    let finish = |o: &mut Value| {
         if caps.drive {
             set(o, "drive", Value::Bool(true));
+        }
+        if str_of(song.get("editors")) == "creator" && cx.mine(song) {
+            set(o, "editor", Value::Bool(true));
         }
     };
     let ext = str_of(msg.get("ext"));
@@ -120,7 +128,7 @@ pub(super) fn upload_change(cx: &Cx, songs: &[Value], msg: &Value, me: &Who, cap
             "song": sid, "track": track.and_then(|t| t.get("id")).cloned().unwrap_or(Value::Null), "bounce": r.get("id").cloned().unwrap_or(Value::Null),
             "name": name, "ext": ext, "size": numv(size.unwrap_or(0.0)), "pre": numv(pre), "tail": numv(tail), "end": numv(end), "v": numv(v)
         });
-        drive_flag(&mut u);
+        finish(&mut u);
         return json!({ "upload": u });
     }
     if let Some(cv) = msg.get("clip") {
@@ -150,6 +158,7 @@ pub(super) fn upload_change(cx: &Cx, songs: &[Value], msg: &Value, me: &Who, cap
             "ext",
             nn(f.get("ext")).or_else(|| clip.and_then(|c| c.get("ext"))).cloned(),
         );
+        finish(&mut u);
         return json!({ "upload": u });
     }
     if msg.get("track").is_some() && track.is_none() {
@@ -239,7 +248,7 @@ pub(super) fn upload_change(cx: &Cx, songs: &[Value], msg: &Value, me: &Who, cap
     if let Some(Some(k)) = dry {
         set(&mut u, "dry", json!({ "key": k }));
     }
-    drive_flag(&mut u);
+    finish(&mut u);
     json!({ "upload": u })
 }
 
@@ -250,6 +259,9 @@ pub fn jam_add(songs: &[Value], up: &Value, blob: &Value, me: &Who, now: u64, ca
     let Some(song) = songs.iter().find(|s| eqv(s.get("id"), up.get("song"))) else {
         return err("That song is gone.");
     };
+    if str_of(song.get("editors")) == "creator" && !truthy(up.get("editor")) {
+        return err(CLOSED);
+    }
     let mut c2 = caps.clone();
     c2.drive = truthy(up.get("drive"));
     if let Some(full) = jam_room(
@@ -490,6 +502,9 @@ pub fn jam_move(songs: &[Value], up: &Value, file: &Value, locks: &[Lock]) -> Va
         return err(format!("{} is recording: wait for the take.", h.name));
     }
     let song = songs.iter().find(|s| eqv(s.get("id"), up.get("song")));
+    if song.is_some_and(|s| str_of(s.get("editors")) == "creator") && !truthy(up.get("editor")) {
+        return err(CLOSED);
+    }
     let track = song.and_then(|s| tracks_of(s).iter().find(|t| eqv(t.get("id"), up.get("track"))));
     let clip = track.and_then(|t| clips_arr(t).iter().find(|c| eqv(c.get("id"), up.get("clip"))));
     let f = clip.and_then(|c| files_of(c).into_iter().find(|x| eqv(x.get("blob"), up.get("blob"))));

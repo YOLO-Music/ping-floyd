@@ -205,7 +205,7 @@ impl Shell {
                 window.focus(&self.edit.focus_handle(cx), cx);
             }
             Action::Edit => {}
-            Action::Delete => self.ask_delete(channel, id, window, cx),
+            Action::Delete => self.ask_delete(channel, id, cx),
             Action::Forward => self.forward_dialog(Src { channel, id }, window, cx),
             Action::CopyText => cx.write_to_clipboard(ClipboardItem::new_string(tools::quote_text(&m.text))),
             Action::CopyLink => cx.write_to_clipboard(ClipboardItem::new_string(tools::link_of(&channel, &id))),
@@ -263,33 +263,9 @@ impl Shell {
             .any(|p| Some(&p.id) == self.room.me.as_ref() && p.admin)
     }
 
-    fn ask_delete(&mut self, channel: String, id: MsgId, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_modal(
-            "Delete this message?",
-            move |_, _, cx| {
-                let (channel, id) = (channel.clone(), id.clone());
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        crate::widgets::button::quiet("cancel", "Cancel")
-                            .on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))),
-                    )
-                    .child(crate::widgets::button::danger("delete", "Delete").on_click(cx.listener(
-                        move |s, _, w, cx| {
-                            s.send_command(Command::Delete {
-                                channel: channel.clone(),
-                                id: id.clone(),
-                            });
-                            s.close_modal(w, cx);
-                        },
-                    )))
-                    .into_any_element()
-            },
-            window,
-            cx,
-        );
+    fn ask_delete(&mut self, channel: String, id: MsgId, cx: &mut Context<Self>) {
+        let then = move |s: &mut Self, _: &mut Context<Self>| s.send_command(Command::Delete { channel, id });
+        self.ask("Delete this message?", "Delete", then, cx);
     }
 
     fn forward_dialog(&mut self, src: Src, window: &mut Window, cx: &mut Context<Self>) {

@@ -1,25 +1,22 @@
-//! The Scenes panel under the header (save the mix, load, rename, delete; the strip presets kept the same way) and
+//! The Scenes panel under the header (save the mix, load, rename in place, delete; the strip presets kept the same way) and
 //! the strip presets in a strip's settings.
 
 use gpui::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _, rgb,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _, rgb,
 };
 use pf_core::{MixerCommand as C, RacksVm, SavedVm, SceneCommand as S, StripVm};
 
-use super::{GREEN, MixerWindow, chip, lamp, picked_chip, sends, x_chip};
+use super::{GREEN, MixerWindow, chip, lamp, sends, x_chip};
 use crate::palette::pal;
 use crate::widgets::TextInput;
+use crate::widgets::rename::Rename;
 
-/// The open Scenes panel: its name field, and what the field is for.
+/// The open Scenes panel: its name field, and the row being renamed.
 pub(crate) struct Scenes {
     pub(super) field: Entity<TextInput>,
-    /// Renaming a scene (`false`) or a strip preset (`true`) with this id, instead of saving a new scene.
-    renaming: Option<(bool, String)>,
-    /// A scene waiting for "Load it" (this mix isn't saved).
-    confirm: Option<SavedVm>,
-    /// Loading the account's racks, or replacing them, waiting for its answer.
-    confirm_racks: Option<S>,
+    /// The scene (`false`) or strip preset (`true`) being renamed in its row.
+    renaming: Option<(bool, String, Rename)>,
 }
 
 /// Now, in ms since 1970, as today's `Date.now()`.
@@ -45,60 +42,71 @@ impl MixerWindow {
                     // after the field is done with Enter: saving reads it
                     let this = this.clone();
                     cx.defer(move |cx| {
-                        this.update(cx, MixerWindow::save_or_rename).ok();
+                        this.update(cx, MixerWindow::save_scene).ok();
                     });
                 })
             });
-            self.scenes = Some(Scenes {
-                field,
-                renaming: None,
-                confirm: None,
-                confirm_racks: None,
-            });
+            self.scenes = Some(Scenes { field, renaming: None });
             self.send(C::Scene(S::Open));
         }
         cx.notify();
     }
 
-    fn save_or_rename(&mut self, cx: &mut Context<Self>) {
+    fn save_scene(&mut self, cx: &mut Context<Self>) {
         let Some(sc) = self.scenes.as_mut() else { return };
         let name = sc.field.read(cx).text().to_owned();
-        let cmd = match sc.renaming.take() {
-            Some((false, id)) => S::Rename { id, name },
-            Some((true, id)) => S::RenamePreset { id, name },
-            None => S::Save { name, at: now() },
-        };
         sc.field.update(cx, |f, cx| f.set_text("", cx));
-        self.send(C::Scene(cmd));
+        self.send(C::Scene(S::Save { name, at: now() }));
         cx.notify();
     }
 
-    fn rename_in_field(&mut self, preset: bool, saved: &SavedVm, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(sc) = self.scenes.as_mut() else { return };
-        sc.renaming = Some((preset, saved.id.clone()));
-        sc.field.update(cx, |f, cx| f.set_text(&saved.name, cx));
-        window.focus(&sc.field.focus_handle(cx), cx);
+    fn start_rename(&mut self, preset: bool, saved: &SavedVm, window: &mut Window, cx: &mut Context<Self>) {
+        let label = if preset { "Strip preset name" } else { "Scene name" };
+        window.focus(&self.root, cx); // what opened it is gone until the field is
+        let field = Rename::new(label, &saved.name, window, cx, Self::end_rename);
+        if let Some(sc) = self.scenes.as_mut() {
+            sc.renaming = Some((preset, saved.id.clone(), field));
+        }
+        self.new_field = true;
         cx.notify();
     }
 
-    /// A load that would lose an unsaved mix asks first.
-    fn load_scene(&mut self, s: &SavedVm, cx: &mut Context<Self>) {
-        let Some(sc) = self.scenes.as_mut() else { return };
-        if self.vm.ask_before_load && sc.confirm.as_ref() != Some(s) {
-            sc.confirm = Some(s.clone());
-        } else {
-            sc.confirm = None;
-            self.send(C::Scene(S::Load(s.id.clone())));
+    fn end_rename(&mut self, keep: bool, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((preset, id, field)) = self.scenes.as_mut().and_then(|sc| sc.renaming.take()) else {
+            return;
+        };
+        if keep && let Some(name) = field.value(cx) {
+            self.send(C::Scene(if preset {
+                S::RenamePreset { id, name }
+            } else {
+                S::Rename { id, name }
+            }));
         }
         cx.notify();
     }
 
+    /// A load that would lose an unsaved mix asks first.
+    fn load_scene(&mut self, s: &SavedVm, window: &mut Window, cx: &mut Context<Self>) {
+        let load = C::Scene(S::Load(s.id.clone()));
+        if !self.vm.ask_before_load {
+            return self.send(load);
+        }
+        let text = format!(
+            "Load {}? This mix isn't a saved scene, and its plug-in tweaks go.",
+            s.name
+        );
+        self.ask(text, "Load it", move |m, _| m.send(load), window, cx);
+    }
+
     /// One saved scene or preset: its chip, then rename and delete.
-    fn saved_row(preset: bool, k: usize, s: &SavedVm, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn saved_row(sc: &Scenes, preset: bool, k: usize, s: &SavedVm, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let kind = if preset { "strip preset" } else { "scene" };
         let (a, b) = (s.clone(), s.clone());
         let mut row = div().flex().gap(gpui::rems(1. / 16.));
-        if preset {
+        let renaming = (sc.renaming.as_ref()).filter(|(p, id, _)| *p == preset && *id == s.id);
+        if let Some((_, _, field)) = renaming {
+            row = row.child(div().w(gpui::rems(160. / 16.)).child(field.element()));
+        } else if preset {
             let text = if s.low_latency {
                 format!("{} · Low latency", s.name)
             } else {
@@ -108,7 +116,7 @@ impl MixerWindow {
         } else {
             row = row.child(
                 chip(("scene", k), format!("Load scene {}", s.name), s.name.clone())
-                    .on_click(cx.listener(move |m, _, _, cx| m.load_scene(&a, cx))),
+                    .on_click(cx.listener(move |m, _, w, cx| m.load_scene(&a, w, cx))),
             );
         }
         let gone = if preset {
@@ -116,25 +124,29 @@ impl MixerWindow {
         } else {
             S::Delete(s.id.clone())
         };
-        let this = cx.weak_entity();
+        let name = s.name.clone();
         row.child(
             chip(
                 ((if preset { "rename-preset" } else { "rename-scene" }), k),
                 format!("Rename {kind} {}", s.name),
                 "Rename".into(),
             )
-            .on_click(cx.listener(move |m, _, window, cx| m.rename_in_field(preset, &b, window, cx))),
+            .on_click(cx.listener(move |m, _, window, cx| m.start_rename(preset, &b, window, cx))),
         )
         .child(
             x_chip(
                 ((if preset { "delete-preset" } else { "delete-scene" }), k),
                 format!("Delete {kind} {}", s.name),
             )
-            .on_click(sends(&this, C::Scene(gone))),
+            .on_click(cx.listener(move |m, _, w, cx| {
+                // neither can be made again
+                let (text, gone) = (format!("Delete the {kind} {name}?"), C::Scene(gone.clone()));
+                m.ask(text, "Delete", move |m, _| m.send(gone), w, cx);
+            })),
         )
     }
 
-    /// The Scenes panel: the saved scenes (a click loads one), the name field with Save (or Rename), the strip
+    /// The Scenes panel: the saved scenes (a click loads one), the name field with Save, the strip
     /// presets to rename or delete, and the last word.
     pub(crate) fn render_scenes(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let sc = self.scenes.as_ref()?;
@@ -144,7 +156,7 @@ impl MixerWindow {
             scenes = scenes.child(small("None saved yet: name this mix and Save"));
         }
         for (k, s) in vm.scenes.iter().enumerate() {
-            scenes = scenes.child(Self::saved_row(false, k, s, cx));
+            scenes = scenes.child(Self::saved_row(sc, false, k, s, cx));
         }
         let mut panel = div()
             .id("scenes-panel")
@@ -157,38 +169,7 @@ impl MixerWindow {
             .p_2()
             .bg(rgb(pal().panel))
             .child(scenes);
-        if let Some(s) = &sc.confirm {
-            let again = s.clone();
-            panel = panel.child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .items_center()
-                    .child(format!(
-                        "Load {}? This mix isn't a saved scene, and its plug-in tweaks go.",
-                        s.name
-                    ))
-                    .child(
-                        picked_chip("confirm-load", format!("Load scene {}", s.name), "Load it".into(), true)
-                            .on_click(cx.listener(move |m, _, _, cx| m.load_scene(&again, cx))),
-                    )
-                    .child(
-                        chip("cancel-load", "Keep this mix".into(), "Keep this mix".into()).on_click(cx.listener(
-                            |m, _, _, cx| {
-                                if let Some(sc) = m.scenes.as_mut() {
-                                    sc.confirm = None;
-                                }
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            );
-        }
-        panel = panel.children(vm.account_racks.as_ref().map(|r| Self::account_racks(sc, r, cx)));
-        let (label, text) = match &sc.renaming {
-            Some(_) => ("Rename to the name in the field", "Rename"),
-            None => ("Save this mix as a scene", "Save"),
-        };
+        panel = panel.children(vm.account_racks.as_ref().map(|r| Self::account_racks(r, cx)));
         panel = panel.child(
             div()
                 .flex()
@@ -196,8 +177,8 @@ impl MixerWindow {
                 .items_center()
                 .child(div().w(gpui::rems(220. / 16.)).child(sc.field.clone()))
                 .child(
-                    chip("save-scene", label.into(), text.into())
-                        .on_click(cx.listener(|m, _, _, cx| m.save_or_rename(cx))),
+                    chip("save-scene", "Save this mix as a scene".into(), "Save".into())
+                        .on_click(cx.listener(|m, _, _, cx| m.save_scene(cx))),
                 ),
         );
         if !vm.presets.is_empty() {
@@ -208,7 +189,7 @@ impl MixerWindow {
                 .items_center()
                 .child(small("Strip presets"));
             for (k, p) in vm.presets.iter().enumerate() {
-                presets = presets.child(Self::saved_row(true, k, p, cx));
+                presets = presets.child(Self::saved_row(sc, true, k, p, cx));
             }
             panel = panel.child(presets);
         }
@@ -219,48 +200,20 @@ impl MixerWindow {
     }
 
     /// The account's effect racks: keep these there, or (after a question) start from what it holds.
-    fn account_racks(sc: &Scenes, saved: &RacksVm, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn account_racks(saved: &RacksVm, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let row = div()
             .flex()
             .flex_wrap()
             .gap_1()
             .items_center()
             .child(small("Racks on your account"));
-        if let (Some(ask), Some(from)) = (&sc.confirm_racks, &saved.from) {
-            let (question, yes, no) = if *ask == S::LoadRacks {
-                (
-                    format!("Replace this mix with the racks from your {from}? Its plug-in settings go."),
-                    "Load them",
-                    "Keep this mix",
-                )
-            } else {
-                (
-                    format!("Replace the racks saved from your {from} with this mix's?"),
-                    "Replace them",
-                    "Keep them",
-                )
-            };
-            let ask = ask.clone();
-            return row
-                .child(question)
-                .child(
-                    picked_chip("confirm-racks", yes.into(), yes.into(), true).on_click(cx.listener(
-                        move |m, _, _, cx| {
-                            m.ask_racks(None, cx);
-                            m.send(C::Scene(ask.clone()));
-                        },
-                    )),
-                )
-                .child(
-                    chip("cancel-racks", no.into(), no.into())
-                        .on_click(cx.listener(|m, _, _, cx| m.ask_racks(None, cx))),
-                );
-        }
         let this = cx.weak_entity();
+        let from = saved.from.clone().unwrap_or_default();
+        let (load_from, save_from) = (from.clone(), from);
         let row = row.children(saved.from.as_ref().map(|from| {
             let text = format!("Start from my {from}'s racks");
             chip("load-racks", text.clone(), text)
-                .on_click(cx.listener(|m, _, _, cx| m.ask_racks(Some(S::LoadRacks), cx)))
+                .on_click(cx.listener(move |m, _, w, cx| m.ask_racks(S::LoadRacks, &load_from, w, cx)))
         }));
         // the first save has nothing to replace, so it asks nothing
         row.child(if saved.checking {
@@ -271,18 +224,25 @@ impl MixerWindow {
             )
         } else if saved.from.is_some() {
             chip("save-racks", "Save these instead".into(), "Save these instead".into())
-                .on_click(cx.listener(|m, _, _, cx| m.ask_racks(Some(S::SaveRacks), cx)))
+                .on_click(cx.listener(move |m, _, w, cx| m.ask_racks(S::SaveRacks, &save_from, w, cx)))
         } else {
             chip("save-racks", "Save my racks".into(), "Save my racks".into())
                 .on_click(sends(&this, C::Scene(S::SaveRacks)))
         })
     }
 
-    fn ask_racks(&mut self, ask: Option<S>, cx: &mut Context<Self>) {
-        if let Some(sc) = self.scenes.as_mut() {
-            sc.confirm_racks = ask;
-        }
-        cx.notify();
+    /// Either way loses racks: asks first.
+    fn ask_racks(&mut self, what: S, from: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, yes) = if what == S::LoadRacks {
+            let text = format!("Replace this mix with the racks from your {from}? Its plug-in settings go.");
+            (text, "Load them")
+        } else {
+            (
+                format!("Replace the racks saved from your {from} with this mix's?"),
+                "Replace them",
+            )
+        };
+        self.ask(text, yes, move |m, _| m.send(C::Scene(what)), window, cx);
     }
 
     /// A strip's presets in its settings: those that fit it (a click loads one onto it), and Save with or

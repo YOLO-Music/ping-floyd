@@ -1,6 +1,8 @@
 //! The admins' "running out of space" banner (#644), in the jam room and Room settings: one view, so a Dismiss in
 //! either hides both. Dismissed is kept per room on this device, for good.
-use gpui::{Context, IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Window, div};
+use gpui::{
+    Context, IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div,
+};
 use pf_core::{Command, Storage};
 use pf_proto::DriveReq;
 use tokio::sync::mpsc::UnboundedSender;
@@ -43,7 +45,7 @@ impl SpaceBanner {
 impl Render for SpaceBanner {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(key) = self.shown() else {
-            return div();
+            return div().absolute(); // no gap in the column it sits in
         };
         div().child(
             banner(

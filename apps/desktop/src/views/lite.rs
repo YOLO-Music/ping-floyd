@@ -29,9 +29,8 @@ struct Session {
     people: watch::Receiver<pf_core::PeopleVm>,
     /// What the Store hands to the platform's calls and files: nothing reads them here, and they must stay open.
     _hold: Box<dyn std::any::Any>,
-    /// (channel, unread, mentions) as the room's chat last said, and the conversations' unread.
+    /// (channel, unread, mentions) as the room's chat last said.
     channels: Vec<(String, u32, u32)>,
-    dms: Vec<(MemberId, u32)>,
     primed: bool,
     newest: BTreeMap<String, u64>,
     dm_newest: BTreeMap<MemberId, u64>,
@@ -42,7 +41,7 @@ pub(super) struct LiteUi {
     make: Box<dyn Fn() -> Core>,
     sessions: BTreeMap<String, Session>,
     /// A room that refused a lite join (a changed password, a ban, a name taken): left alone until a restart.
-    refused: BTreeSet<String>,
+    pub(super) refused: BTreeSet<String>,
     epoch: u64,
     ping_at: u64,
     toast_at: BTreeMap<String, u64>,
@@ -102,6 +101,28 @@ impl Shell {
         }
     }
 
+    /// Joins the background rooms again, as whoever is signed in now.
+    pub(super) fn lite_restart(&mut self, cx: &mut Context<Self>) {
+        for s in std::mem::take(&mut self.lite.sessions).into_values() {
+            let _ = s.commands.send(Command::Leave);
+        }
+        self.lite_sync(cx);
+    }
+
+    /// Each background room's roster, for the inbox.
+    pub(super) fn lite_people(&self) -> Vec<(String, pf_core::PeopleVm)> {
+        (self.lite.sessions.iter())
+            .map(|(k, s)| (k.clone(), s.people.borrow().clone()))
+            .collect()
+    }
+
+    pub(super) fn lite_send(&self, session: &str, c: Command) {
+        if let Some(s) = self.lite.sessions.get(session) {
+            // gone with the app closing
+            let _ = s.commands.send(c);
+        }
+    }
+
     fn lite_open(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(r) = self.saved.find(key).cloned() else { return };
         let mut req: JoinRequest = join_request(
@@ -136,13 +157,23 @@ impl Shell {
                 people: people.clone(),
                 _hold: Box::new((calls, files, jam)),
                 channels: Vec::new(),
-                dms: Vec::new(),
                 primed: false,
                 newest: BTreeMap::new(),
                 dm_newest: BTreeMap::new(),
             },
         );
         let (k1, k2, k3) = (key.to_string(), key.to_string(), key.to_string());
+        // someone turning up in a background room gets what was waiting for them
+        let mut roster = people;
+        cx.spawn(async move |this, cx| {
+            while roster.changed().await.is_ok() {
+                roster.borrow_and_update();
+                if this.update(cx, super::Shell::inbox_flush).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let mut chat = chat;
         cx.spawn(async move |this, cx| {
             while chat.changed().await.is_ok() {
@@ -201,6 +232,12 @@ impl Shell {
 
     /// One of the room's chats changed: its unread for the rail, and alerts for what is new in it.
     fn lite_chat(&mut self, key: &str, epoch: u64, chat: &ChatVm, cx: &mut Context<Self>) -> bool {
+        let Some(s) = self.lite.sessions.get(key).filter(|s| s.epoch == epoch) else {
+            return false;
+        };
+        let (people, mut dms) = (s.people.borrow().clone(), chat.dms.clone());
+        self.inbox_take(key, &people, &mut dms, cx);
+        self.dms_changed();
         let Some(s) = self.lite.sessions.get_mut(key).filter(|s| s.epoch == epoch) else {
             return false;
         };
@@ -209,7 +246,6 @@ impl Shell {
             .iter()
             .map(|c| (c.name.clone(), c.unread, c.mentions))
             .collect();
-        s.dms = chat.dms.iter().map(|d| (d.with.clone(), d.unread)).collect();
         tracing::info!(
             "lite {key}: chat with {} channels, {} unread",
             chat.channels.len(),
@@ -236,7 +272,7 @@ impl Shell {
                     .map(|m| (false, c.name.clone(), m)),
             );
         }
-        for d in &chat.dms {
+        for d in &dms {
             let last = s.dm_newest.entry(d.with.clone()).or_default();
             let since = *last;
             *last = d.messages.iter().map(|m| m.ts.0).max().unwrap_or(since).max(since);
@@ -271,7 +307,7 @@ impl Shell {
                 );
             }
         }
-        cx.notify();
+        self.inbox_flush(cx);
         true
     }
 
@@ -360,7 +396,7 @@ impl Shell {
         };
         let url = crate::rooms::room_url(&self.server, &key).0;
         let (n, now) = (&self.notify_ui.core, now_ms());
-        let (mut pill, mut count) = (false, s.dms.iter().map(|d| d.1).sum::<u32>());
+        let (mut pill, mut count) = (false, 0); // DMs count on the inbox's button
         for (c, unread, mentions) in &s.channels {
             if n.level_of(&url, c) == Level::Nothing || n.muted(&url, Some(c), now).is_some() {
                 continue;
@@ -371,18 +407,12 @@ impl Shell {
         (pill || count > 0, count)
     }
 
-    /// Mark as read for a background room: every channel and conversation with unread.
+    /// Mark as read for a background room: every channel with unread.
     pub(super) fn lite_mark_read(&mut self, address: &str, cx: &mut Context<Self>) {
         if let Some(s) = self.lite.sessions.get_mut(&room_id(address)) {
             for (c, unread, _) in &mut s.channels {
                 if *unread > 0 {
                     let _ = s.commands.send(Command::MarkRead { channel: c.clone() });
-                }
-            }
-            for (with, unread) in &mut s.dms {
-                if *unread > 0 {
-                    let _ = s.commands.send(Command::ReadDm { with: with.clone() });
-                    *unread = 0;
                 }
             }
         }

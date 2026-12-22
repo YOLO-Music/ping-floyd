@@ -1172,3 +1172,18 @@ fn an_uploaded_dry_take_is_its_makers_counted_once_and_freed_with_the_last_clip(
     freed.sort_by_key(ToString::to_string);
     assert_eq!(freed, [json!("drb"), json!("wet")]);
 }
+
+#[test]
+fn a_dry_take_still_lands_in_a_song_only_its_maker_may_edit() {
+    let alice = who(1, "alice");
+    let song = json!({ "id": "s", "by": "alice", "editors": "creator", "next": 3, "tracks": [{ "id": 1, "clips": [
+        { "id": 2, "blob": "w", "by": "alice", "size": 9, "start": 0, "in": 0, "length": 960, "dry": { "key": "k" } }] }] });
+    let songs = vec![song];
+    let up = change(
+        &songs,
+        json!({"do":"dry","song":"s","key":"k","size":5,"ext":"flac"}),
+        &alice,
+    );
+    let r = jam_add(&songs, &up["upload"], &json!("drb"), &alice, 1, &JamCaps::default());
+    assert_eq!(r["songs"][0]["tracks"][0]["clips"][0]["dry"]["blob"], "drb", "{r}");
+}

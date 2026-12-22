@@ -6,13 +6,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::{fs, io};
 
-use pf_core::RoomUrl;
+use pf_core::{RoomUrl, rooms_kept};
 use serde::{Deserialize, Serialize};
 
 /// The room server the app uses unless `--server` says otherwise.
 pub const DEFAULT_SERVER: &str = "wss://ping.shittydev.com";
-/// Rooms kept, newest first (as today).
-const KEEP: usize = 10;
 
 /// A room joined on this device and the password that worked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,8 +248,9 @@ impl Saved {
     }
 
     /// Puts a joined room first (replacing its older entry) and remembers the name. Its saved password joining again, or
-    /// none typed, doesn't make that password any newer (`SavedRoom::p`).
-    pub fn remember(&mut self, address: &str, password: &str, name: &str, now_ms: u64) -> io::Result<()> {
+    /// none typed, doesn't make that password any newer (`SavedRoom::p`). The oldest ones past the limit go (`rooms_kept`): their
+    /// addresses.
+    pub fn remember(&mut self, address: &str, password: &str, name: &str, now_ms: u64) -> io::Result<Vec<String>> {
         let id = room_id(address);
         let (password, p) = match self.find(&id) {
             Some(had) if password.is_empty() || password == had.password => {
@@ -270,14 +269,16 @@ impl Saved {
                 p,
             },
         );
-        self.rooms.truncate(KEEP);
+        let json: Vec<String> = (self.rooms.iter().map(serde_json::to_string)).collect::<Result<_, _>>()?;
+        let cut = self.rooms.split_off(rooms_kept(&json));
         self.write()?;
         write_atomic(&self.dir.join("last-room.txt"), self.last.as_bytes())?;
-        self.set_name(name)
+        self.set_name(name)?;
+        Ok(cut.into_iter().map(|r| r.address).collect())
     }
 
     /// A password this computer set for the room, which the room took: newer than any other, even one saved before.
-    pub fn changed(&mut self, address: &str, password: &str, now_ms: u64) -> io::Result<()> {
+    pub fn changed(&mut self, address: &str, password: &str, now_ms: u64) -> io::Result<Vec<String>> {
         let (id, name) = (room_id(address), self.name.clone());
         self.rooms.retain(|r| r.address != id);
         self.remember(&id, password, &name, now_ms)
@@ -445,6 +446,22 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn past_the_limit_the_oldest_room_goes_and_is_named() {
+        let dir = tmp("limit");
+        let mut s = Saved::load(&dir);
+        let max = pf_core::ROOMS_MAX;
+        for i in 0..max {
+            assert_eq!(s.remember(&format!("r{i}"), "pw", "Ann", i as u64).unwrap(), [""; 0]);
+        }
+        assert_eq!(s.remember("one-more", "pw", "Ann", 99).unwrap(), ["r0"]);
+        assert_eq!(s.changed("one-more", "new", 100).unwrap(), [""; 0]);
+        let back = Saved::load(&dir);
+        assert_eq!(back.rooms.len(), max);
+        assert!(back.find("r0").is_none() && back.find("r1").is_some());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

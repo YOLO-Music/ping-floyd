@@ -144,9 +144,10 @@ fn open_discord(url: &str, test_copy: bool, cx: &mut gpui::App) {
 }
 
 impl Shell {
-    fn set_account(&mut self, v: AccountVm, cx: &mut Context<Self>) {
+    pub(super) fn set_account(&mut self, v: AccountVm, cx: &mut Context<Self>) {
         let waiting_now = v.discord_waiting && !self.acct.vm.discord_waiting;
         self.acct.vm = v;
+        self.inbox_owner(cx);
         // "Signed out." must not outlive the next sign-in
         if self.acct.vm.signed_in.is_some() && self.info.as_deref() == Some("Signed out.") {
             self.info = None;
@@ -252,6 +253,7 @@ impl Shell {
             }
             AccountEvent::SettingsChanged => self.reload_synced(cx),
             AccountEvent::ListsChanged => self.lists_changed(cx),
+            AccountEvent::RoomsCut(said) => self.rooms_cut(Some(said)),
             AccountEvent::SignedOut => {
                 self.reload_synced(cx); // "remove my rooms" may have emptied them
                 self.account_mode(super::account::Mode::SignIn, cx); // not left on Create account
@@ -274,6 +276,18 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// Says which saved rooms went for room for newer ones, if any did, wherever the user is (as `not_saved`).
+    pub(super) fn rooms_cut(&mut self, said: Option<String>) {
+        if let Some(t) = said {
+            self.announcer.say(&t);
+            if self.entered {
+                self.notice = Some(t); // stays until closed, as an error: a saved password went
+            } else {
+                self.info = Some(t);
+            }
+        }
     }
 
     /// Rooms added elsewhere arrive with the lists.
@@ -815,6 +829,8 @@ impl Shell {
             .aria_label("Your rooms")
             .flex()
             .flex_col()
+            .max_h(gpui::rems(17.)) // about five: the form below stays in sight
+            .overflow_y_scroll()
             .p_1()
             .rounded(gpui::rems(0.5))
             .border_1()
@@ -877,9 +893,17 @@ impl Shell {
                         t2.update(cx, |s, cx| s.forget_room(&addr, cx)).ok();
                     }),
             );
-            list = list.child(div().flex().items_center().gap_1().child(join).child(forget));
+            list = list.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(join)
+                    .child(forget),
+            );
         }
-        list
+        crate::widgets::scroll("recent-scroll", list)
     }
 }
 
@@ -1253,6 +1277,31 @@ mod shell_tests {
                 s.set_room(joined(), cx);
                 let r = s.saved.rooms[0].clone();
                 assert_eq!((r.password.as_str(), r.p), ("newer", Some(9)));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn joining_a_room_past_the_limit_names_the_one_dropped(cx: &mut TestAppContext) {
+        let h = shell("rooms-full", false, cx);
+        h.window
+            .update(cx, |s, _, cx| {
+                std::fs::create_dir_all(&s.settings).unwrap();
+                for i in 0..pf_core::ROOMS_MAX {
+                    s.saved.remember(&format!("r{i}"), "pw", "Ann", i as u64).unwrap();
+                    s.lite.refused.insert(format!("r{i}")); // the harness opens none in the background
+                }
+                s.join("Ann", "one-more", "pw", false, cx);
+                let joined = pf_core::RoomVm {
+                    phase: pf_core::Phase::Joined,
+                    ..pf_core::RoomVm::default()
+                };
+                s.set_room(joined, cx);
+                assert!(
+                    s.notice.as_ref().is_some_and(|n| n.contains("so r0 was dropped")),
+                    "{:?}",
+                    s.notice
+                );
             })
             .unwrap();
     }

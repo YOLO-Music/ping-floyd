@@ -113,6 +113,29 @@ pub trait ReadStore: Clone + MaybeSend + 'static {
     fn load(&self, url: &RoomUrl) -> BTreeMap<String, Ms>;
     /// Keeps the current ones (called after each change; the UI may batch the write).
     fn save(&self, url: &RoomUrl, reads: &BTreeMap<String, Ms>);
+    /// Your own mix of each friend (My ears), in today's `people` shape, which the account syncs; `None`: none kept.
+    fn people(&self) -> Option<String> {
+        None
+    }
+    fn keep_people(&self, _people: &str) {}
+}
+
+/// Keeps your mix of each friend in the settings the account syncs, and no read times: every launch starts with the
+/// room's history read.
+#[derive(Clone)]
+pub struct KeepPeople<St>(pub St);
+
+impl<St: Storage> ReadStore for KeepPeople<St> {
+    fn load(&self, _url: &RoomUrl) -> BTreeMap<String, Ms> {
+        BTreeMap::new()
+    }
+    fn save(&self, _url: &RoomUrl, _reads: &BTreeMap<String, Ms>) {}
+    fn people(&self) -> Option<String> {
+        self.0.get("people")
+    }
+    fn keep_people(&self, people: &str) {
+        self.0.set("people", people);
+    }
 }
 
 /// Keeps nothing: every launch starts with the room's history read.

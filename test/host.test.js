@@ -5987,3 +5987,16 @@ test('jam req: echoed to the sender only (on the song and on a refusal), a batch
   a.ws.close();
   b.ws.close();
 });
+
+test('jam dry upload (#476): in a song only its maker may edit, the maker’s dry take still lands (#629)', () => {
+  const { jamChange, jamAdd } = require('../shared/rules.ts');
+  const alice = { id: 1, name: 'alice' };
+  let songs = [jamChange([], { do: 'new', name: 'Dry' }, alice).song];
+  const put = (c) => (assert.ok(!c.error, c.error), (songs = c.songs ?? [c.song]));
+  put(jamChange(songs, { do: 'addtrack', song: songs[0].id }, alice));
+  const take = { do: 'upload', song: songs[0].id, track: songs[0].tracks[0].id, ext: 'flac', size: 9, start: 0, in: 0, length: 960, dry: { key: 'k' } };
+  put(jamAdd(songs, jamChange(songs, take, alice).upload, 'wet', alice));
+  put(jamChange(songs, { do: 'edit', song: songs[0].id, editors: 'creator' }, alice));
+  put(jamAdd(songs, jamChange(songs, { do: 'dry', song: songs[0].id, key: 'k', size: 5, ext: 'flac' }, alice).upload, 'drb', alice));
+  assert.equal(songs[0].tracks[0].clips[0].dry.blob, 'drb');
+});

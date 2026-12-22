@@ -8,7 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use pbkdf2::hmac::{Hmac, KeyInit, Mac};
 
-use super::origin;
+use super::{http_url, origin};
 use crate::Storage;
 
 /// One at a time: two rooms joined at once on a new install must not make two keys.
@@ -27,19 +27,20 @@ fn own(st: &impl Storage) -> Option<String> {
     Some(k)
 }
 
+/// Whether the room at `url` is on our room server (`server`: any URL of it). Only that one checks who is signed in: a
+/// friend's hosted room can say anyone is any account.
+#[must_use]
+pub fn is_ours(url: &str, server: &str) -> bool {
+    let http = |u: &str| Some(http_url(&origin(u)?));
+    http(url).is_some_and(|at| Some(at) == http(server))
+}
+
 /// The keys as the room at `url` may know them, this install's first; `server`: a URL of our room server.
 pub(super) fn keys(st: &impl Storage, url: &str, server: &str) -> Vec<String> {
-    let http = |u: &str| {
-        let o = origin(u)?;
-        Some(
-            o.strip_prefix("ws")
-                .map_or_else(|| o.clone(), |rest| format!("http{rest}")),
-        )
-    };
-    let (Some(room), Some(at)) = (origin(url), http(url)) else {
+    let Some(room) = origin(url) else {
         return Vec::new();
     };
-    let ours = Some(at) == http(server);
+    let ours = is_ours(url, server);
     let old: Vec<String> = (st.get("ownerKeysOld"))
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();

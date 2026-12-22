@@ -717,10 +717,10 @@ mod shell_tests {
                 }],
                 ..ChatVm::default()
             });
-            s.people_ui.dm = Some(with);
+            s.inbox.shown = true;
         });
         show(cx, "the call", |s| {
-            s.people_ui.dm = None;
+            s.inbox.shown = false;
             s.voice_ui.show_chat = false;
             s.people = Rc::new(PeopleVm {
                 members: vec![me_in_voice()],
@@ -749,6 +749,7 @@ mod shell_tests {
             guest: true,
             ears: pf_core::Ears::default(),
             devices: Vec::new(),
+            who: None,
         }
     }
 

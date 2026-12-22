@@ -136,7 +136,7 @@ impl JamView {
                 .on_click(cx.listener(|s, _, _, cx| s.toggle_metronome(cx)))
                 .into_any_element(),
         ];
-        let n = self.rec.count_in;
+        let n = self.count_in();
         out.push(
             tool_btn(
                 "jam-count-in",
@@ -156,7 +156,7 @@ impl JamView {
                         .child(n.to_string()),
                 )
             })
-            .on_click(cx.listener(|s, _, _, cx| s.set_count_in((s.rec.count_in + 1) % 3, cx)))
+            .on_click(cx.listener(|s, _, _, cx| s.set_count_in((s.count_in() + 1) % 3, cx)))
             .into_any_element(),
         );
         out.push(

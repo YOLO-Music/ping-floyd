@@ -336,11 +336,7 @@ impl JamState {
 
     /// The room's HTTP address for `path`: `wss://h/room/x` → `https://h/room/x/<path>` (today's `httpBase`).
     pub(super) fn http(&self, path: &str) -> String {
-        let base = self
-            .room
-            .strip_prefix("ws")
-            .map_or_else(|| self.room.clone(), |r| format!("http{r}"));
-        format!("{base}/{path}")
+        format!("{}/{path}", crate::http_url(&self.room))
     }
 
     /// A db call's result; a failure says so in the status line (the song still works from memory).

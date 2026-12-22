@@ -144,6 +144,14 @@ impl ReadStore for LocalReads {
             let _ = s.set_item(&format!("seen:{}", url.0), &j);
         }
     }
+
+    fn people(&self) -> Option<String> {
+        LocalStore.get("people")
+    }
+
+    fn keep_people(&self, people: &str) {
+        LocalStore.set("people", people);
+    }
 }
 
 /// `fetch` to the account server (same origin: its Discord proof cookie goes too), as today's `accountCall`.
@@ -694,6 +702,22 @@ impl Lite {
 #[must_use]
 pub fn scenes_from(text: Option<String>) -> String {
     pf_core::presets::Json::Arr(pf_core::presets::scenes_from(text.as_deref())).stringify()
+}
+
+/// How many of Your rooms are kept (pf-core's `rooms_kept`): each room's JSON, newest first.
+#[wasm_bindgen(js_name = roomsKept)]
+#[allow(clippy::needless_pass_by_value)] // wasm-bindgen hands over owned strings
+#[must_use]
+pub fn rooms_kept(rooms: Vec<String>) -> usize {
+    pf_core::rooms_kept(&rooms)
+}
+
+/// What to say about the rooms that went (their addresses), if any (pf-core's `rooms_cut`).
+#[wasm_bindgen(js_name = roomsCut)]
+#[allow(clippy::needless_pass_by_value)]
+#[must_use]
+pub fn rooms_cut(gone: Vec<String>) -> Option<String> {
+    pf_core::rooms_cut(&gone)
 }
 
 /// A file's 📎 line as every app writes it (`📎 name (size)`): a DM's small GIF goes with it.

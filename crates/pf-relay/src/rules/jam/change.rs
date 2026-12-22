@@ -5,12 +5,13 @@ use crate::rules::{Who, plain, str_of};
 use serde_json::{Value, json};
 
 use super::{
-    Comp, Cx, Extra, HELD, HOUR, JAM_COLORS, JAM_COMP, JAM_GAIN_MAX, JAM_MARKERS, JAM_SONGS, JAM_TRACKS, JamOpts, Lock,
-    NOTES_BAD, Place, SONG_TEXT, arr, blank_cc, bpm_of, by_key_into, chars, clips_arr, clips_of, comment_at,
-    comment_change, comp_of, comp_of_val, comp_val, copy_key, crlf, cut_comp, del, dry_change, duptrack, end_of, eq_of,
-    eq_on, eqv, err, fit_fades, fnum, instrument_of, is_int, is_midi, jam_int, jam_num, js_max, js_min, js_round,
-    js_ws, lanes_of, new_track, nn, notes_of, notes_val, notes_vec, notes_where, numv, pick_lane, place_of, put_place,
-    rebase, replace_at, restale, set, set_f, ticks_of, tracks_of, truthy, upload_change, with_extra,
+    CLOSED, Comp, Cx, Extra, HELD, HOUR, JAM_COLORS, JAM_COMP, JAM_GAIN_MAX, JAM_MARKERS, JAM_SONGS, JAM_TRACKS,
+    JamOpts, LOOP_BARS, Lock, NOTES_BAD, Place, SONG_TEXT, arr, blank_cc, bpm_of, by_key_into, chars, clips_arr,
+    clips_of, comment_at, comment_change, comp_of, comp_of_val, comp_val, copy_key, crlf, cut_comp, del, dry_change,
+    duptrack, end_of, eq_of, eq_on, eqv, err, fit_fades, fnum, instrument_of, is_int, is_midi, jam_int, jam_num,
+    js_max, js_min, js_round, js_ws, lanes_of, new_track, nn, notes_of, notes_val, notes_vec, notes_where, numv,
+    pick_lane, place_of, put_place, rebase, replace_at, restale, set, set_f, ticks_of, tracks_of, truthy,
+    upload_change, with_extra,
 };
 
 /// `{ t: 'jam', do, song?, ... }` by member `me` on the room's songs: `{song}` (new or changed), `{removed}`, either with
@@ -88,6 +89,10 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Who, o: &JamOpts) -> Value 
         res_tracks,
         res_clips,
     };
+    // notes (talk, as the chat) and a copy (the copier's own) stay open; delsong has its own, stricter rule
+    if str_of(song.get("editors")) == "creator" && !cx.mine(song) && !matches!(d, "comment" | "dupsong" | "delsong") {
+        return err(CLOSED);
+    }
     let clip = cx.clip();
     let sid = song.get("id").cloned().unwrap_or(Value::Null);
     let song_next = fnum(song, "next");
@@ -186,10 +191,64 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Who, o: &JamOpts) -> Value 
             let Ok(text) = text else {
                 return err(format!("Song notes are text up to {SONG_TEXT} characters."));
             };
+            // the settings (#629): absent keeps, '' / null / 'everyone' clears
+            let key = match msg.get("key") {
+                None => song.get("key").cloned(),
+                Some(Value::String(_)) => Some(plain(msg.get("key"), 12))
+                    .filter(|k| !k.is_empty())
+                    .map(Value::String),
+                Some(_) => return hr("A key is a short text."),
+            };
+            let count_in = match msg.get("countIn") {
+                None => song.get("countIn").cloned(),
+                Some(Value::Null) => None,
+                v => match jam_int(v, 0.0, 2.0) {
+                    Some(n) => Some(numv(n)),
+                    None => return hr("The count-in is 0, 1 or 2 bars."),
+                },
+            };
+            let loop_ = match msg.get("loop") {
+                None => song.get("loop").cloned(),
+                Some(Value::Null) => None,
+                Some(v) => {
+                    let from = jam_int(v.get("from"), 0.0, LOOP_BARS - 1.0);
+                    let to = jam_int(v.get("to"), from.unwrap_or(0.0) + 1.0, LOOP_BARS);
+                    let (Some(from), Some(to)) = (from, to) else {
+                        return hr("A loop goes from one bar to a later one.");
+                    };
+                    Some(json!({ "from": numv(from), "to": numv(to) }))
+                }
+            };
+            let editors = match msg.get("editors") {
+                None => song.get("editors").cloned(),
+                Some(v) => {
+                    let Some(who @ ("everyone" | "creator")) = v.as_str() else {
+                        return hr("Everyone, or the maker and admins.");
+                    };
+                    if !cx.mine(song) {
+                        return hr("Only the song's maker or a room admin can change who records and edits.");
+                    }
+                    (who == "creator").then(|| v.clone())
+                }
+            };
             if let Some(b) = cx.busy.first() {
                 if bpm != fnum(song, "bpm") || beats != fnum(song, "beats") {
                     return err(format!(
                         "{} is recording: the tempo and meter wait for the take.",
+                        b.name
+                    ));
+                }
+            }
+            if let Some(b) = cx.busy.first() {
+                let was = [
+                    ("key", &key),
+                    ("countIn", &count_in),
+                    ("loop", &loop_),
+                    ("editors", &editors),
+                ];
+                if was.iter().any(|(k, v)| song.get(k) != v.as_ref()) {
+                    return err(format!(
+                        "{} is recording: the song's settings wait for the take.",
                         b.name
                     ));
                 }
@@ -235,6 +294,10 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Who, o: &JamOpts) -> Value 
                     ("bpm", Some(numv(bpm))),
                     ("beats", Some(numv(beats))),
                     ("text", text),
+                    ("key", key),
+                    ("countIn", count_in),
+                    ("loop", loop_),
+                    ("editors", editors),
                 ],
             )
         }
@@ -244,6 +307,7 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Who, o: &JamOpts) -> Value 
             }
             let mut copy = song.clone();
             del(&mut copy, "byKey");
+            del(&mut copy, "editors"); // the copy is theirs: open to all until they say
             set(&mut copy, "id", Value::String(uuid::Uuid::new_v4().to_string()));
             set(
                 &mut copy,
