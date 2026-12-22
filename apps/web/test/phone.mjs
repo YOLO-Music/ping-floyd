@@ -1798,7 +1798,7 @@ async function inboxAcross() {
     const keep = `$$('.sheet button').find((b) => b.textContent.trim() === 'Keep them here')`;
     await p.until(`return !!$('[data-recovery]') || !!${keep}`, 30000);
     await p.evaluate(`${keep}?.click()`);
-    await p.until(`return !!$('[data-recovery]')`, 30000);
+    if (!(await p.until(`return !!$('[data-recovery]')`, 30000))) console.log('no recovery code', name, await p.evaluate(`return JSON.stringify([$$('.sheet').map((x) => x.textContent.slice(0, 200)), $('.toast')?.textContent, localStorage.accountUser])`));
     await clickText(p, '.sheet button', 'I saved it');
     await p.key('Escape');
   };
