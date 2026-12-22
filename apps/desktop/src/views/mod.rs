@@ -497,6 +497,22 @@ impl Shell {
             pw: cx.new(|cx| TextInput::new("New room password", "new password", cx).secret()),
             pw2: cx.new(|cx| TextInput::new("Confirm the password", "type it again", cx).secret()),
         };
+        // User settings shows the mixer's Output setting
+        let mut outputs = w.mixer.vm.clone();
+        cx.spawn(async move |s, cx| {
+            let of = |v: &pf_core::MixerVm| (v.output_devices.clone(), v.output_problem.clone(), v.taking);
+            let mut seen = of(&outputs.borrow());
+            while outputs.changed().await.is_ok() {
+                let now = of(&outputs.borrow_and_update());
+                if now != seen {
+                    seen = now;
+                    if s.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
         // the song plays on the app's one engine, and an open song holds its device open
         let jam_engine = w.mixer.engine.client().map(|c| c.jam());
         let player = jam::play::Player::new(jam_engine, Some(w.mixer.commands.clone()), Some(w.mixer.vm.clone()));

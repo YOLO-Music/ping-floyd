@@ -6,8 +6,7 @@ use std::sync::{Arc, Mutex};
 pub mod velopack;
 
 use gpui::{
-    App, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, rgb,
+    App, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, rgb,
 };
 
 /// Where an update is.
@@ -177,7 +176,7 @@ impl UpdateBox {
 }
 
 /// Draws the box; `on_press` runs the button (Check for updates, or Restart to update).
-pub fn update_box(state: &UpdateState, on_press: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+pub fn update_box(state: &UpdateState, on_press: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Div {
     let b = UpdateBox::of(state);
     let mut col = div().flex().flex_col().gap_1();
     if !b.text.is_empty() {
@@ -199,7 +198,6 @@ pub fn update_box(state: &UpdateState, on_press: impl Fn(&mut Window, &mut App) 
                 .px_3()
                 .py_1()
                 .min_w(gpui::rems(120. / 16.))
-                .self_center()
                 .rounded(gpui::rems(6. / 16.))
                 .bg(rgb(crate::palette::pal().row))
                 .on_click(move |_, w, cx| on_press(w, cx))
