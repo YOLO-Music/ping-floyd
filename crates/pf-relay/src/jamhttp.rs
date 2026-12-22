@@ -14,7 +14,7 @@ use crate::{
     room::Room,
     rules::jam::{JAM_CHUNK, audio_ok},
     server::{Event, Shared},
-    store::PART,
+    store::{MARK, PART},
 };
 
 pub use crate::room::{HttpEvent, TicketAnswer};
@@ -176,8 +176,13 @@ pub async fn handle(req: Request, shared: Shared) -> Response {
     let mut outcome = tokio::time::timeout(upload_time(size), receive(req, &part, size, &ext))
         .await
         .unwrap_or_else(|_| Err((408, "The upload took too long.".into())));
+    // marked before it takes its own name: a crash before the save then leaves it removable (store::drop_orphans)
     if outcome.is_ok()
-        && let Err(e) = tokio::fs::rename(&part, &file).await
+        && let Err(e) = async {
+            tokio::fs::write(shared.jam_dir.join(format!("{blob}{MARK}")), []).await?;
+            tokio::fs::rename(&part, &file).await
+        }
+        .await
     {
         // deleting the room takes the folder, and the part in it
         outcome = Err(match e.kind() {

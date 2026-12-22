@@ -297,6 +297,34 @@ pub fn drop_parts(jam_dir: &Path) {
     }
 }
 
+/// An empty file beside an upload's audio until a start has looked for it in the saved room: only audio so marked is ever
+/// removed as left over.
+pub const MARK: &str = ".new";
+
+/// Audio left by a crash between an upload's end and the save goes (#1589). `saved`: the whole room as [`load`] read it;
+/// none (no chat.db yet, or a damaged one put aside, which may still name them): every file stays, only the marks go.
+pub fn drop_orphans(jam_dir: &Path, saved: Option<&Value>) {
+    let Ok(files) = std::fs::read_dir(jam_dir) else { return };
+    let saved = saved.map(Value::to_string);
+    for f in files.flatten() {
+        let name = f.file_name();
+        let Some(blob) = name.to_str().and_then(|n| n.strip_suffix(MARK)) else {
+            continue;
+        };
+        if uuid::Uuid::try_parse(blob).is_err() {
+            continue;
+        }
+        // named anywhere at all (a take, a lane, a dry copy, a riff): it stays
+        if saved.as_ref().is_some_and(|s| !s.contains(blob))
+            && let Err(e) = std::fs::remove_file(jam_dir.join(blob))
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            continue; // tried again at the next start
+        }
+        let _ = std::fs::remove_file(f.path());
+    }
+}
+
 /// The open database and what it holds, kept between saves; a failed save drops it, so the next one reads it afresh.
 type Conn = Option<(rusqlite::Connection, Disk)>;
 

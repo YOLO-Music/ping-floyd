@@ -215,3 +215,54 @@ async fn a_landed_ticket_outlives_a_restart_of_the_host() {
     r.close().await;
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// A crash between an upload's end and the save leaves its audio with nothing naming it (#1589): gone at the next start.
+/// Only that: not a file the upload code didn't mark, not saved audio, and nothing while the history can't be read.
+#[tokio::test]
+async fn audio_no_save_names_is_removed_at_the_next_start() {
+    let data = std::env::temp_dir().join(format!("pf-relay-test-{}-orphan", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let opts = || Options {
+        port: 0,
+        host: Some("127.0.0.1".parse().unwrap()),
+        password: "pw".into(),
+        data_file: data.join("chat.json"),
+    };
+    let upload = async || {
+        let r = Relay::start(opts()).await.unwrap();
+        let mut alice = connect_async(format!("ws://127.0.0.1:{}/room/x", r.addr.port())).await.unwrap().0;
+        send(&mut alice, json!({"t": "join", "name": "alice", "password": "pw"})).await;
+        next_t(&mut alice, "welcome").await;
+        let t = ticket(&mut alice, 1).await;
+        let (status, body) = post(r.addr.port(), &t, &mp3()).await;
+        assert_eq!(status, 200);
+        drop(alice);
+        r.close().await;
+        data.join("jam").join(body["blob"].as_str().unwrap())
+    };
+    let restart = async || Relay::start(opts()).await.unwrap().close().await;
+
+    let saved = upload().await;
+    let before = std::fs::read(data.join("chat.db")).unwrap();
+    let lost = upload().await;
+    // the second upload's save never happened
+    std::fs::write(data.join("chat.db"), &before).unwrap();
+    for x in ["chat.db-wal", "chat.db-shm"] {
+        let _ = std::fs::remove_file(data.join(x));
+    }
+    let foreign = data.join("jam").join("0f8fad5b-d9cb-469f-a165-70867728950e");
+    std::fs::write(&foreign, b"not one of ours").unwrap();
+    restart().await;
+    assert!(!lost.exists(), "left by the crash");
+    assert!(saved.exists() && foreign.exists());
+
+    let kept = upload().await;
+    std::fs::write(data.join("chat.db"), "damaged".repeat(100)).unwrap();
+    for x in ["chat.db-wal", "chat.db-shm"] {
+        let _ = std::fs::remove_file(data.join(x));
+    }
+    restart().await;
+    restart().await;
+    assert!(saved.exists() && kept.exists() && foreign.exists(), "the history put aside still names them");
+    let _ = std::fs::remove_dir_all(&data);
+}
