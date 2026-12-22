@@ -1,13 +1,9 @@
-//! What the room asks before it acts, since deleting is for everyone.
-use super::bar::btn;
+//! What the room asks before it acts, since deleting is for everyone: the shell's one question box (#1452) asks it,
+//! in these words.
 use super::{Ask, JamView};
-use crate::palette::pal;
-use gpui::{
-    Context, EventEmitter, InteractiveElement, ParentElement, Role, StatefulInteractiveElement, Styled, div, rgb,
-};
+use gpui::{Context, EventEmitter};
 use pf_core::Command;
 use pf_core::jam::state::JamCmd;
-use pf_proto::MsgId;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -34,40 +30,21 @@ pub(super) fn track_question(name: &str, takes: bool, uploads: usize, recording:
     format!("Delete “{name}”{takes} for everyone?{coming}")
 }
 
-/// What the shell's one question box asks before it goes (#1452).
-#[derive(Debug, Clone)]
-pub enum Gone {
-    /// A message of yours in the song's chat: channel and id.
-    Msg(String, MsgId),
-    /// The `marker` op that deletes it.
-    Marker(Value),
-}
+/// Put the question [`JamView::question`] words to the user.
+pub struct Asked;
 
-impl EventEmitter<Gone> for JamView {}
-
-impl Gone {
-    pub(in crate::views) fn question(&self) -> &'static str {
-        match self {
-            Self::Msg(..) => "Delete this message?",
-            Self::Marker(_) => "Delete this marker for everyone?",
-        }
-    }
-}
+impl EventEmitter<Asked> for JamView {}
 
 impl JamView {
-    /// Yes on [`Gone`]'s question.
-    pub(in crate::views) fn delete_gone(&mut self, gone: Gone, cx: &mut Context<Self>) {
-        match gone {
-            Gone::Msg(channel, id) => {
-                self.chat_cmd(Command::Delete { channel, id });
-                self.sc.picked = None;
-            }
-            Gone::Marker(op) => self.send(JamCmd::Op(op)),
-        }
+    pub(super) fn ask(&mut self, what: Ask, cx: &mut Context<Self>) {
+        self.ask = Some(what);
+        cx.emit(Asked);
         cx.notify();
     }
 
-    pub(super) fn render_ask(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    /// The question's words, worked out each time it's drawn, and whether Delete is offered. None: what it was
+    /// about is gone, or another song is open.
+    pub(in crate::views) fn question(&self) -> Option<(String, bool)> {
         let mut allowed = true;
         let q = match self.ask.as_ref()? {
             Ask::Takes(ops) => {
@@ -84,6 +61,8 @@ impl JamView {
             }
             Ask::Song(_) => "Delete this song for everyone? Its takes and its chat go too.".to_owned(),
             Ask::Note(_) => "Delete this note for everyone?".to_owned(),
+            Ask::Msg(..) => "Delete this message?".to_owned(),
+            Ask::Marker(_) => "Delete this marker for everyone?".to_owned(),
             Ask::Track(op, seen) => {
                 let s = self.song.as_deref()?;
                 let t = s.tracks.iter().find(|t| t.id == op["track"])?;
@@ -97,43 +76,31 @@ impl JamView {
                 format!("Delete Take {}{whose} of this folder for everyone?", k + 1)
             }
         };
-        Some(
-            div()
-                .flex()
-                .gap_2()
-                .items_center()
-                .p_2()
-                .bg(rgb(pal().panel))
-                .child(div().id("jam-ask").role(Role::Alert).child(q))
-                .child(
-                    btn("jam-ask-cancel", "Cancel", "Cancel").on_click(cx.listener(|s, _, _, cx| {
-                        s.ask = None;
-                        cx.notify();
-                    })),
-                )
-                .children(allowed.then(|| {
-                    btn("jam-ask-ok", "Delete", "Delete")
-                        .bg(rgb(0x00d2_0f39))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            match s.ask.take() {
-                                Some(Ask::Takes(ops)) => {
-                                    s.sel.clear();
-                                    s.ops(ops);
-                                }
-                                Some(Ask::Song(id)) => s.send(JamCmd::Delete(id)),
-                                // the room takes a take by its place: looked up again just before sending
-                                Some(Ask::Lane(mut op, take)) => {
-                                    if let Some(k) = s.lane_now(&op, &take).map(|l| l.0) {
-                                        op["lane"] = json!(k);
-                                        s.send(JamCmd::Op(op));
-                                    }
-                                }
-                                Some(Ask::Note(op) | Ask::Track(op, _)) => s.send(JamCmd::Op(op)),
-                                None => {}
-                            }
-                            cx.notify();
-                        }))
-                })),
-        )
+        Some((q, allowed))
+    }
+
+    /// Delete, on the question.
+    pub(in crate::views) fn answer_yes(&mut self, cx: &mut Context<Self>) {
+        match self.ask.take() {
+            Some(Ask::Takes(ops)) => {
+                self.sel.clear();
+                self.ops(ops);
+            }
+            Some(Ask::Song(id)) => self.send(JamCmd::Delete(id)),
+            // the room takes a take by its place: looked up again just before sending
+            Some(Ask::Lane(mut op, take)) => {
+                if let Some(k) = self.lane_now(&op, &take).map(|l| l.0) {
+                    op["lane"] = json!(k);
+                    self.send(JamCmd::Op(op));
+                }
+            }
+            Some(Ask::Msg(channel, id)) => {
+                self.chat_cmd(Command::Delete { channel, id });
+                self.sc.picked = None;
+            }
+            Some(Ask::Note(op) | Ask::Marker(op) | Ask::Track(op, _)) => self.send(JamCmd::Op(op)),
+            None => {}
+        }
+        cx.notify();
     }
 }

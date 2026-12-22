@@ -443,4 +443,24 @@ mod tests {
         song.run_until_parked();
         assert!(song.debug_bounds("toast").is_some());
     }
+
+    /// #1452: the jam's questions are asked in the window you're in.
+    #[gpui::test]
+    fn a_question_from_the_songs_window_is_asked_there(cx: &mut TestAppContext) {
+        let h = own_window("song-own-asks", cx);
+        let jam = h.window.update(cx, |s, _, _| s.jam.clone()).unwrap();
+        let mut song = popped(&h, cx);
+        for (here, window) in [(true, None), (false, Some(h.window))] {
+            match window {
+                None => song.update(|w, _| w.activate_window()),
+                Some(main) => main.update(&mut song, |_, w, _| w.activate_window()).unwrap(),
+            }
+            song.run_until_parked();
+            jam.update(&mut song, |j, cx| {
+                j.ask(super::super::Ask::Marker(serde_json::Value::Null), cx)
+            });
+            song.run_until_parked();
+            assert_eq!(h.window.read_with(&song, |s, _| s.confirm_in_song()).unwrap(), here);
+        }
+    }
 }

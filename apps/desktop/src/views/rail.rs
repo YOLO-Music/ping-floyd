@@ -107,6 +107,7 @@ impl Shell {
             focused: false,
             back: None,
             in_song: false,
+            jam: false,
         });
         cx.notify();
     }
@@ -454,7 +455,19 @@ impl Shell {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
+        let live = self.confirm.as_ref()?.jam.then(|| self.jam.read(cx).question());
+        if let Some(None) = live {
+            // what it asked about is gone
+            if let Some(back) = self.confirm.take().and_then(|c| c.back) {
+                window.focus(&back, cx);
+            }
+            return None;
+        }
         let c = self.confirm.as_mut()?;
+        let mut allowed = true;
+        if let Some(Some((text, ok))) = live {
+            (c.text, allowed) = (text, ok);
+        }
         if !c.focused {
             c.focused = true;
             c.back = window.focused(cx);
@@ -473,9 +486,15 @@ impl Shell {
                 d(s, cx);
             }
         });
-        Some(question(text.into(), no, yes, &focus, move |ok, w, cx| {
-            answer(&ok, w, cx);
-        }))
+        Some(question(
+            text.into(),
+            no,
+            allowed.then_some(yes),
+            &focus,
+            move |ok, w, cx| {
+                answer(&ok, w, cx);
+            },
+        ))
     }
 }
 

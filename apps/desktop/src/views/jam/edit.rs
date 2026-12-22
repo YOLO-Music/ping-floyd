@@ -121,8 +121,8 @@ impl JamView {
         let Some(s) = self.song.clone() else { return };
         let ops = delete_ops(&s, &self.sel);
         if !ops.is_empty() && !self.read_only() {
-            self.ask = Some(Ask::Takes(ops.into_iter().map(|o| self.asked(o)).collect()));
-            cx.notify();
+            let ops = ops.into_iter().map(|o| self.asked(o)).collect();
+            self.ask(Ask::Takes(ops), cx);
         }
     }
 

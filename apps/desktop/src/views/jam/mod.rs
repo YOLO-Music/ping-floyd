@@ -192,6 +192,10 @@ pub fn bind_keys(cx: &mut App) {
 /// A question the jam room asks before it acts (deleting is for everyone).
 #[derive(Debug, Clone)]
 enum Ask {
+    /// A message of yours in the song's chat: channel and id.
+    Msg(String, pf_proto::MsgId),
+    /// The `marker` op that deletes it.
+    Marker(Value),
     Takes(Vec<Value>),
     Song(String),
     Note(Value),
