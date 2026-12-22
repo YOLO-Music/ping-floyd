@@ -232,8 +232,10 @@ pub struct MixerVm {
     pub in_sync: Option<String>,
     /// Into the call needs a Low latency strip (the engine delays the song by its round trip).
     pub can_play_call: bool,
-    /// Everyone needs a voice channel.
+    /// Everyone needs someone else in your voice channel.
     pub can_play_all: bool,
+    /// You're in a voice channel, maybe alone.
+    pub in_channel: bool,
     /// The instrument track carries something (a Low latency strip or the track bus sends): the call sends it.
     pub instrument_sends: bool,
 }
@@ -410,6 +412,7 @@ impl Mixer {
                 .map(|f| format!("In sync (+{:.0} ms)", f64::from(f) / 48.0)),
             can_play_call: self.strips.iter().any(super::Strip::low_latency),
             can_play_all: self.held.1,
+            in_channel: self.in_channel,
             instrument_sends: self.instrument_sends(),
         }
     }

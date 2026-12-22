@@ -318,6 +318,14 @@ impl MixerWindow {
     }
 }
 
+fn everyone_tip(can: bool, in_channel: bool) -> &'static str {
+    match (can, in_channel) {
+        (true, _) => "Each app in your voice channel plays its own copy, in sync: Play starts it for all",
+        (false, true) => "Nobody else is in the channel yet",
+        (false, false) => "Join a voice channel first",
+    }
+}
+
 /// The Song's Plays for picker (today's `playsForPick`, main #733), the same in the Song strip and the jam bar: three
 /// icon choices, the picked one lit. Into the call needs a Low latency strip, Everyone a voice channel; `pick` is told
 /// only of one that can be.
@@ -344,11 +352,7 @@ pub(crate) fn plays_for_picker(
             "Everyone",
             "users",
             vm.can_play_all,
-            if vm.can_play_all {
-                "Each app in your voice channel plays its own copy, in sync: Play starts it for all"
-            } else {
-                "Join a voice channel first"
-            },
+            everyone_tip(vm.can_play_all, vm.in_channel),
         ),
     ];
     let mut row = div()
@@ -390,7 +394,13 @@ pub(crate) fn plays_for_picker(
 
 #[cfg(test)]
 mod tests {
-    use super::{Saved, clock};
+    use super::{Saved, clock, everyone_tip};
+
+    #[test]
+    fn everyone_alone_in_a_channel_does_not_ask_you_to_join_one() {
+        assert_eq!(everyone_tip(false, true), "Nobody else is in the channel yet");
+        assert_eq!(everyone_tip(false, false), "Join a voice channel first");
+    }
 
     #[test]
     fn the_kept_track_reads_todays_keys_and_the_clock_is_m_ss() {

@@ -3588,3 +3588,13 @@ fn a_fresh_strip_on_a_mic_with_no_outputs_plays_friends_on_the_default_output() 
         "{changes:?}"
     );
 }
+
+#[test]
+fn alone_in_a_channel_is_in_it_but_has_no_one_to_play_for() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::InChannel(true), &st);
+    assert!(m.vm().in_channel && !m.vm().can_play_all);
+    m.apply(C::InCall(true), &st); // someone else is there: the call starts
+    assert!(m.vm().can_play_all);
+}
