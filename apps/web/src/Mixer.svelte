@@ -1,4 +1,5 @@
 <script>
+  import Question from './ui/Question.svelte';
   import { colorOf } from './tint.js';
   // The phone's mixer (mixer.md): a card per strip in a sheet, dB everywhere. Inputs: To call (your mic: its meter, peak
   // readout, Mute). Friends: your own mix of each friend, kept by their name (My ears), and Deafen.
@@ -9,7 +10,7 @@
   // shortcut: a scene only ever mutes, never un-mutes; add it if someone asks.
   import { core, send, me, iphone, speaker, micPeak, mixer, setTrim, setAuto, setMix, meterWake, outputDevices, setOutputDevice, scenes, saveScene, renameScene, deleteScene, loadScene, mixUnsaved, put } from './core.svelte.js';
   import { onDestroy, onMount } from 'svelte';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
   import { FLOOR, toDb, toVol, dbText as text } from './db.js';
 
@@ -60,6 +61,7 @@
   };
   let asking = $state(null); // a scene waiting for your OK, over a mix that isn't saved
   const load = (s) => ((asking = null), loadScene(s.id), (status = `Loaded ${s.name}`));
+  let dropping = $state(null); // the scene asked about
   let renaming = $state(null); // the scene being renamed: { id, name }
   const rename = () => {
     if (renameScene(renaming.id, renaming.name)) renaming = null;
@@ -176,7 +178,7 @@
             {:else}
             <button class="chip play" onclick={() => (mixUnsaved() ? (asking = s) : load(s))}>{s.name}</button>
             <button class="chip icon" aria-label={`Rename ${s.name}`} onclick={() => (renaming = { id: s.id, name: s.name })}><Icon name="pencil" /></button>
-            <button class="chip icon" aria-label={`Delete ${s.name}`} onclick={() => deleteScene(s.id)}><Icon name="x" /></button>
+            <button class="chip icon" aria-label={`Delete ${s.name}`} onclick={() => (dropping = s)}><Icon name="x" /></button>
             {/if}
           </li>
         {:else}
@@ -184,13 +186,10 @@
         {/each}
       </ul>
       {#if asking}
-        <div class="card" role="alertdialog" aria-label="Load scene">
-          <p class="confirm">Load {asking.name}? Your mix isn't saved in a scene.</p>
-          <div class="card-buttons">
-            <button class="primary" onclick={() => load(asking)}>Load</button>
-            <button onclick={() => (asking = null)}>Cancel</button>
-          </div>
-        </div>
+        <Question text={`Load ${asking.name}? Your mix isn't saved in a scene.`} action="Load" danger={false} onaction={() => load(asking)} oncancel={() => (asking = null)} />
+      {/if}
+      {#if dropping}
+        <Question text={`Delete the scene ${dropping.name}?`} action="Delete" onaction={() => (deleteScene(dropping.id), (dropping = null))} oncancel={() => (dropping = null)} />
       {/if}
     {:else}
       {#if canSink}

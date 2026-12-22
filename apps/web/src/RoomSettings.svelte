@@ -1,11 +1,12 @@
 <script>
+  import Question from './ui/Question.svelte';
   // Room settings for an admin (the computer app's Room settings, plus the room emoji and the room effects): a section
   // list, then one page with Back. Every change is an admin command to the room, which checks it and answers with the new
   // list; nothing here decides who may. Names come from other people: only ever shown as text.
   import { core, send, session, notice, driveSignIn } from './core.svelte.js';
   import { STYLES, SOUNDS, BUILTIN } from './room-effects.js';
   import { emojiPic, roomPic } from './emoji-pic.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Meter from './ui/Meter.svelte';
   import SpaceBanner from './ui/SpaceBanner.svelte';
   import Icon from './Icon.svelte';
@@ -126,16 +127,6 @@
 
   <SpaceBanner />
 
-  {#if ask}
-    <div class="confirm-bar" role="alertdialog" aria-label="Confirm">
-      <p class="confirm">{ask.text}</p>
-      <div class="rows">
-        <button class="danger" onclick={() => (ask.run(), (ask = null))}>{ask.label}</button>
-        <button onclick={() => (ask = null)}>Cancel</button>
-      </div>
-    </div>
-  {/if}
-
   {#if !page}
     <div class="rows sections">
       {#each SECTIONS as [k, words, icon] (k)}
@@ -242,7 +233,7 @@
     <p class="hint rs-pad">Use one as <b>:name:</b> in a message. A picture up to 8 KB.</p>
     <ul class="rs-list emoji-list">
       {#each core.chat.emoji as e (e.name)}
-        <li><span>{#if /^data:image\/(png|gif);base64,/.test(e.pic)}<img src={e.pic} alt="" width="28" height="28" />{/if} :{e.name}:</span><button class="icon" aria-label={`Remove :${e.name}:`} onclick={() => send('emoji', { do: 'remove', name: e.name })}><Icon name="trash-2" /></button></li>
+        <li><span>{#if /^data:image\/(png|gif);base64,/.test(e.pic)}<img src={e.pic} alt="" width="28" height="28" />{/if} :{e.name}:</span><button class="icon" aria-label={`Remove :${e.name}:`} onclick={() => confirm(`Remove :${e.name}: for everyone?`, 'Remove', () => send('emoji', { do: 'remove', name: e.name }))}><Icon name="trash-2" /></button></li>
       {:else}<li class="empty">No room emoji yet.</li>{/each}
     </ul>
     <form class="rs-form" onsubmit={addEmoji}>
@@ -266,7 +257,7 @@
           <span>{w.emoji.join('')} {w.word} <small class="hint">{STYLES.find(([k]) => k === w.style)?.[1]}</small></span>
           <span class="chips-row">
             <button class="chip" aria-pressed={w.on} aria-label={`${w.word} on`} onclick={() => admin({ do: 'magic', op: 'toggle', word: w.word, on: !w.on })}>{w.on ? 'On' : 'Off'}</button>
-            <button class="icon" aria-label={`Delete ${w.word}`} onclick={() => admin({ do: 'magic', op: 'remove', word: w.word })}><Icon name="trash-2" /></button>
+            <button class="icon" aria-label={`Delete ${w.word}`} onclick={() => confirm(`Delete the magic word ${w.word}?`, 'Delete', () => admin({ do: 'magic', op: 'remove', word: w.word }))}><Icon name="trash-2" /></button>
           </span>
         </li>
       {:else}<li class="empty">No words of your own yet.</li>{/each}
@@ -283,6 +274,10 @@
     <div class="rows"><button class="danger" onclick={() => confirm(`Delete ${session.address} for everyone? Its chat and password are lost.`, 'Delete room', () => admin({ do: 'deleteroom' }))}><Icon name="trash-2" /> Delete room</button></div>
   {/if}
 </Sheet>
+
+{#if ask}
+  <Question text={ask.text} action={ask.label} onaction={() => (ask.run(), (ask = null))} oncancel={() => (ask = null)} />
+{/if}
 
 <style>
   a.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 8px; background: var(--accent); color: var(--on-accent, #fff); text-decoration: none; }
@@ -301,5 +296,4 @@
   .file-chip { display: inline-flex; align-items: center; gap: 6px; min-height: var(--tap); cursor: pointer; justify-self: start; }
   .room-now { border-radius: 16px; }
   .emoji-preview { image-rendering: pixelated; }
-  .confirm-bar { background: var(--bg-3); border-radius: 10px; margin: 8px; }
 </style>

@@ -1,4 +1,5 @@
 <script>
+  import Question from './ui/Question.svelte';
   // A song's notes and markers (#1168, pf-core's `comment` and `marker` ops): the note list (Open / Resolved / Mine / @me)
   // with reply, resolve, edit, delete and Share this spot, and the markers (jump, rename, delete). Everything here is the
   // room's: the page sends the op and the song comes back changed (the room checks limits and who may change what).
@@ -97,10 +98,7 @@
   </ul>
 
   {#if noteBox.dropping}
-    <div class="confirm-bar" role="alertdialog" aria-label="Delete">
-      <p class="confirm">Delete {noteBox.dropping.what}?</p>
-      <div class="chips-row"><button class="chip danger" onclick={drop}>Delete</button><button class="chip" onclick={() => (noteBox.dropping = null)}>Cancel</button></div>
-    </div>
+    <Question text={`Delete ${noteBox.dropping.what}?`} action="Delete" onaction={drop} oncancel={() => (noteBox.dropping = null)} />
   {/if}
 
   <form class="search" onsubmit={submit}>
@@ -114,7 +112,7 @@
 <style>
   .notes { padding-bottom: 8px; }
   .notes h3 { display: flex; align-items: center; gap: 6px; padding: 0 12px; }
-  .notes .segment, .confirm-bar { margin-inline: 12px; }
+  .notes .segment { margin-inline: 12px; }
   /* in a computer's side panel the box stays at the bottom while the notes scroll */
   :global(.side) .notes-title { font-size: 12px; margin-block: 4px; }
   @media (max-width: 999px) { :global(.side) .notes-title { display: none; } }
@@ -131,5 +129,4 @@
   .note.done { opacity: 0.65; }
   .marker { display: flex; align-items: center; gap: 4px; }
   .marker .hint { flex: 1; }
-  .confirm-bar { background: var(--bg-3); border-radius: 10px; margin-block: 8px; padding: 8px; }
 </style>

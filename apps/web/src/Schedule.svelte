@@ -1,10 +1,11 @@
 <script>
+  import Question from './ui/Question.svelte';
   // Scheduled jams (pf-core's `schedule`): the room's list, your answer (Going is the room's; Maybe and Can't go stay on
   // this device), and add, edit and delete for a jam's maker or an admin. Times show in this device's own zone.
   import { core, send, me, session } from './core.svelte.js';
   import { icsFile } from './pkg/pf_wasm.js';
   import Icon from './Icon.svelte';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
 
   const ANSWERS = [
     ['Going', 'Going'],
@@ -85,13 +86,7 @@
 {/if}
 
 {#if confirming}
-  <Sheet label="Delete jam" onclose={() => (confirming = null)}>
-    <p class="confirm">Delete {confirming.title}?</p>
-    <div class="rows">
-      <button class="danger" onclick={() => (send('schedule', { t: 'delete', c: { id: confirming.id } }), (confirming = null))}>Delete</button>
-      <button onclick={() => (confirming = null)}>Cancel</button>
-    </div>
-  </Sheet>
+  <Question text={`Delete ${confirming.title}?`} action="Delete" onaction={() => (send('schedule', { t: 'delete', c: { id: confirming.id } }), (confirming = null))} oncancel={() => (confirming = null)} />
 {/if}
 
 <style>
