@@ -64,6 +64,7 @@ impl Mixer {
             strips: Vec::new(),
             deafened: false,
             jam: Vec::new(),
+            jam_routes: Vec::new(),
             next: 0,
             protect: st.get("protect").as_deref() != Some("off"),
             first_output: st.get("monitorOutput").and_then(|t| t.parse().ok()).unwrap_or(0),
