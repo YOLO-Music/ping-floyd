@@ -387,6 +387,7 @@ pub(crate) fn plays_for_picker(
                 .focusable()
                 .tab_stop(ok)
                 .flex_1()
+                .min_w(px(0.))
                 .h(px(look::LAMP_H))
                 .rounded(px(6.))
                 .flex()

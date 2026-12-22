@@ -712,6 +712,9 @@ impl JamView {
                 let on = |b: bool, label: &str| format!("{label}{}", if b { ": on" } else { "" });
                 let (wide, compact) = s.room();
                 let mut items = Vec::new();
+                if s.bar_width() < 760. {
+                    items.push(MenuItem::new("Click settings…", act(JamView::toggle_bars)));
+                }
                 if compact {
                     items.extend([
                         MenuItem::new(
@@ -739,7 +742,6 @@ impl JamView {
                         MenuItem::new("Zoom in", act(|s, _, cx| s.zoom(1.5, cx))),
                         MenuItem::new("Zoom out", act(|s, _, cx| s.zoom(1.0 / 1.5, cx))),
                         MenuItem::new("Zoom to fit", act(|s, _, cx| s.fit(cx))).hint("Z"),
-                        MenuItem::new("Click settings…", act(JamView::toggle_bars)),
                     ]);
                 }
                 if !wide {

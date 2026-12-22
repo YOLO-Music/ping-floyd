@@ -231,7 +231,8 @@ impl JamView {
 
     /// What an upload or download is called: its track's name; a new take has no name yet, only an id.
     pub(super) fn transfer_name(&self, t: &pf_core::jam::vm::TransferVm) -> String {
-        let track = (t.track.as_ref()).and_then(|id| self.song.as_ref()?.tracks.iter().find(|x| &x.id == id));
+        let song = self.song.as_ref().filter(|_| self.song_id.as_ref() == Some(&t.song));
+        let track = (t.track.as_ref()).and_then(|id| song?.tracks.iter().find(|x| &x.id == id));
         match track {
             Some(x) => x.name.clone(),
             None if t.name.len() >= 12 && t.name.chars().all(|c| c.is_ascii_hexdigit() || c == '-') => {
@@ -812,6 +813,41 @@ impl JamView {
         going
     }
 
+    pub(super) fn toggle_metronome(&mut self, cx: &mut Context<Self>) {
+        self.rec.click = !self.rec.click;
+        self.rec_save();
+        cx.notify();
+    }
+
+    /// The armed strip of track `id` and whether it records a dry copy too (none: not armed, or it can't).
+    pub(super) fn dry_of(&self, id: &Value) -> Option<(pf_core::StripId, bool)> {
+        let key = &self.rec.arms.iter().find(|a| a.1.as_ref() == Some(id))?.0;
+        let (_, v) = self.player.strip_vm(key)?;
+        Some((v.id, v.record_dry?))
+    }
+
+    /// The recording offset on this device, as the latency row says it.
+    pub(super) fn offset_ms(&self) -> f64 {
+        let ms = self.player.device().and_then(|d| self.rec.offsets.get(&d).copied());
+        ms.unwrap_or(0.0)
+    }
+
+    /// Opens the click menu on its recording Offset field.
+    pub(super) fn open_offset(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.bars.is_none() {
+            self.toggle_bars(w, cx); // the field is in the click menu
+        }
+        let me = cx.weak_entity();
+        w.on_next_frame(move |w, _| {
+            w.on_next_frame(move |w, cx| {
+                let f = me.upgrade().and_then(|m| m.read(cx).rec.offset_field.get().cloned());
+                if let Some(f) = f {
+                    w.focus(&f.read(cx).focus_handle(cx), cx);
+                }
+            });
+        });
+    }
+
     /// The bar's record controls, in order: Record, Click, Count-in, Punch, then one arm per mixer strip.
     #[allow(clippy::too_many_lines)] // the bar's record controls, one after another
     pub(super) fn render_rec(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
@@ -833,11 +869,7 @@ impl JamView {
                 } else {
                     gpui::Toggled::False
                 })
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.rec.click = !s.rec.click;
-                    s.rec_save();
-                    cx.notify();
-                }))
+                .on_click(cx.listener(|s, _, _, cx| s.toggle_metronome(cx)))
                 .into_any_element(),
         ];
         let n = self.rec.count_in;
@@ -1079,10 +1111,7 @@ impl JamView {
             }
             // today's Record a dry copy (#1121): the strip's input before its rack too, to re-amp later
             // (the strip's own setting, as its DRY chip in the mixer)
-            if let Some((strip, Some(on))) = (s.rec.arms.iter().find(|a| a.1.as_ref() == Some(&id)))
-                .and_then(|a| s.player.strip_vm(&a.0))
-                .map(|(_, v)| (v.id, v.record_dry))
-            {
+            if let Some((strip, on)) = s.dry_of(&id) {
                 let me = cx.weak_entity();
                 items.push(
                     MenuItem::new("Record a dry copy too (re-amp later)", move |_, cx| {
@@ -1197,21 +1226,7 @@ fn late_bang(track: &str, i: usize, why: String, s: &StripVm, cx: &mut Context<J
                 })
             } else {
                 MenuItem::new("Set recording offset", move |w, cx| {
-                    me.update(cx, |s, cx| {
-                        if s.bars.is_none() {
-                            s.toggle_bars(w, cx); // the field is in the click menu
-                        }
-                    })
-                    .ok();
-                    let me = me.clone();
-                    w.on_next_frame(move |w, _| {
-                        w.on_next_frame(move |w, cx| {
-                            let f = me.upgrade().and_then(|m| m.read(cx).rec.offset_field.get().cloned());
-                            if let Some(f) = f {
-                                w.focus(&f.read(cx).focus_handle(cx), cx);
-                            }
-                        });
-                    });
+                    me.update(cx, |s, cx| s.open_offset(w, cx)).ok();
                 })
             };
             s.open_menu("Timing warning", e.position(), vec![fix], w, cx);

@@ -92,21 +92,28 @@ pub(super) struct Lcd {
     input: Entity<TextInput>,
     scrub: Option<Scrub>,
     typing: Option<Field>,
+    /// The regions selected when the box opened: a region's value is typed for them only.
+    typing_for: BTreeSet<String>,
 }
 
 impl Lcd {
     pub fn new(cx: &mut Context<JamView>) -> Self {
         let me = cx.weak_entity();
         let input = cx.new(|cx| {
-            TextInput::new("Value", "", cx).on_submit(move |t, _, cx| {
+            TextInput::new("Value", "", cx).on_submit(move |t, window, cx| {
                 let t = t.to_owned();
-                me.update(cx, |s, cx| s.lcd_submit(&t, cx)).ok();
+                me.update(cx, |s, cx| {
+                    window.focus(&s.focus, cx); // the shortcuts work again
+                    s.lcd_submit(&t, cx);
+                })
+                .ok();
             })
         });
         Self {
             input,
             scrub: None,
             typing: None,
+            typing_for: BTreeSet::new(),
         }
     }
 }
@@ -118,6 +125,24 @@ fn scrubbed(field: Field, v0: f64, dy: f32) -> f64 {
 }
 
 impl JamView {
+    /// Closes the type-in box, if one is open, and hands the keys back.
+    pub(super) fn lcd_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = self.lcd.typing.take().is_some();
+        if open {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+        open
+    }
+
+    /// Another selection drops a gain or fade being typed: it was for the region that was picked.
+    pub(super) fn lcd_follow_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let region = matches!(self.lcd.typing, Some(Field::Gain | Field::FadeIn | Field::FadeOut));
+        if region && self.lcd.typing_for != self.sel {
+            self.lcd_cancel(window, cx);
+        }
+    }
+
     /// The value the LCD shows for `f`: the scrub's while it runs.
     pub(super) fn lcd_value(&self, f: Field, s: &Song) -> f64 {
         match &self.lcd.scrub {
@@ -135,10 +160,8 @@ impl JamView {
                 .px_1()
                 .on_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
                     if e.keystroke.key == "escape" {
-                        s.lcd.typing = None;
-                        window.focus(&s.focus, cx);
+                        s.lcd_cancel(window, cx);
                         cx.stop_propagation();
-                        cx.notify();
                     }
                 }))
                 .child(self.lcd.input.clone())
@@ -149,6 +172,7 @@ impl JamView {
         }
         div()
             .id(SharedString::from(format!("jam-lcd-{}", f.key())))
+            .debug_selector(move || format!("jam-lcd-{}", f.key()))
             .role(Role::Button)
             .aria_label(SharedString::from(format!(
                 "{}: drag up or down to change, click to type",
@@ -222,6 +246,7 @@ impl JamView {
             self.lcd_send(sc.field, sc.now, cx);
         } else {
             self.lcd.typing = Some(sc.field);
+            self.lcd.typing_for.clone_from(&self.sel);
             self.lcd.input.update(cx, |t, cx| t.set_text(&format!("{}", sc.v0), cx));
             let h = gpui::Focusable::focus_handle(self.lcd.input.read(cx), cx);
             window.focus(&h, cx);
@@ -247,7 +272,10 @@ impl JamView {
 
     /// Enter in the LCD's box.
     pub(super) fn lcd_submit(&mut self, text: &str, cx: &mut Context<Self>) {
-        if let Some(f) = self.lcd.typing.take() {
+        let stale = self.lcd.typing_for != self.sel;
+        if let Some(f) = self.lcd.typing.take()
+            && (matches!(f, Field::Bpm | Field::Beats) || !stale)
+        {
             let (lo, hi) = f.range();
             let typed = text
                 .trim()

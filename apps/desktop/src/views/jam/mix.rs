@@ -132,12 +132,19 @@ impl JamView {
                 cx.background_executor().timer(Duration::from_millis(33)).await;
                 let gone = this.update(cx, |s, cx| {
                     s.end_for_everyone();
-                    if s.mix.on && !s.mix.racks.is_empty() {
+                    if (s.mix.on || s.inspector) && !s.mix.racks.is_empty() {
                         let (now, calm) = (Instant::now(), cx.reduce_motion());
+                        // in quarter dB from the floor: a silent meter redraws nothing
+                        let step = |m: &Meter| [m.now_db, m.held_db].map(|db| (db.max(-60.0) * 4.0).round() as i32);
+                        let mut moved = false;
                         for (k, m) in s.mix.meters.iter_mut().enumerate() {
+                            let was = step(m);
                             m.feed(s.player.peak(s.mix.first + k), now, calm);
+                            moved |= step(m) != was;
                         }
-                        cx.notify();
+                        if moved {
+                            cx.notify();
+                        }
                     }
                 });
                 if gone.is_err() {
@@ -614,21 +621,26 @@ impl JamView {
             };
             row = row.child(div().text_color(rgb(pal().muted)).child(text));
         }
-        for (n, r) in self.mix.racks.iter().enumerate() {
-            row = row.child(self.console_strip(n, r, window, cx));
+        for r in &self.mix.racks {
+            let id: Value = serde_json::from_str(&r.track).unwrap_or_default();
+            let found = (self.song.as_ref()).and_then(|s| s.tracks.iter().position(|t| t.id == id));
+            if let Some(i) = found {
+                row = row.child(self.console_strip(i, window, cx));
+            }
         }
         Some(crate::widgets::scroll("jam-console-bar", row))
     }
 
-    /// A track's strip, made of the mixer's parts: its name, inserts, pan, peak, fader and meter, M and S.
+    /// Track `i`'s strip, made of the mixer's parts: its name, inserts, pan, peak, fader and meter, M, S and R. In the
+    /// Console and in the inspector. A track with no rack yet (no region) has no meter.
     #[allow(clippy::too_many_lines)] // one strip, top to bottom
-    fn console_strip(&self, n: usize, r: &JamStripVm, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let id: Value = serde_json::from_str(&r.track).unwrap_or_default();
-        let found = (self.song.as_ref()).and_then(|s| {
-            let i = s.tracks.iter().position(|t| t.id == id)?;
-            Some((i, s.tracks[i].clone()))
-        });
-        let color = found.as_ref().map_or(pal().accent, |(i, t)| color_of(t, *i));
+    pub(super) fn console_strip(&self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(track) = self.song.as_ref().and_then(|s| s.tracks.get(i)).cloned() else {
+            return div().into_any_element();
+        };
+        let (key, name, color) = (track.id.to_string(), track.name.clone(), color_of(&track, i));
+        let found = (self.mix.racks.iter().enumerate()).find(|(_, r)| r.track == key);
+        let n = found.map_or(1000 + i, |f| f.0);
         let mut rack = look::well()
             .p(px(2.))
             .id(("jam-rack", n))
@@ -638,25 +650,55 @@ impl JamView {
             .min_h(px(44.))
             .overflow_y_scroll()
             .gap(px(2.));
-        for slot in r.slots.iter().take(r.slots_shown) {
-            rack = rack.child(Self::console_slot(n, r, slot.index, cx));
+        if self.mix.over.contains(&key) {
+            rack = rack.child(
+                div()
+                    .text_size(u(11.))
+                    .text_color(rgb(pal().error))
+                    .child("FX off: 16 strips taken"),
+            );
+        } else if let Some((_, r)) = found {
+            for slot in r.slots.iter().take(r.slots_shown) {
+                rack = rack.child(Self::console_slot(n, r, slot.index, cx));
+            }
+        } else if track.clips.is_empty() {
+            rack = rack.child(
+                div()
+                    .text_size(u(11.))
+                    .text_color(rgb(pal().muted))
+                    .child("Inserts once the track has a region"),
+            );
+        } else {
+            let (key, label) = (key.clone(), format!("Add an insert to {name}"));
+            rack = rack.child(
+                btn(("jam-ins-first", n), "+ FX", &label)
+                    .flex_none()
+                    .justify_center()
+                    .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
+                        let items = s.plugin_items(&key, None, cx);
+                        s.open_menu("Add an insert", e.position(), items, w, cx);
+                    })),
+            );
         }
+        let id = track.id.clone();
         let mut col = frame(("jam-strip", n), color)
             .w(px(124.))
             .h_full()
-            .child(div().flex().child(head_name(div()).child(r.name.clone())))
+            .child(div().flex().child(head_name(div()).child(name.clone())))
             .children(self.reamp_lamp(n, &id, cx))
             .child(rack);
-        let vol = found.as_ref().map_or(0.0, |(_, t)| volume_db(t)).max(-60.0);
+        let vol = volume_db(&track).max(-60.0);
         let text = crate::views::ears::db_text(vol as f32);
-        let meter = self.mix.meters.get(n).cloned().unwrap_or_default();
-        let Some((i, track)) = found else { return col };
+        let rack_at = found.map(|f| f.0);
+        // at rest until the track has a rack to read
+        let meter = (rack_at.and_then(|k| self.mix.meters.get(k).cloned())).unwrap_or_default();
+        let arm = self.track_arm(&track, i, cx).map(|a| a.r);
         let (mute, solo) = self.track_lamps(&track, ("jam-mix-mute", "jam-mix-solo"), ("Mute", "Solo"), i, cx);
         let pan = {
             let (me, t) = (cx.weak_entity(), track.clone());
             crate::mixer::knob::knob(
                 ("jam-mix-pan", n),
-                &format!("{} pan for everyone (centre is 0)", r.name),
+                &format!("{name} pan for everyone (centre is 0)"),
                 t.pan,
                 move |v, _, cx| {
                     me.update(cx, |s, _| {
@@ -666,6 +708,7 @@ impl JamView {
                     })
                     .ok();
                 },
+                false,
                 window,
                 cx,
             )
@@ -674,7 +717,7 @@ impl JamView {
             let (me, t) = (cx.weak_entity(), track.clone());
             fader(
                 ("jam-fader", n),
-                &format!("{} volume for everyone", r.name),
+                &format!("{name} volume for everyone"),
                 vol,
                 TOP_DB,
                 &text,
@@ -694,7 +737,7 @@ impl JamView {
         };
         let bar = look::meter(
             ("jam-meter", n),
-            format!("{} level", r.name),
+            format!("{name} level"),
             meter.now_db,
             meter.held_db,
             meter.clipping(Instant::now()),
@@ -702,6 +745,12 @@ impl JamView {
             look::METER_W,
             FADER_H,
         );
+        let peak = peak_readout(("jam-peak", n), &name, &meter).on_click(cx.listener(move |s, _, _, cx| {
+            if let Some(m) = rack_at.and_then(|k| s.mix.meters.get_mut(k)) {
+                m.max_db = SILENT_DB;
+            }
+            cx.notify();
+        }));
         col = col
             .child(
                 pan_row().justify_center().child(pan).child(
@@ -712,14 +761,7 @@ impl JamView {
                         .child(pan_text(track.pan)),
                 ),
             )
-            .child(
-                peak_readout(("jam-peak", n), &r.name, &meter).on_click(cx.listener(move |s, _, _, cx| {
-                    if let Some(m) = s.mix.meters.get_mut(n) {
-                        m.max_db = SILENT_DB;
-                    }
-                    cx.notify();
-                })),
-            )
+            .child(peak)
             .child(
                 fader_zone(look::FADER_YIELDS)
                     .child(level)
@@ -730,10 +772,10 @@ impl JamView {
                 foot(true)
                     .h_auto()
                     .child(div().flex().child(fader_value(text)))
-                    .child(div().flex().gap_1().child(mute).child(solo))
-                    .child(plate(r.name.clone(), color)),
+                    .child(div().flex().gap_1().child(mute).child(solo).children(arm))
+                    .child(plate(name.clone(), color)),
             );
-        col
+        col.into_any_element()
     }
 
     /// One insert slot of a Mix strip: a filled one has its bypass lamp, its name (click: the editor; drag to move)
