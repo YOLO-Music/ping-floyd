@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, DispatchPhase, ElementId, InteractiveElement, IntoElement, MouseButton,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Role, StatefulInteractiveElement, Styled, Window, canvas, div,
-    px, rgb,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Role, StatefulInteractiveElement, Styled, TextAlign, TextRun,
+    Window, canvas, div, fill, point, px, rgb, size,
 };
 
 use crate::mixer::look;
@@ -283,22 +283,27 @@ fn cap(frac: f32, held: bool) -> impl IntoElement {
     )
 }
 
-/// The labels that clear each other by 12 px on a track `h` px tall, top to bottom. 0, −∞, −12 and −24 take their
-/// place first; the others fill what room is left.
+/// The room between two labels of the scale: about an empty line.
+const MARK_GAP: f32 = 20.0;
+
+/// The labels of a scale `h` px tall, top to bottom, each [`MARK_GAP`] from the next: 0, −∞ and an even run between
+/// them (−12 to −48, or what of it has the room), then +6 and −6 where they have it too. −∞, −24 and 0 always fit.
 fn marks(max: f64, limit: f64, h: f32) -> Vec<(f64, &'static str)> {
     let y = |db: f64| (1.0 - fraction(db, max) as f32) * h;
-    let mut kept: Vec<(f64, &'static str)> = Vec::new();
-    for (db, text) in [
-        (0.0, "0"),
-        (FLOOR_DB, "−∞"),
-        (-12.0, "−12"),
-        (-24.0, "−24"),
-        (6.0, "+6"),
-        (-36.0, "−36"),
-        (-6.0, "−6"),
-        (-48.0, "−48"),
-    ] {
-        if db <= limit && kept.iter().all(|&(k, _)| (y(k) - y(db)).abs() >= 12.0) {
+    let clear = |kept: &[(f64, &str)]| kept.windows(2).all(|w| y(w[1].0) - y(w[0].0) >= MARK_GAP);
+    let (m12, m24, m36, m48) = ((-12.0, "−12"), (-24.0, "−24"), (-36.0, "−36"), (-48.0, "−48"));
+    let runs: [&[(f64, &str)]; 4] = [&[m12, m24, m36, m48], &[m12, m24, m36], &[m24, m48], &[m24]];
+    let with = |run: &[(f64, &'static str)]| {
+        let mut all = vec![(0.0, "0")];
+        all.extend_from_slice(run);
+        all.push((FLOOR_DB, "−∞"));
+        all
+    };
+    let mut kept = (runs.iter().map(|r| with(r)))
+        .find(|k| clear(k))
+        .unwrap_or_else(|| with(&[m24]));
+    for (db, text) in [(6.0, "+6"), (-6.0, "−6")] {
+        if db <= limit && kept.iter().all(|&(k, _)| (y(k) - y(db)).abs() >= MARK_GAP) {
             kept.push((db, text));
         }
     }
@@ -306,48 +311,41 @@ fn marks(max: f64, limit: f64, h: f32) -> Vec<(f64, &'static str)> {
     kept
 }
 
-/// The dB numbers and ticks beside a fader, on its scale (`+6 0 −6 −12 −24 −36 −48 −∞`): a label within 12 px of
-/// one already kept is dropped, as fitFaders does.
+/// The dB numbers and ticks beside a fader, on its scale. Drawn for the height it really gets, so a fader squeezed by
+/// its window has fewer numbers, never crowded ones.
 pub fn scale(travel: impl Into<Travel>) -> impl IntoElement {
-    scale_at(travel, FADER_H)
-}
-
-/// [`scale`] for a fader `height` px tall: fewer labels on a short one.
-pub fn scale_at(travel: impl Into<Travel>, height: f32) -> impl IntoElement {
     let Travel { top: max, limit } = travel.into();
-    let muted = crate::palette::pal().muted;
-    let mut s = div()
-        .w(px(SCALE_W))
-        .h_full()
-        .min_h(px(FADER_MIN))
-        .flex_none()
-        .relative();
-    for (db, text) in marks(max, limit, height) {
-        let at = 1.0 - fraction(db, max) as f32;
-        let zero = db == 0.0;
-        s = s
-            .child(
-                div()
-                    .absolute()
-                    .top(gpui::relative(at))
-                    .mt(px(-6.))
-                    .right(px(if zero { 11. } else { 8. }))
-                    .text_size(px(10.))
-                    .whitespace_nowrap()
-                    .text_color(rgb(if zero { crate::palette::pal().text } else { muted }))
-                    .child(text),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(gpui::relative(at))
-                    .right_0()
-                    .w(px(if zero { 9. } else { 5. }))
-                    .h(px(1.))
-                    .bg(rgb(if zero { crate::palette::pal().text } else { muted })),
-            );
-    }
-    s
+    let (text, muted) = (crate::palette::pal().text, crate::palette::pal().muted);
+    canvas(
+        |_, _, _| {},
+        move |b, (), window, cx| {
+            let h = f32::from(b.size.height);
+            let font = window.text_style().font();
+            for (db, label) in marks(max, limit, h) {
+                let y = b.top() + px((1.0 - fraction(db, max) as f32) * h);
+                let zero = db == 0.0;
+                let color = rgb(if zero { text } else { muted });
+                let run = TextRun {
+                    len: label.len(),
+                    font: font.clone(),
+                    color: color.into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window.text_system().shape_line(label.into(), px(10.), &[run], None);
+                let at = point(b.right() - px(if zero { 11. } else { 8. }) - line.width, y - px(6.));
+                // a label that can't be painted is left out: the tick still marks the place
+                let _ = line.paint(at, px(12.), TextAlign::Left, None, window, cx);
+                let w = px(if zero { 9. } else { 5. });
+                window.paint_quad(fill(Bounds::new(point(b.right() - w, y), size(w, px(1.))), color));
+            }
+        },
+    )
+    .w(px(SCALE_W))
+    .h_full()
+    .min_h(px(FADER_MIN))
+    .flex_none()
 }
 
 #[cfg(test)]
@@ -355,14 +353,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_short_fader_has_fewer_marks_and_keeps_zero() {
-        let texts = |h| marks(6.0, 6.0, h).into_iter().map(|m| m.1).collect::<Vec<_>>();
-        assert_eq!(texts(FADER_H)[..3], ["+6", "0", "−6"]);
-        assert_eq!(texts(120.), ["0", "−12", "−24", "−36", "−48", "−∞"]);
-    }
-
-    #[test]
-    fn no_two_marks_touch_and_the_main_four_stay() {
+    fn a_scales_numbers_have_a_line_between_them_and_run_evenly() {
+        let texts = |top, h| marks(top, top, h).into_iter().map(|m| m.1).collect::<Vec<_>>();
+        assert_eq!(texts(18.0, 165.), ["0", "−12", "−24", "−36", "−48", "−∞"]);
+        assert_eq!(texts(6.0, 80.), ["0", "−24", "−∞"]);
+        assert_eq!(texts(6.0, FADER_H)[..3], ["+6", "0", "−6"]);
         for top in [6.0, 12.0, 18.0] {
             #[allow(clippy::cast_precision_loss)] // small heights
             for h in (80..=240).map(|h| h as f32) {
@@ -370,18 +365,26 @@ mod tests {
                 for two in kept.windows(2) {
                     let gap = (fraction(two[0].0, top) - fraction(two[1].0, top)) as f32 * h;
                     assert!(
-                        gap >= 12.0,
+                        gap >= 20.0,
                         "{} and {} are {gap} apart at {h} (top {top})",
                         two[0].1,
                         two[1].1
                     );
                 }
-                for db in [0.0, -12.0, -24.0, FLOOR_DB] {
+                for db in [0.0, -24.0, FLOOR_DB] {
                     assert!(
                         kept.iter().any(|m| (m.0 - db).abs() < 0.1),
                         "{db} gone at {h} (top {top})"
                     );
                 }
+                // the numbers under 0 (but −6, a half step at the top) are an even run
+                let run: Vec<f64> = (kept.iter().map(|m| m.0))
+                    .filter(|db| *db <= 0.0 && *db > FLOOR_DB && (*db + 6.0).abs() > 0.1)
+                    .collect();
+                assert!(
+                    run.windows(2).all(|w| (w[0] - w[1] - (run[0] - run[1])).abs() < 0.1),
+                    "{run:?} at {h}"
+                );
             }
         }
     }
