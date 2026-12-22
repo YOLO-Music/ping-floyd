@@ -1,4 +1,5 @@
 <script>
+  import Segments from './ui/Segments.svelte';
   // The camera dialog: a live preview ("Starting camera…" while it opens), the resolution as chips, Front or Back on a
   // phone (a camera by name on a computer), and Turn on, which sends the preview (the camera opens once). Live, a choice
   // switches the camera in place (friends keep the tile) and a refusal puts the last one back.
@@ -75,11 +76,7 @@
     {#if starting}<p class="empty cam-starting" role="status">Starting camera…</p>{/if}
   </div>
   {#if phoneCamera}
-    <div class="segment" role="group" aria-label="Camera">
-      {#each FACING as [k, words] (k)}
-        <button aria-pressed={camera.facing === k && !camera.device} disabled={busy} onclick={() => choose({ facing: k, device: '' })}>{words}</button>
-      {/each}
-    </div>
+    <Segments label="Camera" options={FACING} value={camera.device ? '' : camera.facing} disabled={busy} pick={(k) => choose({ facing: k, device: '' })} />
   {:else if devices.length > 1}
     <div class="chips-row" role="group" aria-label="Camera">
       {#each devices as d, i (d.deviceId)}

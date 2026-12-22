@@ -1,10 +1,12 @@
 //! Rooms joined on this device and the name last used, in Next's own settings folder (ADR-003, ADR-040).
 //! `rooms.json` has today's `localStorage.rooms` shape: `[{address, password, t}]`, newest first.
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::{fs, io};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
+use std::{fs, time::Duration};
 
 use pf_core::{ROOMS_MAX, RoomUrl};
 use serde::{Deserialize, Serialize};
@@ -91,14 +93,19 @@ static UNREADABLE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 pub(crate) fn read_settled(path: &Path) -> io::Result<Vec<u8>> {
     let mut tries = 0;
     loop {
-        match fs::read(path) {
+        // a write not in place yet is what the file says
+        let read = {
+            let late = late();
+            fs::read(late.get(path).map_or(path, PathBuf::as_path))
+        };
+        match read {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
                 tries += 1;
                 if tries == 4 {
                     tracing::warn!("reading {}: {e}; leaving it as it is", path.display());
                     return Err(e);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(50));
             }
             done => return done,
         }
@@ -145,17 +152,107 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_fresh(path, bytes)
 }
 
-/// Writes `bytes` to `path` through a temp file and a rename, so a crash leaves the old file or the new one, never half.
+/// Writes `bytes` to `path` through a temp file, flushed to disk before it is renamed over, so a crash or a power cut
+/// leaves the old file or the new one, never half or empty. A flush takes milliseconds, so the window's thread leaves
+/// it and the rename to the saver's (`mark_ui_thread`).
 /// For what was just read from the file; a copy kept in memory goes by `write_atomic`.
+// shortcut: a flush or rename that fails on the saver's thread is only logged; tell the user if it ever shows up
 pub(crate) fn write_fresh(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // each write its own: the app and the account task may save one file at once
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let tmp = path.with_extension(format!("{}.tmp", NEXT.fetch_add(1, Ordering::Relaxed)));
-    let done = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
+    let later = ON_UI.get();
+    let done = fs::File::create(&tmp)
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            if later { Ok(()) } else { f.sync_all() }
+        })
+        .and_then(|()| {
+            let mut late = late();
+            if later {
+                late.insert(path.to_path_buf(), tmp.clone());
+                let _ = SAVER.send(Job::Place(path.to_path_buf(), tmp.clone()));
+                Ok(())
+            } else {
+                late.remove(path); // an older write still waiting mustn't land over this one
+                fs::rename(&tmp, path)
+            }
+        });
     if done.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     done
+}
+
+/// Removes a file `write_fresh` writes, and any write of it still on the way.
+pub(crate) fn remove_fresh(path: &Path) {
+    let mut late = late();
+    late.remove(path);
+    let _ = fs::remove_file(path);
+}
+
+/// Whether the file is there, or on its way.
+pub(crate) fn exists_fresh(path: &Path) -> bool {
+    late().contains_key(path) || path.exists()
+}
+
+thread_local! {
+    static ON_UI: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Says this is the window's thread: its writes never wait for the disk.
+pub fn mark_ui_thread() {
+    ON_UI.set(true);
+}
+
+/// The writes not in place yet: the file, and the temp file that holds its newest bytes.
+static LATE: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> = LazyLock::new(Mutex::default);
+
+fn late() -> MutexGuard<'static, HashMap<PathBuf, PathBuf>> {
+    LATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+enum Job {
+    Place(PathBuf, PathBuf),
+    Done(mpsc::Sender<()>),
+}
+
+static SAVER: LazyLock<mpsc::Sender<Job>> = LazyLock::new(|| {
+    let (send, jobs) = mpsc::channel();
+    std::thread::spawn(move || {
+        for job in jobs {
+            match job {
+                Job::Place(path, tmp) => place(&path, &tmp),
+                Job::Done(done) => drop(done.send(())),
+            }
+        }
+    });
+    send
+});
+
+fn place(path: &Path, tmp: &Path) {
+    let current = |late: &HashMap<PathBuf, PathBuf>| late.get(path).is_some_and(|t| t == tmp);
+    if current(&late()) {
+        // Windows flushes only a file open for writing
+        let flushed = fs::File::options().write(true).open(tmp).and_then(|f| f.sync_all());
+        let mut late = late();
+        if current(&late) {
+            late.remove(path);
+            match flushed.and_then(|()| fs::rename(tmp, path)) {
+                Ok(()) => return,
+                Err(e) => tracing::warn!("not saving {}: {e}", path.display()),
+            }
+        }
+    }
+    let _ = fs::remove_file(tmp); // a newer write took its place, or it failed
+}
+
+/// Waits for the saver to finish what it was given (as the app quits).
+pub(crate) fn flush_late() {
+    let (done, wait) = mpsc::channel();
+    if SAVER.send(Job::Done(done)).is_ok() {
+        let _ = wait.recv();
+    }
 }
 
 /// Reads a JSON file into a copy kept in memory: one that can't be read is the default, and is never written over.
@@ -601,5 +698,25 @@ mod tests {
         s.set_key("d", "k").unwrap();
         assert_eq!(Saved::load(&dir).key_for("a").as_deref(), Some("made-up"));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_write_from_the_window_is_read_at_once_and_lands_the_newest() {
+        let dir = std::env::temp_dir().join(format!("pf-late-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("late.json");
+        mark_ui_thread(); // this test's thread only
+        write_fresh(&file, b"one").unwrap();
+        write_fresh(&file, b"two").unwrap();
+        assert_eq!(read_settled(&file).unwrap(), b"two");
+        assert!(exists_fresh(&file));
+        flush_late();
+        assert_eq!(fs::read(&file).unwrap(), b"two");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temp file is left");
+        write_fresh(&file, b"three").unwrap();
+        remove_fresh(&file);
+        flush_late();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "a removed file stays gone");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

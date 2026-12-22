@@ -12,7 +12,7 @@ mod plugins;
 mod request;
 mod spec;
 pub use event::EngineEvent;
-pub use jam::{JamArmTake, JamNote, JamPiece, JamRender, JamTakeDone, JamTrack};
+pub use jam::{JamArmTake, JamNote, JamPiece, JamTakeDone, JamTrack};
 pub(crate) use plugins::{LIVE_PLUGINS, LivePlugin, LivePlugins};
 pub use request::Request;
 pub use spec::{

@@ -9,7 +9,7 @@
 //! the playhead (`<file>.done`), so the app places it. The playhead the app reads is what's heard: the output's
 //! latency taken off.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -41,8 +41,8 @@ pub(crate) use takes::{mark_armed, rec_file, recover};
 const MESSAGES: usize = 256;
 /// Old songs waiting to be dropped by the main thread.
 const GARBAGE: usize = 16;
-/// A take's ring: 2 s of stereo, far more than the writer's 20 ms rounds.
-const TAKE_RING: usize = 2 * 2 * 48_000;
+/// A take's ring: 2 s of frames, far more than the writer's 20 ms rounds.
+const TAKE_RING: usize = 2 * 48_000;
 /// How often the take writer empties the rings.
 const WRITE_EVERY: Duration = Duration::from_millis(20);
 /// In [`owners`]: the strip reading the stem sums a track group, so its tracks go in at their own gain and pan.
@@ -83,6 +83,8 @@ pub(crate) struct Song {
     stems: bool,
     /// Never sent to friends, whatever the track Send says (`Request::JamSong`).
     private: bool,
+    /// Files that can't be read, new to this song: their pieces are left out.
+    unread: Vec<PathBuf>,
 }
 
 struct Track {
@@ -125,8 +127,8 @@ pub(crate) enum Msg {
     Group(Option<Group>),
     /// How late the output is heard, in samples: taken off the playhead the app reads.
     Late(u64),
-    /// The armed strips' taps, swapped into the engine; the old ones go back.
-    Taps(Vec<Tap>),
+    /// The armed strips' taps, swapped into the engine, and the take they start; the old ones go back.
+    Taps(Taps),
     /// Record (while it plays), the request's number for [`Recording::acked`], and the playhead at which the take
     /// ends by itself (a punch-out, its latency past it).
     Record(bool, u64, Option<u64>),
@@ -158,22 +160,37 @@ pub(crate) struct Group {
     level: f32,
 }
 
-/// A take as the callback records it, read by its writer once it's over.
+/// One take as the callback records it, read by its writer once it's over. Each arm makes its own, so no other take's
+/// numbers ever reach it (#1206, #1448).
 #[derive(Default)]
-pub(crate) struct Recording {
+pub(crate) struct Place {
     /// Tapping now: set and cleared on a block's edge.
     on: AtomicBool,
-    /// The last [`Msg::Record`] the callback took.
-    acked: AtomicU64,
+    /// It tapped at all.
+    begun: AtomicBool,
     /// The playhead at the take's first frame after the count-in, the count-in's frames first in it, and every
     /// frame tapped.
     at: AtomicU64,
     head: AtomicU64,
     frames: AtomicU64,
-    /// Takes begun: a take's writer whose count never moved reports none of the last take's numbers (#1206).
-    begun: AtomicU64,
-    /// The [`Msg::Record`] whose take the callback ended by itself at its punch-out: the main thread closes it.
+}
+
+/// An arm's taps and the take they record.
+#[derive(Default)]
+pub(crate) struct Taps {
+    pub(crate) taps: Vec<Tap>,
+    take: Arc<Place>,
+}
+
+/// How far the callbacks came with the [`Msg::Record`]s, by their numbers.
+#[derive(Default)]
+pub(crate) struct Recording {
+    /// The last one the callback took.
+    acked: AtomicU64,
+    /// The one whose take the callback ended by itself at its punch-out: the main thread closes it.
     ended: AtomicU64,
+    /// The last one sent when a device closed: its callback takes no more of them.
+    closed: AtomicU64,
 }
 
 /// A position from the wire: a negative or NaN one is 0.
@@ -193,6 +210,8 @@ type FileKey = (PathBuf, i64, Option<(u32, usize)>);
 #[derive(Default)]
 pub(crate) struct Loader {
     files: HashMap<FileKey, Source>,
+    /// The last song's files that couldn't be read: each is told once.
+    failed: HashSet<PathBuf>,
     /// Each stem's notes: the same ones stay the same `Arc`, so the callback knows an instrument plays on.
     notes: HashMap<usize, Arc<[NoteEvent]>>,
     /// None: every file is decoded whole.
@@ -204,7 +223,7 @@ pub(crate) struct Ends {
     pub(crate) tx: Producer<Msg>,
     pub(crate) garbage: Consumer<Arc<Song>>,
     /// Taps the engine let go of.
-    pub(crate) taps: Consumer<Vec<Tap>>,
+    pub(crate) taps: Consumer<Taps>,
 }
 
 /// How late the device is, in samples at 48 kHz.
@@ -232,8 +251,7 @@ struct Writer {
     out: Option<f64>,
     /// The most the output moved from there since.
     moved: f64,
-    /// The takes begun when it was armed, if none was under way.
-    since: Option<u64>,
+    take: Arc<Place>,
     /// The record request's point and punch-out (`Request::JamRecord`).
     from: Option<f64>,
     until: Option<f64>,
@@ -270,7 +288,7 @@ pub(crate) struct Control {
     /// for a take armed while it was closed.
     recording: (bool, Option<u64>),
     /// Taps armed while no device is open, for the next one.
-    held: Option<Vec<Tap>>,
+    held: Option<Taps>,
     writer: Option<Writer>,
     latency: Latency,
     /// How late the monitor plays on another device (Hear friends on…), which then sets the output's part of
@@ -298,7 +316,7 @@ pub(crate) struct Player {
     rx: Consumer<Msg>,
     garbage: Producer<Arc<Song>>,
     /// Taps the engine let go of, back to the main thread.
-    taps_back: Producer<Vec<Tap>>,
+    taps_back: Producer<Taps>,
     song: Option<Arc<Song>>,
     pos: u64,
     playing: bool,
@@ -317,13 +335,15 @@ pub(crate) struct Player {
     /// Where it last started playing, and the frames played since (both for the heard playhead across a wrap).
     started: u64,
     run: u64,
-    /// New taps for the engine.
-    taps: Option<Vec<Tap>>,
+    /// New taps for the engine (with the take before theirs, on its way back).
+    taps: Option<Taps>,
     record: bool,
     /// The punch-out: once the take's frames reach this playhead, it ends by itself.
     stop: Option<u64>,
     tapping: bool,
     rec: Arc<Recording>,
+    /// The take armed last.
+    take: Arc<Place>,
     ahead: [u64; STEMS],
     /// Who reads each stem in the running layout ([`owners`]), set each block before the song renders.
     owners: Tags,

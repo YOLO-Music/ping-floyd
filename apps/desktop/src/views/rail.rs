@@ -468,6 +468,49 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// What quitting now would lose, as a question; `None`: nothing, so the app may restart on its own. The one place
+    /// that knows (a take under way is asked about by `ask_stop_take`).
+    pub(super) fn quit_question(&self, cx: &gpui::App) -> Option<String> {
+        self.at_stake(self.host_ui.host.port().is_some(), cx)
+    }
+
+    /// ⌘Q and the tray's Quit: asks first when something would be lost. A hosted room counts only with someone else in
+    /// it. The computer's own shutdown or logout never comes here: it isn't held up.
+    pub(super) fn quit_asked(&mut self, cx: &mut Context<Self>) {
+        if self.jam.read(cx).taking() {
+            self.show_main(cx);
+            return self.ask_stop_take(None, cx);
+        }
+        let port = self.host_ui.host.port();
+        // this window's own place in the hosted room isn't someone else
+        let own = port.is_some_and(|p| {
+            self.entered && (self.current.as_deref()).is_some_and(|c| c.ends_with(&format!("127.0.0.1:{p}")))
+        });
+        match self.at_stake(self.host_ui.host.people() > usize::from(own), cx) {
+            Some(q) => {
+                self.show_main(cx); // the app may be hidden in the tray
+                self.ask(q, "Quit", |_, cx| cx.quit(), cx);
+            }
+            None => cx.quit(),
+        }
+    }
+
+    fn at_stake(&self, hosting: bool, cx: &gpui::App) -> Option<String> {
+        let jam = self.jam.read(cx);
+        let parts: Vec<String> = [
+            leave_question(None, self.riff_unsent(), &jam.uploading()),
+            hosting.then(|| "The room you're hosting closes with the app.".to_owned()),
+            jam.exporting(cx)
+                .then(|| "Your export isn't finished and will be lost.".to_owned()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+}
+
 /// What to ask before leaving or switching rooms, if anything: the call's question, then what would be lost or left
 /// waiting (today's rooms.ts).
 fn leave_question(call: Option<String>, unsent_riff: bool, uploading: &[String]) -> Option<String> {

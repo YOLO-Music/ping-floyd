@@ -188,10 +188,49 @@ pub struct Tap {
     pub strip: usize,
     /// The dry copy: the strip's input after its trim, before Noise, the gate and the inserts.
     pub dry: bool,
-    /// Where its frames go; a full ring drops them, counted in `dropped`.
-    pub ring: Producer<f32>,
-    /// Frames that didn't fit.
-    pub dropped: u64,
+    /// Where its frames go; a full ring drops them, and the next that fit follow a [`Gap`].
+    ring: Producer<f32>,
+    gaps: Producer<Gap>,
+    /// Frames that went into the ring, and those dropped since the last that did.
+    sent: u64,
+    owed: u64,
+}
+
+/// Frames a [`Tap`] dropped: `frames` of them, after the first `at` that went into its ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gap {
+    /// The ring's frames before it.
+    pub at: u64,
+    /// How many are missing there.
+    pub frames: u64,
+}
+
+/// A [`Tap`]'s other end. A gap is there before the frames after it are: read `audio`'s length first.
+pub struct TapOut {
+    /// The strip's frames, interleaved stereo.
+    pub audio: Consumer<f32>,
+    /// What's missing among them, in order.
+    pub gaps: Consumer<Gap>,
+}
+
+/// Gaps the ring to the reader holds; with it full, the tap goes on dropping into the one it owes.
+const GAPS: usize = 64;
+
+impl Tap {
+    /// A tap of strip `strip` (`dry`: its input) whose ring holds `frames` frames, and its other end.
+    pub fn new(strip: usize, dry: bool, frames: usize) -> (Self, TapOut) {
+        let (ring, audio) = RingBuffer::new(2 * frames);
+        let (gaps, missing) = RingBuffer::new(GAPS);
+        let tap = Self {
+            strip,
+            dry,
+            ring,
+            gaps,
+            sent: 0,
+            owed: 0,
+        };
+        (tap, TapOut { audio, gaps: missing })
+    }
 }
 
 /// The real-time side: a device backend runs it as its [`AudioCallback`].
@@ -598,16 +637,26 @@ impl Engine {
 }
 
 /// Copies each tapped strip's last `frames` (its input read from `input` at `offset`) into its tap's ring (a full
-/// ring counts them dropped).
+/// ring drops them, and says so before the next that fit).
 fn tap(taps: &mut [Tap], strips: &[Strip], input: &Planar<'_>, offset: usize, frames: usize) {
     for tap in taps {
         let Some(strip) = strips.get(tap.strip) else {
             continue;
         };
-        if tap.ring.slots() < 2 * frames {
-            tap.dropped += frames as u64;
+        let mut fits = tap.ring.slots() >= 2 * frames;
+        if fits && tap.owed > 0 {
+            let gap = Gap {
+                at: tap.sent,
+                frames: tap.owed,
+            };
+            fits = tap.gaps.push(gap).is_ok();
+        }
+        if !fits {
+            tap.owed += frames as u64;
             continue;
         }
+        tap.owed = 0;
+        tap.sent += frames as u64;
         // room was checked
         if tap.dry {
             for i in 0..frames {

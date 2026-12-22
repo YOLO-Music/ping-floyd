@@ -2,11 +2,11 @@
 
 use super::{
     HANG, Inner, LOG_MAX, MAX_CRASHES, Notice, POLL, Pulse, QUIT_GRACE, RESTART_DELAY, SLOW_HANG, Supervisor, WINDOW,
-    lock, wait_for_engine,
+    lock,
 };
 use crate::os::{self};
 use crate::shm::Shared;
-use crate::wire::{self, EngineEvent, LIVE_PLUGINS, LivePlugins, Request};
+use crate::wire::{self, EngineEvent, LIVE_PLUGINS, LivePlugins};
 use pf_plugins::PluginState;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -145,13 +145,6 @@ impl Supervisor {
                     for request in g.state.requests() {
                         let _ = wire::write(pipe, &request);
                     }
-                    for request in std::mem::take(&mut g.renders) {
-                        if let Request::JamRender(r) = &request {
-                            crate::render::mark_handed(&r.out);
-                            g.rendering.push(r.clone());
-                        }
-                        let _ = wire::write(pipe, &request);
-                    }
                 }
                 g.stdin = stdin;
                 g.pid = Some(child.id());
@@ -176,20 +169,6 @@ impl Supervisor {
             let takes = std::mem::take(&mut lock(&self.inner).state.jam_takes);
             for p in &takes {
                 crate::jam::recover(p);
-            }
-            // and its rebounces: one it started and didn't end says so (a plug-in that crashed it would crash the
-            // next engine too); one it never took up goes to the next engine
-            {
-                let mut g = lock(&self.inner);
-                for r in std::mem::take(&mut g.rendering) {
-                    if crate::render::told(&r.out) {
-                        crate::render::unmark(&r.out);
-                    } else if crate::render::started_path(&r.out).exists() {
-                        crate::render::refuse(&r.out, "The engine stopped during the rebounce.");
-                    } else if crate::render::run_path(&r.out).exists() {
-                        wait_for_engine(&mut g, Request::JamRender(r));
-                    }
-                }
             }
 
             // A crash or a hang: count it, blame the plug-in it was in, restart (or give up).
@@ -301,12 +280,6 @@ impl Supervisor {
 
     /// After giving up: waits until the app opens a device again (true) or quits (false).
     fn wait_for_revive(&self) -> bool {
-        // no engine until the app opens one again: the rebounces waiting for one fail now, not whenever that is
-        for request in std::mem::take(&mut lock(&self.inner).renders) {
-            if let Request::JamRender(r) = request {
-                crate::render::refuse(&r.out, "The engine stopped and won't restart until you open a device.");
-            }
-        }
         loop {
             {
                 let g = lock(&self.inner);
@@ -354,6 +327,7 @@ fn read_events(events: std::io::PipeReader, inner: &Mutex<Inner>, notices: &Send
             let mut g = lock(inner);
             match &event {
                 EngineEvent::State {
+                    id,
                     strip,
                     slot,
                     uid,
@@ -364,7 +338,7 @@ fn read_events(events: std::io::PipeReader, inner: &Mutex<Inner>, notices: &Send
                         component: component.clone(),
                         controller: controller.clone(),
                     };
-                    if let Err(reason) = g.state.keep_state(*strip, *slot, uid, &state) {
+                    if let Err(reason) = g.state.keep_state((*id, *strip), *slot, uid, &state) {
                         refused = Some(EngineEvent::Failed {
                             what: "state".into(),
                             uid: None,
@@ -373,6 +347,9 @@ fn read_events(events: std::io::PipeReader, inner: &Mutex<Inner>, notices: &Send
                         });
                     }
                 }
+                EngineEvent::Failed {
+                    what, uid: Some(file), ..
+                } if what == "song" => g.unread.push(file.into()),
                 EngineEvent::Ended { .. } => g.state.device = None, // until the app picks it again
                 _ => {}
             }

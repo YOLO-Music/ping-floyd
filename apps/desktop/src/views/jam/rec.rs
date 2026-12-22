@@ -638,6 +638,53 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// #1448: a take with a gap says where in the song, under a lost take's reason and over moved headphones'.
+    #[gpui::test]
+    fn a_take_with_a_gap_says_where_in_the_song(cx: &mut TestAppContext) {
+        let h = shell("jam-gap", false, cx);
+        let dir = std::env::temp_dir().join(format!("pf-gap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let done = |name: &str, gap: &str, error: &str| {
+            let json = format!(
+                r#"{{"at":3840000,"head":4800,"frames":480000,"latency":0.0,"cycle":null,"dropped":960,"error":{error},"moved":960,"gap":{gap}}}"#
+            );
+            std::fs::write(dir.join(format!("{name}.done")), json).unwrap();
+            Take {
+                id: name.into(),
+                key: "mic".into(),
+                path: dir.join(name),
+                done: false,
+                dry: name == "dry",
+            }
+        };
+        h.window
+            .update(cx, |s, _, cx| {
+                s.jam.update(cx, |j, _| {
+                    let mut said = |takes: &mut [Take]| {
+                        (j.rec.lost, j.status) = (false, None);
+                        j.rec_landed(takes);
+                        j.status.clone().unwrap()
+                    };
+                    let slow = "The disk was too slow for a moment, so this take";
+                    let at = "148800"; // 144,000 frames past the count-in: 3 s after 1:20
+                    assert_eq!(
+                        said(&mut [done("wet", at, "null"), done("moved", "null", "null")]),
+                        format!("{slow} has a short silence at 1:23.")
+                    );
+                    assert_eq!(
+                        said(&mut [done("dry", at, "null")]),
+                        format!("{slow}'s dry copy has a short silence at 1:23.")
+                    );
+                    let both = said(&mut [done("bad", "null", "\"disk full\""), done("wet", at, "null")]);
+                    assert!(both.contains("couldn't be saved"), "{both}");
+                    let counted = said(&mut [done("wet", "2400", "null")]);
+                    assert!(counted.starts_with("Your headphones"), "in the count-in: {counted}");
+                });
+            })
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A punch over a playing song restarts it before the Record (the engine's
     /// `a_record_ahead_of_its_restart_is_placed_at_the_old_playhead`); stopped, the Record goes first.
     #[gpui::test]

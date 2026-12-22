@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use pf_core::jam::engine::{EngineCmd, TrackPlan};
 use pf_core::jam::together::Grid;
 use pf_core::{MixerCommand, MixerVm, PlaysFor, StripVm};
-use pf_engine::{DeviceState, JamArmTake, JamHandle, JamNote, JamPiece, JamRender, JamTrack, Request};
+use pf_engine::{DeviceState, JamArmTake, JamHandle, JamNote, JamPiece, JamTrack, Request};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 
@@ -334,6 +334,11 @@ impl Player {
         std::mem::replace(&mut self.ended, n) != n
     }
 
+    /// The song's files the engine couldn't read since the last ask.
+    pub fn unread(&self) -> Vec<std::path::PathBuf> {
+        self.engine.as_ref().map_or_else(Vec::new, JamHandle::unread)
+    }
+
     /// The engine the transport plays on still runs (none ended that [`Self::engine_died`] hasn't told yet), with a
     /// device or one coming back: a take cut short goes on there.
     pub fn goes_on(&self) -> bool {
@@ -362,11 +367,6 @@ impl Player {
     /// Engine strip `strip`'s level (RMS after its fader), read without taking the meters' peaks.
     pub fn rms(&self, strip: usize) -> f32 {
         (self.engine.as_ref()).and_then(|e| e.strip_rms(strip)).unwrap_or(0.0)
-    }
-
-    /// Rebounce: a file through a strip's rack, offline (answered on the disk).
-    pub fn render(&self, r: JamRender) {
-        self.send(&Request::JamRender(r));
     }
 
     fn send(&self, r: &Request) {

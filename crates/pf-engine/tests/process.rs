@@ -503,6 +503,7 @@ fn a_plugins_state_and_latency_round_trip_through_the_main_thread_and_a_restart(
     assert_eq!(
         seen.last(),
         Some(&Notice::Engine(EngineEvent::State {
+            id: 0,
             strip: 0,
             slot: 0,
             uid: "test:latency".into(),
@@ -537,6 +538,7 @@ fn a_strips_change_carries_the_running_plugins_instead_of_reloading_them() {
     });
     assert!(
         seen.contains(&Notice::Engine(EngineEvent::State {
+            id: 0,
             strip: 1,
             slot: 0,
             uid: "test:latency".into(),
@@ -549,6 +551,29 @@ fn a_strips_change_carries_the_running_plugins_instead_of_reloading_them() {
         !seen.iter().any(|n| latency_of(n, 1, 0)),
         "not reloaded at its old state: {seen:?}"
     );
+}
+
+/// #1448: a layout sent right after another reached the engine before word of an amp's latency: it was kept for the
+/// strip that had taken the amp's place, and never said again for the amp's.
+#[test]
+fn a_strips_latency_is_right_after_two_quick_layouts() {
+    let (client, notices, _reader) = start("quick", &["--test-inserts"]);
+    let amp = || strip(vec![Some(test_plugin("latency", &64_u32.to_le_bytes()))]);
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    client.send(&Request::Strips { strips: vec![amp()] });
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![Some(test_plugin("echo", &[]))]), amp()],
+    });
+    let (mut told, until) = ([None; 2], Instant::now() + Duration::from_secs(3));
+    while Instant::now() < until {
+        if let Ok(Notice::Engine(EngineEvent::Latency { strip, frames })) =
+            notices.recv_timeout(Duration::from_millis(100))
+        {
+            told[strip] = Some(frames);
+        }
+    }
+    assert_eq!(told, [Some(0), Some(64)]);
 }
 
 /// #979: a slot moved to another strip takes its plug-in, and its latency, along.
@@ -721,8 +746,9 @@ fn the_track_bus_reaches_the_instrument_track_while_sent_and_send_off_silences_i
     );
 }
 
-/// Review finding 7 (Windows): an editor's modal loop (a window drag, a file dialog) doesn't hold up the mix.
-#[cfg(windows)]
+/// Review finding 7, and #1448 on a Mac: an editor's modal loop (a window or slider drag, a file dialog) doesn't hold up
+/// the mix, and isn't taken for a hang however long it lasts ([`an_engine_whose_main_thread_hangs_is_restarted`] is).
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_mute_lands_while_an_editor_runs_a_modal_loop() {
     let (client, notices, mut reader) = start("modal", &["--test-inserts"]);
@@ -732,7 +758,8 @@ fn a_mute_lands_while_an_editor_runs_a_modal_loop() {
     open_null(&client);
     wait_for(&notices, Duration::from_secs(10), opened);
     assert!(call_peak(&mut reader, Duration::from_millis(200)) > 0.2);
-    client.send(&Request::OpenEditor { strip: 0, slot: 0 }); // a 1.5 s modal loop starts on its next pump
+    let pid = client.engine_pid();
+    client.send(&Request::OpenEditor { strip: 0, slot: 0 }); // a 3 s modal loop starts on its next pump
     std::thread::sleep(Duration::from_millis(200));
     client.send(&Request::Mix {
         strip: 0,
@@ -754,6 +781,12 @@ fn a_mute_lands_while_an_editor_runs_a_modal_loop() {
     }
     let quiet = quiet_at.expect("Send off never landed during the modal loop");
     assert!(quiet < Duration::from_millis(400), "Send off took {quiet:?}");
+    std::thread::sleep(Duration::from_millis(3_500).saturating_sub(sent.elapsed()));
+    let killed = notices.try_iter().any(|n| n == Notice::Restarting);
+    assert!(
+        !killed && client.engine_pid() == pid,
+        "held for 3 s, the engine was killed"
+    );
 }
 
 /// The app's side of the orphan test, run by it in its own process.
@@ -1994,166 +2027,13 @@ fn a_one_input_devices_pair_is_on_both_sides_beside_an_aux_strip_or_stems() {
     }
 }
 
-/// Rebounce (#1134): a strip's rack renders a file offline into a new one, apart from the live strip (no device
-/// needed); a plug-in that won't load says so beside the file.
-#[test]
-fn a_rebounce_renders_a_file_through_the_strips_rack_into_a_new_one() {
-    let (client, _notices, _reader) = start("rebounce", &["--test-inserts"]);
-    let dir = state_dir("rebounce");
-    let src = dir.join("dry.wav");
-    let ramp: Vec<f32> = (0..9_600).map(|i| i as f32 / 9_600.0).collect();
-    std::fs::write(
-        &src,
-        pf_files::wav_bytes(std::slice::from_ref(&ramp), pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
-    )
-    .unwrap();
-    client.send(&Request::Strips {
-        strips: vec![
-            strip(vec![Some(test_plugin("latency", &[])), None]),
-            strip(vec![Some(test_plugin("no-such", &[]))]),
-        ],
-    });
-    let render = |strip: usize, out: &std::path::Path| {
-        client.send(&Request::JamRender(pf_engine::JamRender {
-            strip,
-            source: src.clone(),
-            from: 480,
-            length: 4_800,
-            tail: 100,
-            out: out.to_owned(),
-        }));
-    };
-    let (good, bad) = (dir.join("rb.wav"), dir.join("rb2.wav"));
-    render(0, &good);
-    render(1, &bad);
-    let (err, good_err) = (dir.join("rb2.wav.err"), dir.join("rb.wav.err"));
-    let until = Instant::now() + Duration::from_secs(30);
-    while !(good_err.exists() || good.exists() && err.exists()) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    // #1267: say why strip 0's render didn't come, rather than only that the file is missing
-    let why = std::fs::read_to_string(&good_err)
-        .unwrap_or_else(|_| format!("no file and no .err after 30 s (strip 1's .err came: {})", err.exists()));
-    let bytes = std::fs::read(&good).unwrap_or_else(|e| panic!("rb.wav: {e}; the engine said: {why}"));
-    let got = pf_files::decode_48k(bytes, Some("wav")).unwrap();
-    assert_eq!((got.len(), got[0].len()), (2, 4_900));
-    for k in [0, 2_000, 4_799] {
-        assert!((got[0][k] - ramp[480 + k]).abs() < 1e-4 && (got[1][k] - ramp[480 + k]).abs() < 1e-4);
-    }
-    assert!(std::fs::read_to_string(&err).unwrap().contains("no-such"));
-    assert!(!bad.exists());
-}
-
-#[test]
-fn a_rebounce_cut_off_by_a_dead_engine_says_so() {
-    let (client, notices, _reader) = start("rebounce-dies", &["--test-inserts"]);
-    let dir = state_dir("rebounce-dies");
-    let src = dir.join("dry.wav");
-    std::fs::write(
-        &src,
-        pf_files::wav_bytes(&[vec![0.5; 4_800]], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
-    )
-    .unwrap();
-    // its processor never returns: the render is under way when the engine goes
-    client.send(&Request::Strips {
-        strips: vec![strip(vec![]), strip(vec![Some(test_plugin("hang-audio", &[]))])],
-    });
-    // sent to the running engine, not queued for the next
-    wait_for(&notices, Duration::from_secs(10), |n| {
-        *n == Notice::Engine(EngineEvent::Ready)
-    });
-    let render = |strip: usize, out: &std::path::Path| {
-        client.send(&Request::JamRender(pf_engine::JamRender {
-            strip,
-            source: src.clone(),
-            from: 0,
-            length: 4_800,
-            tail: 0,
-            out: out.to_owned(),
-        }));
-    };
-    // one that ended, and that the app took away: the engine's death later says nothing of it
-    let done = dir.join("done.wav");
-    render(0, &done);
-    assert!(appears(&done));
-    std::fs::remove_file(&done).unwrap();
-    let out = dir.join("rb.wav");
-    render(1, &out);
-    // under way: the engine took it up (one it never took up would go to the next engine)
-    assert!(
-        appears(&dir.join("rb.wav.started")),
-        "the engine never took the render up"
-    );
-    kill(client.engine_pid().unwrap());
-    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarting);
-    let why = std::fs::read_to_string(dir.join("rb.wav.err")).unwrap();
-    assert!(why.contains("engine stopped"), "{why}");
-    assert!(!out.exists());
-    assert!(!dir.join("done.wav.err").exists() && !dir.join("rb.wav.started").exists());
-}
-
-/// A render's end is told only on disk: whether `file` shows within 10 s.
-fn appears(file: &std::path::Path) -> bool {
-    let until = Instant::now() + Duration::from_secs(10);
-    while !file.exists() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    file.exists()
-}
-
-/// Whether `file` goes within 5 s: a take's `.rec` and a render's marks do just after the end is told.
+/// Whether `file` goes within 5 s: a take's `.rec` does just after the end is told.
 fn goes(file: &std::path::Path) -> bool {
     let until = Instant::now() + Duration::from_secs(5);
     while file.exists() && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(10));
     }
     !file.exists()
-}
-
-#[test]
-fn rebounces_queued_behind_one_that_kills_the_engine_finish_on_the_next() {
-    let (client, notices, _reader) = start("rebounce-requeue", &["--test-inserts"]);
-    let dir = state_dir("rebounce-requeue");
-    let src = dir.join("dry.wav");
-    std::fs::write(
-        &src,
-        pf_files::wav_bytes(&[vec![0.5; 4_800]], pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
-    )
-    .unwrap();
-    // strip 0's plug-in aborts the engine as the rebounce loads it; strip 1 has no rack to load
-    client.send(&Request::Strips {
-        strips: vec![strip(vec![Some(test_plugin("abort-load", &[]))]), strip(vec![])],
-    });
-    wait_for(&notices, Duration::from_secs(10), |n| {
-        *n == Notice::Engine(EngineEvent::Ready)
-    });
-    let render = |strip: usize, name: &str| {
-        client.send(&Request::JamRender(pf_engine::JamRender {
-            strip,
-            source: src.clone(),
-            from: 0,
-            length: 4_800,
-            tail: 0,
-            out: dir.join(name),
-        }));
-    };
-    render(0, "crash.wav");
-    render(1, "b.wav");
-    render(1, "c.wav");
-    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
-    assert!(
-        appears(&dir.join("b.wav")) && appears(&dir.join("c.wav")),
-        "the queued ones never came"
-    );
-    let why = std::fs::read_to_string(dir.join("crash.wav.err")).unwrap();
-    assert!(why.contains("engine stopped"), "{why}");
-    assert!(
-        goes(&dir.join("c.wav.started")),
-        "its mark goes just after its file comes"
-    );
-    for left in ["crash.wav", "b.wav.err", "c.wav.err", "b.wav.run", "crash.wav.started"] {
-        assert!(!dir.join(left).exists(), "{left}");
-    }
 }
 
 /// Waits up to 3 s for a 200 ms window of what the output pair played to peak at `want`; that window's peak.
@@ -2196,36 +2076,6 @@ fn board_sounds_mix_on_the_output_pair_stop_by_handle_and_deafen_holds_them() {
     assert!((played_settles(&mut played, 0.25) - 0.25).abs() < 0.01, "on again");
     voices.stop_kind(Kind::Board);
     assert_eq!(played_settles(&mut played, 0.0), 0.0, "Leave stops them");
-}
-
-#[test]
-fn a_rebounce_waiting_for_an_engine_that_cannot_spawn_fails_at_once() {
-    let dir = state_dir("rebounce-nospawn");
-    let _ = std::fs::remove_dir_all(&dir);
-    let config = Config {
-        exe: dir.join("no-such-engine"),
-        state_dir: dir.clone(),
-        args: Vec::new(),
-    };
-    let (client, notices) = Client::start(config).unwrap();
-    let engine = Engine(Some(client), dir.clone());
-    let client = engine.0.as_ref().unwrap();
-    let spawn_failed = |n: &Notice| matches!(n, Notice::SpawnFailed(_));
-    wait_for(&notices, Duration::from_secs(10), spawn_failed);
-    // it waits for the app to open a device; the Open tries the spawn again, and giving up fails what waits
-    client.send(&Request::JamRender(pf_engine::JamRender {
-        strip: 0,
-        source: dir.join("dry.wav"),
-        from: 0,
-        length: 4_800,
-        tail: 0,
-        out: dir.join("r.wav"),
-    }));
-    open_null(client);
-    wait_for(&notices, Duration::from_secs(10), spawn_failed);
-    assert!(appears(&dir.join("r.wav.err")), "the render was left waiting");
-    let why = std::fs::read_to_string(dir.join("r.wav.err")).unwrap();
-    assert!(why.contains("won't restart"), "{why}");
 }
 
 // ---- a take and the device under it (#1363's review) ----

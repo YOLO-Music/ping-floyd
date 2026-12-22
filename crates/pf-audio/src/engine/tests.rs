@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use assert_no_alloc::assert_no_alloc;
 use pf_dsp::soft_clip;
 
-use super::{Command, Controller, Edit, Engine, Event, Graph, Tap};
+use super::{Command, Controller, Edit, Engine, Event, Gap, Graph, Tap};
 use crate::strip::HALF_FADE;
 use crate::{AudioCallback, Db, InputRoute, Insert, MAX_BLOCK, Mix, Planar, SlotOrder, SlotRef, Strip, StripIndex};
 
@@ -550,13 +550,39 @@ fn a_latency_change_crossfades_the_other_strips_call_delay() {
         largest_step(&call[2 * N..]) <= steady + 2.0 * loudest / HALF_FADE as f32 + 1e-6,
         "no jump above the crossfade's"
     );
+    let told: Vec<_> = std::iter::from_fn(|| c.event()).collect();
+    let latency = |strip, frames| Event::Latency {
+        strip: StripIndex(strip),
+        frames,
+    };
     assert_eq!(
-        c.event(),
-        Some(Event::Latency {
-            strip: StripIndex(2),
-            frames: 1_000
-        })
+        told,
+        [latency(0, 0), latency(1, 0), latency(2, 0), latency(2, 1_000)],
+        "each strip once as it starts, then the change"
     );
+}
+
+/// A strip carried to another place says its latency again there, and one that has none says 0: the word of the old
+/// layout may still be on its way, and is wrong for whoever sits in that place now.
+#[test]
+fn every_strip_tells_its_latency_again_after_a_layout_change() {
+    let late = Arc::new(AtomicUsize::new(64));
+    let amp = Strip::new(InputRoute::Mono(0), listening()).with_insert(0, Box::new(Reports(late)));
+    let (mut engine, mut c) = engine_with(vec![amp]);
+    block(&mut engine, &mut [0.0; N], 1); // its event stays unread
+    let strips = vec![
+        Strip::new(InputRoute::Mono(0), listening()),
+        Strip::new(InputRoute::Mono(0), listening()).carrying(StripIndex(0)),
+    ];
+    send(&mut c, Command::Graph(Box::new(Graph::try_new(strips).unwrap())));
+    block(&mut engine, &mut [0.0; N], 1);
+    block(&mut engine, &mut [0.0; N], 1);
+    let told: Vec<_> = std::iter::from_fn(|| c.event()).collect();
+    let latency = |strip, frames| Event::Latency {
+        strip: StripIndex(strip),
+        frames,
+    };
+    assert_eq!(told, [latency(0, 64), latency(0, 0), latency(1, 64)]);
 }
 
 /// Fader and Send glide as one ramp of their product, so changing both at once leaks nothing (pf-host #530).
@@ -844,22 +870,10 @@ fn a_tap_copies_its_strip_after_the_inserts_and_before_the_fader_only_while_tapp
         Strip::new(InputRoute::Mono(0), quiet).with_insert(0, gain(0.5)),
     ];
     let (mut engine, _c) = engine_with(strips);
-    let (ring, mut out) = rtrb::RingBuffer::new(4 * N);
-    let (dry_ring, mut dry) = rtrb::RingBuffer::new(4 * N);
-    let mut taps = vec![
-        Tap {
-            strip: 1,
-            dry: false,
-            ring,
-            dropped: 0,
-        },
-        Tap {
-            strip: 1,
-            dry: true,
-            ring: dry_ring,
-            dropped: 0,
-        },
-    ];
+    let (tap, wet) = Tap::new(1, false, 2 * N);
+    let (dry_tap, dry) = Tap::new(1, true, 2 * N);
+    let (mut out, mut gaps, mut dry) = (wet.audio, wet.gaps, dry.audio);
+    let mut taps = vec![tap, dry_tap];
     engine.swap_taps(&mut taps);
     assert!(taps.is_empty(), "the engine's empty set came back");
     for _ in 0..2 {
@@ -889,8 +903,17 @@ fn a_tap_copies_its_strip_after_the_inserts_and_before_the_fader_only_while_tapp
     engine.set_tapping(false);
     block(&mut engine, &mut [0.8; N], 1);
     assert_eq!(out.slots(), 4 * N, "two blocks fit; the third was dropped");
-    engine.swap_taps(&mut taps);
-    assert_eq!(taps[0].dropped, N as u64);
+    assert!(gaps.is_empty(), "nothing after it yet");
+    // room again: the next block comes after word of the one that's missing
+    while out.pop().is_ok() {}
+    engine.set_tapping(true);
+    block(&mut engine, &mut [0.8; N], 1);
+    assert_eq!(out.slots(), 2 * N);
+    let gap = Gap {
+        at: 4 * N as u64,
+        frames: N as u64,
+    };
+    assert_eq!((gaps.pop().ok(), gaps.pop().ok()), (Some(gap), None));
 }
 
 /// Strong noise suppression on a mic strip: steady hiss goes down while it's on, passes as is once off, and the

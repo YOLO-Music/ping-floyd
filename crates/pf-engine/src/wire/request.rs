@@ -1,8 +1,8 @@
 //! What the app asks of the engine.
 
 use super::{
-    AuxSource, BackendKind, DeviceSpec, GateSpec, InputPick, JamArmTake, JamRender, JamTrack, MixSpec, OutputSpec,
-    SlotSpec, StripSpec,
+    AuxSource, BackendKind, DeviceSpec, GateSpec, InputPick, JamArmTake, JamTrack, MixSpec, OutputSpec, SlotSpec,
+    StripSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -169,9 +169,6 @@ pub enum Request {
         /// From and to, in samples.
         span: Option<(f64, f64)>,
     },
-    /// Rebounce (#1134): strip `strip`'s rack, as it sounds now, rendered offline from a file into a new one,
-    /// apart from the live strip. Answered on the disk: `out` once whole, or `<out>.err` saying why not.
-    JamRender(JamRender),
     /// The metronome on the monitor pair (never in a take or the call): on while `on`, and always through a
     /// count-in. Beats from sample 0, the first of each bar higher.
     JamClick {

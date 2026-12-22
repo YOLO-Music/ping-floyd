@@ -136,13 +136,10 @@ impl JoinAccount {
     }
 }
 
-/// Opens Discord's page in the browser: only Discord's authorize page (anything else is refused), and never from a
-/// test copy, which logs it instead (accounts.md: test copies never open the browser).
-fn open_discord(url: &str, test_copy: bool, cx: &mut gpui::App) {
-    if test_copy {
-        tracing::info!("test copy: Discord sign-in page not opened: {url}");
-    } else if url.starts_with(DISCORD_AUTHORIZE) {
-        cx.open_url(url);
+/// Opens Discord's page in the browser: only Discord's authorize page (anything else is refused).
+fn open_discord(url: &str, cx: &mut gpui::App) {
+    if url.starts_with(DISCORD_AUTHORIZE) {
+        crate::platform::open_url(url, cx);
     } else {
         tracing::warn!("refused to open a sign-in page that isn't Discord's");
     }
@@ -198,7 +195,7 @@ impl Shell {
                 self.acct.rejoin = false;
                 self.acct.not_listed = Some(name);
             }
-            AccountEvent::OpenDiscord { url, .. } => open_discord(&url, self.mixer.mute_audio, cx),
+            AccountEvent::OpenDiscord { url, .. } => open_discord(&url, cx),
             // the account waits for the answers (accounts.md: a first sign-in asks before this device's rooms go up)
             AccountEvent::AskAddRooms => {
                 let (yes, no) = (self.acct.tx.clone(), self.acct.tx.clone());
