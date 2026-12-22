@@ -1,4 +1,4 @@
 [
-  {"t":"jamChat","channel":"jam:song-1","msgs":[{"id":1,"channel":"jam:song-1","from":2,"name":"bob","text":"nice","ts":1700000000000}],"mine":[1]},
+  {"t":"jamChat","channel":"jam:song-1","msgs":[{"id":1,"channel":"jam:song-1","from":2,"name":"bob","text":"nice","ts":1700000000000}],"mine":[1],"system":[{"id":2,"channel":"jam:song-1","from":2,"name":"bob","text":"bob added a take","ts":1700000000001,"system":"take"}]},
   {"t":"jamChat","channel":"jam:song-1","rationed":true}
 ]

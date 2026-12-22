@@ -176,6 +176,7 @@ mod tests {
             mentions_me: false,
             file: None,
             riff: None,
+            system: false,
         }
     }
 

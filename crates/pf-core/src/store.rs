@@ -371,6 +371,7 @@ fn blank(key: String, from: Option<MemberId>, name: String, text: String, ts: u6
         mentions_me: false,
         file: None,
         riff: None,
+        system: false,
     }
 }
 
@@ -1043,6 +1044,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             mentions_me: false,
             file: None,
             riff: None,
+            system: false,
         });
         self.outgoing.insert(
             nonce.clone(),
@@ -1098,7 +1100,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         if let Some(s) = self.chat.songs.iter_mut().find(|s| s.name == c.channel) {
             s.messages.retain(|m| m.id.is_none());
         }
-        for m in c.msgs.iter().flatten() {
+        for m in c.msgs.iter().chain(&c.system).flatten() {
             if let ChatMessage::Stored(m) = m {
                 self.put(m, None, false);
             }
@@ -1260,7 +1262,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         let read = self.reads.get(channel).map_or(0, |r| r.0);
         if let Some(ch) = self.chan_mut(channel) {
             ch.read = Ms(read);
-            let new = || ch.messages.iter().filter(|m| !m.mine && m.ts.0 > read);
+            let new = || ch.messages.iter().filter(|m| !m.mine && !m.system && m.ts.0 > read);
             ch.unread = u32::try_from(new().count()).unwrap_or(u32::MAX);
             ch.mentions = u32::try_from(new().filter(|m| m.mentions_me).count()).unwrap_or(u32::MAX);
         }
@@ -1750,6 +1752,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                     self.event(Event::Effects(effects));
                 }
             }
+            ServerMsg::System {
+                msg: ChatMessage::Stored(m),
+            } => self.put(&m, None, false),
             ServerMsg::Update { msg } => match msg {
                 // a change to a message we don't hold (older than our history) is ignored, as `messageUpdate` does
                 ChatMessage::Stored(m) => self.put(&m, None, true),
@@ -2266,7 +2271,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             closed: false,
         });
         vm.fwd.clone_from(&m.fwd);
-        vm.mentions_me = !mine && m.fwd.is_none() && mentions(&m.text, &[&me, "everyone"]);
+        vm.system = m.system.is_some();
+        vm.mine = mine && !vm.system; // nobody's line: nothing of yours to recall or edit
+        vm.mentions_me = !mine && !vm.system && m.fwd.is_none() && mentions(&m.text, &[&me, "everyone"]);
         vm.file = file_of(&m.text, m.file.as_ref()).map(|mut f| {
             f.drive.clone_from(&m.drive);
             f.url = m

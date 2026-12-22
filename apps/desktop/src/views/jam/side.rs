@@ -254,6 +254,19 @@ impl JamView {
         let Some(channel) = self.chan_name() else {
             return div().into_any_element();
         };
+        // the room's own line (#637): small and grey, nothing to click
+        if m.system {
+            let line = format!("{}  {}", m.text, crate::views::time::clock(&m.ts));
+            return div()
+                .id(("jam-msg", i))
+                .role(Role::ListItem)
+                .aria_label(SharedString::from(line.clone()))
+                .px_2()
+                .text_size(u(11.))
+                .text_color(rgb(pal().muted))
+                .child(line)
+                .into_any_element();
+        }
         let picked = m.id.as_ref().is_some_and(|id| self.sc.picked.as_ref() == Some(id));
         let mut head = format!("{}  {}", m.name, crate::views::time::clock(&m.ts));
         if m.edited {
