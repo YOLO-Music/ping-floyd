@@ -794,8 +794,8 @@ mod tests {
         let outs = [controller.take_call_out(), controller.take_instrument_out()];
         let (backing, player) = crate::backing::loaded_player(vec![0.05; 48_000], &shared);
         backing.set(true, true, 1.0);
-        let send = Arc::new(TrackSend::default());
-        send.on.store(true, Relaxed);
+        let into_call = Arc::new(TrackSend::default());
+        into_call.on.store(true, Relaxed);
         let level = Arc::new(AtomicU32::new(1f32.to_bits()));
         let (_ends, song) = crate::jam::song_player(0.2, false);
         let mut cb = Callback::new(
@@ -808,7 +808,7 @@ mod tests {
         .with_jam(song)
         .with_racks(controller.take_jam_out())
         .with_backing(player)
-        .with_track_send(send)
+        .with_track_send(into_call)
         .with_song_out(Arc::clone(&level));
         let heard = Mix {
             listen: true,
@@ -843,7 +843,7 @@ mod tests {
                 let piece = n.min(pf_audio::MAX_BLOCK);
                 is(
                     glide[piece / 2 - 1],
-                    (was + song) / 2.0 + 0.05,
+                    f32::midpoint(was, song) + 0.05,
                     "halfway through the glide",
                 );
                 is(glide[piece - 1], song + 0.05, "there at its end");
