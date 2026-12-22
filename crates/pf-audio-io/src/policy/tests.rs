@@ -73,12 +73,14 @@ fn its_asio_driver_when_one_matches_else_the_same_device_through_windows_audio()
         pick("Default - Microphone (Yeti Stereo Microphone) (046d:0ab7)", &[]),
         wasapi("Microphone (Yeti Stereo Microphone)")
     );
-    // no label (a saved strip): a driver matching another input, else the first
+    // no label (nothing picked): a driver matching another input, else the default input's, else the first
     assert_eq!(
         pick("", &["Analogue 1 + 2 (Focusrite USB Audio)"]),
         asio_("Focusrite USB ASIO")
     );
-    assert_eq!(pick("", &[]), asio_("ASIO Stadium"));
+    assert_eq!(pick("", &[]), asio_("Focusrite USB ASIO"));
+    let webcam = devices(&["Microphone (Logitech BRIO)"]);
+    assert_eq!(picked(device_for("", "", &asio, &webcam, &[])), asio_("ASIO Stadium"));
     // no driver at all: another input's endpoint, else the first
     assert_eq!(
         picked(device_for("", "", &[], &mics, &["Microphone (Logitech BRIO)"])),
@@ -129,7 +131,7 @@ fn of_two_inputs_with_one_name_the_id_says_which() {
 #[test]
 fn usb_only_breaks_a_tie() {
     let drivers = devices(&["Focusrite Thunderbolt ASIO", "Focusrite USB ASIO"]);
-    let name = |l| asio_for(l, &drivers, &[]).map(|d| d.name.as_str());
+    let name = |l| asio_for(l, &drivers, &[], None).map(|d| d.name.as_str());
     assert_eq!(name("Analogue 1 + 2 (Focusrite USB Audio)"), Some("Focusrite USB ASIO"));
     assert_eq!(
         name("Analogue 1 + 2 (Focusrite Audio)"),
@@ -138,7 +140,7 @@ fn usb_only_breaks_a_tie() {
     );
     let asio = devices(&ASIO);
     assert_eq!(
-        asio_for("Microphone (Logitech BRIO)", &asio, &[]).map(|d| d.name.as_str()),
+        asio_for("Microphone (Logitech BRIO)", &asio, &[], None).map(|d| d.name.as_str()),
         Some("ASIO Stadium"),
         "nothing shared: the first"
     );
@@ -441,4 +443,17 @@ fn an_asio_driver_without_inputs_is_never_a_mics() {
         picked(device_for("", "", &asio, &mics, &[])),
         ("Windows audio", MICS[0].into())
     );
+}
+
+#[test]
+fn a_strip_saved_on_an_asio_driver_opens_that_one_or_nothing() {
+    let (asio, mics) = (
+        devices(&["Focusrite Thunderbolt ASIO", "Focusrite USB ASIO"]),
+        devices(&MICS),
+    );
+    let pick = |name: &str| picked(device_for(name, &format!("{ASIO_ID}{name}"), &asio, &mics, &[]));
+    assert_eq!(pick("Focusrite USB ASIO"), ("ASIO", "Focusrite USB ASIO".into()));
+    assert_eq!(pick("Focusrite Thunderbolt ASIO").1, "Focusrite Thunderbolt ASIO");
+    // gone: another driver of its brand isn't it, nor is its brand's mic
+    assert_eq!(pick("Focusrite Red ASIO").0, "none");
 }

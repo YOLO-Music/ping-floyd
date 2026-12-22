@@ -1,7 +1,7 @@
 <script>
   // An open song (#1134): the mix with a playhead, its tracks and takes, who is recording, and the song's chat.
   // Everything is pf-core's `JamVm.open` (the song as the room will have it); the page only draws it and plays it.
-  import { untrack, onDestroy } from 'svelte';
+  import { untrack, onDestroy, tick } from 'svelte';
   import { core, send, myVoice } from './core.svelte.js';
   import { player, use, play, pause, release, seek, want, toggleLoop, toggleClick } from './jam-play.svelte.js';
   import Timeline from './Timeline.svelte';
@@ -37,6 +37,17 @@
 
   $effect(() => {
     if (chat?.unread && ui.visible) send('markRead', { channel: chat.name });
+  });
+
+  // the sidebar's Chat row: down to the song's chat (a computer types there at once; a phone's keyboard waits for a tap)
+  let chatBox = $state();
+  $effect(() => {
+    if (!chatBox || ui.songChat !== open?.id) return;
+    ui.songChat = '';
+    tick().then(() => {
+      chatBox?.scrollIntoView();
+      if (!ui.phone) chatBox?.querySelector('input').focus({ preventScroll: true });
+    });
   });
 
   // the song's own voice channel: talk while you listen (core's `voices` says who's in it)
@@ -102,7 +113,7 @@
 
     <SongNotes {open} />
 
-    <section class="song-chat" aria-label="Song chat">
+    <section class="song-chat" aria-label="Song chat" bind:this={chatBox}>
       <h3><Icon name="message-square" /> Song chat</h3>
       <ul class="found">
         {#each chat?.messages ?? [] as m (m.key)}<li class:system={m.system}>{#if m.system}{m.text}{:else}<b>{m.name}</b> <Linked text={m.text} />{/if}</li>{:else}<li class="empty">No messages about this song yet.</li>{/each}
