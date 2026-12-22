@@ -83,10 +83,6 @@ const LONG_FILES: &[(&str, &str)] = &[
         "#1452: a UI file, split after its controls move to the library",
     ),
     (
-        "apps/desktop/src/views/jam/mod.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
         "apps/desktop/src/views/jam/model.rs",
         "#1452: a UI file, split after its controls move to the library",
     ),
@@ -134,8 +130,6 @@ const LONG_FILES: &[(&str, &str)] = &[
         "crates/pf-relay/src/rules/jam/change.rs",
         "#1452: `jam_change` is one function, read side by side with rules.ts",
     ),
-    ("crates/pf-rtc/src/files.rs", "#1452: not split yet"),
-    ("crates/pf-wasm/src/calls.rs", "#1452: not split yet"),
 ];
 
 /// What `source` has beside its `#[cfg(test)]` modules (rustfmt's layout: a module ends at its own indent's `}`).
