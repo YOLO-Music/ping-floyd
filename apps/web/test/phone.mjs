@@ -3961,6 +3961,10 @@ try {
     await a.until(`return $('.beth-banner')?.textContent.includes('PURPLE B MONKEY') && !$('.beth-banner b') && $$('.msg.beth').length === 2`)
   );
   await tell(a, '/ee remove purple <b>monkey');
+  check(
+    "party: the rainbow paints in a song's chat too (not the message list)",
+    await a.evaluate(`const s = document.createElement('section'); s.className = 'song-chat'; s.innerHTML = '<ul class="found"><li class="msg beth">x</li></ul>'; document.body.append(s); const on = getComputedStyle(s.querySelector('li')).backgroundImage.startsWith('linear-gradient'); s.remove(); return on`)
+  );
 
   osc = await heard(a);
   await tell(b, 'chocolate milk');
