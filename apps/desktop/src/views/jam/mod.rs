@@ -36,8 +36,8 @@ use gpui::{
     App, AppContext as _, Bounds, ClickEvent, Context, CursorStyle, DismissEvent, Entity, ExternalPaths, FocusHandle,
     Focusable, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, PathPromptOptions, PinchEvent, Pixels, Point, Render, Rgba, Role, ScrollEvent,
-    SharedString, StatefulInteractiveElement, Styled, Toggled, Window, anchored, canvas, deferred, div, fill, point,
-    prelude::*, px, rgb, rgba, size,
+    SharedString, StatefulInteractiveElement, Styled, Toggled, WeakEntity, Window, anchored, canvas, deferred, div,
+    fill, point, prelude::*, px, rgb, rgba, size,
 };
 use pf_core::Command;
 use pf_core::jam::edit::Edge;
@@ -58,7 +58,7 @@ use model::{
 };
 
 use crate::jam_export::drag::{self, DragNote, DragOut};
-use crate::jam_export::{ExportFor, ExportPopover};
+use crate::jam_export::{Bounced, ExportFor, ExportPopover};
 use crate::mixer::look::{glow, lamp_text, light, line, mix, shadow, tint, well_color};
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
@@ -535,9 +535,18 @@ impl JamView {
         cx.notify();
     }
 
+    /// Closes the Export popover, but while it works: its Cancel and its result are there. Whether one was open.
+    fn close_export(&mut self, cx: &gpui::App) -> bool {
+        let busy = self.export.as_ref().map(|p| p.read(cx).busy());
+        if busy == Some(false) {
+            self.export = None;
+        }
+        busy.is_some()
+    }
+
     /// Export… opens its popover (#1007's view) under the control bar; again, or Escape, closes it.
     pub(super) fn toggle_export(&mut self, cx: &mut Context<Self>) {
-        if self.export.take().is_some() {
+        if self.close_export(cx) {
             return cx.notify();
         }
         let (Some(song), Some(dir), Some(s)) = (self.src.clone(), self.dir.clone(), self.song.clone()) else {
@@ -545,7 +554,10 @@ impl JamView {
         };
         let bar = s.bar();
         let (a, b) = self.cycle.unwrap_or((0.0, 4.0 * bar));
+        let me = cx.weak_entity();
         let of = ExportFor {
+            heard: Box::new(move |cx| me.read_with(cx, |s, _| s.heard()).unwrap_or_default()),
+            bounce: !self.read_only(),
             song,
             cycle: (a / bar + 1.0, b / bar + 1.0),
             loop_on: self.cycle_on && self.cycle.is_some(),
@@ -558,8 +570,31 @@ impl JamView {
             cx.notify();
         })
         .detach();
+        cx.subscribe(&pop, |s, _, b: &Bounced, cx| {
+            #[allow(clippy::cast_precision_loss)] // samples
+            s.import(std::slice::from_ref(&b.path), b.start as f64, None, cx);
+            s.status = Some(format!(
+                "{}Bounced to a new track, Mixdown. Mute the others to hear it alone.",
+                if b.clipped {
+                    "The mixdown clipped: turn tracks down. "
+                } else {
+                    ""
+                }
+            ));
+            cx.notify();
+        })
+        .detach();
         self.export = Some(pop);
         cx.notify();
+    }
+
+    /// Your racks and Dry flips as they play now, for an Export (also a whole track dragged out).
+    pub(super) fn heard(&self) -> crate::jam_export::Heard {
+        let racks = self.player.racks(self.mix.first);
+        crate::jam_export::Heard {
+            racks,
+            dry: self.mix.dry_sent.clone(),
+        }
     }
 
     /// Moves track `from` to place `to` for everyone (the room's `order` change).
@@ -650,6 +685,7 @@ impl JamView {
             self.player.solo(Vec::new());
             self.rec.range = None;
             self.rec.punch = false;
+            self.rec.arm_next = None;
             self.export = None;
             self.menu = None;
             let id = self.song_id.clone();
@@ -680,8 +716,8 @@ impl JamView {
                 self.reorder = None; // the lifted track is gone
             }
             self.prune_arms();
-            self.arm_new();
         }
+        self.arm_new(&v);
         if let (Some(Ask::Track(op, seen)), Some(id)) = (&mut self.ask, &self.song_id) {
             note_uploads(seen, &v.transfers, id, &op["track"]);
         }
@@ -2372,20 +2408,22 @@ impl JamView {
     }
 
     /// A header's ⇱: the whole track dragged out as a file.
-    fn track_grip(&self, t: &model::Track) -> Option<gpui::Stateful<gpui::Div>> {
+    fn track_grip(&self, t: &model::Track, me: &WeakEntity<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         if t.clips.is_empty() {
             return None;
         }
         let (out, song) = (self.drag_out.as_ref()?, self.src.as_ref()?);
         let (song, id) = (song.clone(), t.id.clone());
-        let of = move || {
+        let me = me.clone();
+        let of = move |cx: &App| {
             Some(drag::Region {
                 track: model::track_raw(&song, &id)?,
                 song: song.clone(),
                 clip: Value::Null,
+                heard: me.read_with(cx, |s, _| s.heard()).unwrap_or_default(),
             })
         };
-        let tip = "Drag the whole track out as a file (your live inserts aren't included)";
+        let tip = "Drag the whole track out as a file, through your inserts";
         let label = format!("Drag {} out as a file", t.name);
         let grip = drag::grip(
             out,
@@ -2751,7 +2789,7 @@ impl JamView {
             self.bars.is_some(),
             LIT,
         )
-        .on_click(cx.listener(|s, _, _, cx| s.toggle_bars(cx)));
+        .on_click(cx.listener(|s, _, w, cx| s.toggle_bars(w, cx)));
         let click_well = bar_well()
             .children(click)
             .children(count_in)
@@ -2969,6 +3007,7 @@ impl JamView {
                     song: song.clone(),
                     track,
                     clip: first.raw.clone(),
+                    heard: crate::jam_export::Heard::default(), // a region is the take itself
                 };
                 let bar = pf_core::jam::export::region(&r.song, &r.track, &r.clip).0;
                 let label = format!(
@@ -2977,7 +3016,7 @@ impl JamView {
                     bar.rsplit(" - ").next().unwrap_or_default()
                 );
                 // the engine and the call run off the UI thread here: a drag's modal loop pauses neither
-                drag::grip(out, "jam-grip", label, move || Some(r.clone()), false)
+                drag::grip(out, "jam-grip", label, move |_| Some(r.clone()), false)
                     .bg(rgb(pal().row))
                     .rounded_sm()
             }),
@@ -3334,7 +3373,7 @@ impl JamView {
                                     })
                                     .children(ring)
                                     .children(rec)
-                                    .children(self.track_grip(t))
+                                    .children(self.track_grip(t, &cx.weak_entity()))
                                     .children((!ro).then(|| {
                                         btn(
                                             SharedString::from(format!("jam-more-{tid}")),
@@ -4235,7 +4274,7 @@ impl JamView {
                     && s.drag.take().is_none()
                     && s.mark.take().is_none()
                     && s.ask.take().is_none()
-                    && s.export.take().is_none()
+                    && !s.close_export(cx)
                 {
                     s.sel.clear();
                     s.lane = None;

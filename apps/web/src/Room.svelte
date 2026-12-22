@@ -3,11 +3,12 @@
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick } from 'svelte';
   import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, stopSounds, share } from './core.svelte.js';
-  import { ui, joinVoice, openEars } from './page.svelte.js';
+  import { ui, joinVoice, openEars, channelName } from './page.svelte.js';
   import EarsPop from './EarsPop.svelte';
   import PersonCard from './PersonCard.svelte';
   import { copyLink } from './clip.js';
   import Chat from './Chat.svelte';
+  import { draftOf } from './drafts.svelte.js';
   import Voice from './Voice.svelte';
   import People from './People.svelte';
   import Sheet from './Sheet.svelte';
@@ -77,7 +78,7 @@
   });
 
   const title = $derived(
-    ui.phone && ui.tab !== 'chat' ? (ui.tab === 'voice' ? (here ?? 'Voice') : ui.tab === 'jams' ? 'Jams' : 'People') : dm ? dm.name : `# ${ui.view.name}`
+    ui.phone && ui.tab !== 'chat' ? (ui.tab === 'voice' ? (here ? channelName(here) : 'Voice') : ui.tab === 'jams' ? 'Jams' : 'People') : dm ? dm.name : `# ${ui.view.name}`
   );
 
   // --- the drawer (phones): ☰ or a swipe right from the left edge opens it; the scrim, a swipe left, Escape or a pick
@@ -139,9 +140,14 @@
     ui.call = true;
     closeDrawer();
   }
+  let asking = $state(null); // { name, go }: you're in a call, so leaving this room asks first (today's)
+  const unlessInCall = (go) => (myVoice() ? (asking = { name: session.address, go }) : go());
   function switchRoom(r) {
     closeDrawer();
     if (r.address === session.address) return;
+    unlessInCall(() => open(r));
+  }
+  function open(r) {
     dropLite(r.address); // its background session must be gone before we join it ourselves
     try {
       join(r.address, localStorage.name ?? '', r.password ?? '');
@@ -151,7 +157,7 @@
   }
   function leaveRoom() {
     closeDrawer();
-    send('leave');
+    unlessInCall(() => send('leave'));
   }
   // a room's menu in the rail (a long press or right-click; today's menu.ts roomItems, less what the web can't do yet)
   let roomMenu = $state(null); // { room, forgetting }
@@ -164,15 +170,15 @@
   function forget(r) {
     roomMenu = null;
     forgetRoom(r.address);
-    if (r.address === session.address) leaveRoom();
+    if (r.address === session.address) send('leave'); // Forget asked already
   }
 
-  // the message box on a phone: the app fits above the keyboard (iPhone Safari doesn't shrink the page for it, and scrolls
+  // the message box on a phone or a tablet: the app fits above the keyboard (iPhone Safari doesn't shrink the page for it, and scrolls
   // the page up to show the box: pinned back to the top, else the top bar is off screen and the box sits at the top)
   let height = $state(null);
   $effect(() => {
     const vv = window.visualViewport;
-    if (!vv || !ui.phone || !ui.typing) {
+    if (!vv || !(ui.phone || matchMedia('(pointer: coarse)').matches) || !ui.typing) {
       height = null;
       scrollTo(0, 0); // the keyboard closed: Safari may leave the page scrolled
       return;
@@ -230,7 +236,7 @@
           <button class="icon speaker" aria-pressed={speaker.on} aria-label="Speaker" onclick={() => setSpeaker(!speaker.on)}><Icon name={speaker.on ? 'volume-2' : 'ear'} /></button>
         {/if}
         <button class="icon leave" aria-label="Leave voice" onclick={() => send('setVoice', null)}><Icon name="phone-down" /></button>
-        {#if side}<span class="voice-status">🔊 {here}</span><span class="me-name">{self.name}</span>{/if}
+        {#if side}<span class="voice-status"><Icon name="volume-2" /> {channelName(here)}</span><span class="me-name">{self.name}</span>{/if}
       </div>
 {/snippet}
 
@@ -259,7 +265,7 @@
         {#each channels as c (c.name)}
           <li>
             <button class="chan" class:here={ui.view.kind === 'channel' && ui.view.name === c.name} class:unread={c.unread > 0 && !muted(c.name)} class:muted={muted(c.name)} onclick={() => pickChannel(c.name)}>
-              # {c.name}{#if c.mentions}<span class="badge">{c.mentions}</span>{/if}
+              # {c.name}{#if draftOf(c.name)}<span class="draft-mark" title="You have an unsent draft here">✎</span>{/if}{#if c.mentions}<span class="badge">{c.mentions}</span>{/if}
             </button>
           </li>
         {/each}
@@ -281,7 +287,7 @@
       <ul>
         {#each core.room.voiceChannels as c (c)}
           <li>
-            <button class="chan voice-chan" class:here={here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}>🔊 {c}</button>
+            <button class="chan voice-chan" class:here={here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}><Icon name="volume-2" /> {c}</button>
             <ul class="in-voice-list">
               {#each core.people.members.filter((m) => m.voice === c) as m (m.id)}
                 <li>
@@ -306,7 +312,7 @@
       <h1 class="title" class:muted={roomMuted}>{title}</h1>
       {#if core.room.phase.kind === 'reconnecting'}<span class="pill" role="status">Reconnecting…</span>{/if}
       {#if !ui.phone || ui.tab === 'chat'}
-        <button class="icon" aria-label="Search" onclick={() => (searching = true)}>🔍</button>
+        <button class="icon" aria-label="Search" onclick={() => (searching = true)}><Icon name="search" /></button>
         <button class="icon" aria-label="More" onclick={() => (more = 'menu')}>⋯</button>
       {/if}
     </header>
@@ -364,6 +370,17 @@
 
 {#if board}
   <Soundboard onclose={() => (board = false)} />
+{/if}
+
+{#if asking}
+  <Sheet label="Leave room" onclose={() => (asking = null)}>
+    <h2 class="sheet-title">Leave {asking.name}?</h2>
+    <p class="confirm">You'll leave the call too.</p>
+    <div class="rows">
+      <button class="danger" onclick={() => { const { go } = asking; asking = null; go(); }}>Leave</button>
+      <button onclick={() => (asking = null)}>Stay</button>
+    </div>
+  </Sheet>
 {/if}
 
 {#if roomMenu}

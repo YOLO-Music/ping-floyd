@@ -310,3 +310,25 @@ async fn a_take_mutes_you_in_voice_but_not_in_its_songs_jam_voice_and_your_own_u
     mic(&core, false, true);
     assert_eq!(next_mic(&mut s).await, (false, true));
 }
+
+/// The mixer's carried Mute, sent when you join voice mid-take: the take's end leaves you muted.
+#[tokio::test(start_paused = true)]
+async fn a_mute_sent_while_a_take_has_you_muted_outlasts_the_take() {
+    let (mut core, mut net) = start();
+    let mut s = joined(&core, &mut net).await;
+    taking(&s, "lounge", Some("s1")); // out of voice: the take mutes all the same
+    assert_eq!(next_mic(&mut s).await, (true, false));
+    set_voice(&core, &mut s, "lounge").await;
+    mic(&core, true, false);
+    assert_eq!(next_mic(&mut s).await, (true, false));
+    core.jam.wait_for(|v| !v.rec_muted).await.unwrap();
+    taking(&s, "lounge", None);
+    mic(&core, true, true);
+    loop {
+        let m = next_mic(&mut s).await;
+        assert!(m.0, "never unmuted by the take's end");
+        if m.1 {
+            break;
+        }
+    }
+}

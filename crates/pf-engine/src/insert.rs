@@ -19,6 +19,8 @@ pub(crate) const BLOCK: usize = pf_audio::MAX_BLOCK;
 pub(crate) trait Instance {
     /// A processor for the audio thread, holding `token` (the last one must be back first).
     fn activate(&mut self, token: Arc<()>) -> Result<Box<dyn Insert>, String>;
+    /// Tells it that it renders a file from its next `activate`, not live (VST3 has a mode for it).
+    fn offline(&mut self) {}
     /// It asked to be set up again (its latency or buses changed) since the last look.
     fn needs_reactivation(&mut self) -> bool;
     /// Its state, if it keeps one.
@@ -40,6 +42,10 @@ fn insert<P: Run + 'static>(processor: P, latency: u32, token: Arc<()>) -> Box<d
 pub(crate) struct Vst3(pub(crate) Plugin);
 
 impl Instance for Vst3 {
+    fn offline(&mut self) {
+        self.0.offline();
+    }
+
     fn activate(&mut self, token: Arc<()>) -> Result<Box<dyn Insert>, String> {
         let processor = self
             .0
@@ -264,7 +270,7 @@ impl TestInstance {
                 }
             }
             "slow-load" => std::thread::sleep(std::time::Duration::from_millis(600)), // an amp sim's
-            "abort" | "latency" | "hang-audio" | "hang-editor" | "modal" => {}
+            "abort" | "echo" | "latency" | "hang-audio" | "hang-editor" | "modal" => {}
             _ => return Err(format!("no test plug-in {class}")),
         }
         let latency = component
@@ -284,6 +290,11 @@ impl Instance for TestInstance {
         Ok(match self.class.as_str() {
             "abort" => Box::new(TestAbort),
             "hang-audio" => Box::new(TestHang),
+            "echo" => Box::new(TestEcho {
+                line: vec![[0.0; 2]; 4_800],
+                pos: 0,
+                _token: token,
+            }),
             _ => Box::new(TestPass {
                 latency: self.latency as usize,
                 _token: token,
@@ -332,6 +343,30 @@ impl Insert for TestPass {
 
     fn latency_frames(&self) -> usize {
         self.latency
+    }
+
+    fn set_bypass(&mut self, _: bool) {}
+}
+
+/// Test-only: the audio, and once more at half level 100 ms later: a tail past the end.
+struct TestEcho {
+    line: Vec<[f32; 2]>,
+    pos: usize,
+    _token: Arc<()>,
+}
+
+impl Insert for TestEcho {
+    fn process(&mut self, audio: &mut Planar<'_>) {
+        let mut channels = audio.channels_mut();
+        let (Some(l), Some(r)) = (channels.next(), channels.next()) else {
+            return;
+        };
+        for (l, r) in l.iter_mut().zip(r) {
+            let late = std::mem::replace(&mut self.line[self.pos], [*l, *r]);
+            self.pos = (self.pos + 1) % self.line.len();
+            *l += 0.5 * late[0];
+            *r += 0.5 * late[1];
+        }
     }
 
     fn set_bypass(&mut self, _: bool) {}

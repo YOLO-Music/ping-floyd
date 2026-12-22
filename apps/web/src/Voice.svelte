@@ -10,7 +10,7 @@
   import LiveTag from './LiveTag.svelte';
   import ShareStage from './ShareStage.svelte';
   import Icon from './Icon.svelte';
-  import { ui, joinVoice, openEars } from './page.svelte.js';
+  import { ui, joinVoice, openEars, channelName } from './page.svelte.js';
   import { longpress } from './longpress.js';
   import { copyLink } from './clip.js';
   import Sheet from './Sheet.svelte';
@@ -69,9 +69,9 @@
 
 {#snippet face(m)}
   {#if m.isMe ? camera.on : core.room.call.cameras.includes(m.id)}{@render video(m)}{:else}
-  <span class="avatar" class:speaking={core.room.call.speaking.includes(m.id)} aria-hidden="true">{m.name.slice(0, 1).toUpperCase()}</span>
+  <span class="avatar" class:speaking={core.room.call.speaking.includes(m.id)} aria-hidden="true">{#if m.pic}<img src={m.pic} alt="" />{:else}{m.name.slice(0, 1).toUpperCase()}{/if}</span>
   {/if}
-  <span class="who">{m.name}{#if m.isMe}<span class="you"> (you)</span>{/if}</span>
+  <span class="who">{m.name}{#if m.isMe}<span class="you">{' (you)'}</span>{/if}</span>
   {#if !m.isMe}<Delay id={m.id} />{/if}
   <LiveTag member={m} />
   {#if connecting(m)}<span class="state">Connecting…</span>{/if}
@@ -80,7 +80,7 @@
 {/snippet}
 
 {#if here}
-  <section class="call" class:sharing={core.room.call.shares.length > 0} class:alone={!inChannel(here).some((m) => !m.isMe)} aria-label={`In ${here}`}>
+  <section class="call" class:sharing={core.room.call.shares.length > 0} class:alone={!inChannel(here).some((m) => !m.isMe)} aria-label={`In ${channelName(here)}`}>
     <ShareStage />
     {#if !inChannel(here).some((m) => !m.isMe)}<p class="empty waiting" role="status">Waiting for friends to join…</p>{/if}
     <ul class="grid" {@attach fit}>
@@ -107,7 +107,7 @@
         class:picked={ui.preview === c}
         use:longpress={() => (menu = c)}
       >
-        <h3>🔊 {c}</h3>
+        <h3><Icon name="volume-2" /> {c}</h3>
         <p class="who-in">{inChannel(c).map((m) => m.name).join(', ') || 'Nobody yet'}</p>
         <button class="primary join-voice" onclick={() => joinVoice(c)}>Join</button>
       </li>

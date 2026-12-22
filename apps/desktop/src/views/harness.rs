@@ -21,7 +21,7 @@ pub(super) struct Harness {
     _dir: std::path::PathBuf,
 }
 
-fn engine_exe() -> std::path::PathBuf {
+pub(crate) fn engine_exe() -> std::path::PathBuf {
     let exe = std::env::current_exe().unwrap();
     let name = if cfg!(windows) { "pf-engine.exe" } else { "pf-engine" };
     exe.ancestors()
@@ -99,6 +99,7 @@ pub(super) fn shell(name: &str, engine: bool, cx: &mut TestAppContext) -> Harnes
                 commands: command_tx,
                 people: core.people,
                 room: room.subscribe(),
+                levels: watch::channel(crate::call::FriendLevels::new()).1,
             },
         },
         share,

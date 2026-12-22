@@ -1406,7 +1406,7 @@ impl Shell {
 
 #[cfg(test)]
 mod scroll_tests {
-    use gpui::{ScrollDelta, ScrollWheelEvent, TestAppContext, point, px};
+    use gpui::{ScrollDelta, ScrollEvent, TestAppContext, point, px};
 
     use super::super::harness::shell;
     use crate::settings_nav::Section;
@@ -1425,7 +1425,7 @@ mod scroll_tests {
         window.simulate_resize(gpui::size(px(1000.), px(400.)));
         window.run_until_parked();
         let before = window.debug_bounds("settings-title").unwrap();
-        window.simulate_event(ScrollWheelEvent {
+        window.simulate_event(ScrollEvent {
             position: point(px(600.), px(200.)),
             delta: ScrollDelta::Pixels(point(px(0.), px(-150.))),
             ..Default::default()

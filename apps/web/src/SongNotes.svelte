@@ -38,7 +38,7 @@
   let mode = $state({ k: 'new' }); // new | reply | edit | rename, with the id
   let dropping = $state(null); // the note or marker asked about deleting
   const readOnly = $derived(open.offline);
-  const label = $derived({ new: 'Add a note at the playhead', reply: 'Reply to the note', edit: 'Edit your note', rename: 'Marker name' }[mode.k]);
+  const label = $derived({ new: 'Add a note at the playhead', reply: 'Reply to the note', edit: 'Edit the note', rename: 'Marker name' }[mode.k]);
   const reset = () => ((mode = { k: 'new' }), (text = ''));
   function submit(e) {
     e.preventDefault();
@@ -87,7 +87,7 @@
           <button class="chip" disabled={readOnly} onclick={() => ((mode = { k: 'reply', id: n.id }), (text = ''))}>Reply</button>
           <button class="chip" disabled={readOnly} onclick={() => op({ do: 'comment', comment: n.id, done: !n.done })}><Icon name="circle-check" /> {n.done ? 'Reopen' : 'Resolve'}</button>
           <button class="chip" aria-label="Share this spot in the song's chat" onclick={() => share(`${n.text.slice(0, 24)}${n.text.length > 24 ? '…' : ''}`, n.from)}><Icon name="map-pin" /> Share</button>
-          {#if n.mine}
+          {#if n.mine || core.jam.admin}
             <button class="chip" disabled={readOnly} onclick={() => ((mode = { k: 'edit', id: n.id }), (text = n.text))}><Icon name="pencil" /> Edit</button>
             <button class="chip" disabled={readOnly} onclick={() => (dropping = { id: n.id, what: 'this note' })}><Icon name="trash-2" /> Delete</button>
           {/if}

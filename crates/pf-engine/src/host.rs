@@ -148,9 +148,11 @@ struct Host {
 
 /// Runs the engine process until the app closes its stdin. Arguments: `--shm <name>` (made by the client),
 /// `--events <pipe>` (where events go), `--state <folder>` (for `last-plugins.json`), and `--test-inserts` to
-/// allow the test-only inserts; `--null-silent <file>` silences the null device's tone while that file exists.
+/// allow the test-only inserts; or `--render <job.json>`: one rack over one file, then it ends (`Rack::render`);
+/// `--null-silent <file>` silences the null device's tone while that file exists.
 #[allow(clippy::too_many_lines, reason = "the process's setup in order, read top to bottom")]
 pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
+    let mut render = None;
     let (mut shm, mut events, mut state_dir, mut test_inserts) = (None, None, None, false);
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
@@ -159,6 +161,7 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
             "--events" => events = args.next(),
             "--state" => state_dir = args.next().map(PathBuf::from),
             "--test-inserts" => test_inserts = true,
+            "--render" => render = args.next().map(PathBuf::from),
             "--null-silent" => crate::null::silent_while(
                 args.next()
                     .ok_or_else(|| Error::Args("--null-silent needs a file".into()))?
@@ -166,6 +169,9 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
             ),
             _ => return Err(Error::Args(format!("unknown argument {a}"))),
         }
+    }
+    if let Some(job) = render {
+        return crate::rack::child(&job, test_inserts);
     }
     let shm = shm.ok_or_else(|| Error::Args("--shm is required".into()))?;
     let events = os::events_from_arg(&events.ok_or_else(|| Error::Args("--events is required".into()))?)?;
@@ -1192,33 +1198,7 @@ impl Host {
     }
 
     fn load(&self, insert: &InsertSpec) -> Result<Box<dyn Instance>, String> {
-        let test = |class: &str, component: &[u8]| -> Result<Box<dyn Instance>, String> {
-            if !self.test_inserts {
-                return Err("test inserts are off".into());
-            }
-            Ok(Box::new(TestInstance::load(class, component)?))
-        };
-        match insert {
-            InsertSpec::TestAbort => test("abort", &[]),
-            InsertSpec::Vst3 {
-                bundle,
-                class,
-                component,
-                ..
-            } if bundle.as_os_str() == TEST_BUNDLE => test(class, component),
-            InsertSpec::Vst3 {
-                bundle,
-                class,
-                component,
-                controller,
-            } => load_vst3(bundle, class, component, controller),
-            InsertSpec::Au {
-                component_type,
-                sub_type,
-                manufacturer,
-                state,
-            } => load_au(*component_type, *sub_type, *manufacturer, state),
-        }
+        load(insert, self.test_inserts)
     }
 
     fn set_live(&mut self, strip: usize, slot: usize, built: Option<Slot>) {
@@ -1600,6 +1580,37 @@ pub(crate) fn set_state(insert: &mut InsertSpec, state: &PluginState) {
         }
         InsertSpec::Au { state: s, .. } => s.clone_from(&state.component),
         InsertSpec::TestAbort => {}
+    }
+}
+
+/// Makes an insert (on the main thread); `test_inserts`: the test-only ones too.
+pub(crate) fn load(insert: &InsertSpec, test_inserts: bool) -> Result<Box<dyn Instance>, String> {
+    let test = |class: &str, component: &[u8]| -> Result<Box<dyn Instance>, String> {
+        if !test_inserts {
+            return Err("test inserts are off".into());
+        }
+        Ok(Box::new(TestInstance::load(class, component)?))
+    };
+    match insert {
+        InsertSpec::TestAbort => test("abort", &[]),
+        InsertSpec::Vst3 {
+            bundle,
+            class,
+            component,
+            ..
+        } if bundle.as_os_str() == TEST_BUNDLE => test(class, component),
+        InsertSpec::Vst3 {
+            bundle,
+            class,
+            component,
+            controller,
+        } => load_vst3(bundle, class, component, controller),
+        InsertSpec::Au {
+            component_type,
+            sub_type,
+            manufacturer,
+            state,
+        } => load_au(*component_type, *sub_type, *manufacturer, state),
     }
 }
 

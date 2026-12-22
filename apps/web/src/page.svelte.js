@@ -18,6 +18,7 @@ export const ui = $state({
   card: null, // the person whose card is open
   rung: {}, // id -> when you last rang them
   typing: false, // the message box has the focus on a phone: tabs and voice bar hide for the keyboard
+  whatsNew: false, // Settings asked for the release notes
   update: false // a new version is up: the green "tap to reload" button
 });
 phoneQuery.addEventListener('change', () => (ui.phone = phoneQuery.matches));
@@ -87,6 +88,9 @@ addEventListener('pageshow', (e) => e.persisted && checkBuild());
 setInterval(checkBuild, 5 * 60 * 1000);
 
 // joining a voice channel (the Voice tab and the drawer's menu): the mic first, in the tap; the preview card is done with
+/** A voice channel's name for people: a song's own voice is the song's. */
+export const channelName = (c) => (c?.startsWith('jam:') ? `♪ ${core.jam.songs.find((s) => `jam:${s.id}` === c)?.name ?? 'Song'}` : c);
+
 export async function joinVoice(c) {
   const room = session.address;
   try {

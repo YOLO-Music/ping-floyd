@@ -71,7 +71,7 @@
     <h2 class="sheet-title">Account</h2>
     <p class="hint pad">An account keeps your settings on every device. You never need one to join a room.</p>
     {#if acct.discordOn}
-      <button class="discord-btn" type="button" disabled={signin.going || acct.busy} onclick={() => discordSignIn(false, '', '')}>Sign in with Discord</button>
+      <button class="discord-btn" type="button" disabled={signin.going || acct.busy} onclick={() => discordSignIn(false, signin.card?.address ?? '', signin.card?.password ?? '')}>Sign in with Discord</button>
     {/if}
     <div class="segment" role="group" aria-label="Account">
       {#each [['in', 'Sign in'], ['up', 'Create account']] as [k, words] (k)}

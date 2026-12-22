@@ -252,6 +252,8 @@ pub enum MixerCommand {
     InCall(bool),
     /// The voice channel's Mute is on, as [`MixerVm::mute_the_call`] asked: the lone strip's own Mute goes.
     CallMuted,
+    /// The call's Deafen: Hear and Solo are silent under it, and come back after.
+    Deafened(bool),
     /// A plug-in's state changed in the engine (a knob in its editor): kept with its slot, if `uid` still sits there.
     SlotState {
         strip: usize,
@@ -713,6 +715,7 @@ impl Strip {
 /// The mixer's state. [`Mixer::apply`] changes it and says what the engine must hear; [`Mixer::vm`] draws it.
 pub struct Mixer {
     strips: Vec<Strip>,
+    deafened: bool,
     /// The jam's Mix mode racks, after `strips` in the engine (as many as fit); the jam track's id in `input.id`.
     jam: Vec<Strip>,
     next: u32,
@@ -812,6 +815,7 @@ impl Mixer {
             .collect();
         let mut m = Self {
             strips: Vec::new(),
+            deafened: false,
             jam: Vec::new(),
             next: 0,
             protect: st.get("protect").as_deref() != Some("off"),
@@ -997,7 +1001,7 @@ impl Mixer {
     }
 
     fn monitor(&self) -> bool {
-        self.strips.iter().any(|s| s.listen || s.solo)
+        !self.deafened && self.strips.iter().any(|s| s.listen || s.solo)
     }
 
     fn monitor_change(&self) -> EngineChange {
@@ -1410,6 +1414,13 @@ impl Mixer {
                 vec![self.layout()]
             }
             C::ResetStrip(id) => return self.reset_strip(id, st),
+            C::Deafened(on) => {
+                if self.deafened == on {
+                    return vec![];
+                }
+                self.deafened = on;
+                return vec![self.monitor_change()];
+            }
             C::CallMuted => {
                 if !self.mute_the_call() {
                     return vec![];

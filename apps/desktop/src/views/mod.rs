@@ -8,7 +8,7 @@ mod demo;
 pub mod ears;
 mod frame;
 #[cfg(test)]
-mod harness;
+pub(crate) mod harness;
 mod host;
 pub mod jam;
 mod join;
@@ -215,7 +215,6 @@ pub(crate) use shortcuts::{
     ChannelNext, ChannelPrev, OpenSettings, OpenShortcuts, OpenSwitcher, UnreadNext, UnreadPrev,
 };
 
-/// Binds Tab and Shift-Tab to the focus order (GPUI never moves focus on Tab by itself).
 /// Quitting in a call hangs up first, so friends don't hold our tile while the link times out.
 pub fn hang_up_on_quit(commands: mpsc::UnboundedSender<pf_core::Command>, cx: &mut App) {
     cx.on_app_quit(move |cx| {
@@ -234,6 +233,7 @@ fn quitting_hangs_up(cx: &mut gpui::TestAppContext) {
     assert!(matches!(sent.try_recv(), Ok(pf_core::Command::SetVoice(None))));
 }
 
+/// Binds Tab and Shift-Tab to the focus order (GPUI never moves focus on Tab by itself).
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", FocusNext, None),

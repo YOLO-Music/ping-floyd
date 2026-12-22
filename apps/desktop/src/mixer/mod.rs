@@ -14,6 +14,7 @@ mod song;
 pub(crate) use song::plays_for_picker;
 mod strip;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,12 +26,14 @@ use gpui::{
     WindowOptions, div, point, px, rgb, size,
 };
 use pf_core::{AddGuess, MixerCommand, MixerVm, SlotAt, StripId};
+use pf_proto::MemberId;
 use tokio::sync::{mpsc, watch};
 
 use self::engine::Engine;
 use self::meter::{Meter, Readout};
 pub use self::saved::FileStorage;
 use crate::palette::pal;
+use crate::views::ears::Track;
 use crate::views::{
     ChannelNext, ChannelPrev, FocusNext, FocusPrev, OpenSettings, OpenShortcuts, OpenSwitcher, Shell, UnreadNext,
     UnreadPrev, ZoomIn, ZoomOut, ZoomReset,
@@ -150,6 +153,8 @@ pub struct MixerWindow {
     /// The Friends view is shown (else Inputs).
     pub(crate) friends_view: bool,
     pub(crate) friends: friends::Friends,
+    /// Each friend's voice and instrument meter.
+    pub(crate) friend_meters: BTreeMap<(MemberId, Track), Meter>,
     pub(crate) link: FriendsLink,
     pub(crate) saved: FileStorage,
     /// The Scenes panel, when open.
@@ -388,6 +393,7 @@ impl MixerWindow {
             daw_app: None,
             friends_view: pf_core::Storage::get(&w.saved, friends::VIEW).as_deref() == Some("friends"),
             friends: friends::Friends::default(),
+            friend_meters: BTreeMap::new(),
             link: w.friends.clone(),
             saved: w.saved.clone(),
             scenes: None,
@@ -592,6 +598,15 @@ impl MixerWindow {
         look::set_calm(calm);
         for (m, p) in self.meters.iter_mut().zip(&levels.strips) {
             m.feed(*p, now, calm);
+        }
+        // the friends' come in dB
+        let friends = self.link.levels.borrow().clone();
+        self.friend_meters.retain(|k, _| friends.contains_key(k));
+        for (k, db) in friends {
+            self.friend_meters
+                .entry(k)
+                .or_default()
+                .feed(10_f32.powf(db / 20.0), now, calm);
         }
         self.inputs = levels.inputs.iter().map(|p| meter::dbfs(*p)).collect();
         // by strip, so a move or a removal never hands the warning to another; an app strip has no interface
@@ -1012,56 +1027,30 @@ impl Render for MixerWindow {
         let mixer = if self.friends_view {
             mixer.child(self.render_friends(window, cx))
         } else {
-            // the strips and the bus share one row as tall as the tallest, so their tops and rows line up;
-            // a window too short for it scrolls up and down
-            mixer.child(crate::widgets::scroll(
-                "rows-bar",
-                div()
-                    .id("rows")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        // as tall as the window, the faders shrinking to fit; never below what the strips need (then it scrolls)
-                        // with a strip's settings (or a slot's list) open it grows past the window instead
-                        div()
-                            .when(self.open.is_none(), |d| d.h_full().flex_none())
-                            .when(self.open.is_some(), |d| d.flex_grow(1.).flex_shrink_0())
-                            .min_h(px(if strip::compact(window) { ROWS_COMPACT } else { ROWS_MIN }))
-                            .flex()
-                            .child(crate::widgets::scroll_tracked(
-                                "lane-bar",
-                                &self.lane,
-                                div()
-                                    .id("lane")
-                                    .track_scroll(&self.lane)
-                                    .on_drag_move(cx.listener(|m, e: &gpui::DragMoveEvent<DragStrip>, _, _| {
-                                        let (at, b) = (e.event.position, e.bounds);
-                                        m.edge = if !b.contains(&at) {
-                                            0.0
-                                        } else if at.x < b.left() + px(48.) {
-                                            12.0
-                                        } else if at.x > b.right() - px(48.) {
-                                            -12.0
-                                        } else {
-                                            0.0
-                                        };
-                                    }))
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .overflow_x_scroll()
-                                    .flex()
-                                    .items_stretch() // every strip as tall as the tallest, so tops and rows line up
-                                    .gap(px(if strip::compact(window) { 4. } else { 6. }))
-                                    .p_2()
-                                    .children(strips)
-                                    .children(song)
-                                    .child(add),
-                            ))
-                            .child(self.render_master(strip::compact(window), cx)),
-                    ),
+            let compact = strip::compact(window);
+            let lane = lane(compact)
+                .track_scroll(&self.lane)
+                .on_drag_move(cx.listener(|m, e: &gpui::DragMoveEvent<DragStrip>, _, _| {
+                    let (at, b) = (e.event.position, e.bounds);
+                    m.edge = if !b.contains(&at) {
+                        0.0
+                    } else if at.x < b.left() + px(48.) {
+                        12.0
+                    } else if at.x > b.right() - px(48.) {
+                        -12.0
+                    } else {
+                        0.0
+                    };
+                }))
+                .overflow_x_scroll()
+                .children(strips)
+                .children(song)
+                .child(add);
+            mixer.child(console(
+                self.open.is_some(),
+                compact,
+                crate::widgets::scroll_tracked("lane-bar", &self.lane, lane),
+                self.render_master(compact, cx),
             ))
         };
         div()
@@ -1276,58 +1265,12 @@ fn add_input(
 
 impl MixerWindow {
     #[allow(clippy::too_many_lines)] // the bus strip's element tree
-    fn render_master(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_master(&self, compact: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let this = &cx.weak_entity();
         let m = &self.vm.master;
         let now = Instant::now();
         let (peak, tone) = self.master.readout();
-        div()
-            .id("master")
-            .role(Role::Group)
-            .aria_label("To call")
-            .w(gpui::rems(if compact { 100. } else { 132. } / 16.))
-            .flex_none()
-            .m_2() // the lane's padding, so the bus lines up with the strips
-            .flex()
-            .flex_col()
-            .gap_1()
-            .px_2()
-            .pt_2()
-            .pb_1() // the strips' bottom padding, so the foot rows line up
-            .rounded(px(10.))
-            .bg(gpui::linear_gradient(
-                180.,
-                gpui::linear_color_stop(rgb(pal().panel), 0.),
-                gpui::linear_color_stop(rgb(look::mix(pal().panel, 0x00_0000, 0.08)), 1.),
-            ))
-            .border_1()
-            .border_color(rgb(look::line()))
-            .shadow(vec![look::shadow(
-                4.,
-                12.,
-                if look::light() { 0.2 } else { 0.35 },
-                false,
-            )])
-            .child(
-                // the bus: accent to Hear, as the design's master bar
-                div()
-                    .h(px(4.))
-                    .mt(px(-8.))
-                    .mx(px(-8.))
-                    .mb(px(4.))
-                    .rounded_t(px(10.))
-                    .bg(gpui::linear_gradient(
-                        90.,
-                        gpui::linear_color_stop(rgb(pal().accent), 0.),
-                        gpui::linear_color_stop(rgb(look::LED_LISTEN), 1.),
-                    )),
-            )
-            .child(
-                div()
-                    .text_size(gpui::rems(13. / 16.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("To call"),
-            )
+        pinned("master", "To call", compact, (pal().accent, look::LED_LISTEN))
             .child(
                 div()
                     .text_color(rgb(pal().muted))
@@ -1404,15 +1347,9 @@ impl MixerWindow {
                     ),
             )
             .child(
-                div()
-                    .h(px(if compact { look::FOOT_C } else { look::FOOT_H }))
-                    .flex_none()
-                    .pt(px(look::READOUT_H + if compact { 4. } else { 8. }))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
+                pinned_foot(compact)
                     .child({
-                        let muted = self.friends.call.muted;
+                        let muted = self.friends.call.muted || self.friends.call.deafened;
                         lamp("call-mute", "Mute to call".into(), "Mute", muted, look::LED_AMBER)
                             .flex_none()
                             .on_click(cx.listener(|m, _, _, _| m.toggle_call_mute()))
@@ -1430,6 +1367,108 @@ impl MixerWindow {
                     ),
             )
     }
+}
+
+/// The strip pinned at the right ("To call", "You hear"): its frame, colour bar and title.
+fn pinned(id: &'static str, title: &'static str, compact: bool, bar: (u32, u32)) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(Role::Group)
+        .aria_label(title)
+        .debug_selector(move || title.into())
+        .w(gpui::rems(if compact { 100. } else { 132. } / 16.))
+        .flex_none()
+        .m_2() // the lane's padding, so it lines up with the strips
+        .flex()
+        .flex_col()
+        .gap_1()
+        .px_2()
+        .pt_2()
+        .pb_1() // the strips' bottom padding, so the foot rows line up
+        .rounded(px(10.))
+        .bg(gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(rgb(pal().panel), 0.),
+            gpui::linear_color_stop(rgb(look::mix(pal().panel, 0x00_0000, 0.08)), 1.),
+        ))
+        .border_1()
+        .border_color(rgb(look::line()))
+        .shadow(vec![look::shadow(
+            4.,
+            12.,
+            if look::light() { 0.2 } else { 0.35 },
+            false,
+        )])
+        .child(
+            div()
+                .h(px(4.))
+                .mt(px(-8.))
+                .mx(px(-8.))
+                .mb(px(4.))
+                .rounded_t(px(10.))
+                .bg(gpui::linear_gradient(
+                    90.,
+                    gpui::linear_color_stop(rgb(bar.0), 0.),
+                    gpui::linear_color_stop(rgb(bar.1), 1.),
+                )),
+        )
+        .child(
+            div()
+                .text_size(gpui::rems(13. / 16.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title),
+        )
+}
+
+/// A pinned strip's lamps, at the strips' lamp rows.
+fn pinned_foot(compact: bool) -> gpui::Div {
+    div()
+        .h(px(if compact { look::FOOT_C } else { look::FOOT_H }))
+        .flex_none()
+        .pt(px(look::READOUT_H + if compact { 4. } else { 8. }))
+        .flex()
+        .flex_col()
+        .gap_1()
+}
+
+/// The lane of strips: every one as tall as the tallest, so tops and rows line up.
+fn lane(compact: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id("lane")
+        .flex_1()
+        .min_w(px(0.))
+        .flex()
+        .items_stretch()
+        .gap(px(if compact { 4. } else { 6. }))
+        .p_2()
+}
+
+/// The console under the header: the lane and the pinned strip, as tall as the window (the faders shrinking to fit),
+/// never below what the strips need (then it scrolls). `open`: with a strip's settings or a slot's list, it grows past
+/// the window instead.
+fn console(
+    open: bool,
+    compact: bool,
+    lane: crate::widgets::Scrollbar,
+    pinned: gpui::Stateful<gpui::Div>,
+) -> crate::widgets::Scrollbar {
+    let rows = div()
+        .id("rows")
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .when(!open, |d| d.h_full().flex_none())
+                .when(open, |d| d.flex_grow(1.).flex_shrink_0())
+                .min_h(px(if compact { ROWS_COMPACT } else { ROWS_MIN }))
+                .flex()
+                .child(lane)
+                .child(pinned),
+        );
+    crate::widgets::scroll("rows-bar", rows)
 }
 
 fn track_chip(name: &'static str, strips: usize) -> impl IntoElement {
