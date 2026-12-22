@@ -6,6 +6,8 @@
   import { setTypedPassword } from './page.svelte.js';
   import { version } from './whats-new.js';
   import { untrack } from 'svelte';
+  import { colorOf } from './tint.js';
+  import { onColor } from './appearance.js';
   import Icon from './Icon.svelte';
   import RoomFace from './RoomFace.svelte';
 
@@ -25,6 +27,8 @@
   const refused = $derived((phase.kind === 'failed' || phase.kind === 'removed') && phase.code === 'privateServer');
   const relink = $derived(refused && !!me?.relink);
   const who = $derived(acct.discordOn && acct.private && !me);
+  const pic = $derived(looks[address.trim().toLowerCase()]?.pic); // the room's picture takes the app icon's place
+  const tint = $derived(colorOf({ name: name.trim() }));
   const folded = $derived(who && !guest && !localStorage.name && !name);
   const status = $derived(
     !core.ready
@@ -81,8 +85,8 @@
   <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.865-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.74 19.74 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.058a.082.082 0 0 0 .031.056 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.1 13.1 0 0 1-1.872-.892.077.077 0 0 1-.008-.128c.126-.094.252-.192.372-.291a.074.074 0 0 1 .078-.01c3.927 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .079.009c.12.1.246.198.373.292a.077.077 0 0 1-.007.128 12.3 12.3 0 0 1-1.873.891.077.077 0 0 0-.041.107c.36.698.772 1.363 1.225 1.993a.076.076 0 0 0 .084.029 19.84 19.84 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.095 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.095 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z" /></svg>
 {/snippet}
 
-{#snippet discordButton(link)}
-  <button type="button" class="discord-btn" disabled={signin.going || acct.busy} aria-busy={signin.going} onclick={() => discordSignIn(link, address, password)}>
+{#snippet discordButton(link, quiet)}
+  <button type="button" class="discord-btn" class:quiet disabled={signin.going || acct.busy} aria-busy={signin.going} onclick={() => discordSignIn(link, address, password)}>
     {@render mark()}
     <span>Sign in with Discord</span>
   </button>
@@ -90,12 +94,17 @@
 
 <main class="join">
   <form class="join-card" onsubmit={go}>
-    <h1>Ping Floyd</h1>
-    {#if looks[address.trim().toLowerCase()]?.pic}<img class="join-pic" src={looks[address.trim().toLowerCase()].pic} alt="" />{/if}
+    <header class="brand">
+      <img class="logo" class:join-pic={pic} src={pic ?? '/icon-192.png'} alt="" />
+      <div>
+        <h1>Ping Floyd</h1>
+        <p class="note">Is there anybody out there?</p>
+      </div>
+    </header>
     {#if who}
       <div class="who">
-        {@render discordButton(false)}
-        <p class="note">This server is for invited members. Anyone can run their own: Host in the desktop app.</p>
+        {@render discordButton(false, !folded)}
+        <p class="note centre">This server is for invited members. Anyone can run their own: Host in the desktop app.</p>
         {#if folded}<button type="button" class="text-link" onclick={another}>Join a room another way</button>{/if}
       </div>
     {/if}
@@ -111,52 +120,78 @@
         <button type="button" class="text-link" onclick={() => (signin.dialog = 'manage')}>Manage</button>
         <button type="button" class="text-link" disabled={acct.busy} onclick={() => account('signOut', { everywhere: false })}>Sign out</button>
       </p>
-    {:else if core.ready}
-      <button type="button" class="text-link" id="account-open" onclick={() => ((signin.card = { address, password }), (signin.dialog = 'in'))}>{folded ? 'Sign in with a username' : 'Sign in or create an account'}</button>
     {/if}
     {#if acct.discordWaiting}
       <button type="button" onclick={cancel}>Cancel</button>
     {/if}
     {#if !folded}
-      <label>Room <input bind:value={address} autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="room name" /></label>
-      <label>Your name <input bind:value={name} autocomplete="nickname" maxlength="32" /></label>
-      <label>Password <input type="password" bind:value={password} autocomplete="current-password" placeholder="if the room has one" /></label>
+      <div class="named">
+        <span class="face big" aria-hidden="true" style:background={name.trim() ? tint : null} style:color={name.trim() ? onColor(tint) : null}>{name.trim().slice(0, 1).toUpperCase() || '?'}</span>
+        <label>Your name <input bind:value={name} autocomplete="nickname" maxlength="32" /></label>
+      </div>
+      {#if saved.rooms.length}
+        <h2>Your rooms</h2>
+        <ul class="rooms">
+          {#each saved.rooms as r (r.address)}
+            <li>
+              <button type="button" class="room-row" onclick={() => pick(r)}>
+                <span class="face" aria-hidden="true"><RoomFace address={r.address} /></span>
+                <span class="row-name">{titleOf(r.address)}{#if looks[r.address]?.name}<small>{r.address}</small>{/if}</span>
+              </button>
+              <button type="button" class="icon" aria-label={`Forget ${titleOf(r.address)}`} onclick={() => forgetRoom(r.address)}><Icon name="x" /></button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <label>Room <input bind:value={address} autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="a room name" /></label>
+      <label>Room password <input type="password" bind:value={password} autocomplete="current-password" placeholder="a new room: pick one" /></label>
       <button class="primary" type="submit" disabled={!core.ready || !acct.ready || phase.kind === 'connecting' || acct.discordWaiting}>{core.ready && acct.ready ? 'Join' : 'Loading…'}</button>
     {/if}
     <p class="join-status" role="status">{status}</p>
-    {#if relink}{@render discordButton(true)}{/if}
-    {#if saved.rooms.length && !folded}
-      <h2>Your rooms</h2>
-      <ul class="rooms">
-        {#each saved.rooms as r (r.address)}
-          <li>
-            <button type="button" class="room-row" onclick={() => pick(r)}>
-              <span class="face" aria-hidden="true"><RoomFace address={r.address} /></span>
-              <span class="row-name">{titleOf(r.address)}{#if looks[r.address]?.name}<small>{r.address}</small>{/if}</span>
-            </button>
-            <button type="button" class="icon" aria-label={`Forget ${titleOf(r.address)}`} onclick={() => forgetRoom(r.address)}><Icon name="x" /></button>
-          </li>
-        {/each}
-      </ul>
+    {#if relink}{@render discordButton(true, true)}{/if}
+    {#if !me && core.ready}
+      {#if acct.discordOn && !acct.private}
+        {@render discordButton(false, true)}
+        <p class="note centre">Optional: you can join without an account.</p>
+      {/if}
+      <button type="button" class="quiet" id="account-open" onclick={() => ((signin.card = { address, password }), (signin.dialog = 'in'))}>{folded ? 'Sign in with a username' : 'Sign in or create an account'}</button>
     {/if}
-    {#if version()}<p class="hint">Version {version()}</p>{/if}
+    {#if version()}<p class="hint foot">Version {version()}</p>{/if}
   </form>
 </main>
 
 <style>
-  .join-pic { width: 64px; height: 64px; border-radius: 16px; justify-self: center; align-self: center; }
-  .room-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  /* the desktop app's join screen (#1478): a soft accent backdrop, one card, one main button, the rest quiet */
+  .join { background: linear-gradient(color-mix(in srgb, var(--accent) 28%, var(--bg)), var(--bg) 70%); }
+  .join-card { background: var(--bg-2); border: 1px solid var(--bg-3); border-radius: 16px; box-shadow: 0 16px 48px rgb(0 0 0 / 0.3); width: min(420px, 100%); margin: 16px 0; }
+  .brand { display: flex; align-items: center; justify-content: center; gap: 16px; }
+  .brand h1 { margin: 0; font-size: 24px; }
+  .logo { width: 52px; height: 52px; border-radius: 12px; }
+  .named { display: flex; align-items: end; gap: 10px; }
+  .named label { flex: 1; }
+  h2 { margin: 0; font-size: 12px; color: var(--muted); }
+  .rooms { background: var(--bg); border: 1px solid var(--bg-3); border-radius: 10px; padding: 4px; margin: -6px 0 0; }
+  .rooms li { align-items: center; }
+  .room-row { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 48px; background: none; text-align: left; }
   .face { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--on-accent, #fff); font-size: 12px; font-weight: 700; }
+  .face.big { width: 42px; height: 42px; font-size: 16px; }
   .row-name { min-width: 0; overflow-wrap: anywhere; }
   .row-name small { display: block; color: var(--muted); font-size: 12px; }
-  /* Discord's blurple, the largest thing on the card (today's .discord-btn) */
+  .join-card button.primary, .quiet { min-height: var(--tap); }
+  .join-status:empty { display: none; }
+  /* Discord's blurple, the card's one main button on a private server (today's .discord-btn) */
   .discord-btn { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 52px; background: #5865f2; color: #fff; font-weight: 600; font-size: 16px; }
   .discord-btn .mark { width: 24px; height: 24px; color: #fff; }
+  .discord-btn.quiet { min-height: var(--tap); background: var(--raised); color: var(--fg); font-weight: 400; font-size: inherit; }
+  .discord-btn.quiet .mark { width: 18px; height: 18px; color: currentColor; }
   .discord-btn:disabled { opacity: 0.7; }
   .who { display: grid; gap: 8px; }
   .note { margin: 0; color: var(--muted); font-size: 13px; }
+  .centre { text-align: center; }
+  .foot { margin: 0; padding-top: 10px; border-top: 1px solid var(--bg-3); text-align: center; }
   .text-link { background: none; color: #00a8fc; min-height: var(--tap); padding: 0 4px; justify-self: start; }
-  .not-listed { background: var(--bg-2); border-left: 4px solid #f0b232; border-radius: 6px; padding: 10px 12px; }
+  .who .text-link { justify-self: center; }
+  .not-listed { background: var(--bg-3); border-left: 4px solid #f0b232; border-radius: 6px; padding: 10px 12px; }
   .not-listed p { margin: 0; }
   .acct-line { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--muted); font-size: 13px; }
   .acct-line strong { color: var(--fg); }

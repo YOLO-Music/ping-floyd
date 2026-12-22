@@ -220,7 +220,7 @@ async function page(phone, { port, browser, ctx } = chromes[0]) {
 const join = (p, room, name) =>
   p.evaluate(`const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
     await (async () => { for (let i = 0; i < 100 && $('.join-card button.primary')?.disabled; i++) await new Promise((r) => setTimeout(r, 100)); })();
-    const [room, name, pw] = $$('.join-card input'); set(room, ${JSON.stringify(room)}); set(name, ${JSON.stringify(name)}); set(pw, 'pf-web-test-pw');
+    const [room, name, pw] = ['[placeholder="a room name"]', '[autocomplete=nickname]', '[type=password]'].map((s) => $('.join-card input' + s)); set(room, ${JSON.stringify(room)}); set(name, ${JSON.stringify(name)}); set(pw, 'pf-web-test-pw');
     $('.join-card button.primary').click()`);
 
 const click = (p, sel) => p.evaluate(`$(${JSON.stringify(sel)}).click()`);
@@ -1173,7 +1173,7 @@ async function accountAndDiscord(room) {
   await d.shot('web-signin');
   await d.tap('.who .text-link');
   await d.until(`return $$('.join-card input').length === 3`);
-  await d.evaluate(`const [room, , pw] = $$('.join-card input'); for (const [el, v] of [[room, ${JSON.stringify(nroom)}], [pw, 'pf-web-test-pw']]) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }`);
+  await d.evaluate(`const [room, pw] = ['[placeholder="a room name"]', '[type=password]'].map((s) => $('.join-card input' + s)); for (const [el, v] of [[room, ${JSON.stringify(nroom)}], [pw, 'pf-web-test-pw']]) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }`);
   dc.user = { id: '7000000000000001', username: 'Dev.One' };
   await d.tap('.discord-btn');
   check(
@@ -1220,7 +1220,7 @@ async function accountAndDiscord(room) {
   const small2 = await d.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10))`);
   check('the sign-in card: every tap target 44 px or more', small2.length === 0, small2.join('; '));
   // a returning account on a device with another name: the account's settings win, the page reloads and joins the room
-  await d.evaluate(`const [room, name] = $$('.join-card input'); for (const [el, v] of [[room, ${JSON.stringify(nroom)}], [name, 'other']]) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); } localStorage.name = 'other';`);
+  await d.evaluate(`const [room, name] = ['[placeholder="a room name"]', '[autocomplete=nickname]'].map((s) => $('.join-card input' + s)); for (const [el, v] of [[room, ${JSON.stringify(nroom)}], [name, 'other']]) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); } localStorage.name = 'other';`);
   dc.user = { id: '7000000000000001', username: 'Dev.One' };
   await d.evaluate(`$('.discord-btn').click()`);
   check(
