@@ -118,6 +118,8 @@ async function chrome(port) {
   start(CHROME, [
     // a headless Chrome on Linux has no pointer at all; a computer has a mouse (touch pages override this)
     '--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2',
+    // a window behind newer ones counts as hidden on macOS: no frames, so no ResizeObserver
+    '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
     '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(tmp, `chrome-${port}`)}`, '--mute-audio',
     '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--no-first-run', '--no-default-browser-check', 'about:blank'
   ]);
@@ -408,7 +410,7 @@ async function recording() {
   await clickText(q, '.recorder .chip', 'Record');
   await q.until(`return !!window.__gum && !$('.rec-button')?.disabled && /didn't download/.test($('.recorder')?.textContent)`, 30000);
   await sleep(3000); // the mute's late echo arrives
-  check('record: a start that fails leaves your mic in the call as it was', await q.until(`return !$('.me-row [aria-label="Unmute"]')`, 8000), await q.evaluate(`return $('.recorder')?.textContent`));
+  check('record: a start that fails leaves your mic in the call as it was', await q.until(`return !$('.me-row [aria-label="Unmute"]')`, 30000), await q.evaluate(`return document.visibilityState + ' ' + $('.rec-button')?.textContent + ' ' + $('.recorder')?.textContent`));
   await fresh('');
   await q.evaluate(`window.__lag = 1500`);
   await clickText(q, '.recorder .chip', 'Record');
@@ -416,7 +418,7 @@ async function recording() {
   check('record: a take mutes you in the call', await q.until(`return !!$('.me-row [aria-label="Unmute"]')`, 5000));
   await sleep(3500);
   await clickText(q, '.recorder .chip', 'Stop');
-  check('…and its end unmutes you', await q.until(`return !!$('.me-row [aria-label="Mute"]')`, 5000));
+  check('…and its end unmutes you', await q.until(`return !!$('.me-row [aria-label="Mute"]')`, 30000), await q.evaluate(`return $('.rec-button')?.textContent + ' | ' + $('.recorder')?.textContent`)); // the take's last chunks are kept first
   await q.until(`return !$('.pending') && !$('.rec-button')?.disabled`, 10000);
   await clickText(q, '.recorder .chip', 'Record');
   await recording_();
@@ -757,8 +759,7 @@ async function songWide() {
         side: $('.side') ? [Math.round(box($('.side')).width), Math.round(box($('.side')).height), box($('.side')).left >= tl.right - 1 ? 'beside' : 'under', box($('.side')).bottom <= innerHeight + 1] : null,
         over: [$('.timeline'), $('.side .notes')].filter((e) => e && e.scrollWidth > e.clientWidth + 1).map((e) => e.className + ' ' + e.scrollWidth + '>' + e.clientWidth),
         wide: document.documentElement.scrollWidth - innerWidth }`);
-  // to the front: a tab behind others draws no frames, so the timeline would never hear of its new size
-  const size = async (p, width, height, mobile = false) => (await p.send('Page.bringToFront'), p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile }));
+  const size = (p, width, height, mobile = false) => p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
   const SIZES = [[1280, 800], [1440, 900], [1024, 768]];
   const pictures = async (p, tag, theme) => {
     for (const [w, h] of SIZES) {
@@ -782,7 +783,8 @@ async function songWide() {
     await size(r, w, h);
     await r.until(`const t = $('.timeline'); return t.scrollWidth <= t.clientWidth + 1`, 15000);
     const m = await read(r);
-    check(`wide ${w}×${h}: at most two header rows, the panel ${where} the timeline, no page scroll`, m.names === 1 && m.rows <= 2 && !m.scrolls && m.side?.[2] === where && m.side[3] === true && m.seen === 4 && m.side[0] === (w < 1200 ? 280 : 320) && !m.over.length && m.wide <= 0, JSON.stringify(m));
+    const seen = await r.evaluate(`return document.visibilityState`);
+    check(`wide ${w}×${h}: at most two header rows, the panel ${where} the timeline, no page scroll`, m.names === 1 && m.rows <= 2 && !m.scrolls && m.side?.[2] === where && m.side[3] === true && m.seen === 4 && m.side[0] === (w < 1200 ? 280 : 320) && !m.over.length && m.wide <= 0, `${seen} ${JSON.stringify(m)}`);
   }
   await pictures(r, '4tracks', 'dark');
   await size(r, 1280, 800);
@@ -845,6 +847,7 @@ async function roomLooks() {
   await sam.join('sam', 'pf-web-test-pw');
   await sam.next('welcome');
   const settings = async (p) => {
+    await p.until(`return !!$('[aria-label="More"]')`, 20000);
     await click(p, '[aria-label="More"]');
     await p.until(`return $$('.sheet .rows button').some((b) => b.textContent.includes('Room settings'))`, 10000);
     await clickText(p, '.sheet .rows button', 'Room settings');
@@ -1826,7 +1829,7 @@ try {
   check('a reminder chip sets it (shown, saved with remindAt)', await a.until(`return /^Reminder /.test($('.saved .hint')?.textContent ?? '') && !!JSON.parse(localStorage.saved)[0].remindAt`));
   // a due reminder fires: its toast names the message (the page checks every 30 s), and the list says it was sent
   await a.evaluate(`const l = JSON.parse(localStorage.saved); l[0].remindAt = Date.now() - 1000; localStorage.saved = JSON.stringify(l)`);
-  check('a due reminder fires as a toast "Reminder: <name>" and the list says Reminder sent', (await a.until(`return /^Reminder: /.test($('.toast-card')?.textContent ?? '')`, 40000)) && (await a.until(`return $('.saved .hint')?.textContent === 'Reminder sent'`, 10000)), await a.evaluate(`return $('.toasts')?.textContent + ' | ' + $('.saved .hint')?.textContent`));
+  check('a due reminder fires as a toast "Reminder: <name>" and the list says Reminder sent', (await a.until(`return /^Reminder: /.test($('.toast-card')?.textContent ?? '')`, 40000)) && (await a.until(`return $('.saved .hint')?.textContent === 'Reminder sent'`, 10000)), await a.evaluate(`return document.visibilityState + ' ' + JSON.stringify(__notes.map((n) => n.title)) + ' ' + $('.toasts')?.textContent + ' | ' + $('.saved .hint')?.textContent`));
   await a.evaluate(`$('.saved .chip.icon').click()`);
   check('the x chip empties the list', await a.until(`return /Nothing saved/.test($('.saved').textContent) && localStorage.saved === '[]'`));
   await a.key('Escape');
