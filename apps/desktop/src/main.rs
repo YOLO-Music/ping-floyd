@@ -186,14 +186,16 @@ fn main() -> anyhow::Result<()> {
     drop(entered);
     runtime.spawn(account_task);
     let lite_identity = identity.clone();
+    let people = pf_core::KeepPeople(account_store.clone());
+    let lite_people = people.clone();
     let lite_runtime = runtime.handle().clone();
     let lite: Box<dyn Fn() -> pf_core::Core> = Box::new(move || {
         let _in = lite_runtime.enter();
-        let (core, store) = pf_core::spawn_with(WsSocket, TokioClock, lite_identity.clone());
+        let (core, store) = pf_core::spawn_with_reads(WsSocket, TokioClock, lite_identity.clone(), lite_people.clone());
         lite_runtime.spawn(store);
         core
     });
-    let (core, store) = pf_core::spawn_with(WsSocket, TokioClock, identity);
+    let (core, store) = pf_core::spawn_with_reads(WsSocket, TokioClock, identity, people);
     runtime.spawn(store);
     let media = pf_desktop::media::CallMedia::new(core.commands.clone());
     let (mixer, call) = start_audio(
