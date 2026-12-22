@@ -556,12 +556,11 @@ impl JamView {
             super::chip("jam-voice", tip, mine, pal().accent, 26.)
                 .child(label)
                 .on_click(cx.listener(move |s, _, _, cx| {
-                    let to = if s.vm.voice.as_deref() == Some(id.as_str()) {
-                        None
+                    s.chat_cmd(if s.vm.voice.as_deref() == Some(id.as_str()) {
+                        Command::LeaveJamVoice
                     } else {
-                        Some(format!("jam:{id}"))
-                    };
-                    s.chat_cmd(Command::SetVoice(to));
+                        Command::SetVoice(Some(format!("jam:{id}")))
+                    });
                     cx.notify();
                 }))
                 .into_any_element(),

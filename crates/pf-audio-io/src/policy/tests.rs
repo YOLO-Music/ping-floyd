@@ -49,7 +49,7 @@ fn picked(p: Option<Pick<'_>>) -> (&'static str, String) {
 #[test]
 fn its_asio_driver_when_one_matches_else_the_same_device_through_windows_audio() {
     let (asio, mics) = (devices(&ASIO), devices(&MICS));
-    let pick = |label, others: &[&str]| picked(device_for(label, &asio, &mics, others));
+    let pick = |label, others: &[&str]| picked(device_for(label, "", &asio, &mics, others));
     let asio_ = |n: &str| ("ASIO", n.to_owned());
     let wasapi = |n: &str| ("Windows audio", n.to_owned());
     assert_eq!(
@@ -81,14 +81,14 @@ fn its_asio_driver_when_one_matches_else_the_same_device_through_windows_audio()
     assert_eq!(pick("", &[]), asio_("ASIO Stadium"));
     // no driver at all: another input's endpoint, else the first
     assert_eq!(
-        picked(device_for("", &[], &mics, &["Microphone (Logitech BRIO)"])),
+        picked(device_for("", "", &[], &mics, &["Microphone (Logitech BRIO)"])),
         wasapi("Microphone (Logitech BRIO)")
     );
     assert_eq!(
-        picked(device_for("", &[], &mics, &[])),
+        picked(device_for("", "", &[], &mics, &[])),
         wasapi("Analogue 1 + 2 (Focusrite USB Audio)")
     );
-    assert_eq!(picked(device_for("", &[], &[], &[])).0, "none");
+    assert_eq!(picked(device_for("", "", &[], &[], &[])).0, "none");
 }
 
 #[test]
@@ -96,19 +96,34 @@ fn a_named_input_that_isnt_there_is_never_swapped_for_another() {
     let (asio, mics) = (devices(&ASIO), devices(&MICS));
     let gone = "Microphone (Jabra Evolve)";
     let others = ["Microphone (Logitech BRIO)"];
-    assert_eq!(device_for(gone, &asio, &mics, &others), None);
-    assert_eq!(device_for(gone, &[], &mics, &others), None);
+    assert_eq!(device_for(gone, "", &asio, &mics, &others), None);
+    assert_eq!(device_for(gone, "", &[], &mics, &others), None);
     // a name that only starts like it is another device's
     let short = devices(&["USB Audio"]);
-    assert_eq!(device_for("USB Audio CODEC (08bb:2902)", &[], &short, &[]), None);
+    assert_eq!(device_for("USB Audio CODEC (08bb:2902)", "", &[], &short, &[]), None);
     // the system's default follows it, whatever it was called when it was saved
     for label in ["default", "Default - Microphone (Jabra Evolve)"] {
         assert_eq!(
-            picked(device_for(label, &[], &mics, &others)).0,
+            picked(device_for(label, "", &[], &mics, &others)).0,
             "Windows audio",
             "{label}"
         );
     }
+}
+
+/// #1386's review: a Mac gives two mics alike the very same name.
+#[test]
+fn of_two_inputs_with_one_name_the_id_says_which() {
+    let mut mics = devices(&["USB Audio Device", "USB Audio Device"]);
+    mics[0].id = DeviceId("a".into());
+    mics[1].id = DeviceId("b".into());
+    let pick = |id: &str| match device_for("USB Audio Device", id, &[], &mics, &[]) {
+        Some(Pick::WindowsAudio(d)) => d.id.0.clone(),
+        other => format!("{other:?}"),
+    };
+    assert_eq!((pick("a").as_str(), pick("b").as_str()), ("a", "b"));
+    assert_eq!(pick("gone"), "None", "never the other one");
+    assert_eq!(pick(""), "None", "not known yet: neither");
 }
 
 #[test]

@@ -19,7 +19,7 @@ use crate::jam::js::{get, list, num, same, str_of};
 use crate::jam::pass::{FileRef, Pass, files_of, take_place};
 use crate::jam::record;
 use crate::jam::rules::{EXTS, LANES};
-use crate::jam::take::{Refusal, Sidecar, classify, next_try, placement};
+use crate::jam::take::{Refusal, Sidecar, UPLOADS_SPENT, classify, next_try, placement};
 use crate::jam::vm::{MovingVm, TransferVm};
 
 /// A take shorter than this (samples at 48 kHz: 0.1 s) was stopped during the count-in.
@@ -405,6 +405,10 @@ impl JamState {
         if !self.online || self.up.is_some() || self.room.is_empty() {
             return;
         }
+        if now < self.out_hold {
+            self.retry_at = Some(self.out_hold);
+            return;
+        }
         let rows = self.db.0.as_ref().map(JamDb::outbox);
         let (gone, rows): (Vec<_>, Vec<_>) = self.db_ok(rows).unwrap_or_default().into_iter().partition(|r| {
             // a move whose cached file went (renamed before a drop lost the room's answer, or evicted): nothing to send
@@ -739,11 +743,7 @@ impl JamState {
             return self.move_failed(&r, text, now);
         }
         let d = match classify(text) {
-            Refusal::Retry => self
-                .db
-                .0
-                .as_ref()
-                .map(|d| d.retry_out(r.id, r.tries + 1, next_try(r.tries, now))),
+            Refusal::Retry => return self.later(&r, text, now),
             Refusal::TrackGone => {
                 if let Some(m) = r.payload["msg"].as_object_mut() {
                     m.remove("track");
@@ -917,19 +917,24 @@ impl JamState {
         }
     }
 
+    /// The entry goes again later. The room's uploads for this minute are spent: every entry waits for the next one (each
+    /// would be refused too), and that is no failure of this one's.
+    fn later(&mut self, r: &crate::jam::db::OutRow, text: &str, now: u64) {
+        if text == UPLOADS_SPENT {
+            self.out_hold = now.saturating_add(60_000);
+            return;
+        }
+        let d = (self.db.0.as_ref()).map(|d| d.retry_out(r.id, r.tries + 1, next_try(r.tries, now)));
+        self.db_ok(d);
+    }
+
     /// A move the room refused: later (its rations, or the network), skipped (gone, moved or being recorded on meanwhile), or the
     /// whole move stops with its words.
     fn move_failed(&mut self, r: &crate::jam::db::OutRow, text: &str, now: u64) {
         // the network's words or the room's rations: later; any other refusal of the room's stops the move
         // capped: an unknown refusal of the room's (a confirmation re-PUTs the whole file) never loops
         if !skipped(text) && r.tries < 5 && (text.starts_with("Slow down") || !super::is_refusal(text)) {
-            let d = self
-                .db
-                .0
-                .as_ref()
-                .map(|d| d.retry_out(r.id, r.tries + 1, next_try(r.tries, now)));
-            self.db_ok(d);
-            return;
+            return self.later(r, text, now);
         }
         let stop: Vec<i64> = if skipped(text) {
             self.moving.iter_mut().for_each(|m| m.done += 1);

@@ -58,6 +58,7 @@ pub fn start_engine(exe: PathBuf, state_dir: &Path) -> Result<Client, pf_engine:
     })?;
     client.send(&Request::Strips {
         strips: vec![StripSpec {
+            id: 0,
             input: InputSpec::Mono(0),
             mix: MixSpec::default(),
             slots: Vec::new(),

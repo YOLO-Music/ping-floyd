@@ -462,6 +462,7 @@ mod tests {
         .unwrap();
         engine.send(&Request::Strips {
             strips: vec![StripSpec {
+                id: 0,
                 input: InputSpec::Mono(0),
                 mix: MixSpec::default(),
                 slots: vec![Some(SlotSpec {

@@ -38,6 +38,9 @@ pub fn placement(s: &Sidecar) -> TakePlace {
     take_place(&s.passes, s.punch)
 }
 
+/// The room's words when an address's uploads for this minute are spent (10 a minute).
+pub const UPLOADS_SPENT: &str = "Slow down: too many uploads this minute.";
+
 /// The outbox's waits after a failure (ms); then the last one forever.
 pub const BACKOFF: [u64; 4] = [10_000, 30_000, 120_000, 600_000];
 

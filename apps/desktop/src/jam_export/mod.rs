@@ -336,6 +336,11 @@ impl ExportPopover {
 
     /// The mixdown is made: to the song, if it still takes a file of that size.
     fn bounced(&mut self, path: PathBuf, start: u64, clipped: bool, cx: &mut Context<Self>) {
+        if self.cancel.load(Relaxed) {
+            // pressed once the file was already being written
+            let _ = std::fs::remove_file(&path);
+            return self.say(Status::Idle, cx);
+        }
         let size = std::fs::metadata(&path).map_or(0, |m| m.len());
         if let Err(e) = (self.of.room)(cx).and_then(|most| fits(size, most)) {
             let _ = std::fs::remove_file(&path);
@@ -555,6 +560,35 @@ mod tests {
         cx.update(|_| drop(pop));
         cx.run_until_parked();
         assert!(cancel.load(Relaxed));
+    }
+
+    #[gpui::test]
+    fn cancel_at_the_very_end_adds_no_track(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        let of = ExportFor {
+            song: Arc::default(),
+            cycle: (1.0, 5.0),
+            loop_on: false,
+            dir: PathBuf::new(),
+            heard: Box::new(|_| Heard::default()),
+            bounce: true,
+            room: Box::new(|_| Ok(1e9)),
+        };
+        let pop = cx.new(|cx| ExportPopover::new(of, cx));
+        let added = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = added.clone();
+        let _sub = cx.update(|cx| cx.subscribe(&pop, move |_, _: &Bounced, _| count.set(count.get() + 1)));
+        let file = std::env::temp_dir().join(format!("pf-bounce-cancel-{}", std::process::id()));
+        for (cancel, tracks) in [(true, 0), (false, 1)] {
+            std::fs::write(&file, b"x").unwrap();
+            pop.update(cx, |p, cx| {
+                p.cancel.store(cancel, Relaxed);
+                p.bounced(file.clone(), 0, false, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!((added.get(), file.exists()), (tracks, !cancel));
+        }
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]
