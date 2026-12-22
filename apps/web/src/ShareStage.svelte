@@ -7,12 +7,12 @@
 
   let { compact = false } = $props();
   const here = $derived(myVoice());
-  const sharers = $derived(here ? core.people.members.filter((m) => !m.isMe && m.voice === here && core.room.call.shares.includes(m.id)) : []);
+  const sharers = $derived(here ? core.people.members.filter((m) => !m.isMe && m.voice === here && core.room.call.shares.includes(m.callId)) : []);
   const pip = typeof document.pictureInPictureEnabled === 'boolean' && document.pictureInPictureEnabled;
   // one viewer at a time (a phone's bandwidth): picking a friend stops watching the last
   const pick = (m) => {
-    for (const id of watching.ids) if (id !== m.id) watch(id, false);
-    watch(m.id, true);
+    for (const id of watching.ids) if (id !== m.callId) watch(id, false);
+    watch(m.callId, true);
   };
   const full = (v) => (v.requestFullscreen?.() ?? v.webkitEnterFullscreen?.())?.catch?.(() => {});
   const pop = (v) => (document.pictureInPictureElement ? document.exitPictureInPicture() : v.requestPictureInPicture?.())?.catch?.(() => {});
@@ -21,15 +21,15 @@
 {#if sharers.length}
   <div class="stage" class:compact aria-label="Shared screens">
     {#each sharers as m (m.id)}
-      {#if watching.ids.includes(m.id)}
+      {#if watching.ids.includes(m.callId)}
         <figure class="stage-share">
-          <video class="share-video big" autoplay muted playsinline aria-label={`${m.name}'s screen`} {@attach (v) => { v.srcObject = shareOf(m.id) ?? null; }}></video>
+          <video class="share-video big" autoplay muted playsinline aria-label={`${m.name}'s screen`} {@attach (v) => { v.srcObject = shareOf(m.callId) ?? null; }}></video>
           <figcaption>
             <span><b class="live-tag">LIVE</b> {m.name}</span>
             <span class="stage-tools">
               <button class="icon" aria-label="Full screen" onclick={(e) => full(e.currentTarget.closest('figure').querySelector('video'))}><Icon name="maximize" /></button>
               {#if pip}<button class="icon pip" aria-label="Picture in picture" onclick={(e) => pop(e.currentTarget.closest('figure').querySelector('video'))}><Icon name="picture-in-picture-2" /></button>{/if}
-              <button onclick={() => watch(m.id, false)}>Stop watching</button>
+              <button onclick={() => watch(m.callId, false)}>Stop watching</button>
             </span>
           </figcaption>
         </figure>

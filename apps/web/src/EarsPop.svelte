@@ -18,7 +18,7 @@
   <Sheet label={`${friend.name}'s volume`} at={ui.ears.at} onclose={close}>
     <h2 class="sheet-title">{friend.name}</h2>
     <Faders {friend} />
-    <DelayGraph id={friend.id} />
+    <DelayGraph id={friend.callId} />
     <div class="rows"><button class="profile" onclick={() => ((ui.card = friend), close())}>Profile</button></div>
   </Sheet>
 {/if}

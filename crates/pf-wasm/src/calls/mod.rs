@@ -198,6 +198,8 @@ struct Peer {
     cam_out: Option<RtcRtpSender>,
     /// An offer wanted while an exchange ran: made when it ends.
     pending: bool,
+    /// That offer is to restart ICE.
+    restart: bool,
     cam_in: Option<(MediaStream, RtcRtpTransceiver)>,
     /// Our share's senders (its picture and sound), and the friend's share we receive.
     share_out: Vec<RtcRtpSender>,
@@ -355,7 +357,7 @@ impl Calls {
                 ice_servers,
             } => {
                 // a new id is a new session; new ICE servers (a reconnect's fresh TURN credentials) only go to new
-                // calls, so working ones stay up
+                // calls and ICE restarts, so working ones stay up
                 if self.me.as_ref() != Some(&me) {
                     let ids: Vec<MemberId> = self.peers.keys().cloned().collect();
                     for id in ids {
@@ -380,6 +382,7 @@ impl Calls {
                     self.close(&id);
                 }
             }
+            CallEvent::Back => self.resend(),
             CallEvent::Signal { from, data } => self.signal(from, data).await,
             CallEvent::Muted(muted) => {
                 self.muted = muted;

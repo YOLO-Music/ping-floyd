@@ -214,7 +214,7 @@ fn friend_in_voice<'a>(people: &'a PeopleVm, id: &MemberId) -> Option<&'a Person
         .find(|p| &p.id == id && !p.is_me && p.voice != Voice::Out)
 }
 
-/// The live level of a friend's voice and instrument, by `Track`.
+/// The live level of a friend's voice and instrument, by `Track`; `id`: the calls' (`PeopleVm::call_id`).
 #[must_use]
 pub fn levels_of(feed: &CallFeed, id: &MemberId) -> [Option<f32>; 2] {
     [Track::Voice, Track::Instrument].map(|t| feed.levels.get(&(id.clone(), t)).copied())
@@ -224,9 +224,9 @@ pub fn levels_of(feed: &CallFeed, id: &MemberId) -> [Option<f32>; 2] {
 #[must_use]
 pub fn ears_vm(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64) -> Option<EarsVm> {
     let p = friend_in_voice(people, id)?;
-    let ears = p.ears;
+    let (ears, call) = (p.ears, people.call_id(id));
     let mut faders = vec![fader(p, ears, Track::Voice, feed.instruments_off)];
-    if feed.instruments.contains(id) {
+    if feed.instruments.contains(call) {
         faders.push(fader(p, ears, Track::Instrument, feed.instruments_off));
     }
     Some(EarsVm {
@@ -235,9 +235,12 @@ pub fn ears_vm(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64) -
         initial: letter_of(&p.name),
         color: color_of(&p.name),
         faders,
-        graph: feed.delays.get(id).and_then(|log| delay_graph(log, now_ms, POPOVER_MS)),
+        graph: feed
+            .delays
+            .get(call)
+            .and_then(|log| delay_graph(log, now_ms, POPOVER_MS)),
         ears,
-        levels: levels_of(feed, id),
+        levels: levels_of(feed, call),
     })
 }
 
@@ -245,10 +248,10 @@ pub fn ears_vm(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64) -
 #[must_use]
 pub fn card_voice(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64) -> Option<CardVoiceVm> {
     let p = people.members.iter().find(|p| &p.id == id && !p.is_me)?;
-    let ears = p.ears;
-    let graph = feed.delays.get(id).and_then(|log| delay_graph(log, now_ms, CARD_MS));
+    let (ears, call) = (p.ears, people.call_id(id));
+    let graph = feed.delays.get(call).and_then(|log| delay_graph(log, now_ms, CARD_MS));
     Some(CardVoiceVm {
-        delay: (feed.links.get(id))
+        delay: (feed.links.get(call))
             .filter(|l| l.connected)
             .map(|l| format!("{} ms", l.delay_ms())),
         jam_tip: graph.as_ref().is_some_and(|g| g.avg() > TIP_MS),
@@ -336,6 +339,25 @@ mod tests {
             "dan, out of voice"
         );
         assert!(ears_vm(&roster(), &feed, &MemberId(1), 0).is_none(), "never ourselves");
+    }
+
+    /// #1448: bob is in voice on a second device (7), which is what the calls know him by.
+    #[test]
+    fn what_the_calls_know_of_a_friend_is_found_by_their_device_in_voice() {
+        let mut people = roster();
+        let (bob, phone) = (MemberId(2), MemberId(7));
+        people.calls.insert(bob.clone(), phone.clone());
+        let mut feed = CallFeed::default();
+        feed.links.insert(phone.clone(), GOOD);
+        feed.speaking.insert(phone.clone());
+        feed.instruments.insert(phone.clone());
+        feed.levels.insert((phone.clone(), Track::Voice), -12.0);
+        let screen = crate::views::call_model::call_screen(&people, &feed).unwrap();
+        let tile = screen.tiles.iter().find(|t| t.id == bob).unwrap();
+        assert!(tile.speaking && !tile.connecting);
+        let vm = ears_vm(&people, &feed, &bob, 0).unwrap();
+        assert_eq!((vm.faders.len(), vm.levels[0]), (2, Some(-12.0)));
+        assert!(card_voice(&people, &feed, &bob, 0).unwrap().delay.is_some());
     }
 
     #[test]

@@ -42,7 +42,7 @@
   };
 
   // a friend whose call isn't up yet (pf-wasm's calls say who is: CallVm.up)
-  const connecting = (m) => !m.isMe && !m.ghost && !core.room.call.up.includes(m.id);
+  const connecting = (m) => !m.isMe && !m.ghost && !core.room.call.up.includes(m.callId);
 
   // the packet-loss hint (pf-core's rule on getStats), polled while in a call; a quiet chip, never a switch
   let hint = $state('');
@@ -64,15 +64,15 @@
 
 <!-- plays a camera's MediaStream (ours muted and mirrored) -->
 {#snippet video(m)}
-  <video class="cam-video" class:mine={m.isMe} autoplay muted playsinline aria-label={`${m.name}'s camera`} {@attach (v) => { camera.rev; v.srcObject = (m.isMe ? myCamera() : cameraOf(m.id)) ?? null; }}></video>
+  <video class="cam-video" class:mine={m.isMe} autoplay muted playsinline aria-label={`${m.name}'s camera`} {@attach (v) => { camera.rev; v.srcObject = (m.isMe ? myCamera() : cameraOf(m.callId)) ?? null; }}></video>
 {/snippet}
 
 {#snippet face(m)}
-  {#if m.isMe ? camera.on : core.room.call.cameras.includes(m.id)}{@render video(m)}{:else}
-  <span class="avatar" class:speaking={core.room.call.speaking.includes(m.id)} aria-hidden="true">{#if m.pic}<img src={m.pic} alt="" />{:else}{m.name.slice(0, 1).toUpperCase()}{/if}</span>
+  {#if m.isMe ? camera.on : core.room.call.cameras.includes(m.callId)}{@render video(m)}{:else}
+  <span class="avatar" class:speaking={core.room.call.speaking.includes(m.callId)} aria-hidden="true">{#if m.pic}<img src={m.pic} alt="" />{:else}{m.name.slice(0, 1).toUpperCase()}{/if}</span>
   {/if}
   <span class="who">{m.name}{#if m.isMe}<span class="you">{' (you)'}</span>{/if}</span>
-  {#if !m.isMe}<Delay id={m.id} />{/if}
+  {#if !m.isMe}<Delay id={m.callId} />{/if}
   <LiveTag member={m} />
   {#if connecting(m)}<span class="state">Connecting…</span>{/if}
   {#if m.deafened}<span class="state">deafened</span>{:else if m.muted}<span class="state">muted</span>{/if}

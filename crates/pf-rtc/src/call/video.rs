@@ -307,6 +307,15 @@ impl Task {
         self.add_video(id, VideoKind::Camera);
     }
 
+    pub(super) fn label_camera(&self, to: &MemberId) {
+        let Some(out) = &self.media.camera else { return };
+        let label = StreamLabel {
+            stream: out.stream.clone(),
+            kind: StreamKind::Camera,
+        };
+        self.send(to, Signal::Label { label });
+    }
+
     fn add_video(&mut self, id: &MemberId, kind: VideoKind) {
         let out = match kind {
             VideoKind::Screen => &self.media.screen,
@@ -315,16 +324,7 @@ impl Task {
         let Some(out) = out else { return };
         let (track, stream) = (out.track.clone(), out.stream.clone());
         if kind == VideoKind::Camera {
-            // before the offer that carries it, on the same socket, so it lands first
-            self.send(
-                id,
-                Signal::Label {
-                    label: StreamLabel {
-                        stream: stream.clone(),
-                        kind: StreamKind::Camera,
-                    },
-                },
-            );
+            self.label_camera(id); // before the offer that carries it, on the same socket, so it lands first
         }
         let vp8 = self.vp8_first();
         let Some(peer) = self.peers.get_mut(id) else { return };

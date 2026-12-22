@@ -12,7 +12,7 @@
 <ul class="in-voice-list">
   {#each core.people.members.filter((m) => m.voice === channel) as m (m.id)}
     <li>
-      {#if m.isMe}{m.name}{core.people.elsewhere === channel ? ' (on another device)' : ''}{:else}<button class="voice-row" aria-haspopup="dialog" onclick={(e) => openEars(m, e.currentTarget)}>{m.name}</button><Delay id={m.id} />{/if}
+      {#if m.isMe}{m.name}{core.people.elsewhere === channel ? ' (on another device)' : ''}{:else}<button class="voice-row" aria-haspopup="dialog" onclick={(e) => openEars(m, e.currentTarget)}>{m.name}</button><Delay id={m.callId} />{/if}
       {#if !m.isMe && m.ears.muted}<span class="ears-muted" role="img" aria-label="Muted for you" title="Muted for you"><Icon name="volume-x" /></span>{/if}
       <LiveTag member={m} />
     </li>

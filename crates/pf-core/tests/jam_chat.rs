@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use pf_core::testing::{FakeSocket, MemReads, ServerEnd, TestClock};
-use pf_core::{Command, Core, JoinRequest, NoIdentity, ReadStore as _, RoomUrl, spawn, spawn_with_reads};
+use pf_core::{Command, Core, Delivery, JoinRequest, NoIdentity, ReadStore as _, RoomUrl, spawn, spawn_with_reads};
 use pf_proto::Ms;
 use serde_json::json;
 
@@ -170,4 +170,31 @@ async fn a_lite_join_asks_for_the_song_chats_too() {
         .await
         .unwrap();
     assert_eq!(c.songs[0].mentions, 1);
+}
+
+/// A song's chat says "Not sent" as a channel does: when nothing answers, and when the socket goes; one the room did
+/// take is shown once.
+#[tokio::test(start_paused = true)]
+async fn a_song_message_that_never_arrived_is_not_sent() {
+    let (mut core, s) = joined().await;
+    let opened =
+        |msgs: serde_json::Value| json!({"t":"jamChat","channel":"jam:s1","msgs":msgs,"mine":[70]}).to_string();
+    s.to_client.send(opened(json!([]))).unwrap();
+    core.chat.wait_for(|c| !c.songs.is_empty()).await.unwrap();
+    let say = |text: &str| Command::SendChat {
+        channel: "jam:s1".into(),
+        text: text.into(),
+        reply: None,
+    };
+    core.commands.send(say("hello")).unwrap();
+    let failed = |c: &pf_core::ChatVm| c.songs[0].messages.iter().any(|m| m.delivery == Delivery::Failed);
+    let sent = tokio::time::Instant::now();
+    core.chat.wait_for(failed).await.unwrap();
+    assert_eq!(sent.elapsed().as_secs(), 10);
+    // the room had it after all, and says so when the song is opened again
+    let mut had = msg(70, 5, "hello");
+    had["ts"] = json!(1_700_000_000_500u64);
+    s.to_client.send(opened(json!([had]))).unwrap();
+    let c = core.chat.wait_for(|c| !failed(c)).await.unwrap().clone();
+    assert_eq!(c.songs[0].messages.len(), 1);
 }

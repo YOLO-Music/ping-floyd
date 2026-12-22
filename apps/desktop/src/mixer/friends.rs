@@ -148,9 +148,10 @@ impl MixerWindow {
     fn friend_strip(&self, p: &PersonVm, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let full = !compact;
         let color = color_of(&p.name);
-        let sends_instrument = self.friend_meters.contains_key(&(p.id.clone(), Track::Instrument));
+        let call = self.friends.people.call_id(&p.id);
+        let sends_instrument = self.friend_meters.contains_key(&(call.clone(), Track::Instrument));
         let feed = CallFeed {
-            instruments: sends_instrument.then(|| p.id.clone()).into_iter().collect(),
+            instruments: sends_instrument.then(|| call.clone()).into_iter().collect(),
             instruments_off: self.friends.call.instruments_off,
             ..CallFeed::default()
         };
@@ -180,7 +181,7 @@ impl MixerWindow {
         );
         for f in &faders {
             let (track, ears, name) = (f.track, p.ears, p.name.clone());
-            let key = (p.id.clone(), track);
+            let key = (call.clone(), track);
             let meter = self.friend_meters.get(&key).unwrap_or(&silent);
             let what = if track == Track::Voice { "voice" } else { "instrument" };
             let id = format!("friend-{}-{what}", p.id.0);

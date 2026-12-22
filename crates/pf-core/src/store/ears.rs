@@ -14,6 +14,11 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         }
     }
 
+    /// Our mix of whoever has this name: an account's devices share it.
+    pub(super) fn ears_for(&self, name: &str) -> Ears {
+        self.ears.get(&name.to_lowercase()).copied().unwrap_or_default()
+    }
+
     pub(super) fn ears_set(&mut self, name: &str, ears: Ears) {
         self.ears.insert(name.to_lowercase(), ears);
         self.ears_change(|all| {

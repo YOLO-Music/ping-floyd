@@ -1871,6 +1871,21 @@ try {
   await camDialog();
   await a.tap('dialog.sheet[aria-label=Camera] .stop');
   await b.until(`return !$('.tile video')`, 10000);
+  // the room's socket goes just as A's camera is offered (#1448): the offer is lost, and goes again once everyone is back
+  const pcs = async () => JSON.stringify([await a.evaluate(`return __pcs.length`), await b.evaluate(`return __pcs.length`)]);
+  const calls = await pcs();
+  await a.evaluate(`window.__send = WebSocket.prototype.send; window.__lost = 0; WebSocket.prototype.send = function (d) { if (/"t":"signal"/.test(d)) { __lost++; window.__room = this; } else __send.call(this, d); }`);
+  await camDialog();
+  await a.until(`return $('dialog.sheet[aria-label=Camera] video')?.videoWidth > 0`, 15000);
+  await a.tap('dialog.sheet[aria-label=Camera] .primary');
+  const lost = await a.until(`return __lost > 1`, 10000);
+  await sleep(1500);
+  const none = await b.evaluate(`return !$('.tile video')`);
+  await a.evaluate(`WebSocket.prototype.send = __send; __room.close()`);
+  check('An offer lost with the room connection goes again after the reconnect: B receives the camera, on the same calls', lost && none && (await b.until(`const v = $('.tile video:not(.mine)'); return !!v && v.videoWidth > 0`, 30000)) && (await pcs()) === calls, JSON.stringify([lost, none, calls, await pcs()]));
+  await camDialog();
+  await a.tap('dialog.sheet[aria-label=Camera] .stop');
+  await b.until(`return !$('.tile video')`, 10000);
   // the screen share (#978; a fake screen only, never kept): the iPhone has none to send, B shares, A watches it
   await a.tap('.voice-bar .share-btn');
   check("Screen share: an iPhone can't send one (no Share screen), and says nobody is sharing", (await a.until(`return !!$('dialog.sheet[aria-label="Screen share"]')`)) && (await a.evaluate(`return !$('.share .primary') && $('.share .card .empty')?.textContent.includes('Nobody')`)));

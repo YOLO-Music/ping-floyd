@@ -101,15 +101,19 @@ impl Calls {
                     return;
                 };
                 peer.cam_out = Some(peer.pc.add_track_0(&track, stream));
-                let label = StreamLabel {
-                    stream: stream.id(),
-                    kind: StreamKind::Camera,
-                };
-                self.send(id, Signal::Label { label });
+                self.label_camera(id, stream);
             }
             (None, Some(sender)) => peer.pc.remove_track(&sender),
             (_, kept) => peer.cam_out = kept,
         }
+    }
+
+    pub(super) fn label_camera(&self, to: &MemberId, stream: &MediaStream) {
+        let label = StreamLabel {
+            stream: stream.id(),
+            kind: StreamKind::Camera,
+        };
+        self.send(to, Signal::Label { label });
     }
 
     pub(super) fn track(&mut self, id: MemberId, generation: u64, event: &RtcTrackEvent) {

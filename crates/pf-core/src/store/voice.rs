@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use pf_proto::{ClientMsg, MemberId, Voice};
+use pf_proto::{ClientMsg, IceServer, MemberId, Voice};
 
 use crate::call::{CallEvent, Gains};
 
@@ -15,7 +15,7 @@ use crate::vm::Event;
 /// What the calls were last told (`sync_calls`).
 #[derive(Default)]
 pub(super) struct Told {
-    peers: Option<(MemberId, Vec<MemberId>)>,
+    peers: Option<(MemberId, Vec<MemberId>, Vec<IceServer>)>,
     gains: BTreeMap<MemberId, Gains>,
     muted: bool,
 }
@@ -92,12 +92,14 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         let (muted, deafened) = self.mic.unwrap_or_default();
         self.room.call.voice.clone_from(&self.voice);
         (self.room.call.muted, self.room.call.deafened) = (muted, deafened);
-        let mine = self.people.members.iter().find(|p| p.is_me).map(|p| &p.voice);
+        // by device, never the merged list of people: a call is with the one device that is in voice
+        let is_me = |id: &MemberId| Some(id) == self.room.me.as_ref();
+        let mine = self.present().find(|(m, ..)| is_me(&m.id)).map(|(_, _, v)| v);
         let members: Vec<MemberId> = match (mine, &self.voice) {
             (Some(v @ Voice::In(_)), Some(_)) => {
-                let mut ids: Vec<MemberId> = (self.people.members.iter())
-                    .filter(|p| !p.is_me && p.voice == *v)
-                    .map(|p| p.id.clone())
+                let mut ids: Vec<MemberId> = (self.present())
+                    .filter(|(m, _, voice)| !is_me(&m.id) && *voice == v)
+                    .map(|(m, ..)| m.id.clone())
                     .collect();
                 ids.sort();
                 ids.dedup();
@@ -109,9 +111,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             .room
             .me
             .clone()
-            .or_else(|| self.told.peers.as_ref().map(|(me, _)| me.clone()));
+            .or_else(|| self.told.peers.as_ref().map(|(me, ..)| me.clone()));
         if let Some(me) = me {
-            let now = Some((me.clone(), members.clone()));
+            let now = Some((me.clone(), members.clone(), self.ice_servers.clone()));
             // nothing to say to calls that never started
             if now != self.told.peers && (self.told.peers.is_some() || !members.is_empty()) {
                 self.told.peers = now;
@@ -127,13 +129,20 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             self.told.muted = silent;
             self.call(CallEvent::Muted(silent));
         }
-        let gains: BTreeMap<MemberId, Gains> = (self.people.members.iter())
-            .filter(|p| !p.is_me)
-            .map(|p| (p.id.clone(), p.ears.gains(deafened, self.room.call.instruments_off)))
+        let gains: BTreeMap<MemberId, Gains> = (self.present())
+            .filter(|(m, ..)| Some(&m.id) != self.room.me.as_ref())
+            .map(|(m, ..)| {
+                let ears = self.ears_for(&m.name);
+                (m.id.clone(), ears.gains(deafened, self.room.call.instruments_off))
+            })
             .collect();
         if gains != self.told.gains {
             self.told.gains.clone_from(&gains);
             self.call(CallEvent::Gains(gains));
+        }
+        if self.signals_lost && self.is_joined() && self.ghosts.is_empty() {
+            self.signals_lost = false;
+            self.call(CallEvent::Back);
         }
     }
 

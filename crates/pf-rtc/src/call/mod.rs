@@ -148,6 +148,11 @@ pub struct Config {
 pub enum Input {
     /// Who else is in our voice channel while we are in it (empty when we're not): calls follow it.
     Members(Vec<MemberId>),
+    /// The room's TURN/STUN servers with newer logins: for new calls and ICE restarts. The running calls stay up.
+    IceServers(Vec<pf_proto::IceServer>),
+    /// The room (or a friend) was away and everyone is back: signals sent meanwhile are lost, so offers still without
+    /// their answer go out again.
+    Resend,
     /// A message from the room; only `signal` is read.
     Server(ServerMsg),
     /// Voice or music mode.
@@ -437,6 +442,8 @@ impl Task {
                     self.close(&id);
                 }
             }
+            Input::IceServers(servers) => self.rtc = rtc_config(&servers),
+            Input::Resend => self.resend(),
             Input::Server(ServerMsg::Signal { from, data }) => self.signal(from, data).await,
             Input::Server(_) => {}
             Input::Mode(mode) => {
@@ -465,6 +472,23 @@ impl Task {
             }
             Input::Video { kind, send } => self.video(kind, send).await,
             Input::ShareSound(ring) => self.share_sound(ring).await,
+        }
+    }
+
+    fn resend(&self) {
+        for (id, peer) in &self.peers {
+            let signals = peer.unanswered();
+            if signals.is_empty() {
+                continue;
+            }
+            // what names its tracks went just before it, so may be lost too
+            if let Some((sent, _)) = &self.instrument {
+                self.label(id, sent);
+            }
+            self.label_camera(id);
+            for s in signals {
+                self.send(id, s.clone());
+            }
         }
     }
 
@@ -622,15 +646,25 @@ impl Task {
         if let Some(peer) = self.peers.get(&from) {
             self.tune(peer);
         }
-        self.negotiate(&from, false).await; // what was added while that exchange ran
+        // what was added, or a restart asked for, while that exchange ran
+        let restart = (self.peers.get_mut(&from)).is_some_and(|p| std::mem::take(&mut p.restart));
+        self.negotiate(&from, restart).await;
     }
 
     /// Offers what isn't negotiated yet (or new ICE credentials, for a restart). The answering side never
     /// starts the first offer: `open` only adds its tracks, and its answer carries them.
     async fn negotiate(&mut self, id: &MemberId, restart: bool) {
-        let Some(peer) = self.peers.get(id) else { return };
+        let Some(peer) = self.peers.get_mut(id) else { return };
+        // the logins this call began with may have run out by now
+        if restart && let Err(e) = peer.pc.set_configuration(self.rtc.clone()) {
+            tracing::warn!("new ICE servers for {}: {e}", id.0);
+        }
         match peer.offer(restart).await {
-            Ok(Some(offer)) => self.send(id, described("offer", offer)),
+            Ok(Some(offer)) => {
+                let offer = described("offer", offer);
+                peer.sent(&offer);
+                self.send(id, offer);
+            }
             Ok(None) => {}
             Err(e) => tracing::warn!("offer to {}: {e}", id.0),
         }
@@ -639,16 +673,18 @@ impl Task {
     async fn event(&mut self, event: Event) {
         match event {
             Event::Candidate(id, generation, c) => {
-                if self.current(&id, generation).is_none() {
+                let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) else {
                     return;
-                }
+                };
                 let candidate = pf_proto::IceCandidate {
                     candidate: c.candidate(),
                     sdp_mid: Some(c.sdp_mid()),
                     sdp_m_line_index: u32::try_from(c.sdp_mline_index()).ok(),
                     username_fragment: None,
                 };
-                self.send(&id, Signal::Candidate { candidate });
+                let signal = Signal::Candidate { candidate };
+                peer.sent(&signal);
+                self.send(&id, signal);
             }
             Event::State(id, generation, state) => {
                 let Some(peer) = self.peers.get_mut(&id).filter(|p| p.generation == generation) else {

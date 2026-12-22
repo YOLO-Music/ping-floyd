@@ -7,7 +7,7 @@ use crate::Error;
 
 use crate::command::{JoinRequest, RoomUrl};
 
-use super::{CONNECT, Connecting, NO_PROFILE, PING, Sleep, Store};
+use super::{ANSWER, CONNECT, Connecting, LATE_MS, NO_PROFILE, PING, Sleep, Store};
 use crate::platform::{Clock, Conn, Identity, ReadStore, Socket};
 use crate::vm::{ChatVm, Event, PeopleVm, Phase, Problem, RoomVm};
 
@@ -15,7 +15,19 @@ pub(super) enum Link {
     Down,
     Connecting(Connecting),
     Waiting(Sleep),
-    Up { conn: Conn, ping: Sleep },
+    Up { conn: Conn, ping: Ping },
+}
+
+/// Is the room still there? A socket can die without closing (Wi-Fi to mobile data, a sleep, a router's reboot).
+/// Anything received counts as an answer. A `PING` with none is asked again, and `ANSWER` later the connection is
+/// given up for a new one: 45 s of silence with two asks out, so a phone network's stall isn't a reconnect.
+pub(super) struct Ping {
+    timer: Sleep,
+    /// When the timer should end.
+    due_ms: u64,
+    heard: bool,
+    /// The last ask: silence ends the connection.
+    last: bool,
 }
 
 pub(super) enum LinkEv {
@@ -35,8 +47,9 @@ impl Link {
                 LinkEv::RetryDue
             }
             Link::Up { conn, ping } => tokio::select! {
+                biased; // an answer that is already here counts before the timer
                 f = conn.rx.recv() => LinkEv::Frame(f),
-                () = ping => LinkEv::Ping,
+                () = &mut ping.timer => LinkEv::Ping,
             },
         }
     }
@@ -123,6 +136,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.file_asks.clear();
         self.invite_asked = false;
         self.ghost_timer = None;
+        self.signals_lost = false;
+        self.lost_dms.clear();
         self.voice_back = None;
         self.jam_voice_timer = None;
         self.deadlines.clear();
@@ -207,7 +222,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     pub(super) fn link_event(&mut self, ev: LinkEv) {
         match ev {
             LinkEv::Connected(Ok((conn, identity))) => {
-                let ping = Box::pin(self.clock.sleep(PING));
+                let ping = self.next_ping(PING, false);
                 self.signed_in = identity.is_some();
                 self.link = Link::Up { conn, ping };
                 let join = self.join_msg(identity);
@@ -215,13 +230,37 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             }
             LinkEv::Connected(Err(_)) | LinkEv::Frame(None) => self.closed(),
             LinkEv::RetryDue => self.connect(),
-            LinkEv::Frame(Some(text)) => self.frame(&text),
-            LinkEv::Ping => {
-                if let Link::Up { conn, ping } = &mut self.link {
-                    let _ = conn.tx.send("ping".into());
-                    *ping = Box::pin(self.clock.sleep(PING));
+            LinkEv::Frame(Some(text)) => {
+                if let Link::Up { ping, .. } = &mut self.link {
+                    ping.heard = true;
                 }
+                self.frame(&text);
             }
+            LinkEv::Ping => self.ping_due(),
+        }
+    }
+
+    fn next_ping(&self, wait: Duration, last: bool) -> Ping {
+        Ping {
+            timer: Box::pin(self.clock.sleep(wait)),
+            due_ms: self.clock.now_ms() + wait.as_millis() as u64,
+            heard: false,
+            last,
+        }
+    }
+
+    fn ping_due(&mut self) {
+        let Link::Up { conn, ping } = &self.link else { return };
+        // slept or frozen: silence says nothing yet (an answer may still be on its way in), so ask now and soon know
+        let late = self.clock.now_ms() > ping.due_ms + LATE_MS;
+        if ping.last && !ping.heard && !late {
+            return self.closed();
+        }
+        let last = late || !ping.heard;
+        let _ = conn.tx.send("ping".into());
+        let next = self.next_ping(if last { ANSWER } else { PING }, last);
+        if let Link::Up { ping, .. } = &mut self.link {
+            *ping = next;
         }
     }
 

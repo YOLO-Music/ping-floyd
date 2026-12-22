@@ -5,6 +5,7 @@
 pub(crate) mod ts;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,9 +17,15 @@ use crate::{Clock, Conn, Error, MaybeSend, Socket};
 #[derive(Clone, Default)]
 pub struct TestClock {
     sleeps: Arc<Mutex<Vec<Duration>>>,
+    ahead_ms: Arc<AtomicU64>,
 }
 
 impl TestClock {
+    /// The wall clock jumps ahead, as when a computer wakes.
+    pub fn skip(&self, d: Duration) {
+        self.ahead_ms.fetch_add(d.as_millis() as u64, Ordering::Relaxed);
+    }
+
     /// Every duration passed to `sleep` so far, except the 30 s keep-alive pings.
     pub fn sleeps(&self) -> Vec<Duration> {
         self.sleeps.lock().map_or_default(|s| s.clone())
@@ -27,7 +34,7 @@ impl TestClock {
 
 impl Clock for TestClock {
     fn now_ms(&self) -> u64 {
-        1_700_000_000_000
+        1_700_000_000_000 + self.ahead_ms.load(Ordering::Relaxed)
     }
 
     fn sleep(&self, d: Duration) -> impl Future<Output = ()> + MaybeSend + use<> {

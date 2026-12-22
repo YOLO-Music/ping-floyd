@@ -632,12 +632,7 @@ struct Bridge {
     speakers: bool,
     owners: Owners,
     mode: Mode,
-    calls: Option<(
-        Calls,
-        mpsc::UnboundedReceiver<Output>,
-        MemberId,
-        Vec<pf_proto::IceServer>,
-    )>,
+    calls: Option<(Calls, mpsc::UnboundedReceiver<Output>, MemberId)>,
     me: Option<MemberId>,
     /// Muted or deafened; the buses share it, so a riff goes silent with the calls.
     muted: Arc<AtomicBool>,
@@ -699,10 +694,8 @@ impl Bridge {
             } => {
                 self.me = Some(me.clone());
                 let was = self.calls.is_some();
-                let stale = self
-                    .calls
-                    .as_ref()
-                    .is_some_and(|(_, _, m, ice)| *m != me || *ice != ice_servers);
+                // a new id is a new session; new ICE servers alone (each reconnect has new logins) end nothing
+                let stale = self.calls.as_ref().is_some_and(|(_, _, m)| *m != me);
                 if (stale || members.is_empty())
                     && let Some((calls, ..)) = self.calls.take()
                 {
@@ -711,6 +704,8 @@ impl Bridge {
                 }
                 if !members.is_empty() && self.calls.is_none() {
                     self.start(me, ice_servers);
+                } else {
+                    self.input(Input::IceServers(ice_servers));
                 }
                 if self.calls.is_some() != was {
                     let on = self.calls.is_some();
@@ -721,6 +716,7 @@ impl Bridge {
             CallEvent::Signal { from, data } => {
                 self.input(Input::Server(pf_proto::ServerMsg::Signal { from, data }));
             }
+            CallEvent::Back => self.input(Input::Resend),
             CallEvent::Muted(muted) => {
                 self.muted.store(muted, Ordering::Relaxed);
                 self.sending();
@@ -761,7 +757,7 @@ impl Bridge {
         let (friends, owners) = (self.friends.clone(), Arc::clone(&self.owners));
         let config = Config {
             me: me.clone(),
-            ice_servers: ice_servers.clone(),
+            ice_servers,
             voice: Box::new(InCall::new(bus)),
             reference: (self.reference.clone()).map(|r| Box::new(InCall::new(r)) as Box<dyn Source>),
             received: Box::new(move |from, kind| {
@@ -781,7 +777,7 @@ impl Bridge {
         };
         match Calls::start(config) {
             Ok((calls, out)) => {
-                self.calls = Some((calls, out, me, ice_servers));
+                self.calls = Some((calls, out, me));
                 self.instrument_added = false;
                 self.sending();
                 self.input(Input::Quality(self.quality));

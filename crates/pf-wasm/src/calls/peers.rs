@@ -49,17 +49,41 @@ fn described(kind: &str, sdp: String) -> Signal {
 }
 
 impl Calls {
+    fn config(&self) -> RtcConfiguration {
+        let config: RtcConfiguration = js_sys::Object::new().unchecked_into();
+        if let Ok(Ok(ice)) = serde_json::to_string(&self.ice).map(|j| js_sys::JSON::parse(&j)) {
+            config.set_ice_servers(&ice);
+        }
+        config
+    }
+
+    /// The room (or a friend) was away and everyone is back: signals sent meanwhile are lost, so offers still without
+    /// their answer go out again, with the candidates found since.
+    pub(super) fn resend(&self) {
+        for (id, peer) in &self.peers {
+            if peer.pc.signaling_state() != RtcSignalingState::HaveLocalOffer {
+                continue;
+            }
+            let Some(offer) = peer.pc.local_description() else {
+                continue;
+            };
+            // the label that names its camera went just before it, so may be lost too
+            if peer.cam_out.is_some()
+                && let Some(cam) = &self.media.borrow().cam
+            {
+                self.label_camera(id, cam);
+            }
+            self.send(id, described("offer", offer.sdp()));
+        }
+    }
+
     /// Makes our end of a call: as its starter (the lower id), or for a friend's offer.
     pub(super) fn open(&mut self, id: &MemberId) {
         let Some(me) = &self.me else { return };
         self.generation += 1;
         let generation = self.generation;
         let polite = me > id;
-        let config: RtcConfiguration = js_sys::Object::new().unchecked_into();
-        if let Ok(Ok(ice)) = serde_json::to_string(&self.ice).map(|j| js_sys::JSON::parse(&j)) {
-            config.set_ice_servers(&ice);
-        }
-        let pc = match RtcPeerConnection::new_with_configuration(&config) {
+        let pc = match RtcPeerConnection::new_with_configuration(&self.config()) {
             Ok(pc) => pc,
             Err(e) => return warn(&format!("call to {}", id.0), &e),
         };
@@ -116,6 +140,7 @@ impl Calls {
                 voice,
                 cam_out: None,
                 pending: false,
+                restart: false,
                 cam_in: None,
                 share_out: Vec::new(),
                 share_in: None,
@@ -232,12 +257,11 @@ impl Calls {
             self.tune(peer);
         }
         self.negotiate(&from, false).await; // what was added while that exchange ran
-        if self
-            .peers
-            .get_mut(&from)
-            .is_some_and(|p| std::mem::take(&mut p.pending))
+        if let Some(peer) = self.peers.get_mut(&from)
+            && std::mem::take(&mut peer.pending)
         {
-            self.offer(&from, false).await;
+            let restart = std::mem::take(&mut peer.restart);
+            self.offer(&from, restart).await;
         }
     }
 
@@ -262,7 +286,12 @@ impl Calls {
         let pc = peer.pc.clone();
         if pc.signaling_state() != RtcSignalingState::Stable {
             peer.pending = true;
+            peer.restart |= restart;
             return;
+        }
+        // the logins this call began with may have run out by now
+        if restart && let Err(e) = pc.set_configuration_with_configuration(&self.config()) {
+            warn(&format!("new ICE servers for {}", id.0), &e);
         }
         let options = RtcOfferOptions::new();
         options.set_ice_restart(restart);

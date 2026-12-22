@@ -209,7 +209,7 @@
             <output>{text(m.ears.volume)}</output>
             <button class="icon" aria-pressed={m.ears.muted} aria-label={`Mute ${m.name} for me`} onclick={() => ears(m, { muted: !m.ears.muted })}><Icon name={m.ears.muted ? 'volume-x' : 'volume-2'} /></button>
           </div>
-          {#if call.instruments.includes(m.id)}
+          {#if call.instruments.includes(m.callId)}
             <div class="row">
               <input type="range" {@attach reset(0)} disabled={iphone && !speaker.on} min={FLOOR} max="0" step="1" aria-label={`${m.name}'s instrument`} value={toDb(m.ears.instrument_volume)} oninput={(e) => ears(m, { instrument_volume: toVol(+e.currentTarget.value), instrument_muted: false })} />
               <output>{text(m.ears.instrument_volume)}</output>

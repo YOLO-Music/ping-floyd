@@ -9,8 +9,8 @@
 
   let { onclose } = $props();
   const here = $derived(myVoice());
-  const sharers = $derived(core.people.members.filter((m) => !m.isMe && m.voice === here && core.room.call.shares.includes(m.id)));
-  const watched = $derived(sharers.find((m) => watching.ids.includes(m.id)));
+  const sharers = $derived(core.people.members.filter((m) => !m.isMe && m.voice === here && core.room.call.shares.includes(m.callId)));
+  const watched = $derived(sharers.find((m) => watching.ids.includes(m.callId)));
   let video = $state();
   // who watches our share (their chips): pf-wasm hears it from each friend's watch signal, so ask while we share
   let watchers = $state([]);
@@ -24,12 +24,12 @@
     const t = setInterval(poll, 1000);
     return () => clearInterval(t);
   });
-  const watchedBy = $derived(core.people.members.filter((m) => watchers.includes(m.id)));
+  const watchedBy = $derived(core.people.members.filter((m) => watchers.includes(m.callId)));
 
   // one viewer at a time (a phone's bandwidth): picking a friend stops watching the last
   const pick = (m) => {
-    for (const id of watching.ids) if (id !== m.id) watch(id, false);
-    if (!watching.ids.includes(m.id)) watch(m.id, true);
+    for (const id of watching.ids) if (id !== m.callId) watch(id, false);
+    if (!watching.ids.includes(m.callId)) watch(m.callId, true);
   };
   // shortcut: the fader's floor is -60 dB (silence), as the mixer's
   const FLOOR = -60;
@@ -56,7 +56,7 @@
       {/if}
       {#if watched}
         <!-- the picture only: the share's sound plays on its own element, at the volume below -->
-        <video class="share-video" autoplay muted playsinline aria-label={`${watched.name}'s screen`} bind:this={video} {@attach (v) => { v.srcObject = shareOf(watched.id) ?? null; }}></video>
+        <video class="share-video" autoplay muted playsinline aria-label={`${watched.name}'s screen`} bind:this={video} {@attach (v) => { v.srcObject = shareOf(watched.callId) ?? null; }}></video>
         <div class="row">
           <button class="icon" aria-label="Full screen" onclick={full}><Icon name="maximize" /></button>
           <input type="range" {@attach reset(0)} min={FLOOR} max="0" step="1" aria-label={`${watched.name}'s share sound`} value={toDb(watched.ears.share_volume ?? 1)} oninput={(e) => ears(watched, { share_volume: toVol(+e.currentTarget.value), share_muted: false })} />
@@ -65,7 +65,7 @@
             ><Icon name={watched.ears.share_muted ? 'volume-x' : 'volume-2'} /></button
           >
         </div>
-        <button onclick={() => watch(watched.id, false)}>Stop watching</button>
+        <button onclick={() => watch(watched.callId, false)}>Stop watching</button>
       {/if}
     </section>
 

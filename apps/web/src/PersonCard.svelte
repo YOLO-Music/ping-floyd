@@ -17,7 +17,7 @@
   const rooms = $derived((lite.rev, core.people, card ? alsoIn(card.id) : []));
   const live = $derived(core.people.members.find((m) => m.id === card.id) ?? card); // the roster is replaced on every update
   const inVoice = $derived(!live.isMe && !!live.voice);
-  const hasCamera = $derived(!live.isMe && core.room.call.cameras.includes(live.id));
+  const hasCamera = $derived(!live.isMe && core.room.call.cameras.includes(live.callId));
   // iPhone Safari can put only a video itself in full screen
   const full = (v) => (v.requestFullscreen?.() ?? v.webkitEnterFullscreen?.())?.catch?.(() => {});
   let video = $state();
@@ -59,11 +59,11 @@
       {/if}
       {#if inVoice}
         <div class="chips-row"><Delay id={card.id} /></div>
-        <DelayGraph id={card.id} />
+        <DelayGraph id={live.callId} />
         <Faders friend={live} />
       {/if}
       {#if hasCamera}
-        <video class="cam-video" autoplay muted playsinline aria-label={`${card.name}'s camera`} bind:this={video} {@attach (v) => { camera.rev; v.srcObject = cameraOf(card.id) ?? null; }}></video>
+        <video class="cam-video" autoplay muted playsinline aria-label={`${card.name}'s camera`} bind:this={video} {@attach (v) => { camera.rev; v.srcObject = cameraOf(live.callId) ?? null; }}></video>
         <button class="full" onclick={() => full(video)}><Icon name="maximize" /> Full screen</button>
       {/if}
       <div class="card-buttons">
