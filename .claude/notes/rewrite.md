@@ -1,6 +1,6 @@
 # The Rust rewrite ("Ping Floyd Next"): handoff
 
-**GATE: do not start the rewrite (no `rewrite` branch, no code, no scaffolding PRs) until the owner explicitly says go on issue #869. That holds even after 0.12.0 ships. Until then this file is a plan only.**
+**Started:** the owner said go on 2026-12-16 (#869), and the work is on `rewrite`. This file is the original plan. To carry the work on, start with `mac-handoff.md`.
 
 This file is self-contained: an agent on any Windows or Mac computer, with no access to earlier sessions, can follow it. Where it came from: issue #869. That issue holds the research comments ("Plan", "Follow-up: the options ranked on performance alone", "Stack decision") and the owner's notes that follow them ("Decided", "Locked in", "Gate"). Read #869 for the sources behind each claim. Anything marked **unverified** below has no published measurement; we measure or spike it ourselves.
 
