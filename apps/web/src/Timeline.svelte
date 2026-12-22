@@ -10,13 +10,13 @@
   import { dbText } from './db.js';
   import Sheet from './Sheet.svelte';
   import NoteCard from './NoteCard.svelte';
-  import { notesView, toggleNotes, songNotes, drawn, barOf } from './jam-notes.svelte.js';
+  import { songNotes, drawn, barOf, showSide } from './jam-notes.svelte.js';
   import { colorOf } from './tint.js';
   import { onColor } from './appearance.js';
   import { longpress } from './longpress.js';
   import Icon from './Icon.svelte';
 
-  let { song } = $props();
+  let { song, zoom } = $props();
   const RATE = 48000;
   const PPQ = 480; // a MIDI region's ticks per beat
   const COLORS = ['#ff7b7b', '#ff9f43', '#f5c542', '#a3e635', '#4ade80', '#2dd4bf', '#38bdf8', '#7fa7ff', '#b69bff', '#d68cff', '#ff7eb6', '#c7ccd4'];
@@ -29,7 +29,6 @@
 
   let scroller = $state();
   let room = $state(600); // the lanes' width on screen
-  let zoom = $state(1);
   const bars = $derived(Math.max(8, Math.ceil(Math.max(player.len, player.loop?.[1] ?? 0) / bar) + 1));
   const pps = $derived((Math.max(room, 200) / (bars * bar)) * zoom); // pixels per second: the whole song fits at zoom 1
   const width = $derived(bars * bar * pps);
@@ -98,7 +97,6 @@
 
   // notes: one on a track or a region is a pin with its writer's face in that lane; the others are flags on the ruler
   const notes = $derived(songNotes(song));
-  const openNotes = $derived(notes.filter((n) => !n.done).length);
   const shownNotes = $derived(notes.filter((n) => drawn(song, n)));
   const flags = $derived(shownNotes.filter((n) => n.lane === null && !n.done).map((n) => ({ id: n.id, text: n.text, by: n.by, at: n.from / RATE, len: (n.len ?? 0) / RATE })));
   const PIN = 44; // a pin's target; pins closer than this in a lane are one, with a count
@@ -129,6 +127,7 @@
   async function acted(next) {
     pinned = null;
     if (!next) return;
+    if (!ui.phone) showSide('notes');
     await tick();
     const box = document.querySelector(next === 'box' ? '.notes form input' : '.notes .confirm-bar button');
     box?.scrollIntoView({ block: 'center' });
@@ -184,14 +183,7 @@
   {/each}
 {/snippet}
 
-<div class="zoom">
-  <span class="hint">{song.tracks.length} {song.tracks.length === 1 ? 'track' : 'tracks'}</span>
-  <button class="chip show-notes" aria-pressed={!notesView.hidden} onclick={toggleNotes} title="Pins and flags on the timeline, on this device only"><Icon name="message-square" /> {notesView.hidden ? 'Notes hidden' : 'Notes'}{openNotes ? ` · ${openNotes}` : ''}</button>
-  <button class="chip" aria-label="Zoom out" disabled={zoom <= 1} onclick={() => (zoom = Math.max(1, zoom / 2))}>−</button>
-  <button class="chip" aria-label="Zoom in" disabled={zoom >= 16} onclick={() => (zoom *= 2)}>+</button>
-</div>
-
-<div class="timeline" bind:this={scroller} {@attach watch} style:--head="{head}px">
+<div class="timeline" class:fill={!ui.phone} class:marked={(song.markers ?? []).length > 0 || flags.length > 0} bind:this={scroller} {@attach watch} style:--head="{head}px">
   <div class="sheet-of" style:width="{head + width}px">
     <div class="row ruler-row">
       <div class="head corner"></div>
@@ -281,10 +273,17 @@
         <li class="empty">No tracks yet.</li>
       {/each}
     </ul>
+    {#if !ui.phone}
+      <!-- empty lanes carry the grid down to the bottom -->
+      <div class="row rest">
+        <div class="head"></div>
+        <div class="rest-lane" style:width="{width}px" style:background-size="{bar * pps}px 100%"><p class="hint where">{time(player.len)} long. Edit and import in the desktop app.</p></div>
+      </div>
+    {/if}
     <div class="at" style:left="{head + player.pos * pps}px" aria-hidden="true"></div>
   </div>
 </div>
-<p class="hint where">{time(player.len)} long. Edit and import in the desktop app.</p>
+{#if ui.phone}<p class="hint where">{time(player.len)} long. Edit and import in the desktop app.</p>{/if}
 
 {#if pinnedNotes.length}
   <Sheet label={pinnedNotes.length > 1 ? 'Notes here' : `Note by ${pinnedNotes[0].by}`} onclose={() => (pinned = null)}>
@@ -304,10 +303,6 @@
 {/if}
 
 <style>
-  .zoom { display: flex; align-items: center; gap: 8px; padding: 0 12px 4px; }
-  .zoom .hint { margin-right: auto; }
-  .show-notes { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-  .show-notes[aria-pressed='true'] { border-color: var(--accent); }
   .pin { position: absolute; bottom: 0; width: 44px; height: 44px; padding: 0; background: none; display: grid; place-items: center; z-index: 1; }
   .face { width: 24px; height: 24px; box-sizing: border-box; border-radius: 50%; border: 2px solid; display: grid; place-items: center; font-size: 11px; font-weight: 700; box-shadow: 0 0 0 1px var(--bg-2); }
   .count { position: absolute; top: 2px; right: 0; min-width: 16px; border-radius: 8px; background: var(--bg-3); color: var(--fg); font-size: 11px; line-height: 16px; }
@@ -315,19 +310,32 @@
   .pin-sheet { display: grid; gap: 8px; }
   .pin-note + .pin-note { border-top: 1px solid var(--bg-3); padding-top: 8px; }
   .timeline { overflow-x: auto; flex: none; margin: 0 0 4px; border-block: 1px solid var(--bg-3); }
+  /* the ruler: the loop's strip, the bar numbers, and a row for markers and note flags only when there are some */
+  .timeline { --brace: 32px; --nums: 28px; --marks: 16px; }
+  .timeline.marked { --marks: 44px; }
+  .timeline.fill { flex: 1; min-height: 0; overflow: auto; margin: 0; border: 0; }
+  .fill .sheet-of { min-height: 100%; display: flex; flex-direction: column; }
+  .fill .ruler-row { position: sticky; top: 0; z-index: 4; background: var(--bg); }
+  .rest { flex: 1; min-height: 28px; border-top: 1px solid var(--bg-3); }
+  .rest-lane { flex: none; background-image: linear-gradient(90deg, var(--bg-3) 1px, transparent 1px); }
+  .rest .where { position: sticky; left: var(--head); width: max-content; margin: 6px 0; }
+  @media (pointer: fine) {
+    .fill { --brace: 14px; --nums: 22px; --marks: 0px; }
+    .fill.marked { --marks: 24px; }
+  }
   .sheet-of { position: relative; }
   .row { display: flex; }
   .head { position: sticky; left: 0; z-index: 3; width: var(--head); flex: none; background: var(--bg-2); border-right: 1px solid var(--bg-3); display: flex; flex-direction: column; justify-content: center; min-width: 0; }
-  .ruler { position: relative; height: 80px; flex: none; }
-  .brace-zone { position: absolute; inset: 0 0 auto; height: 32px; touch-action: none; cursor: crosshair; background: var(--bg-3); }
-  .brace { position: absolute; top: 4px; height: 24px; background: #5c5638; border-radius: 4px; cursor: grab; }
+  .ruler { position: relative; height: calc(var(--brace) + var(--nums) + var(--marks)); flex: none; }
+  .brace-zone { position: absolute; inset: 0 0 auto; height: var(--brace); touch-action: none; cursor: crosshair; background: var(--bg-3); }
+  .brace { position: absolute; top: 2px; height: calc(var(--brace) - 4px); background: #5c5638; border-radius: 4px; cursor: grab; }
   .brace.on { background: #f0b232; }
-  .playhead { position: absolute; inset: 32px 0 0; cursor: pointer; background-image: linear-gradient(90deg, #6d6f78 1px, transparent 1px), linear-gradient(90deg, #6d6f78 1px, transparent 1px); background-repeat: repeat-x; background-position: left bottom; }
+  .playhead { position: absolute; inset: var(--brace) 0 0; cursor: pointer; background-image: linear-gradient(90deg, #6d6f78 1px, transparent 1px), linear-gradient(90deg, #6d6f78 1px, transparent 1px); background-repeat: repeat-x; background-position: left bottom; }
   .num { position: absolute; top: 2px; padding-left: 3px; font-size: 12px; color: var(--muted); pointer-events: none; }
-  .mark, .flag { position: absolute; bottom: 0; min-height: var(--tap); min-width: var(--tap); padding: 0 4px; font-size: 12px; max-width: 120px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .flag { bottom: auto; top: 32px; background: var(--accent); color: var(--on-accent, #fff); border-radius: 4px 4px 4px 0; }
+  .mark, .flag { position: absolute; bottom: 0; min-height: var(--marks); min-width: var(--tap); padding: 0 4px; font-size: 12px; max-width: 120px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .flag { background: var(--accent); color: var(--on-accent, #fff); border-radius: 4px 4px 4px 0; }
   .flag :global(svg) { width: 12px; height: 12px; }
-  .band { position: absolute; top: 32px; height: 4px; background: var(--accent); pointer-events: none; }
+  .band { position: absolute; top: var(--brace); height: 4px; background: var(--accent); pointer-events: none; }
   .tracks { list-style: none; margin: 0; padding: 0; }
   .track { border-top: 1px solid var(--bg-3); }
   .track.muted .lane { opacity: 0.45; }
@@ -349,7 +357,7 @@
   .region path { stroke: var(--tc); stroke-width: 1px; vector-effect: non-scaling-stroke; }
   .midi { position: relative; flex: 1; margin: 2px 0; }
   .midi i { position: absolute; height: 3px; background: var(--tc); }
-  .at { position: absolute; top: 32px; bottom: 0; width: 2px; margin-left: -1px; background: var(--fg); pointer-events: none; z-index: 2; }
+  .at { position: absolute; top: var(--brace); bottom: 0; width: 2px; margin-left: -1px; background: var(--fg); pointer-events: none; z-index: 2; }
   .takes { list-style: none; margin: 0; padding: 4px 12px 8px; display: grid; gap: 4px; position: sticky; left: 0; width: min(420px, 90vw); }
   .takes li { display: flex; justify-content: space-between; gap: 8px; }
   .sheet-takes { position: static; width: auto; }
