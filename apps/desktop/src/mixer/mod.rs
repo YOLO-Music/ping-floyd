@@ -33,19 +33,17 @@ use tokio::sync::{mpsc, watch};
 use self::engine::Engine;
 use self::meter::Meter;
 pub use self::saved::FileStorage;
-use crate::palette::pal;
+use crate::palette::{AMBER, GREEN, RED, pal};
 use crate::views::ears::Track;
 use crate::views::{
     ChannelNext, ChannelPrev, FocusNext, FocusPrev, OpenSettings, OpenShortcuts, OpenSwitcher, Shell, UnreadNext,
     UnreadPrev, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::widgets::a11y::{Announcer, FocusRule, disclosure, focus_ring};
+use crate::widgets::icon;
 use crate::widgets::strip::readout_color;
 use crate::widgets::{TextInput, fader, row_face};
 
-const LIT: u32 = 0x00a6_e3a1;
-const AMBER: u32 = 0x00f9_e2af;
-const RED: u32 = 0x00f3_8ba8;
 /// The meters' rate (ADR-026).
 const FRAME: Duration = Duration::from_millis(33);
 /// Today's converter clip: the raw input at −0.1 dBFS or more, before the trim.
@@ -844,7 +842,7 @@ pub(crate) fn picked_chip(
 pub(crate) fn x_chip(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
     face(chip_of(id, label), false)
         .px_1()
-        .child(crate::widgets::icon("x", 12., rgb(pal().muted)))
+        .child(icon("x", 12., rgb(pal().muted)))
 }
 
 fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
@@ -856,6 +854,20 @@ fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui
         .aria_label(label)
         .focusable()
         .tab_stop(true)
+}
+
+/// A `chip` with an icon before its words (none: an icon-only chip).
+pub(crate) fn icon_chip(
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    name: &'static str,
+    text: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    let chip = face(chip_of(id, label), false)
+        .gap_1()
+        .justify_center()
+        .child(icon(name, 12., rgb(pal().text)));
+    if text.is_empty() { chip.px_1() } else { chip.child(text) }
 }
 
 /// A small control of the console (a toolbar button or one choice of a row): the lamp's face, 22 px; `on` is picked.
@@ -989,7 +1001,7 @@ impl Render for MixerWindow {
                 .children(self.render_apps(cx))
         } else {
             div().id("add-closed").child(
-                chip("add", "Add input".into(), "＋ Add input".into())
+                icon_chip("add", "Add input".into(), "plus", "Add input")
                     .track_focus(&self.add_focus)
                     .aria_disabled(!self.vm.can_add)
                     .on_click(move |_, _, cx| {
