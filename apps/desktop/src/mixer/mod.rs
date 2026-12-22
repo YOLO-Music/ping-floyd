@@ -818,12 +818,16 @@ impl Render for MixerWindow {
                 if e.keystroke.key == "escape"
                     && (m.open.is_some() || m.adding || m.scenes.is_some() || m.question.is_some())
                 {
-                    m.question = None;
-                    m.open = None;
-                    m.scenes = None;
-                    m.adding = false;
-                    m.apps = None;
+                    // the topmost one only: the question, a strip's popover, Add input's chooser, the Scenes panel
+                    if m.question.take().is_none() && m.open.take().is_none() {
+                        if std::mem::take(&mut m.adding) {
+                            m.apps = None;
+                        } else {
+                            m.scenes = None;
+                        }
+                    }
                     m.keep_name(cx);
+                    cx.stop_propagation();
                     cx.notify();
                 }
             }))

@@ -105,6 +105,7 @@ impl JamView {
             .flex_col()
             .gap_1()
             .p_2()
+            .flex_none()
             .max_h(u(160.))
             .overflow_y_scroll()
             .accessibility_id(crate::widgets::SCROLLS)

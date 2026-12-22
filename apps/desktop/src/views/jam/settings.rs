@@ -1,7 +1,7 @@
 //! Song settings (#629), the gear's menu: what everyone hears (saved in the song, or played for the channel) on the
 //! left, what is yours on this device on the right.
 use gpui::{
-    App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    App, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, rgb,
 };
 use pf_core::jam::state::JamCmd;
@@ -12,7 +12,6 @@ use super::{Ask, JamView, btn, lcd, side, u};
 use crate::mixer::look::{line, shadow};
 use crate::palette::pal;
 use crate::widgets::lamp::lamp;
-use crate::widgets::picker::{Choice, Content, Face, Picked, Picker, Section};
 use crate::widgets::segmented::{segment, segment_off};
 use crate::widgets::switch::switch;
 use crate::widgets::tooltip::tip;
@@ -23,60 +22,62 @@ const ROOTS: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A",
 /// Your click's level while you have picked none.
 pub(super) const CLICK_LEVEL: f64 = 0.5;
 
-/// The key's picker, made with the menu.
-pub(super) fn key_picker(cx: &mut Context<JamView>) -> Entity<Picker> {
-    let me = cx.weak_entity();
-    cx.new(|cx| {
-        Picker::new(
-            move |picked, _, cx| {
-                if let Picked::Row(key) = picked {
-                    me.update(cx, |s, cx| s.edit_song("key", json!(key), cx)).ok();
-                }
-            },
-            cx,
-        )
-    })
+/// `key`'s note (its place in [`ROOTS`]) and whether it is minor; none for no key, or another app's own text.
+fn key_parts(key: &str) -> Option<(usize, bool)> {
+    let (root, minor) = key.strip_suffix('m').map_or((key, false), |r| (r, true));
+    ROOTS.iter().position(|r| *r == root).map(|at| (at, minor))
 }
 
-/// "No key", the 12 major and the 12 minor ones. A key off the list (another app's text) shows on the button.
-fn key_list(key: &str, off: bool) -> Content {
-    let row = |k: String| {
-        let name = if k.is_empty() { "No key".to_owned() } else { k.clone() };
-        Choice {
-            label: format!("Key {name}"),
-            name,
-            picked: k == key,
-            key: k,
-            ..Choice::default()
-        }
+/// The song's key: its note in two rows of six, then none, major or minor.
+fn key_rows(key: &str, off: bool, cx: &mut Context<JamView>) -> gpui::Div {
+    let now = key_parts(key);
+    let minor = now.is_some_and(|k| k.1);
+    let pick = move |s: &mut JamView, root: usize, cx: &mut Context<JamView>| {
+        let key = format!("{}{}", ROOTS[root], if minor { "m" } else { "" });
+        s.edit_song("key", json!(key), cx);
     };
-    let section = |heading: &str, rows: Vec<Choice>| Section {
-        heading: heading.to_owned(),
-        folded: false,
-        rows,
+    let notes = |id: &'static str, from: usize, cx: &mut Context<JamView>| {
+        let list: [(Option<usize>, &'static str); 6] = std::array::from_fn(|i| (Some(from + i), ROOTS[from + i]));
+        let pick = move |s: &mut JamView, to: Option<usize>, cx: &mut Context<JamView>| {
+            pick(s, to.unwrap_or(0), cx);
+        };
+        choices(div().flex().gap_1(), id, now.map(|k| k.0), &list, off, pick, cx)
     };
-    let shown = if key.is_empty() { "—" } else { key };
-    Content {
-        face: Face {
-            lines: (shown.to_owned(), String::new()),
-            label: format!("Key: {shown}"),
-            tip: "The song's key, for everyone".to_owned(),
-            selector: "jam-set-key".to_owned(),
-            warn: None,
-            // the reason is at the top of the column
-            locked: off.then(String::new),
-            small: true,
-        },
-        title: "Key".to_owned(),
-        sections: vec![
-            section("", vec![row(String::new())]),
-            section("Major", ROOTS.iter().map(|r| row((*r).to_owned())).collect()),
-            section("Minor", ROOTS.iter().map(|r| row(format!("{r}m"))).collect()),
-        ],
-        note: None,
-        empty: String::new(),
-        foot: Vec::new(),
-    }
+    let kinds = [
+        (Some(None), "No key"),
+        (Some(Some(false)), "Major"),
+        (Some(Some(true)), "Minor"),
+    ];
+    let kind = if key.is_empty() {
+        Some(None)
+    } else {
+        now.map(|k| Some(k.1))
+    };
+    let root = now.map_or(0, |k| k.0);
+    let pick_kind = move |s: &mut JamView, to: Option<Option<bool>>, cx: &mut Context<JamView>| {
+        let key = to.flatten().map_or_else(String::new, |minor| {
+            format!("{}{}", ROOTS[root], if minor { "m" } else { "" })
+        });
+        s.edit_song("key", json!(key), cx);
+    };
+    let rows = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(notes("jam-set-key-a", 0, cx))
+        .child(notes("jam-set-key-b", 6, cx))
+        .child(choices(
+            div().flex().gap_1(),
+            "jam-set-key-kind",
+            kind,
+            &kinds,
+            off,
+            pick_kind,
+            cx,
+        ))
+        // a key off the list (another app's text) still shows
+        .children((!key.is_empty() && now.is_none()).then(|| quiet_line(key.to_owned())));
+    row("Key").items_start().child(rows)
 }
 
 /// A row of the menu: its controls start at the same edge as every other row's.
@@ -221,9 +222,8 @@ impl JamView {
     }
 
     /// Key, count-in, default loop and who edits.
-    fn settings_song(&self, b: &lcd::Bars, off: bool, cx: &mut Context<Self>) -> gpui::Div {
+    fn settings_song(&self, off: bool, cx: &mut Context<Self>) -> gpui::Div {
         let key = self.song_key().unwrap_or("").to_owned();
-        b.key.update(cx, |p, _| p.set(key_list(&key, off)));
         let count = choices(
             row("Count-in"),
             "jam-set-song-count",
@@ -284,7 +284,7 @@ impl JamView {
             .flex_col()
             .items_start()
             .gap_2()
-            .child(row("Key").child(div().w(u(120.)).child(b.key.clone())))
+            .child(key_rows(&key, off, cx))
             .child(count)
             .child(looped)
             .child(who)
@@ -391,7 +391,7 @@ impl JamView {
             .child(row("Name").child(name))
             .child(tempo)
             .child(meter)
-            .child(self.settings_song(b, off, cx))
+            .child(self.settings_song(off, cx))
             .child(click_all)
             .child(quiet_line(self.sync_status()))
             .child(live(
@@ -512,21 +512,15 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::super::window_tests::{draw, jam, jam_window, open};
-    use super::key_list;
+    use super::key_parts;
     use crate::views::harness::Harness;
 
     #[test]
-    fn the_keys_are_none_and_24_and_another_apps_text_still_shows() {
-        let c = key_list("F#m", false);
-        let rows: Vec<_> = c.sections.iter().flat_map(|s| &s.rows).collect();
-        assert_eq!(rows.len(), 25);
-        assert_eq!(
-            rows.iter().filter(|r| r.picked).map(|r| &r.key).collect::<Vec<_>>(),
-            ["F#m"]
-        );
-        let other = key_list("D dorian", false);
-        assert_eq!(other.face.lines.0, "D dorian");
-        assert!(other.sections.iter().flat_map(|s| &s.rows).all(|r| !r.picked));
+    fn a_key_is_a_note_and_major_or_minor() {
+        assert_eq!(key_parts("F#m"), Some((6, true)));
+        assert_eq!(key_parts("Bb"), Some((10, false)));
+        assert_eq!(key_parts(""), None);
+        assert_eq!(key_parts("D dorian"), None, "another app's text");
     }
 
     /// The menu open on a song with `extra` fields, `lock` held on it.
@@ -564,25 +558,45 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_key_is_picked_from_the_list_over_the_menu(cx: &mut TestAppContext) {
-        let (mut h, mut v) = menu("set-key", &json!({}), None, cx);
+    fn a_key_is_picked_with_its_note_and_minor(cx: &mut TestAppContext) {
+        let (mut h, mut v) = menu("set-key", &json!({ "key": "D" }), None, cx);
         assert!(v.debug_bounds("jam-set-why").is_none());
         assert!(v.debug_bounds("jam-set-loop-clear").is_none(), "nothing to clear");
-        click(&mut v, "jam-set-key");
-        click(&mut v, "Key C#");
+        click(&mut v, "jam-set-key-a-1");
         assert_eq!(edits(&mut h), [json!({ "do": "edit", "key": "C#" })]);
+        click(&mut v, "jam-set-key-kind-2");
+        assert_eq!(edits(&mut h), [json!({ "do": "edit", "key": "Dm" })]);
         click(&mut v, "jam-set-editors-1");
         assert_eq!(edits(&mut h).len(), 0, "not the maker");
+    }
+
+    #[gpui::test]
+    fn escape_closes_song_settings_and_the_gear_has_the_keys_again(cx: &mut TestAppContext) {
+        let (h, mut v) = jam_window("set-escape", &json!([]), cx);
+        click(&mut v, "jam-bars");
+        let focused = |v: &mut VisualTestContext| jam(&h, v, |_, w, cx| w.focused(cx));
+        let gear = focused(&mut v);
+        v.simulate_keystrokes("tab");
+        draw(&mut v);
+        assert_ne!(focused(&mut v), gear);
+        v.simulate_keystrokes("escape");
+        draw(&mut v);
+        assert!(jam(&h, &mut v, |j, _, _| j.bars.is_none()));
+        assert_eq!(focused(&mut v), gear);
     }
 
     #[gpui::test]
     fn the_songs_controls_are_off_for_who_may_not_edit_and_say_why(cx: &mut TestAppContext) {
         let (mut h, mut v) = menu("set-closed", &json!({ "editors": "creator" }), None, cx);
         assert!(v.debug_bounds("jam-set-why").is_some());
-        for what in ["jam-set-bpm-up", "jam-set-song-count-2", "jam-set-loop", "jam-set-key"] {
+        for what in [
+            "jam-set-bpm-up",
+            "jam-set-song-count-2",
+            "jam-set-loop",
+            "jam-set-key-a-1",
+        ] {
             click(&mut v, what);
         }
-        assert!(v.debug_bounds("Key C#").is_none(), "the list stays shut");
         assert_eq!(edits(&mut h).len(), 0);
         click(&mut v, "jam-set-delete");
         assert!(jam(&h, &mut v, |j, _, _| j.ask.is_none()), "not yours to delete");

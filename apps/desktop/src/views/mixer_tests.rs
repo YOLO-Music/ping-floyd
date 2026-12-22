@@ -191,6 +191,35 @@ fn the_keyboard_stays_in_an_open_popover_and_goes_back_to_what_opened_it(cx: &mu
 }
 
 #[gpui::test]
+fn escape_closes_the_topmost_thing_first_and_gives_the_focus_back(cx: &mut TestAppContext) {
+    let o = open("mixer-escape", cx);
+    let mixer = o.window(cx);
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    let shown = |v: &mut VisualTestContext| mixer.update(v, |m, _, _| (m.shown.2, m.open.is_some())).unwrap();
+    let enter = |v: &mut VisualTestContext| {
+        v.simulate_keystrokes("enter");
+        v.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        v.run_until_parked();
+    };
+    click(&mut v, "Scenes");
+    click(&mut v, "name-0");
+    assert_eq!(shown(&mut v), (true, true));
+    v.simulate_keystrokes("escape");
+    v.run_until_parked();
+    assert_eq!(shown(&mut v), (true, false), "the popover first");
+    click(&mut v, "Scenes");
+    v.run_until_parked();
+    click(&mut v, "Scenes");
+    v.simulate_keystrokes("escape");
+    v.run_until_parked();
+    assert_eq!(shown(&mut v), (false, false));
+    enter(&mut v); // on the button that opened it
+    assert_eq!(shown(&mut v), (true, false), "the focus was back on Scenes");
+}
+
+#[gpui::test]
 fn replace_opens_the_plug_in_list_grouped_by_maker_and_searched(cx: &mut TestAppContext) {
     let mut o = open("mixer-plugins", cx);
     let mut vm = two_strips();

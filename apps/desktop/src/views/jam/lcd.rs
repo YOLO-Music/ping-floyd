@@ -329,7 +329,8 @@ fn bar_end(range: (f64, f64), end: bool, v: f64, inclusive: bool, step: f64, bar
 
 /// The ⚙ row while open: Loop from and through, Punch in and out, and the numbers last written into them.
 pub(super) struct Bars {
-    pub(super) key: Entity<crate::widgets::picker::Picker>,
+    /// What had the keyboard when it opened: it gets it back.
+    back: Option<gpui::FocusHandle>,
     pub(super) inputs: [Entity<TextInput>; 4],
     pub(super) name: Entity<TextInput>,
     /// The song's name as the box last heard it, and what was last sent from the box.
@@ -351,10 +352,10 @@ impl JamView {
     pub(super) fn toggle_bars(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         if self.bars.is_some() {
-            self.name_apply(cx);
-            self.bars = None;
+            self.close_settings(window, cx);
             return;
         }
+        let back = window.focused(cx);
         let me = cx.weak_entity();
         let inputs = [
             "Loop from bar",
@@ -391,7 +392,7 @@ impl JamView {
         let f = name.read(cx).focus_handle(cx);
         let name_left = cx.on_blur(&f, window, |s, _, cx| s.name_apply(cx));
         self.bars = Some(Bars {
-            key: super::settings::key_picker(cx),
+            back,
             name,
             name_seen: std::cell::RefCell::default(),
             inputs,
@@ -399,6 +400,19 @@ impl JamView {
             _left: left,
             _name_left: name_left,
         });
+    }
+
+    /// Closes Song settings, keeping what was typed, and gives the keyboard back. Whether it was open.
+    pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.bars.is_none() {
+            return false;
+        }
+        self.name_apply(cx);
+        if let Some(b) = self.bars.take() {
+            window.focus(b.back.as_ref().unwrap_or(&self.focus), cx);
+        }
+        cx.notify();
+        true
     }
 
     /// Applies every field that was changed since it was written (Enter in one, or leaving it).

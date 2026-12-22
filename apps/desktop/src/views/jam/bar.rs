@@ -227,6 +227,7 @@ impl JamView {
             self.bars.is_some(),
             pal().accent,
         )
+        .debug_selector(|| "jam-bars".into())
         .on_click(cx.listener(|s, _, w, cx| s.toggle_bars(w, cx)));
         let click_menu = div()
             .absolute()

@@ -76,7 +76,9 @@ impl JamView {
             .role(Role::Group)
             .aria_label(SharedString::from(format!("Piano roll: {}", r.name)))
             .h(u(height))
-            .flex_none()
+            // a short window takes it from the notes, never the last track row
+            .flex_shrink(1.)
+            .min_h(u(HEIGHT.0))
             .flex()
             .flex_col()
             .bg(rgb(pal().panel))
