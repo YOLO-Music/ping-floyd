@@ -179,7 +179,13 @@ fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
         );
     }
     if t.connecting {
-        out.push(div().text_color(rgb(colors[1])).child("Connecting…").into_any_element());
+        // a narrow row cuts it with dots, not mid-letter
+        let word = div()
+            .min_w(gpui::px(0.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis();
+        out.push(word.text_color(rgb(colors[1])).child("Connecting…").into_any_element());
     }
     if let (Some(d), Some(level), Some(text)) = (&t.delay, t.bars, &t.tip) {
         out.push(
