@@ -1794,6 +1794,10 @@ async function inboxAcross() {
     await fill(p, '[aria-label=Username]', name);
     await fill(p, '[aria-label=Password]', 'a long enough pw 1');
     await p.evaluate(`$('.acct-form').requestSubmit()`);
+    // rooms kept on this device are asked about too
+    const keep = `$$('.sheet button').find((b) => b.textContent.trim() === 'Keep them here')`;
+    await p.until(`return !!$('[data-recovery]') || !!${keep}`, 30000);
+    await p.evaluate(`${keep}?.click()`);
     await p.until(`return !!$('[data-recovery]')`, 30000);
     await clickText(p, '.sheet button', 'I saved it');
     await p.key('Escape');
@@ -1813,6 +1817,7 @@ async function inboxAcross() {
   await enter(z, 'annex', 'ann');
   await click(o, '.room-icon[title="depot"]');
   await inRoom(o, 'depot');
+  await o.evaluate(`$$('.sidebar .chan')[0].click()`); // the inbox hides the members
   await o.until(`return $$('.members .person').some((p) => p.textContent.includes('ann'))`, 20000);
   await o.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
   await o.until(`return !!$('.person-card')`);
