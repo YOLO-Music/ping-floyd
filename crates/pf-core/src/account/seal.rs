@@ -11,8 +11,8 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use serde::{Deserialize, Serialize};
 
 const ITERATIONS: u32 = 600_000;
-/// The envelope's ciphertext cap, as `sealedOf`'s default.
-const SEALED_MAX: usize = 12_000;
+/// The envelope's ciphertext cap: the server's largest, the racks' (`RACKS_MAX` in `server/accounts.ts`).
+const SEALED_MAX: usize = 132_000;
 
 /// base64url without padding; reading takes it with or without (as `atob` does).
 const B64: GeneralPurpose = GeneralPurpose::new(
@@ -47,12 +47,18 @@ struct Envelope {
 }
 
 /// An envelope as its canonical JSON, if it is one (`sealedOf`): `v1`, exactly those three fields, a 16-character IV and
-/// a ciphertext of 22 to 12,000 base64url characters.
+/// a ciphertext of 22 to [`SEALED_MAX`] base64url characters.
 pub(crate) fn sealed_of(v: &str) -> Option<String> {
     let b64 = |s: &str| s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
     let e: Envelope = serde_json::from_str(v).ok()?;
     let ok = e.enc == "v1" && e.iv.len() == 16 && b64(&e.iv) && (22..=SEALED_MAX).contains(&e.ct.len()) && b64(&e.ct);
     ok.then(|| serde_json::to_string(&e).ok()).flatten()
+}
+
+/// Whether a secret's value is an envelope, good or not: no plain secret starts with `{`, and the racks were never
+/// sent plain. One this device can't open is left alone, never stored as the value or sealed again.
+pub(crate) fn is_envelope(k: &str, v: &str) -> bool {
+    k == "racks" || v.trim_start().starts_with('{')
 }
 
 fn cipher(key: &str) -> Option<Aes256Gcm> {

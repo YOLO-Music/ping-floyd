@@ -684,3 +684,147 @@ async fn a_first_password_after_a_relaunch_checks_first_and_drops_nothing_sealed
     assert!(e.starts_with("Type your passphrase"), "{e}");
     assert!(!calls.lock().unwrap().iter().any(|w| w == "password"), "nothing sent");
 }
+
+type Shared<T> = Arc<Mutex<T>>;
+
+/// A fake account server that keeps a doc: a write replaces what it names, and every write's `set` is logged.
+fn keeping(doc: Value) -> (FakeHttp, Shared<Value>, Shared<Vec<Value>>) {
+    let doc = Arc::new(Mutex::new(doc));
+    let sets = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let (held, log) = (doc.clone(), sets.clone());
+    let http = FakeHttp::new(move |url, body| {
+        let (w, b) = what(url, body);
+        match w.as_str() {
+            "refresh" => ok(json!({"user": "sam", "device": "d", "discord": false})),
+            "login" => ok(json!({"token": TOKEN, "user": "sam", "ksalt": SALT})),
+            "settings" => {
+                let mut doc = held.lock().unwrap();
+                if let Some(set) = b.get("set").and_then(Value::as_object) {
+                    log.lock().unwrap().push(b["set"].clone());
+                    for (k, e) in set {
+                        doc[k] = e.clone();
+                    }
+                }
+                ok(json!({"settings": *doc, "ksalt": SALT, "racks": true}))
+            }
+            "password" => {
+                log.lock().unwrap().push(b["set"].clone());
+                ok(json!({"ok": true, "ksalt": SALT}))
+            }
+            "devices" => ok(json!({"devices": [], "pass": true, "discord": false})),
+            _ => None,
+        }
+    });
+    (http, doc, sets)
+}
+
+/// Racks as big as the app saves.
+fn big_racks() -> String {
+    format!(r#"{{"from":"PC","inputs":[],"pad":"{}"}}"#, "x".repeat(96 * 1024 - 60))
+}
+
+#[tokio::test(start_paused = true)]
+async fn racks_as_big_as_they_get_arrive_open_and_stay_openable_through_a_password_change() {
+    let pw = "old password";
+    let k = key(pw);
+    let racks = big_racks();
+    let (http, doc, sets) = keeping(json!({"racks": {"v": seal(&k, "racks", &racks), "t": 5}}));
+    let st = signed_in(pw);
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    assert_eq!(st.get("racks"), Some(racks.clone()));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(sets.lock().unwrap().is_empty(), "nothing goes back up");
+    assert_eq!(
+        testing::open(&k, "racks", doc.lock().unwrap()["racks"]["v"].as_str().unwrap()),
+        Some(racks.clone())
+    );
+    let next = "new password!";
+    core.commands
+        .send(AccountCommand::ChangePassword {
+            current: pw.into(),
+            next: next.into(),
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let sent = sets.lock().unwrap()[0]["racks"]["v"].as_str().unwrap().to_owned();
+    assert_eq!(testing::open(&key(next), "racks", &sent), Some(racks));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_envelope_this_device_cannot_open_is_never_taken_for_plain_text() {
+    let pw = "pw pw pw pw";
+    let long = format!(
+        r#"{{"enc":"v1","iv":"AE7j8ere4A22mmK5","ct":"{}"}}"#,
+        "A".repeat(200_000)
+    );
+    for bad in [
+        long,
+        r#"{"enc":"v1","iv":"sho"#.to_owned(),
+        r#"{"enc":"v2"}"#.to_owned(),
+    ] {
+        let held = json!({"v": bad, "t": 5});
+        let (http, doc, sets) = keeping(
+            json!({"rooms": held, "roomsGone": held, "ownerKey": held, "racks": held,
+            "adminKey:a": held}),
+        );
+        // a sign-in: everything this computer holds that the account doesn't would go up
+        let st = MemStorage::default();
+        st.set("ownerKey", "here");
+        st.set("rooms", r#"[{"address":"a","password":"p"}]"#);
+        let mut core = start(http, st.clone());
+        until(&mut core.vm, |v| v.ready).await;
+        core.commands
+            .send(AccountCommand::SignIn {
+                user: "sam".into(),
+                password: pw.into(),
+            })
+            .unwrap();
+        // this computer's room isn't among those it can read, so it asks first
+        while next_event(&mut core).await != AccountEvent::AskAddRooms {}
+        core.commands.send(AccountCommand::AddRooms(true)).unwrap();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(st.get("ownerKey").as_deref(), Some("here"));
+        assert_eq!(st.get("rooms").as_deref(), Some(r#"[{"address":"a","password":"p"}]"#));
+        assert_eq!((st.get("racks"), st.get("adminKey:a")), (None, None));
+        for set in sets.lock().unwrap().iter() {
+            for k in ["rooms", "ownerKey", "racks", "adminKey:a"] {
+                assert_eq!(set.get(k), None, "{k} sent over {}", bad_head(&doc));
+            }
+        }
+    }
+}
+
+fn bad_head(doc: &Mutex<Value>) -> String {
+    doc.lock().unwrap().to_string().chars().take(80).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn racks_nobody_sealed_are_refused() {
+    let (http, _, sets) = keeping(json!({"racks": {"v": "plain racks", "t": 5}}));
+    let st = signed_in("pw pw pw pw");
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(st.get("racks"), None);
+    assert!(sets.lock().unwrap().is_empty());
+}
+
+/// Racks and nearly 64 KB of other settings in one body would pass the server's limit, and block all sync.
+#[tokio::test(start_paused = true)]
+async fn racks_go_up_in_a_write_of_their_own() {
+    let (http, _, sets) = keeping(json!({}));
+    let st = signed_in("pw pw pw pw");
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    st.set("racks", &big_racks());
+    st.set("people", &"p".repeat(24_000));
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let sets = sets.lock().unwrap();
+    let with: Vec<usize> = (sets.iter())
+        .filter(|s| s.get("racks").is_some())
+        .map(|s| s.as_object().unwrap().len())
+        .collect();
+    assert_eq!(with, [1], "once, alone");
+    assert!(sets.iter().any(|s| s.get("people").is_some()));
+}
