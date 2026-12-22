@@ -515,6 +515,7 @@ mod tests {
                 class: "0".repeat(32),
                 component: vec![7; bytes],
                 controller: Vec::new(),
+                instrument: false,
             },
             bypass: false,
         }
@@ -582,6 +583,7 @@ mod tests {
                 mono: false,
                 mute: false,
                 stem: None,
+                notes: Vec::new(),
                 pieces: Vec::new(),
             }],
         };

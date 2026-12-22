@@ -33,11 +33,19 @@ pub(super) fn same_rack(a: &StripSpec, b: &StripSpec) -> bool {
 fn same_plugin(a: &InsertSpec, b: &InsertSpec) -> bool {
     match (a, b) {
         (
-            InsertSpec::Vst3 { bundle, class, .. },
             InsertSpec::Vst3 {
-                bundle: b2, class: c2, ..
+                bundle,
+                class,
+                instrument,
+                ..
             },
-        ) => bundle == b2 && class == c2,
+            InsertSpec::Vst3 {
+                bundle: b2,
+                class: c2,
+                instrument: i2,
+                ..
+            },
+        ) => (bundle, class, instrument) == (b2, c2, i2),
         (
             InsertSpec::Au {
                 component_type,
@@ -186,6 +194,7 @@ impl Host {
         let strips = (strips.into_iter().zip(&self.strips))
             .map(|(strip, spec)| strip.with_mix(spec.mix.to_mix()))
             .collect();
+        self.seat();
         if let Some(graph) = Graph::try_new(strips) {
             self.send(Command::Graph(Box::new(graph))); // never past MAX_STRIPS: checked before anything loads
         }
@@ -347,6 +356,7 @@ impl Host {
             let b = std::mem::replace(&mut self.live[to.0][to.1], a);
             self.live[from.0][from.1] = b;
             self.write_live(None);
+            self.seat();
             self.send(Command::Edit(Edit::Move {
                 from: at(from.0, from.1),
                 to: at(to.0, to.1),
@@ -370,6 +380,23 @@ impl Host {
         }
     }
 
+    /// The jam stem strip `i` reads.
+    fn stem(&self, i: usize) -> Option<usize> {
+        match self.strips.get(i)?.input {
+            InputSpec::Jam(k) => Some(k),
+            _ => None,
+        }
+    }
+
+    /// Every instrument reads the notes of its strip's stem.
+    fn seat(&self) {
+        for (i, rack) in self.live.iter().enumerate() {
+            for seat in rack.iter().flatten().filter_map(|s| s.seat.as_ref()) {
+                seat.sit(self.stem(i));
+            }
+        }
+    }
+
     /// Loads a slot's plug-in and its first processor, marked for the crash marker; `None` (and a `Failed`
     /// event) if it can't. `last-plugins.json` names it before the load, so a crash in the load is its own.
     pub(super) fn make(&mut self, strip: usize, slot: usize, spec: &SlotSpec) -> Option<(Box<dyn Insert>, Slot)> {
@@ -383,12 +410,24 @@ impl Host {
         }));
         self.shared.loading.store(id, Release);
         let token = Arc::new(());
-        let made = self
-            .load(&spec.insert)
-            .and_then(|mut instance| Ok((instance.activate(Arc::clone(&token))?, instance)));
+        let made = self.load(&spec.insert).and_then(|mut instance| {
+            let mut seat = None;
+            if spec.insert.is_instrument() {
+                let stem = self.stem(strip).ok_or("an instrument plays only on a jam track")?;
+                // shortcut: longer blocks play the song without stems (jam::player), so its notes too; none is known
+                if self.run.as_ref().is_some_and(|r| r.block > crate::jam::STEM_FRAMES) {
+                    return Err("this device's buffer is too long for an instrument: choose a smaller one".into());
+                }
+                seat = Some(self.jam.seat(stem));
+            }
+            if let Some(seat) = &seat {
+                instance.plays(seat.clone())?;
+            }
+            Ok((instance.activate(Arc::clone(&token))?, instance, seat))
+        });
         self.shared.unmark(&self.shared.loading);
         match made {
-            Ok((inner, instance)) => {
+            Ok((inner, instance, seat)) => {
                 let marked = Marked {
                     inner,
                     shared: Arc::clone(&self.shared),
@@ -401,6 +440,7 @@ impl Host {
                     uid: spec.uid.clone(),
                     name: spec.name.clone(),
                     reactivate: false,
+                    seat,
                 };
                 Some((Box::new(marked), built))
             }

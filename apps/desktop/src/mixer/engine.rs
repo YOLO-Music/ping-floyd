@@ -76,6 +76,7 @@ fn slot(s: &EngineSlot, found: &BTreeMap<String, Found>) -> Option<SlotSpec> {
             class: f.class.clone(),
             component,
             controller,
+            instrument: false,
         },
         bypass: s.bypass,
     })

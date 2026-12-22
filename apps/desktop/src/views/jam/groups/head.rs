@@ -182,6 +182,21 @@ impl JamView {
             .child(icon("ellipsis", 14., rgb(pal().text)))
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| s.group_menu(&id, e.position(), w, cx)))
         });
+        let chain = (!ro).then(|| {
+            let (id, on) = (gid.clone(), g.linked);
+            chip(
+                SharedString::from(format!("jam-group-link-{key}")),
+                format!(
+                    "Linked editing of group {}: a region edit goes to all its tracks",
+                    g.name
+                ),
+                on,
+                pal().accent,
+                18.,
+            )
+            .child(icon("link", 12., rgb(if on { pal().accent } else { pal().muted })))
+            .on_click(cx.listener(move |s, _, _, cx| s.toggle_linked(&id, cx)))
+        });
         let line = || div().flex().flex_none().items_center().gap(u(3.));
         let title = line()
             .h(u(22.))
@@ -199,7 +214,7 @@ impl JamView {
             .flex_col()
             .justify_center()
             .gap(u(2.))
-            .child(title.children(more))
+            .child(title.children(chain).children(more))
             .child(controls);
         let id = gid.clone();
         div()

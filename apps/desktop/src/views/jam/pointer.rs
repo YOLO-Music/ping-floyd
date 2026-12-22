@@ -1,5 +1,6 @@
 //! The mouse on the timeline: what a press takes hold of, moving it, letting go.
 use super::dragging::drop_index;
+use super::groups::linked;
 use super::model::{CycleMode, Drag, Hit, Part, RULER_H, cycle_after, hit, lane_op, marquee, rows};
 use super::{JamView, model, side, un};
 use gpui::{App, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Window};
@@ -64,12 +65,17 @@ impl JamView {
             Hit::Region { t, c, part } => {
                 let clip = &s.tracks[t].clips[c];
                 let key = clip.key.clone();
-                if add {
-                    if !self.sel.remove(&key) {
-                        self.sel.insert(key.clone());
+                if add && self.sel.contains(&key) {
+                    for k in linked(&s, &BTreeSet::from([key.clone()])) {
+                        self.sel.remove(&k);
                     }
-                } else if !self.sel.contains(&key) {
-                    self.sel = BTreeSet::from([key.clone()]);
+                } else {
+                    if add {
+                        self.sel.insert(key.clone());
+                    } else if !self.sel.contains(&key) {
+                        self.sel = BTreeSet::from([key.clone()]);
+                    }
+                    self.link_sel();
                 }
                 if self
                     .vm
@@ -361,6 +367,7 @@ impl JamView {
                     if let Some(s) = s {
                         let rows = rows(&s, self.size(), self.own_heights(), &self.folders);
                         self.sel.extend(marquee(&s, &rows, (x0, x1), (y0, y1)));
+                        self.link_sel();
                     }
                 } else {
                     self.seek(x0.max(0.0));

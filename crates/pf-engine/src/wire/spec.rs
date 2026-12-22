@@ -258,6 +258,10 @@ pub enum InsertSpec {
         /// Its saved state's controller bytes (base64 on the wire).
         #[serde(default, with = "base64_bytes")]
         controller: Vec<u8>,
+        /// An instrument: plays its track's notes (`JamTrack::notes`, `Request::JamKey`). Only on an
+        /// `InputSpec::Jam` strip, and first in it: its sound takes the place of what comes in.
+        #[serde(default)]
+        instrument: bool,
     },
     /// An Audio Unit (Mac only; elsewhere the engine answers `Failed`), by its component description.
     /// The fields are Apple's `AudioComponentDescription` names: `kind` is this enum's tag.
@@ -276,6 +280,12 @@ pub enum InsertSpec {
     /// Test-only: aborts the engine process on its first block (the crash-marker test). Refused unless the
     /// engine was started with `--test-inserts`.
     TestAbort,
+}
+
+impl InsertSpec {
+    pub(crate) fn is_instrument(&self) -> bool {
+        matches!(self, Self::Vst3 { instrument: true, .. })
+    }
 }
 
 impl InputSpec {
