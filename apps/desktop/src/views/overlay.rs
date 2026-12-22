@@ -101,9 +101,14 @@ impl Shell {
             .as_ref()
             .map(|d| (d.title.clone(), d.body.clone(), d.focus.clone()))
         {
+            (self.modal_typed, self.modal_wide) = (false, None); // the body says
             let inner = body(self, window, cx);
+            let outside = !self.modal_typed;
             let close = cx.listener(|s, (): &(), w, cx| s.close_modal(w, cx));
-            out.push(modal(title, inner, &focus, move |w, cx| close(&(), w, cx)));
+            let width = self.modal_wide.unwrap_or(440.);
+            out.push(modal(title, inner, &focus, width, outside, move |w, cx| {
+                close(&(), w, cx);
+            }));
         }
         if let Some(m) = &self.menu {
             out.push(

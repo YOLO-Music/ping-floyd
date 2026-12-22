@@ -34,16 +34,19 @@ pub fn card(width: f32) -> gpui::Div {
         .gap_3()
 }
 
-/// The scrim and the dialog card on it; `close` runs for the close button, Escape and a click outside.
+/// The scrim and the dialog card on it; `close` runs for the close button, Escape and, with `outside`, a click outside
+/// (not over something typed, which it would lose).
 pub fn modal(
     title: SharedString,
     body: AnyElement,
     focus: &FocusHandle,
+    width: f32,
+    outside: bool,
     close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let close = Rc::new(close);
-    let (esc, x, outside) = (close.clone(), close.clone(), close);
-    let card = card(440.)
+    let (esc, x, away) = (close.clone(), close.clone(), close);
+    let card = card(width)
         .id("dialog")
         .role(Role::Dialog)
         .aria_label(title.clone())
@@ -78,7 +81,11 @@ pub fn modal(
         ));
     scrim()
         .id("scrim")
-        .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| outside(w, cx))
+        .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| {
+            if outside {
+                away(w, cx);
+            }
+        })
         .child(card)
         .into_any_element()
 }

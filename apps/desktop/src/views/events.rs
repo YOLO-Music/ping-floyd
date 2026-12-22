@@ -132,6 +132,8 @@ struct Snap {
 }
 
 /// The calendar's width at 100% zoom: seven 34 px days and their gaps.
+/// The dialog with Day and Time side by side.
+const WIDE: f32 = 620.;
 const GRID_W: f32 = 262.;
 
 fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
@@ -340,6 +342,7 @@ impl Shell {
             title: f.title.clone(),
         };
         drop(state);
+        self.modal_typed = !f.title.read(cx).text().is_empty();
         // the month's calendar
         let nav = |id: &'static str, label: &'static str, step: i32| {
             let st = st.clone();
@@ -528,11 +531,11 @@ impl Shell {
                 }))
         };
         let label = |t: &'static str| div().pt_2().font_weight(gpui::FontWeight::BOLD).child(t);
-        let fields = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(title)
+        // Day and Time side by side when the window has room, so the form fits without scrolling
+        let wide = window.viewport_size().width >= window.rem_size() * (WIDE / 16. + 2.);
+        self.modal_wide = wide.then_some(WIDE);
+        let column = || div().flex().flex_col().gap_2();
+        let day = column()
             .child(label("Day"))
             .child(
                 div()
@@ -545,7 +548,8 @@ impl Shell {
                     .child(nav("month-next", "Next month", 1)),
             )
             .child(week_head)
-            .child(grid)
+            .child(grid);
+        let time = column()
             .child(
                 div()
                     .flex()
@@ -585,7 +589,15 @@ impl Shell {
                     .w(rems(GRID_W / 16.))
                     .gap_1()
                     .children(minutes),
-            )
+            );
+        let when = if wide {
+            div().flex().items_start().gap(rems(32. / 16.))
+        } else {
+            column()
+        };
+        let fields = column()
+            .child(title)
+            .child(when.child(day).child(time))
             .child(label("Voice channel"))
             .child(
                 div()

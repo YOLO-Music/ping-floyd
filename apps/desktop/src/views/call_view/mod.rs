@@ -705,6 +705,16 @@ impl Shell {
             };
             self.voice_ui.cue(dock_cue(a, mic, rules));
         }
+        if let CallAction::Ring(to) = a {
+            // their ring lasts RING_MS; the card says so and then offers it again
+            let ringing = std::time::Duration::from_millis(super::call_model::RING_MS);
+            self.rang = Some((to.clone(), std::time::Instant::now() + ringing));
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(ringing).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
+        }
         if matches!(a, CallAction::RingJoin(_)) {
             self.voice_ui.ringing = None;
         }
@@ -981,10 +991,11 @@ impl Shell {
         self.voice_ui.voice_name = Some(field.clone());
         self.open_modal(
             "Add a voice channel",
-            move |s, _, _| {
+            move |s, _, cx| {
                 let Some(field) = s.voice_ui.voice_name.clone() else {
                     return div().into_any_element();
                 };
+                s.modal_typed = !field.read(cx).text().is_empty();
                 let f2 = field.clone();
                 div()
                     .flex()

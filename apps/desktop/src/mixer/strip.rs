@@ -24,6 +24,7 @@ use crate::widgets::fader::{fader, scale};
 use crate::widgets::icon;
 use crate::widgets::notice::notice;
 use crate::widgets::rename::Rename;
+use crate::widgets::resets;
 use crate::widgets::slider_capped;
 use crate::widgets::strip::WIDTH;
 pub(super) use crate::widgets::strip::{fader_value, fader_zone, foot, frame, head_name, pan_row, peak_readout, plate};
@@ -1083,7 +1084,7 @@ impl MixerWindow {
             )
             // the live input as the trim leaves it, so its level can be set by eye
             .child(level_bar(input + f64::from(s.trim_db)))
-            .child(
+            .child(resets(
                 slider_capped(
                     ("trim-slider", id.0),
                     &format!("Input {n} trim"),
@@ -1108,7 +1109,13 @@ impl MixerWindow {
                 )
                 .w_full()
                 .flex_none(),
-            );
+                {
+                    let t = this.clone();
+                    move |_, cx| {
+                        t.update(cx, |m, _| m.send(C::Trim { strip: id, db: 0.0 })).ok();
+                    }
+                },
+            ));
         if let Some(g) = &s.gate {
             let t = this.clone();
             p = p
@@ -1161,7 +1168,7 @@ impl MixerWindow {
                 )
                 // the live input on the threshold's own scale, like Discord's input sensitivity
                 .child(level_bar(input))
-                .child(
+                .child(resets(
                     slider_capped(
                         ("threshold", id.0),
                         &format!("Input {n} gate threshold"),
@@ -1186,7 +1193,13 @@ impl MixerWindow {
                     )
                     .w_full()
                     .flex_none(),
-                );
+                    {
+                        let t = this.clone();
+                        move |_, cx| {
+                            t.update(cx, |m, _| m.send(C::Threshold { strip: id, db: -50.0 })).ok();
+                        }
+                    },
+                ));
         }
         if let Some(d) = s.device.as_ref().filter(|_| s.low_latency) {
             p = p.child(device_tools(d, n, self.vm.taking, this, self.help_low));
