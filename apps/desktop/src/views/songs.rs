@@ -13,7 +13,7 @@ use pf_core::jam::tree::{self, Row, SongNode, Step};
 use super::call_view::voice_people;
 use super::frame::badge;
 use super::people::now_ms;
-use super::{Pane, Shell, pal};
+use super::{Shell, pal};
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::icon;
 
@@ -79,25 +79,18 @@ impl Shell {
 
     /// Opens a song from the sidebar, with its chat beside it when asked.
     fn go_to_song(&mut self, id: &str, chat: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.pane = Pane::Jam;
+        let out = self.open_song(id, cx);
         let jam = self.jam.clone();
-        jam.update(cx, |j, _| j.open_song(id));
-        // the song is in its own window: bring that forward instead
-        let popped = self.jam_window.is_some_and(|h| {
-            h.update(cx, |_, w, cx| {
-                w.activate_window();
-                if chat {
-                    jam.update(cx, |j, cx| j.show_chat(id, w, cx));
-                }
-            })
-            .is_ok()
-        });
-        if !popped {
+        if let Some(h) = self.jam_window.filter(|_| out) {
             if chat {
-                jam.update(cx, |j, cx| j.show_chat(id, window, cx));
-            } else {
-                window.focus(&jam.focus_handle(cx), cx);
+                // a window that went meanwhile has no chat to show
+                h.update(cx, |_, w, cx| jam.update(cx, |j, cx| j.show_chat(id, w, cx)))
+                    .ok();
             }
+        } else if chat {
+            jam.update(cx, |j, cx| j.show_chat(id, window, cx));
+        } else {
+            window.focus(&jam.focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -383,9 +376,12 @@ mod tests {
         assert!(sent.contains(&voice), "{sent:?}");
     }
 
-    #[gpui::test]
-    fn the_chat_row_opens_the_song_and_its_chat_shows_once_the_doc_is_here(cx: &mut TestAppContext) {
-        let mut h = room("song-chat", cx);
+    /// The Chat row on a song whose doc is still on the way, then again once it's there.
+    fn chat_row(name: &str, own_window: bool, cx: &mut TestAppContext) {
+        let mut h = room(name, cx);
+        h.window
+            .update(cx, |s, _, _| s.prefs.jam_own_window = own_window)
+            .unwrap();
         click(&h, "fold-s1", cx);
         asked(&mut h);
         click(&h, "song-chat-s1", cx);
@@ -394,10 +390,25 @@ mod tests {
         let chat = |h: &Harness, cx: &mut TestAppContext| {
             h.window.update(cx, |s, _, cx| s.jam.read(cx).song_chat_open()).unwrap()
         };
-        for (arrived, want) in [(false, None), (true, Some("jam:s1".to_owned()))] {
+        let here = Some("jam:s1".to_owned());
+        for (arrived, want) in [(false, None), (true, here.clone())] {
             h.jam.send(songs(Some(arrived))).unwrap();
             cx.run_until_parked();
             assert_eq!(chat(&h, cx), want, "doc arrived: {arrived}");
         }
+        assert_eq!(cx.windows().len(), if own_window { 2 } else { 1 });
+        click(&h, "song-chat-s1", cx);
+        assert_eq!(chat(&h, cx), here, "and stays when pressed again");
+        assert_eq!(cx.windows().len(), if own_window { 2 } else { 1 });
+    }
+
+    #[gpui::test]
+    fn the_chat_row_shows_the_chat_in_the_songs_own_window(cx: &mut TestAppContext) {
+        chat_row("song-chat-out", true, cx);
+    }
+
+    #[gpui::test]
+    fn the_chat_row_shows_the_chat_in_place(cx: &mut TestAppContext) {
+        chat_row("song-chat-here", false, cx);
     }
 }

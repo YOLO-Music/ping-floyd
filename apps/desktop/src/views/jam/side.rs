@@ -576,11 +576,6 @@ impl JamView {
             .is_some_and(|o| o.song.is_some() && self.link_song.as_deref() == Some(o.id.as_str()))
     }
 
-    /// Opens a song, as a click on its name in the Songs list does (the sidebar's rows come through here).
-    pub fn open_song(&mut self, id: &str) {
-        self.send(JamCmd::Open(id.to_owned()));
-    }
-
     /// The chat panel beside song `id`; one still on its way shows it when it arrives.
     pub fn show_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         use gpui::Focusable as _;
