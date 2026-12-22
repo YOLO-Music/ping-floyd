@@ -7,9 +7,8 @@ use std::time::Duration;
 
 use pf_core::jam::tree;
 use pf_core::jam::vm::JamVm;
-use pf_core::{AccountCommand, Clock, Command, Conn, Error, Http, HttpAnswer, ReadStore, RoomUrl, Socket, Storage};
+use pf_core::{AccountCommand, Clock, Command, Conn, Error, Http, HttpAnswer, KeepPeople, Socket, Storage};
 use pf_core::{ChatVm, PeopleVm};
-use pf_proto::Ms;
 use tokio::sync::{mpsc, oneshot, watch};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -119,41 +118,6 @@ impl Socket for WebSock {
     }
 }
 
-/// Per-device read times in today's `localStorage["seen:<room url>"]` (`{channel: ms}`, ADR-040).
-#[derive(Clone, Copy, Default)]
-struct LocalReads;
-
-fn local() -> Option<web_sys::Storage> {
-    web_sys::window()?.local_storage().ok()?
-}
-
-impl ReadStore for LocalReads {
-    fn load(&self, url: &RoomUrl) -> BTreeMap<String, Ms> {
-        local()
-            .and_then(|s| s.get_item(&format!("seen:{}", url.0)).ok()?)
-            .and_then(|j| serde_json::from_str::<BTreeMap<String, serde_json::Value>>(&j).ok())
-            .map_or_default(|m| {
-                m.into_iter()
-                    .filter_map(|(c, t)| Some((c, Ms(t.as_f64()? as u64))))
-                    .collect()
-            })
-    }
-
-    fn save(&self, url: &RoomUrl, reads: &BTreeMap<String, Ms>) {
-        if let (Some(s), Ok(j)) = (local(), serde_json::to_string(reads)) {
-            let _ = s.set_item(&format!("seen:{}", url.0), &j);
-        }
-    }
-
-    fn people(&self) -> Option<String> {
-        LocalStore.get("people")
-    }
-
-    fn keep_people(&self, people: &str) {
-        LocalStore.set("people", people);
-    }
-}
-
 /// `fetch` to the account server (same origin: its Discord proof cookie goes too), as today's `accountCall`.
 #[derive(Clone, Copy, Default)]
 struct WebHttp;
@@ -185,6 +149,10 @@ impl Http for WebHttp {
 /// The account's keys in localStorage under today's names (`account`, `accountKey`, ...), as today's web app keeps them.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct LocalStore;
+
+fn local() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
 
 impl Storage for LocalStore {
     fn get(&self, key: &str) -> Option<String> {
@@ -256,7 +224,7 @@ impl App {
     pub fn new(on_update: js_sys::Function, origin: &str, device: &str) -> App {
         let (account, identity, run) = pf_core::spawn_account(origin, device, WebHttp, LocalStore, WebClock);
         spawn_local(run);
-        let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, identity.clone(), LocalReads);
+        let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, identity.clone(), KeepPeople(LocalStore));
         spawn_local(run);
         macro_rules! watch {
             ($rx:expr, $kind:literal) => {{
@@ -343,7 +311,7 @@ impl App {
         };
         req.lite = Some(std::collections::BTreeMap::new());
         let req_url = req.url.0.clone();
-        let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, self.identity.clone(), LocalReads);
+        let (core, run) = pf_core::spawn_with_reads(WebSock, WebClock, self.identity.clone(), KeepPeople(LocalStore));
         spawn_local(run);
         let pf_core::Core {
             commands,
