@@ -139,10 +139,6 @@ const LONG_FILES: &[(&str, &str)] = &[
         "#1452: not split yet, goes with jam/state.rs",
     ),
     (
-        "crates/pf-core/src/mixer/mod.rs",
-        "#1452: split once the mixer work under way has merged",
-    ),
-    (
         "crates/pf-core/src/store.rs",
         "#1452: split once the open branches editing it have merged",
     ),
