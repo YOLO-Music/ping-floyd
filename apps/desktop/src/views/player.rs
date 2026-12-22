@@ -28,6 +28,17 @@ const RATE: usize = 48_000;
 pub(super) const BOARD_MAX: usize = 3;
 /// Each board sound is cut at 15 s.
 const BOARD_CUT: usize = 15 * RATE;
+/// A longer file isn't decoded (riffs are far shorter; a board sound is cut long before).
+const MAX_SECS: u32 = 10 * 60;
+/// Decoded sounds kept for the next press; an older one is decoded again from its file.
+const KEEP: usize = 8;
+
+/// Marks `key` as just used; the one used longest ago, when more than [`KEEP`] are held.
+fn keep_last(order: &mut Vec<String>, key: &str) -> Option<String> {
+    order.retain(|k| k != key);
+    order.push(key.to_owned());
+    (order.len() > KEEP).then(|| order.remove(0))
+}
 const MEDIA: &str = "https://www.myinstants.com/media/sounds/";
 
 /// Makes room for one more of `live` (oldest first): the one to stop when `max` already play.
@@ -121,6 +132,8 @@ pub(super) enum Tab {
 pub(super) struct Player {
     loads: HashMap<String, Load>,
     wants: Vec<(String, Want)>,
+    /// The downloaded sounds held decoded, the one used longest ago first.
+    used: Vec<String>,
     riff: Option<(String, Sound)>,
     /// Where a riff that isn't playing was moved to (its blob, 0 to 1): Play starts there.
     cued: Option<(String, f32)>,
@@ -210,6 +223,7 @@ impl Shell {
             return;
         }
         if matches!(self.player.loads.get(&key), Some(Load::Ready(_))) {
+            keep_last(&mut self.player.used, &key);
             return self.player_loaded(&key, cx);
         }
         self.player.loads.insert(key.clone(), Load::Busy);
@@ -228,6 +242,11 @@ impl Shell {
                         Load::Failed
                     }
                 };
+                if matches!(l, Load::Ready(_))
+                    && let Some(old) = keep_last(&mut s.player.used, &key)
+                {
+                    s.player.loads.remove(&old);
+                }
                 s.player.loads.insert(key.clone(), l);
                 s.player_loaded(&key, cx);
             })
@@ -459,12 +478,13 @@ fn fetch_decode(url: &str, dir: &std::path::Path, name: &str, ext: &str, cut: us
     if !to.exists() {
         pf_core::jam::net::fetch(url, &dir.join(format!("{name}.{ext}.part")), &to)?;
     }
-    let mut pcm = pf_files::decode_48k_file(&to, u32::MAX).map_err(|e| {
+    let mut pcm = pf_files::decode_48k_file(&to, MAX_SECS).map_err(|e| {
         let _ = std::fs::remove_file(&to); // a bad copy isn't kept
         e.to_string()
     })?;
     for c in &mut pcm {
         c.truncate(cut);
+        c.shrink_to_fit(); // a cut board sound gives the rest back
     }
     Ok(pcm)
 }
@@ -875,5 +895,30 @@ mod tests {
         assert_eq!(BOARD_MAX, 3);
         assert_eq!(BOARD_CUT, 15 * 48_000, "each cut at 15 s");
         assert_ne!(Kind::Board, Kind::Riff);
+    }
+
+    #[test]
+    fn only_the_last_few_decoded_sounds_are_kept() {
+        let mut order = Vec::new();
+        for i in 0..KEEP {
+            assert_eq!(keep_last(&mut order, &i.to_string()), None);
+        }
+        assert_eq!(keep_last(&mut order, "0"), None, "used again: kept");
+        assert_eq!(
+            keep_last(&mut order, "new"),
+            Some("1".into()),
+            "the one used longest ago goes"
+        );
+    }
+
+    #[test]
+    fn a_sound_past_the_length_limit_is_not_decoded() {
+        let dir = std::env::temp_dir().join(format!("pf-long-sound-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let long = vec![0.0f32; 8_000 * (MAX_SECS as usize + 1)];
+        let wav = pf_files::wav_bytes(&[long], pf_files::Depth::Int16, 8_000, &mut || 0.0).unwrap();
+        std::fs::write(dir.join("long.wav"), wav).unwrap();
+        assert!(fetch_decode("", &dir, "long", "wav", usize::MAX).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
