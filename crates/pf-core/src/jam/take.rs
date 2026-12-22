@@ -57,13 +57,13 @@ pub fn next_try(tries: u32, now: u64) -> u64 {
 pub enum Refusal {
     /// Try again later: "Slow down", the network, anything unknown.
     Retry,
-    /// A room, member or Drive cap.
+    /// A cap: the room's, the server's, a member's, the Drive's, or the song's or take folder's own.
     Full,
     /// The song was deleted.
     SongGone,
     /// The track was deleted: send it again once onto a new track (`track` null).
     TrackGone,
-    /// A file the room will never take.
+    /// A file or a place the room will never take.
     Never,
 }
 
@@ -81,9 +81,27 @@ pub fn classify(error_text: &str) -> Refusal {
         Refusal::SongGone
     } else if error_text == "That track is gone." {
         Refusal::TrackGone
-    } else if starts(&["The room is full", "You have", "The room's Google Drive is full"]) {
+    } else if starts(&["You have "]) && error_text.contains(" uploads going") {
+        Refusal::Retry
+    } else if starts(&[
+        "The room is full",
+        "You have ",
+        "The room's Google Drive is full",
+        "The server is full of recordings",
+        "A song holds ",
+        "A song plays ",
+        "A take folder holds ",
+    ]) {
         Refusal::Full
-    } else if error_text == "WAV, AIFF, FLAC, Ogg or MP3 only." || starts(&["A file can be up to"]) {
+    } else if starts(&[
+        "WAV, AIFF, FLAC, Ogg or MP3 only.",
+        "A bounce is FLAC or WAV.",
+        "A dry take is FLAC or WAV.",
+        "A file can be up to",
+        "That take's dry copy has a bad name",
+        "That file isn't ",
+    ]) || error_text.contains(" has no place on the timeline")
+    {
         Refusal::Never
     } else {
         Refusal::Retry
@@ -206,6 +224,26 @@ mod tests {
                 "You have 100 MB of recordings in this room: delete some of yours first.",
                 Refusal::Full,
             ),
+            ("A song holds 16 tracks. Delete one first.", Refusal::Full),
+            (
+                "A song holds 256 takes, counting the takes being recorded. Delete some first.",
+                Refusal::Full,
+            ),
+            ("A take folder holds 16 takes. Delete some first.", Refusal::Full),
+            (
+                "A song plays 512 pieces at most: join or delete some first.",
+                Refusal::Full,
+            ),
+            (
+                "The server is full of recordings (all rooms together): delete a song, some takes or riffs first.",
+                Refusal::Full,
+            ),
+            ("You have 3 uploads going: wait for one to finish.", Refusal::Retry),
+            ("That take has no place on the timeline.", Refusal::Never),
+            ("That bounce has no place on the timeline.", Refusal::Never),
+            ("That take's dry copy has a bad name.", Refusal::Never),
+            ("A bounce is FLAC or WAV.", Refusal::Never),
+            ("That file isn't wav audio.", Refusal::Never),
             ("That song is gone.", Refusal::SongGone),
             ("That track is gone.", Refusal::TrackGone),
             ("WAV, AIFF, FLAC, Ogg or MP3 only.", Refusal::Never),

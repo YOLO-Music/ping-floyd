@@ -1,5 +1,6 @@
 //! Sending what's due, and showing the open song: its view model and the engine's plan.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -40,9 +41,14 @@ impl JamState {
             if flying >= room || self.sent_at.len() >= RATION {
                 break;
             }
-            let Some(p) = self.pending.iter_mut().find(|p| !p.sent) else {
+            let Some(i) = self.pending.iter().position(|p| !p.sent) else {
                 break;
             };
+            // on something an op before it makes: the room's answer says which id that has
+            if self.waits_for_id(i) {
+                break;
+            }
+            let p = &mut self.pending[i];
             p.sent = true;
             self.sent_at.push_back(now);
             fx.send.push(frame_of(&p.msg, &p.song, p.req));
@@ -52,14 +58,38 @@ impl JamState {
     /// Send what may go, show `confirmed ⊕ pending` (an unsent op that no longer applies is dropped, with why), plan
     /// the engine, paint.
     pub(super) fn refresh(&mut self, now: u64, fx: &mut Effects) {
-        self.pump(now, fx);
-        self.pump_out(now, fx);
         if let Some(o) = self.open.take() {
             let o = self.reshow(o, now, fx);
             self.open = Some(o);
         }
+        self.pump(now, fx);
+        self.pump_out(now, fx);
         self.follow_tempo(now, fx);
         self.paint();
+    }
+
+    /// `song` is what's shown now, and what of it needs a bounce is asked for.
+    fn show_and_bounce(&self, o: &mut Open, song: Value, fx: &mut Effects) {
+        // a region the room hasn't answered for has no id to bounce under yet: it's asked for once it has
+        let (wait, ready): (BTreeSet<u64>, BTreeSet<u64>) =
+            (o.unbounced.iter()).partition(|id| self.is_guess(&o.id, &(**id).into()));
+        o.unbounced = wait;
+        let mut jobs: Vec<_> = (ready.into_iter())
+            .filter_map(|id| crate::jam::pass::bounce_job(&song, &id.into()))
+            .collect();
+        if o.shown.as_deref() != Some(&song) {
+            for j in crate::jam::pass::bounce_jobs(o.shown.as_deref(), &song, &self.name) {
+                if self.is_guess(&o.id, &j.clip) || self.is_guess(&o.id, &j.track) {
+                    o.unbounced.extend(j.clip.as_u64());
+                } else if !jobs.iter().any(|x| x.clip == j.clip) {
+                    jobs.push(j);
+                }
+            }
+            o.shown = Some(Arc::new(song));
+        }
+        if !jobs.is_empty() {
+            fx.events.push(JamEvent::Bounce(jobs));
+        }
     }
 
     /// `confirmed ⊕ pending` and the plan again, only when something they depend on changed (`dirty`).
@@ -73,29 +103,40 @@ impl JamState {
             self.reshows += 1;
         }
         let Some(mut song) = o.confirmed.clone() else { return o };
-        let (mut made, mut dropped) = (Vec::new(), None);
+        let (mut made, mut dropped) = (Vec::new(), Vec::new());
         let mut pending = std::mem::take(&mut self.pending);
         pending.retain(|p| {
             if p.song != o.id {
                 return true;
             }
-            match self.apply_mine(&song, &p.msg, now, &mut made) {
+            // its ids are the ones it was given (`settle`), also past one that doesn't apply here
+            if !p.makes.is_empty() {
+                song["next"] = p.makes.start.into();
+            }
+            let applied = self.apply_mine(&song, &p.msg, now, &mut made);
+            match applied {
                 Ok(s) => {
                     song = s;
                     true
                 }
                 // a sent one is the room's to answer; an unsent one won't apply now: someone's edit got there first
                 Err(e) => {
+                    if !p.makes.is_empty() {
+                        song["next"] = p.makes.end.into();
+                    }
                     if !p.sent {
-                        dropped = Some((e, p.req));
+                        dropped.push((e, p.req, p.makes.clone()));
                     }
                     p.sent
                 }
             }
         });
         self.pending = pending;
-        if let Some((e, req)) = dropped {
+        // the first one's words: the others may only have waited on it
+        for (e, req, ids) in dropped.into_iter().rev() {
             forget(&mut o, req);
+            let song = o.id.clone();
+            self.unmake(Some(&mut o), &song, ids);
             self.status = Some(format!("Your edit was dropped: {e}"));
         }
         o.made = made;
@@ -152,13 +193,7 @@ impl JamState {
             fx.events.push(JamEvent::Engine(c));
         }
         o.plan = Some(next);
-        if o.shown.as_deref() != Some(&song) {
-            let jobs = crate::jam::pass::bounce_jobs(o.shown.as_deref(), &song, &self.name);
-            if !jobs.is_empty() {
-                fx.events.push(JamEvent::Bounce(jobs));
-            }
-            o.shown = Some(Arc::new(song));
-        }
+        self.show_and_bounce(&mut o, song, fx);
         o
     }
 
@@ -213,6 +248,8 @@ impl JamState {
                 coming,
                 id: o.id.clone(),
                 song: o.shown.clone(),
+                moves: o.moves.clone(),
+                since: o.since,
                 offline: !self.online,
                 pending: self.pending.iter().filter(|p| p.song == o.id).count(),
                 can_undo: !o.undo.is_empty(),

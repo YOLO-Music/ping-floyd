@@ -4,8 +4,6 @@ use pf_proto::ServerMsg;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::jam::edit::{Edit, remap_part};
-
 use crate::jam::js::{get, same, str_of};
 use crate::jam::news::{self};
 
@@ -189,11 +187,12 @@ impl JamState {
                 .filter(|&i| self.own_change(&self.pending[i], song, now)),
             None => None,
         };
-        if let Some(i) = acked {
-            self.pending.remove(i);
+        let ids = acked.and_then(|i| self.pending.remove(i)).map(|p| {
             self.slow_n = 0;
             self.touch();
-        }
+            p.makes
+        });
+        self.settle(song, ids);
         if get(v, "created") == Some(&Value::Bool(true)) && from_me {
             // ours: the app that made it opens it, as today
             self.open_song(&id, fx);
@@ -234,13 +233,6 @@ impl JamState {
                 self.status = Some(line);
             }
         }
-        let mut stacks: Vec<&mut Vec<Edit>> = o
-            .undo
-            .iter_mut()
-            .chain(o.redo.iter_mut())
-            .map(|s| &mut s.edits)
-            .collect();
-        o.parts.retain(|r| !remap_part(song, r, &mut stacks));
         let r = self
             .db
             .0
@@ -285,10 +277,11 @@ impl JamState {
                 self.slow_n += 1;
             }
             Some(i) => {
-                if let Some(p) = self.pending.remove(i)
-                    && let Some(o) = self.open.as_mut().filter(|o| o.id == p.song)
-                {
-                    forget(o, p.req);
+                if let Some(p) = self.pending.remove(i) {
+                    if let Some(o) = self.open.as_mut().filter(|o| o.id == p.song) {
+                        forget(o, p.req);
+                    }
+                    self.drop_made(&p.song, p.makes);
                 }
                 self.status = Some(text.to_owned());
                 self.touch();

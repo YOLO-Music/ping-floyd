@@ -74,7 +74,7 @@ mod sql {
 
     /// The jam room's tables (SQLite).
     pub struct JamDb {
-        conn: Connection,
+        pub(super) conn: Connection,
     }
 
     /// JSON text for a column, NULL for null.
@@ -250,35 +250,32 @@ mod sql {
             Ok(self.conn.last_insert_rowid())
         }
 
-        /// The outbox in the order it was queued.
+        /// The outbox in the order it was queued. A row that can't be read is left where it is and out of the list
+        /// (`unread_out` counts them), so it never holds up the others.
         pub fn outbox(&self) -> Result<Vec<OutRow>, DbError> {
+            Ok(self.out_rows()?.into_iter().flatten().collect())
+        }
+
+        /// How many of the outbox's rows can't be read.
+        pub fn unread_out(&self) -> Result<usize, DbError> {
+            Ok(self.out_rows()?.iter().filter(|r| r.is_none()).count())
+        }
+
+        fn out_rows(&self) -> Result<Vec<Option<OutRow>>, DbError> {
             let mut st = self
                 .conn
                 .prepare("SELECT id, room, kind, payload, tries, next_at FROM jam_outbox ORDER BY id")?;
-            let rows = st
-                .query_map([], |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            rows.into_iter()
-                .map(|(id, room, kind, payload, tries, next_at)| {
-                    Ok(OutRow {
-                        id,
-                        room,
-                        kind,
-                        payload: serde_json::from_str(&payload)?,
-                        tries,
-                        next_at,
-                    })
+            let row = |r: &rusqlite::Row| {
+                Some(OutRow {
+                    id: r.get(0).ok()?,
+                    room: r.get(1).ok()?,
+                    kind: r.get(2).ok()?,
+                    payload: serde_json::from_str(&r.get::<_, String>(3).ok()?).ok()?,
+                    tries: r.get(4).ok()?,
+                    next_at: r.get(5).ok()?,
                 })
-                .collect()
+            };
+            Ok(st.query_map([], |r| Ok(row(r)))?.collect::<Result<_, _>>()?)
         }
 
         pub fn retry_out(&self, id: i64, tries: u32, next_at: u64) -> Result<(), DbError> {
@@ -430,6 +427,11 @@ mod mem {
             Ok(self.t.borrow().outbox.values().cloned().collect())
         }
 
+        #[allow(clippy::unused_self)] // as the SQLite one
+        pub fn unread_out(&self) -> Result<usize, DbError> {
+            Ok(0)
+        }
+
         pub fn retry_out(&self, id: i64, tries: u32, next_at: u64) -> Result<(), DbError> {
             if let Some(r) = self.t.borrow_mut().outbox.get_mut(&id) {
                 r.tries = tries;
@@ -565,6 +567,20 @@ mod tests {
     #[test]
     fn memory_round_trip() {
         round_trip!(mem::JamDb::open(None).unwrap());
+    }
+
+    #[test]
+    fn a_row_that_cant_be_read_is_counted_and_never_holds_up_the_others() {
+        let db = sql::JamDb::open(None).unwrap();
+        db.push_out("r", "file", &json!({}), 0).unwrap();
+        let bad = db.push_out("r", "file", &json!({}), 0).unwrap();
+        db.push_out("r", "file", &json!({}), 0).unwrap();
+        db.conn
+            .execute("UPDATE jam_outbox SET payload = '{half' WHERE id = ?1", [bad])
+            .unwrap();
+        assert_eq!(db.outbox().unwrap().iter().map(|r| r.id).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(db.unread_out().unwrap(), 1);
+        assert_eq!(mem::JamDb::open(None).unwrap().unread_out().unwrap(), 0);
     }
 
     #[test]

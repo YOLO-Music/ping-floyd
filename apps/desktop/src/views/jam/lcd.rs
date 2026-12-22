@@ -92,7 +92,7 @@ pub(super) struct Lcd {
     pub(super) scrub: Option<Scrub>,
     typing: Option<Field>,
     /// The regions selected when the box opened: a region's value is typed for them only.
-    typing_for: BTreeSet<String>,
+    pub(super) typing_for: BTreeSet<String>,
     /// The song it opened on: nothing typed goes to another.
     typing_song: Option<String>,
 }

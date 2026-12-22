@@ -35,7 +35,9 @@ impl JamView {
     #[allow(clippy::too_many_lines)] // one view model, taken in step by step
     pub(super) fn set_vm(&mut self, v: JamVm, cx: &mut Context<Self>) {
         let id = v.open.as_ref().map(|o| o.id.clone());
-        let id_changed = id != self.song_id;
+        let since = v.open.as_ref().map_or(0, |o| o.since);
+        let id_changed = id != self.song_id || since != self.since;
+        self.since = since;
         self.peaks.retain(|_, p| p.is_some()); // a waveform not there yet is looked for again
         if id_changed {
             // another song: nothing of the last one's view carries over
@@ -44,6 +46,7 @@ impl JamView {
             self.song_id = id;
             self.hold_device();
             self.mix_sync(); // off for a song closed; a new one's racks follow its plan
+            self.ids_seen = 0;
             self.sel.clear();
             self.roll.open = None;
             self.roll.touched.clear();
@@ -111,6 +114,7 @@ impl JamView {
             self.join_wait = None;
             self.send(JamCmd::JoinPlay);
         }
+        self.follow_ids(&v);
         let src = v.open.as_ref().and_then(|o| o.song.clone());
         if src.as_ref().map(Arc::as_ptr) != self.src.as_ref().map(Arc::as_ptr) {
             let was = self.song.take();
@@ -136,7 +140,7 @@ impl JamView {
                 self.reorder = None; // the lifted track is gone
             }
             self.prune_arms();
-            self.roll_follow(cx);
+            self.roll_follow();
             self.mix_sync(); // a track's sound may have changed
         }
         self.arm_new(&v);
@@ -162,6 +166,7 @@ impl JamView {
             self.player.mixer(pf_core::MixerCommand::Together(joined(&v)));
         }
         self.vm = v;
+        self.settled(cx);
         self.follow_instruments(cx);
         cx.notify();
     }
@@ -362,7 +367,7 @@ impl JamView {
 
     pub(super) fn send(&self, c: JamCmd) {
         // the Store ends only when the app closes
-        let _ = self.commands.send(Command::Jam(c));
+        let _ = self.commands.send(Command::Jam(self.as_seen(c)));
     }
 
     /// Sends region edits: all of them, or none when one is on a track being recorded on (linked edits stay together).

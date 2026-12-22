@@ -358,7 +358,7 @@ impl JamView {
     }
 
     /// Whether the roll's notes need a bounce after this song change: yours to do for the regions you edited.
-    pub(super) fn roll_follow(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn roll_bounces(&mut self, cx: &mut Context<Self>) {
         let mut jobs = Vec::new();
         for (key, seen) in &mut self.roll.touched {
             let Some(src) = &self.src else { break };
@@ -377,6 +377,10 @@ impl JamView {
         if !jobs.is_empty() {
             self.bounce_later(jobs, cx);
         }
+    }
+
+    /// The open roll after a song change: gone with its region, and no deleted note stays selected.
+    pub(super) fn roll_follow(&mut self) {
         // the region went, or is one no more: the roll with it
         let Some(r) = self.roll_region() else {
             self.roll.open = None;

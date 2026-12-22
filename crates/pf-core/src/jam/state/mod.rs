@@ -7,6 +7,7 @@
 //! `tick` again. The Store forwards them.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use pf_proto::{JamListItem, MemberId};
 use serde_json::Value;
 
 use super::db::{DbError, JamDb};
-use super::edit::{Edit, PartRef};
+use super::edit::Edit;
 use super::engine::{EngineCmd, TrackPlan};
 use super::files::Prefetch;
 
@@ -30,12 +31,14 @@ mod transfer;
 
 mod commands;
 mod edits;
+mod ids;
 mod incoming;
 mod live;
 mod room;
 mod show;
-pub use commands::JamCmd;
+pub use commands::{JamCmd, SAVING};
 use edits::{forget, frame_of, same_change};
+pub use ids::{GONE, Renumber, renumber};
 pub use incoming::is_refusal;
 
 /// The room's edit ration (rules.ts `LIMITS.jamEdit`): 20 per 10 s, every jam frame but `open` and uploads. Counted
@@ -104,6 +107,8 @@ struct Pending {
     msg: Value,
     req: u32,
     sent: bool,
+    /// The ids it makes: a guess until the room answers (`ids`), so ops naming them wait.
+    makes: Range<u64>,
 }
 
 /// One undo step: its edits, and the ops it queued (an unsent one is cancelled locally on undo).
@@ -126,8 +131,12 @@ struct Open {
     dirty: bool,
     undo: Vec<Step>,
     redo: Vec<Step>,
-    /// Splits sent by undo/redo whose new part's id the room gives.
-    parts: Vec<PartRef>,
+    /// MIDI regions whose ids are guesses, to bounce once the room has them.
+    unbounced: BTreeSet<u64>,
+    /// How my guessed ids moved, newest last, numbered (`JamState::move_seq`).
+    moves: Vec<(u64, Renumber)>,
+    /// Which opening this is, of all this run's.
+    since: u64,
     /// The song as you last closed it (what's new is against it).
     seen: Option<Value>,
     news: News,
@@ -164,6 +173,9 @@ pub struct JamState {
     req_ok: bool,
     /// Edits on their way, every song's, in order.
     pending: VecDeque<Pending>,
+    /// The last of `Open::moves`' numbers, and how many ids came to nothing (`ids`).
+    move_seq: u64,
+    gone: u64,
     /// When each counted jam frame went, for the ration.
     sent_at: VecDeque<u64>,
     /// The room said "Slow down" anyway: nothing goes before this, and how many times in a row.
@@ -191,12 +203,10 @@ pub struct JamState {
     have: BTreeSet<String>,
     prefetch: Prefetch,
     up: Option<transfer::Up>,
-    /// Each outbox entry's last ticket and Drive session: a retry sends with them again, so an upload whose answer
-    /// was lost lands once (the room answers a used ticket's blob; Google says how much a session has).
-    // shortcut: in memory, so a crash in that moment asks a new ticket; keep it in the outbox row if that shows up
-    resume: BTreeMap<i64, (String, Option<String>)>,
     /// Outbox entries the room won't take as they are, with its words.
     stuck: BTreeMap<i64, String>,
+    /// Outbox entries refused again and again that still go again later, with the last words.
+    trying: BTreeMap<i64, String>,
     /// Downloads that failed, by blob, with why (they wait for the user's Retry).
     fetch_failed: BTreeMap<String, String>,
     retry_at: Option<u64>,
