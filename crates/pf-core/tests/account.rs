@@ -1953,6 +1953,7 @@ async fn a_room_dropped_from_a_full_list_is_named_once() {
 /// invisible would look online through it. Only their app is there: they are listed as not here (Offline).
 #[tokio::test(start_paused = true)]
 async fn someone_only_watching_in_the_background_is_never_shown_online() {
+    use pf_core::people::{Shown, presence_of};
     let (socket, mut net) = FakeSocket::new();
     let (mut core, task) = spawn_with(socket, TestClock::default(), pf_core::NoIdentity);
     tokio::spawn(task);
@@ -1980,9 +1981,8 @@ async fn someone_only_watching_in_the_background_is_never_shown_online() {
         .unwrap()
         .clone();
     let shown: Vec<_> = (p.members.iter())
-        .map(|m| (m.name.as_str(), pf_core::people::presence_of(m.presence.as_ref())))
+        .map(|m| (m.name.as_str(), presence_of(m.presence.as_ref())))
         .collect();
-    use pf_core::people::Shown;
     assert_eq!(
         shown,
         [("me", Shown::Online), ("bob", Shown::Offline), ("ann", Shown::Idle)]
