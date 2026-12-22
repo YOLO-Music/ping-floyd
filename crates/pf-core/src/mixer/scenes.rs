@@ -307,9 +307,8 @@ impl Mixer {
         else {
             return vec![];
         };
-        let mics: Vec<(String, String)> = self.listed().iter().map(|d| (d.id.clone(), d.name.clone())).collect();
         let with = Recall {
-            mics: &mics,
+            mics: &[], // `keep_ids` below finds a mic by its name, and never takes one for its twin
             low_ok: true,
             apps_ok: cfg!(windows),
         };
@@ -357,6 +356,7 @@ impl Mixer {
             self.protect = *p;
             st.set("protect", if *p { "on" } else { "off" });
         }
+        self.keep_ids(st);
         self.settle_lone();
         self.save_inputs(st);
         self.last_scene = Some(self.sig());
