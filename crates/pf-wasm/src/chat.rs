@@ -1,9 +1,9 @@
 //! The message box and message text for the web page: pf-core's format and compose, with offsets in the page's UTF-16
 //! units (pf-core's are UTF-8 bytes). Everything goes as JSON; the page draws it as text, never markup.
 
+use pf_core::chat::beth;
 use pf_core::chat::compose::{self, Edit, Mark};
 use pf_core::chat::emoji;
-use pf_core::chat::beth;
 use pf_core::chat::{format, suggest};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
