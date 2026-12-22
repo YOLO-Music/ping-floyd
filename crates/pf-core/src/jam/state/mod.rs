@@ -410,6 +410,6 @@ mod tests {
         jam.command(JamCmd::Dry(vec![json!(7)]), 30);
         assert_eq!(jam.reshows, after + 1);
         let plan = jam.open.as_ref().and_then(|o| o.plan.clone()).unwrap();
-        assert!(plan[0].pieces[0].id.ends_with("~k"), "{:?}", plan[0].pieces);
+        assert!(plan[0].pieces[0].id.contains("~k@"), "{:?}", plan[0].pieces);
     }
 }
