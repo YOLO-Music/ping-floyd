@@ -1,6 +1,5 @@
 //! User settings and Room settings: one window filling the app, a grouped section list with a search, one section at a time
 //! (today's settings-nav.ts). A setting is a row; on/off is a switch, a few choices are segments.
-use accesskit::Toggled;
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
@@ -14,6 +13,8 @@ use crate::palette::{self, ACCENTS, Palette, Theme};
 use crate::prefs::{Prefs, ZOOMS};
 use crate::settings_nav::{self, Section};
 use crate::update::update_box;
+use crate::widgets::segmented::segment as choice;
+pub(super) use crate::widgets::switch::{info, switch, titled};
 use crate::widgets::{TextInput, list_picking};
 
 // the room's custom magic words: (key the room keeps, label)
@@ -81,78 +82,6 @@ fn click(this: &WeakEntity<Shell>, f: impl Fn(&mut Shell, &mut Context<Shell>) +
     })
 }
 
-pub(super) fn switch(
-    id: impl Into<gpui::ElementId>,
-    label: &str,
-    help: &str,
-    on: bool,
-    h: Handler,
-) -> impl IntoElement {
-    let p = pal();
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            crate::widgets::a11y::focus_ring(div().id(id))
-                .role(Role::Switch)
-                .aria_label(SharedString::from(label.to_string()))
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .focusable()
-                .tab_stop(true)
-                .flex()
-                .gap_2()
-                .items_center()
-                .on_click(h)
-                .child(
-                    div()
-                        .w(gpui::rems(36. / 16.))
-                        .h(gpui::rems(18. / 16.))
-                        .rounded_full()
-                        .bg(rgb(if on { p.accent } else { p.row }))
-                        .child(
-                            div()
-                                .size(gpui::rems(14. / 16.))
-                                .mt(gpui::rems(2. / 16.))
-                                .rounded_full()
-                                .bg(rgb(p.text))
-                                .ml(px(if on { 20. } else { 2. })),
-                        ),
-                )
-                .child(label.to_string()),
-        )
-        .children((!help.is_empty()).then(|| {
-            div()
-                .text_size(gpui::rems(12. / 16.))
-                .text_color(rgb(p.muted))
-                .child(help.to_string())
-        }))
-}
-
-/// A setting's name with a "?" holding its longer help (on hover, and as its description).
-pub(super) fn titled(id: &'static str, name: &'static str, help: &'static str) -> gpui::Div {
-    div().flex().gap_2().items_center().child(name).child(info(id, help))
-}
-
-pub(super) fn info(id: &'static str, help: &'static str) -> impl IntoElement {
-    let p = pal();
-    crate::widgets::a11y::focus_ring(div().id(id))
-        .role(Role::Note)
-        .aria_label("About this")
-        .aria_description(help)
-        .focusable()
-        .tab_stop(true)
-        .flex_none()
-        .size(gpui::rems(1.))
-        .rounded_full()
-        .bg(rgb(p.row))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(gpui::rems(11. / 16.))
-        .child("?")
-        .tooltip(super::people::tip(help))
-}
-
 fn card(title: &str) -> gpui::Div {
     div()
         .flex()
@@ -168,15 +97,6 @@ fn card(title: &str) -> gpui::Div {
                 .text_color(rgb(pal().muted))
                 .child(title.to_uppercase()),
         )
-}
-
-fn choice(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool, h: Handler) -> impl IntoElement {
-    let p = pal();
-    quiet(id, label)
-        .aria_selected(on)
-        .bg(rgb(if on { p.accent } else { p.row }))
-        .text_color(rgb(if on { p.on_accent } else { p.text }))
-        .on_click(h)
 }
 
 impl Shell {
