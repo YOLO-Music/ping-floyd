@@ -1766,6 +1766,91 @@ fn a_stem_track_plays_through_its_jam_strip_only() {
     assert!(buf[..n].iter().all(|&s| s == 0.0), "not on the pair as well");
 }
 
+/// #1396: In 1 + 2 on a one-input device is that input on both sides, also beside an aux strip or a song with stems
+/// (both hand the strips a wider block, its other channels silent), and in a take's dry copy.
+#[test]
+fn a_one_input_devices_pair_is_on_both_sides_beside_an_aux_strip_or_stems() {
+    for (name, aux) in [("oneaux", true), ("onestem", false)] {
+        let (client, notices, mut reader) = start(name, &[]);
+        let (dir, jam) = (state_dir(name), client.jam());
+        let mut other = strip(vec![]);
+        other.input = if aux { InputSpec::Aux(0) } else { InputSpec::Jam(0) };
+        other.mix.send = false;
+        let mut mic = strip(vec![]);
+        mic.input = InputSpec::Stereo(0);
+        client.send(&Request::Strips {
+            strips: vec![mic, other],
+        });
+        if aux {
+            client.send(&Request::Aux {
+                slot: 0,
+                source: Some(AuxSource::Device {
+                    backend: BackendKind::Null,
+                    id: "null".into(),
+                    first_input: 0,
+                    mono: false,
+                }),
+            });
+        } else {
+            jam.send(&Request::JamSong {
+                private: false,
+                tracks: vec![JamTrack {
+                    gain: 1.0,
+                    pan: 0.0,
+                    mono: false,
+                    mute: false,
+                    stem: Some(0),
+                    pieces: vec![],
+                }],
+            });
+        }
+        client.send(&Request::Open {
+            device: DeviceSpec {
+                backend: BackendKind::Null,
+                id: "null".into(),
+                sample_rate: 48_000,
+                buffer: 128,
+                inputs: 1,
+                outputs: 2,
+            },
+        });
+        wait_for(&notices, Duration::from_secs(10), |n| match n {
+            Notice::Engine(EngineEvent::AuxRunning { slot: 0, .. }) => aux,
+            n => !aux && opened(n),
+        });
+        std::thread::sleep(Duration::from_millis(300)); // the song decoded
+        let takes = [dir.join("wet.flac"), dir.join("dry.flac")];
+        let arm = |dry: bool| JamArmTake {
+            strip: 0,
+            path: takes[usize::from(dry)].clone(),
+            dry,
+        };
+        jam.send(&Request::JamArm {
+            takes: vec![arm(false), arm(true)],
+            adjust: 0.0,
+        });
+        jam.send(&Request::JamRecord {
+            on: true,
+            until: None,
+            from: None,
+        });
+        jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
+        let mut buf = vec![0.0; 96_000];
+        reader.read(&mut buf);
+        std::thread::sleep(Duration::from_millis(400));
+        jam.send(&Request::JamStop);
+        let n = reader.read(&mut buf);
+        let same =
+            |audio: &[f32]| audio.as_chunks::<2>().0.iter().all(|f| f[0] == f[1]) && audio.iter().any(|&x| x > 0.1);
+        assert!(same(&buf[..n]), "{name}: the call");
+        for t in &takes {
+            assert_eq!(done_of(t).error, None);
+            let a = pf_files::decode(std::fs::read(t).unwrap(), Some("flac")).unwrap();
+            assert!(same(&a.samples), "{name}: {}", t.display());
+        }
+    }
+}
+
 /// Rebounce (#1134): a strip's rack renders a file offline into a new one, apart from the live strip (no device
 /// needed); a plug-in that won't load says so beside the file.
 #[test]

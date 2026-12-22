@@ -3588,3 +3588,50 @@ fn a_fresh_strip_on_a_mic_with_no_outputs_plays_friends_on_the_default_output() 
         "{changes:?}"
     );
 }
+
+/// #1396: a strip with no device named opens two inputs, so an interface's In 3 to In 8 were offered and silent.
+#[test]
+fn a_fresh_strip_picking_in_3_opens_its_device_with_every_input() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::Devices(vec![device("other", 2, 2, None), device("18i20", 8, 8, None)]),
+        &st,
+    );
+    m.apply(C::Shown, &st);
+    // a second fresh strip: the pick on it must open the device too, though the first one leads
+    m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: String::new(),
+            low_latency: false,
+        },
+        &st,
+    );
+    m.apply(
+        C::Picked {
+            device: "18i20".into(),
+            path: "Core Audio".into(),
+            refused: None,
+        },
+        &st,
+    );
+    let strip = m.vm().strips[1].id;
+    let pick = |c| C::Channel {
+        strip,
+        channel: Some(c),
+    };
+    let opens = |out: Vec<EngineChange>| {
+        out.into_iter().find_map(|c| match c {
+            EngineChange::Open(o) => Some((o.id, o.inputs, o.outputs)),
+            _ => None,
+        })
+    };
+    assert_eq!(opens(m.apply(pick(1), &st)), None, "In 2 is open already");
+    m.apply(C::Taking(true), &st);
+    assert_eq!(m.apply(pick(2), &st), [], "not during a take");
+    m.apply(C::Taking(false), &st);
+    assert_eq!(opens(m.apply(pick(2), &st)), Some(("18i20".into(), 8, 8)));
+    assert_eq!(m.vm().strips[1].source_id.as_deref(), Some("18i20"), "saved on it");
+    assert_eq!(opens(m.apply(pick(7), &st)), None, "all open now");
+}
