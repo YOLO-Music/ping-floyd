@@ -761,8 +761,9 @@ pub struct Mixer {
     taking: (bool, bool),
     /// The devices listed during the take: they count once it ends, so no strip changes its mic mid-take.
     held_list: Option<Vec<AudioDevice>>,
-    /// Where friends play during a take ([`Mixer::output_device`]'s answer): it moves only once that device is gone.
-    take_output: Option<Option<String>>,
+    /// Where friends play during a take ([`Mixer::output_device`]'s answer, empty: the strips' own device): it moves
+    /// only once that device is gone.
+    take_output: Option<String>,
     /// The ids of devices ever seen connected beside another with the same name: neither is the other come back.
     /// Saved under `twins`, on this computer only.
     twins: std::collections::HashSet<String>,
@@ -1183,7 +1184,7 @@ impl Mixer {
         }
         let output = self.output_device().map(|id| (id, self.other_output()));
         if let Some(on) = &mut self.take_output {
-            *on = output.as_ref().map(|(id, _)| id.clone());
+            *on = output.as_ref().map_or_default(|(id, _)| id.clone());
         }
         if output != self.sent.output {
             self.sent.output.clone_from(&output);

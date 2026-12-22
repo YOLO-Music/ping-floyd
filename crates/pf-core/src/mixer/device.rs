@@ -82,7 +82,7 @@ impl Mixer {
             }
             MixerCommand::Taking(on) => {
                 if on != self.taking.0 {
-                    self.take_output = on.then(|| self.output_device());
+                    self.take_output = on.then(|| self.output_device().unwrap_or_default());
                 }
                 self.taking.0 = on;
                 if on {
@@ -206,8 +206,8 @@ impl Mixer {
         let own = self.own_device()?.id.clone();
         let list = self.outputs_now();
         match &self.take_output {
-            Some(None) if self.open_outputs() >= 2 => return None,
-            Some(Some(id)) if list.iter().any(|d| d.id == *id && d.outputs > 0) => return Some(id.clone()),
+            Some(id) if id.is_empty() && self.open_outputs() >= 2 => return None,
+            Some(id) if list.iter().any(|d| d.id == *id && d.outputs > 0) => return Some(id.clone()),
             _ => {}
         }
         let picked =
