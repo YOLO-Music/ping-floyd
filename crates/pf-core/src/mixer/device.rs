@@ -39,6 +39,10 @@ pub struct DeviceChoiceVm {
     pub picked: bool,
     /// For screen readers.
     pub label: String,
+    pub inputs: u16,
+    pub outputs: u16,
+    /// The system's default for what's picked here (an input, or an output).
+    pub default: bool,
 }
 
 /// One of a strip's input choices on the device: In 1 + 2 (`None`), or one input.
@@ -345,6 +349,9 @@ impl Mixer {
                         format!("{} out", d.outputs)
                     },
                     picked,
+                    inputs: d.inputs,
+                    outputs: d.outputs,
+                    default: d.default_output,
                 }
             })
             .collect()
@@ -617,6 +624,9 @@ impl Mixer {
                     name: d.name.clone(),
                     detail,
                     picked: on.as_ref() == Some(&d.id),
+                    inputs: d.inputs,
+                    outputs: d.outputs,
+                    default: d.default_input,
                 }
             })
             .collect();
