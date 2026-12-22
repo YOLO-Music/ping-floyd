@@ -690,6 +690,26 @@ fn render_row(ctx: &Rc<RowCtx>, i: usize, window: &mut Window, cx: &mut App) -> 
     }
 }
 
+/// The line over a message: who, when, and whether it was edited or pinned. The song's chat draws it too.
+pub(super) fn message_head(by: impl IntoElement, m: &MessageVm) -> gpui::Div {
+    let small = |text: String| {
+        div()
+            .text_size(gpui::rems(12. / 16.))
+            .text_color(rgb(pal().muted))
+            .child(text)
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(by)
+        .child(small(time::clock(&m.ts)))
+        .when(m.edited, |d| d.child(small("(edited)".into())))
+        .when(m.pinned, |d| {
+            d.child(crate::widgets::icon("pin", 14., rgb(pal().muted)))
+        })
+}
+
 #[allow(clippy::too_many_lines)] // one row's parts in reading order; splitting it only moves the lines
 fn message_row(
     ctx: &Rc<RowCtx>,
@@ -781,35 +801,8 @@ fn message_row(
         );
     }
     if !cont {
-        let mut by = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(super::people::byline(
-                &ctx.people.members,
-                m.from.as_ref(),
-                &m.name,
-                &key,
-                this.clone(),
-            ))
-            .child(
-                div()
-                    .text_size(gpui::rems(12. / 16.))
-                    .text_color(rgb(pal().muted))
-                    .child(time::clock(&m.ts)),
-            );
-        if m.edited {
-            by = by.child(
-                div()
-                    .text_size(gpui::rems(12. / 16.))
-                    .text_color(rgb(pal().muted))
-                    .child("(edited)"),
-            );
-        }
-        if m.pinned {
-            by = by.child(crate::widgets::icon("pin", 14., rgb(pal().muted)));
-        }
-        row = row.child(by);
+        let by = super::people::byline(&ctx.people.members, m.from.as_ref(), &m.name, &key, this.clone());
+        row = row.child(message_head(by, m));
     }
     if let Some(f) = &m.fwd {
         row = row.child(

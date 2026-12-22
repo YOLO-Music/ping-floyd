@@ -287,7 +287,13 @@ impl JamView {
             .rounded_sm()
             .when(picked, |d| d.bg(rgb(pal().row)))
             .hover(|d| d.bg(rgb(pal().hover)))
-            .child(div().text_size(u(11.)).text_color(rgb(pal().muted)).child(head));
+            .child(crate::views::chat::message_head(
+                div()
+                    .text_size(u(13.))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(m.name.clone()),
+                m,
+            ));
         if let Some(r) = &m.reply {
             row = row.child(
                 div()
