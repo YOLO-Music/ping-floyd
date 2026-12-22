@@ -103,3 +103,55 @@ mod tests {
         assert_eq!((changed("general", "  "), changed("general", " general")), (None, None));
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod window_tests {
+    use gpui::{Context, IntoElement, ParentElement as _, Render, TestAppContext, Window, div};
+
+    use super::Rename;
+
+    struct Row {
+        field: Option<Rename>,
+        ended: Vec<Option<String>>,
+    }
+
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().children(self.field.as_ref().map(Rename::element))
+        }
+    }
+
+    impl Row {
+        fn end(&mut self, keep: bool, _: &mut Window, cx: &mut Context<Self>) {
+            let Some(field) = self.field.take() else { return };
+            self.ended.push(if keep { field.value(cx) } else { None });
+            cx.notify();
+        }
+    }
+
+    #[gpui::test]
+    fn enter_saves_and_escape_keeps_the_old_name(cx: &mut TestAppContext) {
+        cx.update(crate::widgets::bind_text_field_keys);
+        let (row, cx) = cx.add_window_view(|_, _| Row {
+            field: None,
+            ended: Vec::new(),
+        });
+        for key in ["enter", "escape"] {
+            cx.update(|w, cx| {
+                row.update(cx, |r, cx| {
+                    r.field = Some(Rename::new("Channel name", "general", w, cx, Row::end));
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            cx.simulate_input("s"); // after the old name
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+        }
+        row.read_with(cx, |r, _| {
+            assert_eq!(r.ended, [Some("generals".to_owned()), None]);
+            assert!(r.field.is_none());
+        });
+    }
+}
