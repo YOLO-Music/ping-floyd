@@ -74,7 +74,7 @@ mod sql {
 
     /// The jam room's tables (SQLite).
     pub struct JamDb {
-        conn: Connection,
+        pub(super) conn: Connection,
     }
 
     /// JSON text for a column, NULL for null.
@@ -566,6 +566,20 @@ mod tests {
     #[test]
     fn memory_round_trip() {
         round_trip!(mem::JamDb::open(None).unwrap());
+    }
+
+    #[test]
+    fn a_row_that_cant_be_read_is_counted_and_never_holds_up_the_others() {
+        let db = sql::JamDb::open(None).unwrap();
+        db.push_out("r", "file", &json!({}), 0).unwrap();
+        let bad = db.push_out("r", "file", &json!({}), 0).unwrap();
+        db.push_out("r", "file", &json!({}), 0).unwrap();
+        db.conn
+            .execute("UPDATE jam_outbox SET payload = '{half' WHERE id = ?1", [bad])
+            .unwrap();
+        assert_eq!(db.outbox().unwrap().iter().map(|r| r.id).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(db.unread_out().unwrap(), 1);
+        assert_eq!(mem::JamDb::open(None).unwrap().unread_out().unwrap(), 0);
     }
 
     #[test]

@@ -516,15 +516,15 @@ impl JamState {
             .iter()
             .filter(|r| r.room == self.room && !self.stuck.contains_key(&r.id) && ask::held(r).is_none());
         self.retry_at = mine.clone().filter(|r| r.next_at > now).map(|r| r.next_at).min();
-        let ready: Vec<_> = mine.filter(|r| r.next_at <= now).collect();
+        let ready: Vec<_> = mine.filter(|r| r.next_at <= now && !self.row_waits(r)).collect();
         let Some((r, track)) = ready
             .into_iter()
             .find_map(|r| self.join_track(r, &rows, now).map(|t| (r, t)))
         else {
             return;
         };
-        self.req = self.req.wrapping_add(1).max(1);
         if let Some((ticket, drive)) = resume::of(r) {
+            self.req = self.req.wrapping_add(1).max(1);
             self.up = Some(Up {
                 out: r.id,
                 req: self.req,
@@ -540,6 +540,12 @@ impl JamState {
             Some(v) => (!v.is_null()).then(|| v.clone()),
             None => self.over_take(r, track.as_ref()),
         };
+        // over a region, or onto a track, whose id is still a guess: once the room has answered
+        let song = str_of(&r.payload, "song").unwrap_or("");
+        if into.iter().chain(&track).any(|id| self.is_guess(song, id)) {
+            return;
+        }
+        self.req = self.req.wrapping_add(1).max(1);
         let mut f = json!({ "t": "jam", "do": "upload", "song": r.payload["song"], "req": self.req });
         if let (Some(f), Some(m)) = (f.as_object_mut(), r.payload["msg"].as_object()) {
             f.extend(m.iter().map(|(k, v)| (k.clone(), v.clone())));

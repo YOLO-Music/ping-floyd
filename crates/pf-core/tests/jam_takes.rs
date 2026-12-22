@@ -1173,3 +1173,44 @@ fn an_upload_that_cant_be_read_is_kept_and_said_and_the_others_go() {
     assert_eq!(db.unread_out().unwrap(), 1, "never deleted");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A file dropped on a track the room hasn't answered for yet waits for its id, which a friend's may have taken; and if
+/// the track never comes, the file goes on a new one.
+#[test]
+fn a_file_for_a_track_still_on_its_way_waits_for_its_real_id() {
+    for refused in [false, true] {
+        let d = dir(&format!("guess-{refused}"));
+        let mut s = song();
+        let mut a = open(&d, 1_000, &s);
+        let fx = a.command(JamCmd::Op(json!({ "do": "addtrack" })), 2_000);
+        let req = fx.send[0]["req"].clone();
+        let path = d.join("riff.wav");
+        wav(&path, 48_000);
+        let import = JamCmd::Import {
+            song: "s1".into(),
+            path,
+            ext: "wav".into(),
+            name: "Riff".into(),
+            start: 0.0,
+            length: 48_000.0,
+            track: Some(json!(5)),
+        };
+        assert!(uploads(&a.command(import, 2_100)).is_empty(), "5 is a guess");
+        let track = |id: u32, by: &str| json!({ "id": id, "name": "T", "by": by, "clips": [] });
+        let tracks = s["tracks"].as_array_mut().unwrap();
+        tracks.push(track(5, "bob"));
+        let fx = if refused {
+            let no = json!({ "t": "notice", "req": req, "text": "A song holds 16 tracks. Delete one first." });
+            a.frame(&no.to_string(), 2_200)
+        } else {
+            tracks.push(track(6, "ann"));
+            s["next"] = json!(7);
+            let ack = json!({ "t": "jamSong", "song": s, "from": 1, "req": req });
+            a.frame(&ack.to_string(), 2_200)
+        };
+        let up = uploads(&fx);
+        assert_eq!(up.len(), 1, "{fx:?}");
+        assert_eq!(up[0].get("track"), (!refused).then_some(&json!(6)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

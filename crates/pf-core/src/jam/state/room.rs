@@ -30,10 +30,14 @@ impl JamState {
         self.online = true;
         // an op sent before the drop may or may not have landed: the song that comes says which; never sent twice. The
         // unsent ones, every song's, go now.
-        let lost = self.pending.iter().filter(|p| p.sent).count();
-        self.pending.retain(|p| !p.sent);
-        if lost > 0 {
+        let (lost, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending).into_iter().partition(|p| p.sent);
+        self.pending = keep.into();
+        if !lost.is_empty() {
             self.status = Some("Reconnected: check your last edit.".into());
+        }
+        // nor is it known what ids it made, if any: the edits waiting on them can't go
+        for p in lost {
+            self.drop_made(&p.song, p.makes);
         }
         if let Some(o) = &mut self.open {
             o.fresh = false;

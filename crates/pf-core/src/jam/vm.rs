@@ -91,6 +91,10 @@ pub struct SongVm {
     pub id: String,
     /// Today's song JSON with every pending edit applied (what the room will say, predicted); `None` until it comes.
     pub song: Option<Arc<Value>>,
+    /// How ids my waiting edits had guessed moved, newest last, numbered: what a view holds by id follows. An op may say
+    /// the last one its view had seen (`seen`).
+    #[serde(skip)]
+    pub moves: Vec<(u64, super::state::Renumber)>,
     /// From this device's copy: edits wait for the room.
     pub offline: bool,
     /// Edits sent or waiting.

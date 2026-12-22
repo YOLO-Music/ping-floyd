@@ -107,6 +107,7 @@ impl JamView {
             self.join_wait = None;
             self.send(JamCmd::JoinPlay);
         }
+        self.follow_ids(&v);
         let src = v.open.as_ref().and_then(|o| o.song.clone());
         if src.as_ref().map(Arc::as_ptr) != self.src.as_ref().map(Arc::as_ptr) {
             let was = self.song.take();
@@ -358,7 +359,7 @@ impl JamView {
 
     pub(super) fn send(&self, c: JamCmd) {
         // the Store ends only when the app closes
-        let _ = self.commands.send(Command::Jam(c));
+        let _ = self.commands.send(Command::Jam(self.as_seen(c)));
     }
 
     /// Sends region edits: all of them, or none when one is on a track being recorded on (linked edits stay together).

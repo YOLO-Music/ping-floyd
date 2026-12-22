@@ -30,6 +30,11 @@ impl JamView {
     pub(in crate::views::jam) fn rebounce(&mut self, track: &Value, clip: &Value, cx: &mut Context<Self>) {
         if self.mix.rebouncing.is_some() {
             self.status = Some("A rebounce is under way: one at a time.".into());
+            cx.notify();
+            return;
+        }
+        if self.id_waits() {
+            self.status = Some("Saving your last edit: try again in a moment.".into());
             return cx.notify();
         }
         let (Some(dir), Some(song)) = (self.dir.clone(), self.song.as_ref()) else {

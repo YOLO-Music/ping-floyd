@@ -7,6 +7,7 @@
 //! `tick` again. The Store forwards them.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use pf_proto::{JamListItem, MemberId};
 use serde_json::Value;
 
 use super::db::{DbError, JamDb};
-use super::edit::{Edit, PartRef};
+use super::edit::Edit;
 use super::engine::{EngineCmd, TrackPlan};
 use super::files::Prefetch;
 
@@ -30,12 +31,14 @@ mod transfer;
 
 mod commands;
 mod edits;
+mod ids;
 mod incoming;
 mod live;
 mod room;
 mod show;
 pub use commands::JamCmd;
 use edits::{forget, frame_of, same_change};
+pub use ids::{Renumber, renumber};
 pub use incoming::is_refusal;
 
 /// The room's edit ration (rules.ts `LIMITS.jamEdit`): 20 per 10 s, every jam frame but `open` and uploads. Counted
@@ -104,6 +107,8 @@ struct Pending {
     msg: Value,
     req: u32,
     sent: bool,
+    /// The ids it makes: a guess until the room answers (`ids`), so ops naming them wait.
+    makes: Range<u64>,
 }
 
 /// One undo step: its edits, and the ops it queued (an unsent one is cancelled locally on undo).
@@ -126,8 +131,10 @@ struct Open {
     dirty: bool,
     undo: Vec<Step>,
     redo: Vec<Step>,
-    /// Splits sent by undo/redo whose new part's id the room gives.
-    parts: Vec<PartRef>,
+    /// MIDI regions whose ids are guesses, to bounce once the room has them.
+    unbounced: BTreeSet<u64>,
+    /// How my guessed ids moved, newest last, numbered (`JamState::move_seq`).
+    moves: Vec<(u64, Renumber)>,
     /// The song as you last closed it (what's new is against it).
     seen: Option<Value>,
     news: News,
@@ -164,6 +171,9 @@ pub struct JamState {
     req_ok: bool,
     /// Edits on their way, every song's, in order.
     pending: VecDeque<Pending>,
+    /// The last of `Open::moves`' numbers, and how many ids came to nothing (`ids`).
+    move_seq: u64,
+    gone: u64,
     /// When each counted jam frame went, for the ration.
     sent_at: VecDeque<u64>,
     /// The room said "Slow down" anyway: nothing goes before this, and how many times in a row.
