@@ -15,9 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::Error;
 use crate::insert::{BLOCK, Instance};
+use crate::jam::{Lanes, NoteEvent, Notes, Seat, events};
 use crate::os::{self, Job};
-use crate::render::{err_path, refuse};
-use crate::wire::SlotSpec;
+use crate::render::{MAX_FRAMES, err_path, refuse};
+use crate::wire::{JamNote, SlotSpec};
 
 /// The longest tail a rack rings on past its file: 10 s.
 pub const MAX_TAIL: u64 = 480_000;
@@ -62,6 +63,15 @@ struct Task {
     out: PathBuf,
     tail: u64,
     slots: Vec<SlotSpec>,
+    /// What its instrument plays, instead of a source.
+    part: Option<Part>,
+}
+
+/// A track's notes from the first frame to the last.
+#[derive(Serialize, Deserialize)]
+struct Part {
+    notes: Vec<JamNote>,
+    frames: u64,
 }
 
 impl Rack {
@@ -79,11 +89,50 @@ impl Rack {
         dir: &Path,
         cancel: &AtomicBool,
     ) -> Result<Option<[Vec<f32>; 2]>, String> {
+        if self.slots.iter().any(|s| s.insert.is_instrument()) {
+            return Err("an instrument plays notes, not audio".into()); // its render would be silence
+        }
+        self.start(Some(audio), None, tail, dir, cancel)
+    }
+
+    /// [`Self::render`] for an instrument track: its instrument plays `notes` (positions from the first frame) over
+    /// `frames` frames, the ones live playback gives it, then its tail. A note past the end is let go of there.
+    pub fn render_notes(
+        &self,
+        mut notes: Vec<JamNote>,
+        frames: u64,
+        tail: u64,
+        dir: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Option<[Vec<f32>; 2]>, String> {
+        if !self.slots.iter().any(|s| s.insert.is_instrument()) {
+            return Err("no instrument is on".into());
+        }
+        if frames > MAX_FRAMES {
+            return Err("an instrument track is up to an hour".into());
+        }
+        let end = frames as f64;
+        notes.retain(|n| n.start < end);
+        for n in &mut notes {
+            n.len = n.len.min(end - n.start);
+        }
+        self.start(None, Some(Part { notes, frames }), tail, dir, cancel)
+    }
+
+    fn start(
+        &self,
+        audio: Option<[Vec<f32>; 2]>,
+        notes: Option<Part>,
+        tail: u64,
+        dir: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Option<[Vec<f32>; 2]>, String> {
         let task = Task {
             source: dir.join("rack-in.f32"),
             out: dir.join("rack-out.f32"),
             tail: tail.min(MAX_TAIL),
             slots: self.slots.clone(),
+            part: notes,
         };
         let told = dir.join("rack.json");
         let files = [&task.source, &task.out, &err_path(&task.out), &part(&task.out), &told].map(Clone::clone);
@@ -93,7 +142,7 @@ impl Rack {
             }
         };
         clean();
-        let wrote = write_raw(&task.source, &audio);
+        let wrote = audio.as_ref().map_or(Ok(()), |a| write_raw(&task.source, a));
         drop(audio); // it's in the file: a long track isn't held twice while the plug-ins run
         let done = wrote
             .and_then(|()| std::fs::write(&told, serde_json::to_vec(&task)?))
@@ -193,7 +242,7 @@ fn read_raw(file: &Path) -> std::io::Result<[Vec<f32>; 2]> {
 }
 
 /// A frame's left and right.
-fn sides(frame: [u8; FRAME]) -> (f32, f32) {
+pub(crate) fn sides(frame: [u8; FRAME]) -> (f32, f32) {
     let both = u64::from_le_bytes(frame);
     (f32::from_bits(both as u32), f32::from_bits((both >> 32) as u32))
 }
@@ -213,10 +262,15 @@ pub(crate) fn child(told: &Path, test_inserts: bool) -> Result<(), Error> {
 
 fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
     let mut instances: Vec<Box<dyn Instance>> = Vec::new();
+    let lanes = Arc::default();
     for slot in &task.slots {
         let mut i =
             crate::host::load(&slot.insert, test_inserts).map_err(|e| format!("{} won't load: {e}", slot.name))?;
         i.offline();
+        if slot.insert.is_instrument() {
+            i.plays(Seat::new(Arc::clone(&lanes), Some(0)))
+                .map_err(|e| format!("{} won't load: {e}", slot.name))?;
+        }
         instances.push(i);
     }
     let mut asked = None;
@@ -224,7 +278,7 @@ fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
     for turn in 0..TURNS {
         let chain = set_up(&mut instances, &task.slots)?;
         late[turn] = Some(latency(&chain));
-        run_through(task, chain)?;
+        run_through(task, &lanes, chain)?;
         if let Some((_, slot)) = (instances.iter().zip(&task.slots)).find(|(i, _)| i.silenced_blocks() > 0) {
             return Err(format!(
                 "{} stopped working partway, so part of it is silent",
@@ -286,11 +340,18 @@ fn set_up(instances: &mut [Box<dyn Instance>], slots: &[SlotSpec]) -> Result<Vec
 }
 
 /// The source through `chain`, into the output's `.part`.
-fn run_through(task: &Task, mut chain: Vec<Box<dyn Insert>>) -> Result<(), String> {
+fn run_through(task: &Task, lanes: &Arc<Lanes>, mut chain: Vec<Box<dyn Insert>>) -> Result<(), String> {
     let (source, out, tail) = (task.source.clone(), task.out.clone(), task.tail);
+    let score = (task.part.as_ref()).map(|p| (Notes::new(Arc::clone(lanes)), events(&p.notes), p.frames));
     let render = std::thread::spawn(move || -> std::io::Result<()> {
         let mut w = BufWriter::new(File::create(part(&out))?);
-        let keep = stream(&mut BufReader::new(File::open(source)?), &mut w, tail, &mut chain)?;
+        let keep = match score {
+            Some((notes, events, frames)) => {
+                let mut silence = std::io::repeat(0).take(frames * FRAME as u64);
+                stream(&mut silence, &mut w, tail, &mut chain, Some((notes, &events)))?
+            }
+            None => stream(&mut BufReader::new(File::open(source)?), &mut w, tail, &mut chain, None)?,
+        };
         drop(chain); // the processors before their instances
         let file = w.into_inner().map_err(std::io::IntoInnerError::into_error)?;
         file.set_len(keep * FRAME as u64)
@@ -306,8 +367,16 @@ fn run_through(task: &Task, mut chain: Vec<Box<dyn Insert>>) -> Result<(), Strin
 }
 
 /// `from` through `chain` into `to`, the chain's latency taken off the front, then its tail: until [`QUIET`] or `tail`
-/// frames. The frames to keep of what was written: the source's, and the tail to its last sound.
-fn stream(from: &mut impl Read, to: &mut impl Write, tail: u64, chain: &mut [Box<dyn Insert>]) -> std::io::Result<u64> {
+/// frames. `part`: an instrument's notes. The frames to keep of what was written: the source's, and the tail to its last
+/// sound.
+pub(crate) fn stream(
+    from: &mut impl Read,
+    to: &mut impl Write,
+    tail: u64,
+    chain: &mut [Box<dyn Insert>],
+    mut part: Option<(Notes, &[NoteEvent])>,
+) -> std::io::Result<u64> {
+    let mut pos = 0;
     let mut skip = latency(chain);
     let mut bytes = vec![0u8; BLOCK * FRAME];
     let mut buf = vec![0f32; 2 * BLOCK];
@@ -336,6 +405,11 @@ fn stream(from: &mut impl Read, to: &mut impl Write, tail: u64, chain: &mut [Box
         let (l, r) = buf.split_at_mut(BLOCK);
         for ((frame, l), r) in bytes.as_chunks::<FRAME>().0.iter().zip(&mut *l).zip(&mut *r) {
             (*l, *r) = sides(*frame);
+        }
+        if let Some((notes, events)) = &mut part {
+            notes.begin();
+            notes.play(0, events, pos, pos, BLOCK, 0); // its latency comes off below, as live reads that far ahead
+            pos += BLOCK as u64;
         }
         if let Some(mut block) = Planar::try_new(&mut buf, BLOCK) {
             for insert in &mut *chain {

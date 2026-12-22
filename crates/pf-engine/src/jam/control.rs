@@ -54,6 +54,7 @@ impl Control {
             adjust: 0.0,
             stem_strips: [None; STEMS],
             ahead: [0; STEMS],
+            lanes: Arc::default(),
             at: 0,
             pos: 0,
         })
@@ -61,7 +62,12 @@ impl Control {
 
     /// A player for a new device's callback, sharing the take's record.
     pub(crate) fn player(&self) -> (Ends, Player) {
-        player_with(Arc::clone(&self.rec))
+        player_with(Arc::clone(&self.rec), Arc::clone(&self.lanes))
+    }
+
+    /// Where an instrument on `stem`'s strip reads its notes.
+    pub(crate) fn seat(&self, stem: usize) -> super::Seat {
+        super::Seat::new(Arc::clone(&self.lanes), Some(stem))
     }
 
     /// A strip's inserts now delay it by `frames`.
@@ -320,6 +326,8 @@ impl Control {
                 });
                 self.send(Msg::Group(self.group));
             }
+            Request::JamKey { stem, key, velocity } => self.send(Msg::Key(stem, key, velocity)),
+            Request::JamKeysUp => self.send(Msg::KeysUp),
             Request::JamSeek { to } => {
                 self.shared_play = None;
                 self.send(Msg::Seek(to));

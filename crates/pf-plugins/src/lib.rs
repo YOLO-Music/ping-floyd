@@ -22,6 +22,7 @@
 mod alloc_check;
 mod editor;
 mod error;
+mod events;
 mod host;
 #[cfg(target_os = "macos")]
 pub mod mac;

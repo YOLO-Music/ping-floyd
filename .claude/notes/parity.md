@@ -603,7 +603,7 @@ When a feature lands on main while the rewrite runs, add its row here in the sam
 
 Issues labelled `after-rewrite`: the rewrite builds these in the order on the board (#991). They aren't rows above.
 
-- #1387 Jam room: VST3 instruments on instrument tracks. Moved here from the rows above (2026-12-21): today's app doesn't offer them either; the built-in Keys, Bass, Pad and Drums are done.
+- #1387 Jam room: VST3 instruments on instrument tracks. Moved here from the rows above (2026-12-21): today's app doesn't offer them either; the built-in Keys, Bass, Pad and Drums are done. The engine half is in (`tests/instrument.rs`, `jam/notes/tests.rs`); the picker isn't.
 - #868 Phones and the web app: basic recording in the jam room
 - #867 Jam room: opens in its own window by default (desktop)
 - #866 Output device: not only on the mixer's Friends tab

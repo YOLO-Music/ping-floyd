@@ -330,6 +330,7 @@ fn track(t: &TrackPlan) -> JamTrack {
         mono: t.mix.mono,
         mute: t.mix.mute,
         stem: None,
+        notes: Vec::new(),
         pieces: t
             .pieces
             .iter()

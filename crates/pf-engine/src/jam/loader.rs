@@ -1,13 +1,20 @@
 //! Off the audio thread: a song's files opened into its tracks and pieces.
 
-use super::{Loader, Piece, STEMS, Song, Track, WHOLE, sample};
+use super::{Loader, NoteEvent, Piece, STEMS, Song, Track, WHOLE, events, sample};
 use crate::stream::{Pool, Source};
 use crate::wire::JamTrack;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 impl Song {
+    /// What the instrument on `stem` plays, if anything.
+    pub(super) fn notes(&self, stem: usize) -> Option<&Arc<[NoteEvent]>> {
+        let track = self.tracks.iter().find(|t| t.stem == Some(stem))?;
+        Some(&track.notes).filter(|n| !n.is_empty())
+    }
+
     /// Each streamed piece holds the frames playhead `at` reads (its first, if `at` is before it), so a jump there
     /// plays at once; a file several pieces share holds the earliest. `jump`: a seek or play just sent, whose frames
     /// the pieces under it decode first.
@@ -41,6 +48,7 @@ impl Loader {
     pub(crate) fn song(&mut self, tracks: &[JamTrack]) -> Song {
         let (mut files, mut failed) = (HashMap::new(), std::collections::HashSet::new());
         let mut song = Song::default();
+        let mut kept = HashMap::new();
         for t in tracks.iter().filter(|t| !t.mute) {
             let mut pieces = Vec::new();
             for p in &t.pieces {
@@ -77,7 +85,15 @@ impl Loader {
             }
             let stem = t.stem.filter(|&k| k < STEMS);
             song.stems |= stem.is_some();
+            let mut notes: Arc<[NoteEvent]> = events(&t.notes).into();
+            if let Some(k) = stem {
+                if let Some(old) = self.notes.remove(&k).filter(|old| *old == notes) {
+                    notes = old;
+                }
+                kept.insert(k, Arc::clone(&notes));
+            }
             song.tracks.push(Track {
+                notes,
                 gain: t.gain as f32,
                 bal: [(1.0 - t.pan).min(1.0) as f32, (1.0 + t.pan).min(1.0) as f32],
                 mono: t.mono,
@@ -86,6 +102,7 @@ impl Loader {
             });
         }
         self.files = files; // files no song plays now go
+        self.notes = kept;
         song
     }
 }
@@ -93,8 +110,8 @@ impl Loader {
 impl Loader {
     pub(super) fn new(pool: Option<Pool>) -> Self {
         Self {
-            files: HashMap::new(),
             pool,
+            ..Self::default()
         }
     }
 

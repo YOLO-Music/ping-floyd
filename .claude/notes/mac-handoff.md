@@ -73,7 +73,7 @@ One issue per area, one builder and one PR each. Every issue lists its rows, the
 | 3 | Real Mac checks | #1358 | |
 | 4 | Hands-on checks | #959 | The owner's, on a finished build |
 
-- **VST3 instruments** are #1387: the engine doesn't host them yet. That is a feature, so ask the owner whether it belongs in the first version.
+- **VST3 instruments** are #1387: the engine plays them (live, live keys and the bounce; `InsertSpec::Vst3 { instrument: true }` on a jam strip, `JamTrack::notes`, `Rack::render_notes`). The picker and the app's side are still to do.
 - **#1133 stays open** until the owner has tried the jam room.
 - **Waiting on the owner:** the libwebrtc release (#983).
 - **What was tested last** is on the board, #991, with the date and the commit.
