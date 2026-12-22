@@ -1,15 +1,17 @@
 //! Screen share and camera (#1002): the share picker, the camera dialog and what's live, as one view model.
 //!
 //! The platform's [`Capture`] lists and opens screens, windows and cameras (pf-capture on desktop). The share task owns
-//! the state and runs one command at a time: a camera never opens twice at once (a Logitech BRIO timed out), and a share
-//! still starting when voice ends is stopped as soon as it starts (CHANGELOG 0.5.7). Sending into the call is the calls'
+//! the state and runs one command at a time: a camera never opens twice at once (a Logitech BRIO timed out), one that
+//! hangs or sends nothing holds nothing else up (#1595), and a share still starting when voice ends is stopped as soon as it starts (CHANGELOG 0.5.7). Sending into the call is the calls'
 //! (#994): they read what's live from the platform's handles, not from here.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::MaybeSend;
+use crate::platform::BoxFuture;
 
 /// A screen or window's id, as the platform made it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -152,6 +154,8 @@ pub enum CaptureError {
 pub struct Started<L> {
     pub live: L,
     pub ended: oneshot::Receiver<()>,
+    /// Marked changed by each picture of a camera (a share says nothing: a still screen sends none).
+    pub pictures: watch::Receiver<()>,
 }
 
 /// Screens, windows and cameras, from the platform (ADR-021). Tests use a fake.
@@ -169,12 +173,13 @@ pub trait Capture: MaybeSend + 'static {
     ) -> impl Future<Output = Result<(Started<Self::Live>, Option<CaptureError>), CaptureError>> + MaybeSend;
     /// The cameras plugged in.
     fn cameras(&mut self) -> impl Future<Output = Result<Vec<CameraDevice>, CaptureError>> + MaybeSend;
-    /// Opens a camera. The task never asks while another is open.
+    /// Opens a camera, once the one before has closed; the task never asks while it keeps another. Dropping the future
+    /// gives the camera up, also one that hangs while it opens.
     fn start_camera(
         &mut self,
         id: &CameraId,
         res: CameraRes,
-    ) -> impl Future<Output = Result<Started<Self::Live>, CaptureError>> + MaybeSend;
+    ) -> impl Future<Output = Result<Started<Self::Live>, CaptureError>> + MaybeSend + use<Self>;
 }
 
 /// An OS permission whose notice carries an "Open settings" button (macOS).
@@ -207,7 +212,10 @@ pub struct CameraDialogVm {
     pub res: CameraRes,
     /// The preview's camera is open; until its first frame the UI says "Starting camera…".
     pub open: bool,
+    /// It has sent no picture for 10 s (`error` says so); a late one clears it.
+    pub stuck: bool,
     pub can_turn_on: bool,
+    /// Shown with Try again (`OpenCamera`), unless `allow` has its own button.
     pub error: Option<String>,
     /// As on the picker.
     pub allow: Option<Allow>,
@@ -257,7 +265,7 @@ pub enum ShareCommand {
     StopShare,
     /// Your share in its own window, or back.
     PopOut(bool),
-    /// Camera: open the dialog and its preview.
+    /// Camera: open the dialog and its preview; in the dialog, look for the cameras again and open the picked one.
     OpenCamera,
     PickCamera(CameraId),
     SetCameraRes(CameraRes),
@@ -286,6 +294,8 @@ pub fn spawn_share<C: Capture>(capture: C) -> (ShareCore, impl Future<Output = (
         vm: ShareVm::default(),
         screen: None,
         cam: None,
+        opening: None,
+        quiet: 0,
         options: ShareOptions::default(),
         last_camera: None,
         camera_res: CameraRes::default(),
@@ -293,10 +303,13 @@ pub fn spawn_share<C: Capture>(capture: C) -> (ShareCore, impl Future<Output = (
     (ShareCore { commands, vm }, task.run(rx))
 }
 
-enum Step {
+enum Step<L> {
     Command(Option<ShareCommand>),
     ScreenEnded,
     CameraEnded,
+    CameraOpened(Result<Started<L>, CaptureError>),
+    /// A second with a camera open or opening.
+    Tick,
 }
 
 /// Waits for a running capture to end by itself; never, when there's none.
@@ -309,6 +322,37 @@ async fn ended<L>(r: &mut Option<Started<L>>) {
     }
 }
 
+/// Waits for the camera being opened; never, when there's none.
+async fn opened<L>(o: &mut Option<Opening<L>>) -> Result<Started<L>, CaptureError> {
+    match o {
+        Some(o) => (&mut o.camera).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// A camera that opens but sends no picture for this many seconds is stuck (some webcams are until they're plugged in
+/// again; a BRIO takes a few seconds to start).
+const STUCK: u32 = 10;
+const STUCK_WORDS: &str = "Your camera isn't sending a picture. Unplug it, plug it back in, then try again.";
+const LIVE_STUCK_WORDS: &str =
+    "Your camera stopped sending a picture, so it's off. Unplug it, plug it back in, then turn it on again.";
+
+/// A camera on its way.
+struct Opening<L> {
+    camera: BoxFuture<Result<Started<L>, CaptureError>>,
+    what: What,
+}
+
+/// What an opening camera is for.
+enum What {
+    /// The dialog's preview.
+    Preview,
+    /// The one to switch the live camera to.
+    Flip(LiveCameraVm),
+    /// The live camera again, after a switch that failed: the notice then, and why it failed.
+    Back { notice: String, why: String },
+}
+
 struct Task<C: Capture> {
     capture: C,
     out: watch::Sender<ShareVm>,
@@ -316,6 +360,10 @@ struct Task<C: Capture> {
     screen: Option<Started<C::Live>>,
     /// The one open camera: the dialog's preview, or the live camera.
     cam: Option<Started<C::Live>>,
+    /// `cam` is `None` meanwhile.
+    opening: Option<Opening<C::Live>>,
+    /// Seconds since the camera was asked for or sent its last picture.
+    quiet: u32,
     options: ShareOptions,
     // shortcut: kept for this run only; save them with the settings (#997) so a launch remembers the camera.
     last_camera: Option<CameraId>,
@@ -324,12 +372,24 @@ struct Task<C: Capture> {
 
 impl<C: Capture> Task<C> {
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<ShareCommand>) {
+        // counted, not read off a clock: a computer that slept didn't wait for its camera
+        let mut second = tokio::time::interval(Duration::from_secs(1));
+        second.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
+            let on = self.cam.is_some() || self.opening.is_some();
             let step = tokio::select! {
                 c = rx.recv() => Step::Command(c),
                 () = ended(&mut self.screen) => Step::ScreenEnded,
                 () = ended(&mut self.cam) => Step::CameraEnded,
+                o = opened(&mut self.opening) => Step::CameraOpened(o),
+                _ = second.tick(), if on => Step::Tick,
             };
+            if matches!(step, Step::Tick) {
+                if self.tick() {
+                    self.publish();
+                }
+                continue;
+            }
             self.vm.notice = None; // told once
             match step {
                 Step::Command(None) => break,
@@ -339,6 +399,8 @@ impl<C: Capture> Task<C> {
                     self.vm.screen = None;
                 }
                 Step::CameraEnded => self.camera_ended(),
+                Step::CameraOpened(o) => self.camera_opened(o),
+                Step::Tick => {}
             }
             self.publish();
         }
@@ -381,7 +443,7 @@ impl<C: Capture> Task<C> {
                     && d.cameras.iter().any(|c| c.id == id)
                 {
                     d.selected = Some(id);
-                    self.open_preview().await;
+                    self.open_preview();
                 }
             }
             ShareCommand::SetCameraRes(res) => {
@@ -390,23 +452,23 @@ impl<C: Capture> Task<C> {
                 {
                     d.res = res;
                     self.camera_res = res;
-                    self.open_preview().await;
+                    self.open_preview();
                 }
             }
             ShareCommand::TurnOnCamera => self.turn_on_camera(),
             ShareCommand::CloseCamera => {
                 if self.vm.camera_dialog.take().is_some() && self.vm.camera.is_none() {
-                    self.cam = None;
+                    self.close_camera();
                 }
             }
             ShareCommand::StopCamera => {
-                self.cam = None;
+                self.close_camera();
                 self.vm.camera = None;
             }
             ShareCommand::FlipCamera => self.flip_camera().await,
             ShareCommand::LeftVoice => {
                 self.screen = None;
-                self.cam = None;
+                self.close_camera();
                 self.vm.picker = None;
                 self.vm.screen = None;
                 self.vm.camera_dialog = None;
@@ -514,11 +576,14 @@ impl<C: Capture> Task<C> {
         if self.vm.camera.is_some() {
             return; // the button is Stop camera then
         }
+        self.close_camera();
+        let picked = self.vm.camera_dialog.take().and_then(|d| d.selected);
         self.vm.camera_dialog = Some(CameraDialogVm {
             cameras: Vec::new(),
             selected: None,
             res: self.camera_res,
             open: false,
+            stuck: false,
             can_turn_on: false,
             error: None,
             allow: None,
@@ -529,39 +594,115 @@ impl<C: Capture> Task<C> {
         match listed {
             Ok(cameras) if cameras.is_empty() => (d.error, d.allow) = camera_notice(&CaptureError::NotFound),
             Ok(cameras) => {
-                let last = self
-                    .last_camera
-                    .as_ref()
-                    .filter(|l| cameras.iter().any(|c| &c.id == *l));
+                let last = [&picked, &self.last_camera]
+                    .into_iter()
+                    .flatten()
+                    .find(|l| cameras.iter().any(|c| c.id == **l));
                 d.selected = last.or(cameras.first().map(|c| &c.id)).cloned();
                 d.cameras = cameras;
-                self.open_preview().await;
+                self.open_preview();
             }
             Err(e) => (d.error, d.allow) = camera_notice(&e),
         }
     }
 
-    /// Opens the dialog's selected camera, closing the one before first.
-    async fn open_preview(&mut self) {
+    /// Lets the camera go, open or still opening.
+    fn close_camera(&mut self) {
         self.cam = None;
+        self.opening = None;
+    }
+
+    /// Opens a camera, closing the one before first: phones and some webcams can't open a second.
+    fn start(&mut self, id: &CameraId, res: CameraRes, what: What) {
+        self.close_camera();
+        self.quiet = 0;
+        let camera = Box::pin(self.capture.start_camera(id, res));
+        self.opening = Some(Opening { camera, what });
+    }
+
+    /// Opens the dialog's selected camera.
+    fn open_preview(&mut self) {
         let Some(d) = &mut self.vm.camera_dialog else { return };
         let Some(id) = d.selected.clone() else { return };
         d.open = false;
+        d.stuck = false;
         d.can_turn_on = false;
         d.error = None;
         d.allow = None;
         let res = d.res;
-        self.publish();
-        let opened = self.capture.start_camera(&id, res).await;
-        let Some(d) = &mut self.vm.camera_dialog else { return };
-        match opened {
-            Ok(started) => {
+        self.start(&id, res, What::Preview);
+    }
+
+    fn camera_opened(&mut self, opened: Result<Started<C::Live>, CaptureError>) {
+        let Some(Opening { what, .. }) = self.opening.take() else {
+            return;
+        };
+        match (what, opened) {
+            (What::Preview, Ok(started)) => {
+                let Some(d) = &mut self.vm.camera_dialog else { return };
                 self.cam = Some(started);
                 d.open = true;
-                d.can_turn_on = true;
+                d.can_turn_on = !d.stuck;
             }
-            Err(e) => (d.error, d.allow) = camera_notice(&e),
+            (What::Preview, Err(e)) => {
+                let Some(d) = &mut self.vm.camera_dialog else { return };
+                d.stuck = false;
+                (d.error, d.allow) = camera_notice(&e);
+            }
+            (What::Flip(next), Ok(started)) => {
+                self.cam = Some(started);
+                self.last_camera = Some(next.camera.id.clone());
+                self.vm.camera = Some(next);
+            }
+            (What::Flip(next), Err(e)) => {
+                let Some(now) = self.vm.camera.as_ref().map(|c| c.camera.id.clone()) else {
+                    return;
+                };
+                let why = camera_error(&e);
+                let notice = format!("Couldn't switch to {}: {why}", next.camera.name);
+                self.start(&now, self.camera_res, What::Back { notice, why });
+            }
+            (What::Back { notice, .. }, Ok(started)) => {
+                self.cam = Some(started);
+                self.vm.notice = Some(notice);
+            }
+            (What::Back { why, .. }, Err(_)) => {
+                self.vm.camera = None;
+                self.vm.notice = Some(why);
+            }
         }
+    }
+
+    /// A second of the camera; true if there's something to tell.
+    fn tick(&mut self) -> bool {
+        let pictures = self.cam.as_mut().map(|c| &mut c.pictures);
+        if let Some(p) = pictures.filter(|p| p.has_changed().unwrap_or(false)) {
+            p.mark_unchanged();
+            self.quiet = 0;
+            let Some(d) = self.vm.camera_dialog.as_mut().filter(|d| d.stuck) else {
+                return false;
+            };
+            d.stuck = false;
+            d.can_turn_on = true;
+            d.error = None;
+            return true;
+        }
+        self.quiet += 1;
+        if self.quiet != STUCK {
+            return false;
+        }
+        if let Some(d) = &mut self.vm.camera_dialog {
+            // it stays open: a slow one may still come
+            d.stuck = true;
+            d.can_turn_on = false;
+            d.error = Some(STUCK_WORDS.into());
+        } else {
+            // off, so friends don't keep its last picture
+            self.close_camera();
+            self.vm.camera = None;
+            self.vm.notice = Some(LIVE_STUCK_WORDS.into());
+        }
+        true
     }
 
     fn turn_on_camera(&mut self) {
@@ -569,7 +710,7 @@ impl<C: Capture> Task<C> {
         let Some(camera) = d.cameras.iter().find(|c| Some(&c.id) == d.selected.as_ref()) else {
             return;
         };
-        if !d.open || self.cam.is_none() {
+        if !d.can_turn_on || self.cam.is_none() {
             return;
         }
         self.last_camera = Some(camera.id.clone());
@@ -582,49 +723,38 @@ impl<C: Capture> Task<C> {
 
     async fn flip_camera(&mut self) {
         let Some(live) = &self.vm.camera else { return };
-        let now = live.camera.clone();
+        if self.opening.is_some() {
+            return; // still switching
+        }
+        let now = live.camera.id.clone();
         let Ok(cameras) = self.capture.cameras().await else {
             return;
         };
-        let at = cameras.iter().position(|c| c.id == now.id);
+        let at = cameras.iter().position(|c| c.id == now);
         let Some(next) = at
             .map_or(cameras.first(), |i| cameras.get((i + 1) % cameras.len()))
             .cloned()
         else {
             return;
         };
-        if next.id == now.id {
+        if next.id == now {
             return;
         }
-        self.cam = None; // one camera at a time: phones and some webcams can't open a second
-        match self.capture.start_camera(&next.id, self.camera_res).await {
-            Ok(started) => {
-                self.cam = Some(started);
-                self.last_camera = Some(next.id.clone());
-                self.vm.camera = Some(LiveCameraVm {
-                    camera: next,
-                    can_flip: cameras.len() > 1,
-                });
-            }
-            Err(e) => {
-                let why = camera_error(&e);
-                if let Ok(started) = self.capture.start_camera(&now.id, self.camera_res).await {
-                    self.cam = Some(started);
-                    self.vm.notice = Some(format!("Couldn't switch to {}: {why}", next.name));
-                } else {
-                    self.vm.camera = None;
-                    self.vm.notice = Some(why);
-                }
-            }
-        }
+        let id = next.id.clone();
+        let next = LiveCameraVm {
+            camera: next,
+            can_flip: cameras.len() > 1,
+        };
+        self.start(&id, self.camera_res, What::Flip(next));
     }
 
     fn camera_ended(&mut self) {
         self.cam = None;
         if let Some(d) = &mut self.vm.camera_dialog {
             d.open = false;
+            d.stuck = false;
             d.can_turn_on = false;
-            d.error = Some("The camera stopped. Pick it again.".into());
+            d.error = Some("The camera stopped. Is it still plugged in?".into());
             d.allow = None;
         }
         if self.vm.camera.take().is_some() {

@@ -907,7 +907,7 @@ impl Shell {
     fn render_camera_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         let d = self.share.vm.camera_dialog.as_ref()?;
         let preview = video(
-            if d.open { &self.share.camera } else { &None },
+            if d.open && !d.stuck { &self.share.camera } else { &None },
             if d.error.is_none() { "Starting camera…" } else { "" },
         );
         let choices = camera_choices(&d.cameras, d.selected.as_ref());
@@ -943,6 +943,12 @@ impl Shell {
                      Camera), or join the room from the phone's browser.",
                 ))
                 .children(error("camera-error", d.error.as_ref(), d.allow))
+                .children((d.error.is_some() && d.allow.is_none()).then(|| {
+                    // a row: the dialog's column would stretch it
+                    div()
+                        .flex()
+                        .child(button("camera-again", "Try again").on_click(sends(cx, ShareCommand::OpenCamera)))
+                }))
                 .child(Self::dialog_buttons(
                     "cancel-camera",
                     ShareCommand::CloseCamera,

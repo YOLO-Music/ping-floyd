@@ -113,7 +113,7 @@ impl FileStorage {
     }
 
     /// Writes what no write has taken yet; returns once any write under way is done too.
-    fn write_pending(&self) {
+    pub(crate) fn write_pending(&self) {
         let _writing = self.writing.lock();
         if !self.pending.swap(false, Ordering::AcqRel) {
             return;
@@ -199,6 +199,7 @@ mod tests {
         cx.update(super::save_on_quit);
         cx.quit(); // well inside SETTLE
         assert_eq!(FileStorage::open(path).get("seen:a").as_deref(), Some("1"));
+        st.write_pending(); // a quit that timed out may still be writing in the folder
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
