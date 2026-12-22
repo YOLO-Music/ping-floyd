@@ -494,7 +494,7 @@ impl JamView {
                         .flex_1()
                         .min_h(u(0.))
                         .w_full()
-                        .max_w(u(if beside { PICTURE + 500. } else { PICTURE + 40. }))
+                        .max_w(u(if beside { PICTURE + 500. } else { PICTURE }))
                         .gap(u(8.))
                         .child(head)
                         .children(ask)
@@ -617,13 +617,15 @@ impl JamView {
         });
         let board: Vec<gpui::Div> = board.collect();
         let board = focus_ring(div().id("jam-keyboard"))
+            .p(u(3.)) // the focus ring clear of the keys
+            .m(u(-3.))
             .role(Role::Group)
             .aria_label(SharedString::from(format!("Keyboard, arrows move over it. {info}")))
             .track_focus(&ui.focus)
             .flex()
             .flex_col()
             .flex_none()
-            .w(u(PICTURE))
+            .w(u(PICTURE + 6.))
             .rounded(u(6.))
             .children(board);
         let names: [(&str, &str, bool); 4] = if mac {
