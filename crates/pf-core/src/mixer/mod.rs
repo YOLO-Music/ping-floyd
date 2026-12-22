@@ -750,6 +750,8 @@ pub struct Mixer {
     /// How late the song goes into the call ([`MixerCommand::TrackDelay`]).
     track_delay: Option<u32>,
     plugins: Vec<Plugin>,
+    /// A scan's list has arrived.
+    scanned: bool,
     /// The engine's input devices; `None` until it lists them.
     devices: Option<Vec<AudioDevice>>,
     device: Device,
@@ -863,6 +865,7 @@ impl Mixer {
             other_output: (st.get("monitorDeviceOutput").and_then(|t| t.parse().ok())).unwrap_or(0),
             track_delay: None,
             plugins: Vec::new(),
+            scanned: false,
             devices: None,
             device: Device::default(),
             output_pick: st.get("monitorDevice").filter(|d| !d.is_empty()),
@@ -1142,12 +1145,19 @@ impl Mixer {
         uid == "amp" || (self.plugins.iter()).any(|p| p.uid == uid && (t3000(&p.name) || t3000(&p.vendor)))
     }
 
-    /// The scanned plug-in's name; never its id (before a scan ends, or uninstalled).
+    /// The scanned plug-in's name; never its id.
     fn plugin_name(&self, uid: &str) -> String {
-        self.plugins
-            .iter()
-            .find(|p| p.uid == uid)
-            .map_or_else(|| "Plug-in not found".to_owned(), |p| p.name.clone())
+        self.plugins.iter().find(|p| p.uid == uid).map_or_else(
+            || {
+                if self.scanned {
+                    "Plug-in not found"
+                } else {
+                    "Plug-in loading…"
+                }
+                .to_owned()
+            },
+            |p| p.name.clone(),
+        )
     }
 
     fn at(&self, id: StripId) -> Option<usize> {
@@ -1427,6 +1437,7 @@ impl Mixer {
                 // a new scan: saved slots whose plug-in wasn't known yet load now (the engine keeps unchanged racks)
                 let changed = self.plugins != list;
                 self.plugins = list;
+                self.scanned = true;
                 let moved = self.adopt(st);
                 return if changed || moved { vec![self.layout()] } else { vec![] };
             }

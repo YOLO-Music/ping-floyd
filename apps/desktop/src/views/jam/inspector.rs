@@ -23,6 +23,8 @@ pub(super) const WIDTH: f32 = 268.;
 pub(super) const OPEN_FROM: f32 = 1400.;
 /// The strips never squash below a rack of a few inserts and a fader; a shorter window scrolls the pane.
 const STRIPS_MIN: f32 = 390.;
+/// What both strips keep over the pan: the Song's Plays for, the track's rack.
+pub(super) const TOP_MIN: f32 = 100.;
 
 impl JamView {
     pub(super) fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
@@ -38,6 +40,26 @@ impl JamView {
         picked
             .and_then(|id| s.tracks.iter().position(|t| t.id.to_string().as_str() == id.as_str()))
             .unwrap_or(0)
+    }
+
+    /// A press on a track's head: the inspector follows it, and regions picked on other tracks are let go.
+    pub(super) fn pick_head(&mut self, id: &str) {
+        self.track = Some(id.to_owned());
+        if let Some(s) = self.song.clone() {
+            self.sel
+                .retain(|k| s.find(k).is_some_and(|(t, _)| s.tracks[t].id.to_string() == id));
+        }
+    }
+
+    /// Region and Track name the same track: the pick moves to a picked region's track when its own holds none
+    /// (a drag to another track, a region's ⋯, "still loading", a friend's move).
+    pub(super) fn follow_selection(&mut self) {
+        let Some(s) = self.song.clone() else { return };
+        let holds =
+            (s.tracks.get(self.picked_track(&s))).is_some_and(|t| t.clips.iter().any(|c| self.sel.contains(&c.key)));
+        if !holds && let Some((t, ..)) = s.clips().find(|(_, _, c)| self.sel.contains(&c.key)) {
+            self.track = Some(s.tracks[t].id.to_string());
+        }
     }
 
     pub(super) fn render_inspector(
@@ -97,7 +119,7 @@ impl JamView {
                 .p(px(6.))
                 .border_t_1()
                 .border_color(rgb(look::line()))
-                .child(self.console_strip(i, FADER_H, window, cx))
+                .child(self.console_strip(i, true, window, cx))
                 .child(self.output_strip(window, cx)),
         )
     }
@@ -265,7 +287,8 @@ impl JamView {
             },
             window,
             cx,
-        );
+        )
+        .debug_selector(|| "jam-level-song".into());
         let meter = &self.mix.song_meter;
         let bar = look::meter(
             "jam-song-meter",
@@ -284,13 +307,10 @@ impl JamView {
         let mute = lamp(
             "jam-song-mute",
             "Mute the song (only your copy, and what you send)".to_owned(),
-            "M",
+            "Mute",
             is_muted,
             look::LED_AMBER,
         )
-        .flex_none()
-        .w(u(24.))
-        .h(u(22.))
         .on_click(cx.listener(move |s, _, _, _| s.player.mixer(MixerCommand::SongMute(!is_muted))));
         frame("jam-out", pal().accent)
             .w(px(124.))
@@ -301,7 +321,8 @@ impl JamView {
                 div()
                     .flex()
                     .flex_col()
-                    .flex_1() // never below its buttons: a short window takes from the fader
+                    .flex_1()
+                    .min_h(px(TOP_MIN)) // never below its buttons: a short window takes from the fader
                     .gap_1()
                     .child(muted("Plays for"))
                     .children(picker.map(Styled::w_full))
