@@ -3150,7 +3150,7 @@ fn a_strip_preset_never_turns_a_mic_into_a_daw_or_back() {
 }
 
 /// #1393's review: during a take friends' output moves only when the one in use is gone, not when the system's default
-/// changes, one comes back or another is picked; that waits for the take's end.
+/// changes or one comes back; that waits for the take's end. Another can't be picked (the chips are off).
 #[test]
 fn friends_output_stays_during_a_take_while_its_device_is_there() {
     let st = MemStorage::default();
@@ -3183,6 +3183,7 @@ fn friends_output_stays_during_a_take_while_its_device_is_there() {
     assert_eq!(m.apply(list(&["spk", "hp"]), &st), [], "back: not again");
     m.apply(C::Taking(true), &st);
     assert_eq!(m.apply(C::Taking(false), &st), to("spk"), "the take is over");
+    m.apply(C::OutputDevice(Some("tv".into())), &st);
     assert_eq!(m.apply(list(&["spk", "tv"]), &st), to("tv"), "the one picked");
 }
 
@@ -3331,6 +3332,7 @@ fn a_daw_strip_stays_on_a_cable_when_another_cable_is_picked_on_it() {
 #[test]
 fn an_output_chip_never_moves_the_output_pair_you_hear_on() {
     let st = MemStorage::default();
+    st.set("inputs", &json!([{ "id": "own" }]).to_string());
     let mut m = Mixer::load(&st);
     m.apply(
         C::Devices(vec![
