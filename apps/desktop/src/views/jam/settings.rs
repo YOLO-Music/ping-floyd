@@ -422,6 +422,7 @@ impl JamView {
             div()
                 .id("jam-round-trip")
                 .role(Role::Status)
+                .aria_label(r.clone())
                 .text_color(rgb(pal().muted))
                 .child(r)
         });

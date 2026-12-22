@@ -45,6 +45,7 @@ impl MixerWindow {
                 div()
                     .id("moved")
                     .role(Role::Status)
+                    .aria_label(t.clone())
                     .text_color(rgb(pal().muted))
                     // a long one must not push Scenes and Rescan off the window
                     .min_w(px(0.))
