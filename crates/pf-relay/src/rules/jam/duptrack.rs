@@ -39,5 +39,18 @@ pub(super) fn change(cx: &Cx<'_>) -> Value {
     set(&mut copy, "clips", Value::Array(mine));
     let mut tracks = tracks_of(cx.song).to_vec();
     tracks.insert(cx.ti.map_or(tracks.len(), |i| i + 1), copy);
-    cx.changed(tracks, vec![("next", Some(numv(used)))])
+    let mut extra = vec![("next", Some(numv(used)))];
+    // the copy joins its source's group
+    if let Some(groups) = cx.song.get("groups").and_then(Value::as_array) {
+        let mut groups = groups.clone();
+        for g in &mut groups {
+            let mut ids = arr(g, "tracks").to_vec();
+            if ids.iter().any(|id| eqv(Some(id), track.get("id"))) {
+                ids.push(numv(next));
+                set(g, "tracks", Value::Array(ids));
+            }
+        }
+        extra.push(("groups", Some(Value::Array(groups))));
+    }
+    cx.changed(tracks, extra)
 }

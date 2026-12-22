@@ -228,6 +228,9 @@ pub struct Song {
     pub changed: Ms,
     pub next: u32,
     pub tracks: Vec<Track>,
+    /// Track groups (#672). Each one's tracks sit together in `tracks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<Vec<Group>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub markers: Option<Vec<Marker>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -248,6 +251,16 @@ pub struct Song {
     pub editors: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mine: Option<Vec<MineId>>,
+}
+
+/// A track group (#672): a header over some of the song's tracks. No group inside another.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct Group {
+    pub id: u32,
+    pub name: String,
+    pub color: u32,
+    pub tracks: Vec<TrackId>,
 }
 
 /// A loop in whole bars from 0, `to` excluded.
@@ -402,6 +415,21 @@ pub enum JamReq {
     DupTrack {
         song: SongId,
         track: TrackId,
+    },
+    /// Track groups (#672): no `group` makes one of `tracks`; else renames, recolours or sets its tracks (`[]`:
+    /// ungroup). `order` reorders the tracks in the same step.
+    Group {
+        song: SongId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracks: Option<Vec<TrackId>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        order: Option<Vec<TrackId>>,
     },
     AddTrack {
         song: SongId,
