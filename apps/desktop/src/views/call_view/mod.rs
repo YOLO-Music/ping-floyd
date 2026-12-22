@@ -508,8 +508,14 @@ pub(super) fn voice_people(c: &VoiceChannelVm, on: &OnAction) -> Vec<gpui::State
 }
 
 /// The sidebar's voice channels: each joins on click, ours highlighted, with who is in each under it. Right-click or
-/// Shift+F10 opens a channel's menu; `can_add` shows the admins' "+".
-pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui::Div {
+/// Shift+F10 opens a channel's menu; `can_add` shows the admins' "+"; `renaming` is a channel's name and the field in
+/// its place.
+pub fn voice_list(
+    list: &[VoiceChannelVm],
+    can_add: bool,
+    on: &OnAction,
+    mut renaming: Option<(String, gpui::AnyElement)>,
+) -> gpui::Div {
     let mut head = div()
         .flex()
         .items_center()
@@ -543,6 +549,22 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
     }
     let mut out = div().flex().flex_col().gap_1().child(head);
     for c in list {
+        if renaming.as_ref().is_some_and(|r| r.0 == c.name)
+            && let Some((_, field)) = renaming.take()
+        {
+            out = out.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(gpui::rems(6. / 16.))
+                    .px_2()
+                    .py(gpui::rems(5. / 16.))
+                    .child(crate::widgets::icon("volume-2", 18., rgb(pal().muted)))
+                    .child(field),
+            );
+            out = out.children(voice_people(c, on));
+            continue;
+        }
         let (name, a) = (c.name.clone(), on.clone());
         let (menu_name, m, k) = (c.name.clone(), on.clone(), on.clone());
         let key_name = menu_name.clone();
@@ -717,6 +739,7 @@ impl Shell {
                 }
             }
             CallAction::DeleteVoice(name) => self.ask_delete_voice(name.clone(), window, cx),
+            CallAction::RenameVoice(name) => self.start_channel_rename(true, name.clone(), window, cx),
             CallAction::CopyLink(name) => cx.write_to_clipboard(ClipboardItem::new_string(voice_link(name))),
             CallAction::AskVoiceName => self.ask_voice_name(window, cx),
             CallAction::RingDecline => self.voice_ui.ringing = None,
@@ -809,16 +832,18 @@ impl Shell {
     pub(super) fn output_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let vm = self.mixer.vm.borrow().clone();
         // during a take nothing here can be picked: what you hear on, and why, as lines
-        let items = (vm.output_devices.iter())
+        // the picker's order and names, as a plain menu
+        let items = (pf_core::device_groups(&vm.output_devices, false).into_iter())
+            .flat_map(|g| g.rows)
             .filter(|_| !vm.taking)
             .map(|d| {
                 let commands = self.mixer.commands.clone();
-                let pick = Some(d.id.clone()).filter(|id| !id.is_empty());
+                let pick = Some(d.id).filter(|id| !id.is_empty());
                 let pick = pf_core::MixerCommand::OutputDevice(pick);
-                MenuItem::new(d.name.clone(), move |_, _| {
+                MenuItem::new(d.full, move |_, _| {
                     let _ = commands.send(pick.clone());
                 })
-                .hint(d.detail.clone())
+                .hint(d.note)
                 .checked(d.picked)
             })
             .collect();
@@ -865,7 +890,10 @@ impl Shell {
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(super::button("cancel", "Cancel").on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))))
+                    .child(
+                        crate::widgets::button::quiet("cancel", "Cancel")
+                            .on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))),
+                    )
                     .child(crate::widgets::button::danger("delete", "Delete").on_click(cx.listener(
                         move |s, _, w, cx| {
                             if let Some(c) = CallAction::DeleteVoice(name.clone()).command() {
@@ -1055,7 +1083,8 @@ impl Shell {
         if ring.is_none() {
             self.voice_ui.ringing = None;
         }
-        voice_list(&list, can_add, &on)
+        let renaming = (list.iter()).find_map(|c| Some((c.name.clone(), self.renaming(true, &c.name)?.element())));
+        voice_list(&list, can_add, &on, renaming)
             .child(pop)
             .child(self.ring_pop(ring, on, cx))
     }

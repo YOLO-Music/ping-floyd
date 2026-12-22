@@ -81,7 +81,7 @@ pub fn open(
     };
     cx.open_window(opts, move |window, cx| {
         let (back, done2) = (jam.clone(), done.clone());
-        window.on_window_should_close(cx, move |window, cx| {
+        crate::widgets::title_bar::on_should_close(window, cx, move |window, cx| {
             // a take is asked about first, as the song's ← does; Stop closes the song, and the window goes with it
             if back.read(cx).taking() {
                 back.update(cx, JamView::close_asked);
@@ -325,6 +325,7 @@ mod tests {
             .update(cx, |s, _, cx| {
                 s.chat = std::rc::Rc::new(pf_core::ChatVm {
                     channels: vec![pf_core::ChannelVm {
+                        was: None,
                         name: "general".into(),
                         unread: 1,
                         topic: String::new(),

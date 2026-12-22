@@ -26,5 +26,8 @@
   {"t":"admin","do":"roomname","name":"The Band"},
   {"t":"admin","do":"roompic","pic":"data:image/png;base64,iVBORw0KGgo="},
   {"t":"admin","do":"roompic","pic":null},
+  {"t":"admin","do":"renamechannel","name":"general","to":"lobby"},
+  {"t":"admin","do":"renamevoice","name":"lounge","to":"studio"},
+  {"t":"admin","do":"disconnect","id":3},
   {"t":"admin","do":"ee","op":"add","phrase":"hello"}
 ]

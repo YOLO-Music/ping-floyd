@@ -319,7 +319,6 @@ impl JamView {
         )
         .on_click(cx.listener(move |s, _, _, _| s.player.mixer(MixerCommand::SongMute(!is_muted))));
         frame("jam-out", pal().accent)
-            .w(px(124.))
             .h_full()
             .child(div().flex().child(head_name(div()).child("Song")))
             // where the track strip has its inserts, so the two faders line up

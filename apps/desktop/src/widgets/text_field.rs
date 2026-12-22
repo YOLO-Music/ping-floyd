@@ -648,7 +648,11 @@ impl Element for TextElement {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window.text_system().shape_line(display_text, font_size, &runs, None);
 
-        let cursor_pos = line.x_for_index(input.display_index(cursor));
+        let cursor_pos = if input.content.is_empty() {
+            px(-2.) // beside the placeholder, not over its first letter
+        } else {
+            line.x_for_index(input.display_index(cursor))
+        };
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
@@ -657,7 +661,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    gpui::blue(),
+                    style.color,
                 )),
             )
         } else {
@@ -673,7 +677,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x3311ff30),
+                    rgba(crate::palette::current().link << 8 | 0x55),
                 )),
                 None,
             )

@@ -15,7 +15,7 @@ use pf_engine::Request;
 use super::meter::Meter;
 use super::{GREEN, MixerWindow, icon_chip, lamp, lamp_look, look, strip, x_chip};
 use crate::palette::pal;
-use crate::widgets::fader::{FLOOR_DB, fader, scale};
+use crate::widgets::fader::{FLOOR_DB, Travel, fader, scale};
 use crate::widgets::{Slider, slider};
 
 /// Where the backing track is kept.
@@ -142,7 +142,7 @@ impl MixerWindow {
         let mut col = strip::frame("song-strip", GREEN)
             .role(Role::Group)
             .aria_label("Song")
-            .w(px(strip::WIDTH * strip::zoom(window)))
+            .debug_selector(|| "strip-song".into())
             .child(strip::head_name(div()).flex_none().child("Song"));
         // Plays for: who hears the backing track and the jam song (main #733), not saved
         let t = this.clone();
@@ -268,6 +268,11 @@ impl MixerWindow {
         let t = this.clone();
         let text = crate::views::ears::db_text(s.gain_db as f32);
         let height = self.fader_height(window);
+        // on the strips' scale with its own +6 as the top, so every 0 is level
+        let travel = Travel {
+            top: self.scale_top(),
+            limit: TOP_DB,
+        };
         let level = div()
             .flex()
             .flex_none()
@@ -277,7 +282,7 @@ impl MixerWindow {
                 "backing-fader",
                 "Backing track volume",
                 s.gain_db.max(FLOOR_DB),
-                TOP_DB,
+                travel,
                 &text,
                 None,
                 GREEN,
@@ -294,14 +299,14 @@ impl MixerWindow {
                 window,
                 cx,
             ))
-            .child(scale(TOP_DB))
+            .child(scale(travel))
             .child(look::meter(
                 "backing-meter",
                 "Backing track level".into(),
                 self.song.meter.now_db,
                 self.song.meter.held_db,
                 self.song.meter.clipping(Instant::now()),
-                TOP_DB,
+                travel.top,
                 look::METER_W,
                 height,
             ));

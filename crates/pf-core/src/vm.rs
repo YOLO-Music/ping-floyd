@@ -233,6 +233,8 @@ pub struct PollOptionVm {
 #[serde(rename_all = "camelCase")]
 pub struct ChannelVm {
     pub name: String,
+    /// The name it had before an admin renamed it (#667): the app moves what it keeps under it (draft, bell, mute).
+    pub was: Option<String>,
     pub topic: String,
     pub messages: Vec<MessageVm>,
     /// When we last read it (the newest time we or another device marked).
@@ -369,7 +371,7 @@ pub enum Event {
     Notice(String),
     /// The room made us an admin, or told us its key: keep it.
     Key(String),
-    /// Our account joined voice on another device.
+    /// We were taken out of voice: our account joined it on another device, or an admin disconnected us.
     Moved,
     /// A reconnect didn't get our id back (a new one): everything was cleared and rebuilt from the new welcome.
     SessionReset,

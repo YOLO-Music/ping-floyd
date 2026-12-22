@@ -68,6 +68,9 @@ pub fn modal(
             div()
                 .id("dialog-body")
                 .overflow_y_scroll()
+                // the scrollbar lives in the card's padding, not over the rows' right ends
+                .mr(gpui::rems(-12. / 16.))
+                .pr_3()
                 .flex()
                 .flex_col()
                 .gap_2()

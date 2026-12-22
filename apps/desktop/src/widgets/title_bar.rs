@@ -1,10 +1,37 @@
 //! Our own slim title bar, like Discord's: no stock frame, the theme's darkest colour, the title at the left. Windows
 //! gets our minimise, maximise and close (the OS still runs them: snap layouts on maximise, the resize edges, a
 //! double-click on the bar); a Mac keeps its traffic lights, inset into the bar.
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use gpui::{
-    AccessibleAction, AnyElement, Div, IntoElement as _, ParentElement as _, Point, Role, SharedString, Styled as _,
-    TitlebarOptions, Window, WindowControlArea, div, point, prelude::*, px, rgb,
+    AccessibleAction, AnyElement, App, Div, Global, IntoElement as _, ParentElement as _, Point, Role, SharedString,
+    Styled as _, TitlebarOptions, Window, WindowControlArea, WindowId, div, point, prelude::*, px, rgb,
 };
+
+type Rule = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+
+/// Each window's close rule, for a close the OS doesn't ask about.
+#[derive(Default)]
+struct Rules(HashMap<WindowId, Rule>);
+impl Global for Rules {}
+
+/// `window.on_window_should_close`, asked by [`pressed_close`] too: `rule` answers whether the window goes.
+pub fn on_should_close(window: &mut Window, cx: &mut App, rule: impl Fn(&mut Window, &mut App) -> bool + 'static) {
+    let rule: Rule = Rc::new(rule);
+    let id = window.window_handle().window_id();
+    cx.default_global::<Rules>().0.insert(id, rule.clone());
+    window.on_window_should_close(cx, move |w, cx| rule(w, cx));
+}
+
+/// The × pressed through accessibility: the same rules as the OS's close (`remove_window` alone asks nothing).
+fn pressed_close(window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let rule = cx.try_global::<Rules>().and_then(|r| r.0.get(&id).cloned());
+    if rule.is_none_or(|rule| rule(window, cx)) {
+        window.remove_window();
+    }
+}
 
 /// The bar's height: the traffic lights sit centred in it.
 pub const HEIGHT: f32 = 32.;
@@ -82,10 +109,10 @@ fn caption(icon: &'static str, label: &'static str, area: WindowControlArea, clo
             }
         })
         .window_control_area(area)
-        .on_a11y_action(AccessibleAction::Click, move |_, w, _| match area {
+        .on_a11y_action(AccessibleAction::Click, move |_, w, cx| match area {
             WindowControlArea::Min => w.minimize_window(),
             WindowControlArea::Max => w.zoom_window(),
-            WindowControlArea::Close => w.remove_window(),
+            WindowControlArea::Close => pressed_close(w, cx),
             WindowControlArea::Drag => {}
         })
         .group(label)
@@ -94,4 +121,28 @@ fn caption(icon: &'static str, label: &'static str, area: WindowControlArea, clo
                 s.text_color(rgb(if close { 0x00ff_ffff } else { p.text }))
             }),
         )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod close_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn the_accessible_x_follows_the_close_rule(cx: &mut TestAppContext) {
+        let allow = Rc::new(std::cell::Cell::new(false));
+        let ask = allow.clone();
+        let window = cx.add_window(|window, cx| {
+            on_should_close(window, cx, move |_, _| ask.get());
+            gpui::Empty
+        });
+        window.update(cx, |_, w, cx| pressed_close(w, cx)).unwrap();
+        cx.run_until_parked();
+        assert!(window.update(cx, |_, _, _| ()).is_ok(), "the rule kept it");
+        allow.set(true);
+        window.update(cx, |_, w, cx| pressed_close(w, cx)).unwrap();
+        cx.run_until_parked();
+        assert!(window.update(cx, |_, _, _| ()).is_err());
+    }
 }

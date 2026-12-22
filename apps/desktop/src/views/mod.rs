@@ -20,6 +20,7 @@ mod mixer_tests;
 mod overlay;
 mod rail;
 mod room;
+mod room_admin;
 mod saved;
 mod settings;
 mod share;
@@ -379,6 +380,7 @@ pub struct Shell {
     ingame: ingame::IngameUi,
     settings: PathBuf,
     switcher: Option<shortcuts::Switcher>,
+    renaming: Option<room_admin::Renaming>,
     shortcuts: Option<shortcuts::Shortcuts>,
     dialog: crate::widgets::a11y::FocusRule,
     announcer: crate::widgets::a11y::Announcer,
@@ -398,6 +400,10 @@ pub struct Shell {
     settings_ui: Option<settings::SettingsUi>,
     /// An "are you sure?" waiting for its answer.
     confirm: Option<Confirm>,
+    /// What had focus before the settings page took it.
+    settings_back: Option<gpui::FocusHandle>,
+    /// What the open Search dialog asked for.
+    asked: Option<String>,
     /// "+" in the rail: the join card over the room we are in.
     adding: bool,
     /// The room we are leaving for, while it connects (the room view's "Connecting to …" pill).
@@ -701,6 +707,7 @@ impl Shell {
             ingame: ingame::IngameUi::default(),
             settings: w.settings.clone(),
             switcher: None,
+            renaming: None,
             shortcuts: None,
             dialog: crate::widgets::a11y::FocusRule::new(cx),
             announcer: crate::widgets::a11y::Announcer::default(),
@@ -713,6 +720,8 @@ impl Shell {
             prefs,
             settings_ui: None,
             confirm: None,
+            settings_back: None,
+            asked: None,
             host_ui: host::HostUi::new(w.host, cx),
             adding: false,
             switching: None,
@@ -812,7 +821,11 @@ impl Shell {
 
     fn set_chat(&mut self, v: &ChatVm, cx: &mut Context<Self>) {
         // shortcut: one clone of the chat per change (O(history)); share it once the Store publishes Arcs.
-        let was = self.chat.channels.get(self.channel).map(|c| c.name.clone());
+        let moved = self.follow_renames(v);
+        let was = self.chat.channels.get(self.channel).map(|c| {
+            let to = moved.iter().find(|(from, _)| *from == c.name);
+            to.map_or(&c.name, |(_, to)| to).clone()
+        });
         self.chat = Rc::new(v.clone());
         self.notify_chat(cx);
         self.dms_changed();
@@ -1254,6 +1267,19 @@ impl Render for Shell {
                 .text_color(rgb(pal().on_accent))
                 .child(format!("Connecting to {to}…"))
         });
+        let before = window.focused(cx);
+        match &mut self.settings_ui {
+            Some(ui) => {
+                if ui.take_focus(window, cx) {
+                    self.settings_back = before;
+                }
+            }
+            None => {
+                if let Some(back) = self.settings_back.take() {
+                    window.focus(&back, cx);
+                }
+            }
+        }
         let settings = self.settings_ui.is_some().then(|| self.render_settings(cx));
         let confirm = (!self.confirm_in_song())
             .then(|| self.render_confirm(window, cx))

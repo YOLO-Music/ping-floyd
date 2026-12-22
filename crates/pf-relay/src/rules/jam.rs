@@ -33,6 +33,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod duptrack;
+
 /// Extra fields spread over a song: `None` removes the key (JS `undefined`).
 type Extra = Vec<(&'static str, Option<Value>)>;
 
@@ -1071,7 +1073,7 @@ pub fn comment_at(song: &Value, n: &Value) -> f64 {
     }
 }
 
-/// After an edit: a note on a region whose window shifted stays where it sounds; one on a region that went stays where
+/// After an edit: a note on a region follows it to its track (a move, or its old track deleted); one on a region whose window shifted stays where it sounds; one on a region that went stays where
 /// it was, on its track; one on a track that went covers the whole song.
 fn settle(old: &Value, tracks: &[Value], comments: Option<Value>) -> Option<Value> {
     let list = match comments {
@@ -1085,7 +1087,15 @@ fn settle(old: &Value, tracks: &[Value], comments: Option<Value>) -> Option<Valu
     }
     let out = list
         .iter()
-        .map(|n| {
+        .map(|note| {
+            let mut n = note.clone();
+            let on = |t: &&Value| clips_arr(t).iter().any(|c| eqv(c.get("id"), note.get("clip")));
+            if note.get("track").is_some() && note.get("clip").is_some() {
+                if let Some(id) = tracks.iter().find(on).and_then(|t| t.get("id")) {
+                    set(&mut n, "track", id.clone());
+                }
+            }
+            let n = &n;
             let a = find(&was, n.get("clip"));
             let b = find(&now, n.get("clip"));
             if let (Some(a), Some(b)) = (a, b) {
@@ -1580,6 +1590,7 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Who, o: &JamOpts) -> Value 
             set(&mut copy, "changed", Value::from(now));
             json!({ "song": copy })
         }
+        "duptrack" => duptrack::change(&cx),
         "addtrack" => {
             let sound = msg.get("sound").and_then(|s| instrument_of(Some(s)));
             if msg.get("sound").is_some() && sound.is_none() {

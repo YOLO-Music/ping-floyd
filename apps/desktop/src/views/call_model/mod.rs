@@ -280,6 +280,8 @@ pub enum CallAction {
     /// Admins: add or delete a voice channel (deleting takes its people out of voice).
     AddVoice(String),
     DeleteVoice(String),
+    /// Admins: retype its name where it is (#667).
+    RenameVoice(String),
     /// The Add voice channel dialog (admins).
     AskVoiceName,
     /// Ring a friend into our voice channel.
@@ -325,6 +327,7 @@ impl CallAction {
             | CallAction::ChannelMenu(_)
             | CallAction::PersonMenu(_)
             | CallAction::CopyLink(_)
+            | CallAction::RenameVoice(_)
             | CallAction::AskVoiceName
             | CallAction::RingDecline
             | CallAction::Share(_)
@@ -553,6 +556,13 @@ pub fn channel_menu(c: &VoiceChannelVm, admin: bool, count: usize) -> Vec<MenuRo
         },
         row("Copy link", false, CallAction::CopyLink(c.name.clone())),
     ];
+    if admin {
+        rows.push(row(
+            "Rename voice channel",
+            false,
+            CallAction::RenameVoice(c.name.clone()),
+        ));
+    }
     if admin && count > 1 {
         rows.push(row(
             "Delete voice channel",
@@ -938,10 +948,15 @@ pub(super) mod tests {
             [
                 ("Join voice", false),
                 ("Copy link", false),
+                ("Rename voice channel", false),
                 ("Delete voice channel", true)
             ]
         );
-        assert_eq!(channel_menu(&list[1], true, 1).len(), 2, "never the last voice channel");
+        assert_eq!(
+            channel_menu(&list[1], true, 1).len(),
+            3,
+            "never delete the last voice channel"
+        );
         assert_eq!(voice_link("Studio"), "pf:voice:Studio");
         assert_eq!(
             CallAction::DeleteVoice("Studio".into()).command(),

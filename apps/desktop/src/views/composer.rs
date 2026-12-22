@@ -211,6 +211,17 @@ impl Shell {
             return;
         };
         self.compose.drafts.set(&room, &channel, text, now_ms());
+        self.write_drafts();
+    }
+
+    /// A renamed channel's draft follows it (#667).
+    pub(super) fn rename_draft(&mut self, from: &str, to: &str) {
+        let room = self.room_key();
+        self.compose.drafts.rename(&room, from, to);
+        self.write_drafts();
+    }
+
+    fn write_drafts(&self) {
         if let Err(e) = crate::rooms::write_atomic(&self.compose.file, self.compose.drafts.to_json().as_bytes()) {
             tracing::warn!("keeping the draft: {e}");
         }
@@ -696,8 +707,8 @@ pub(super) fn format_bar(id: &'static str, ed: &Entity<Editor>, active: Marks) -
         .aria_label("Formatting")
         .flex()
         .flex_wrap()
-        .gap_1()
-        .px_2()
+        .gap_0p5()
+        .px_1()
         .bg(rgb(pal().panel));
     for (mark, label, face, k) in BAR {
         let ed = ed.clone();

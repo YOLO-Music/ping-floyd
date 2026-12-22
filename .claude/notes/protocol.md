@@ -151,7 +151,7 @@ A **lite welcome** has `v`, `id`, `lite: true`, `channels`, `voiceChannels`, `hi
 | `key` | `key` | **worker only:** you were made admin: keep this admin key for the room |
 | `peek` | `peek` (64 hex characters) | **worker only:** after each welcome, and when the old key ended (a password change, a kick or ban, open turned off, access removed) |
 | `offline` | `who, name, pic?, seen` | **worker only:** a signed-in account's last device left (not by `leave`) |
-| `moved` | | your account joined voice on another device (#560): this socket is out of voice now, still in the room |
+| `moved` | `by?` | this socket is out of voice now, still in the room: your account joined voice on another device (#560), or, with `by`, an admin of that name disconnected you (#667) |
 | `open` | `open: boolean` | an admin opened or closed the room |
 | `roomLook` | `name?`, `pic?` | the display name or picture changed: both as they are now, an absent one unset. Older apps skip it |
 | `system` | `msg` | a jam event as a line in the song chat `jam:<id>` (#637): a chat message with `system`: `song` (made or copied), `voice` (someone joined its jam voice; once per 10 minutes a song) or `take` (an upload that landed, not a bounce or a move). Never a `chat`, so older apps skip it; no react, edit, delete, pin or forward, and search leaves it out. A person can't send `system` |
@@ -159,6 +159,7 @@ A **lite welcome** has `v`, `id`, `lite: true`, `channels`, `voiceChannels`, `hi
 | `ee` | `ee: string[]` | the room's extra surprise phrases, to everyone after each change (`eeChange`); the answer to `admin ee` |
 | `channels` | `channels, topics` | text channels or topics changed |
 | `voiceChannels` | `voiceChannels` | voice channels changed; members of a deleted one are out of voice |
+| `channelRenamed` | `from`, `to`, `voice?` | an admin renamed a channel (#667): sent before the new `channels`/`voiceChannels`, so apps move what they keep under `from`. Older apps skip it |
 | `jams` | `jams` | the song list changed |
 | `update` | `msg` | a stored message changed (reaction, edit, delete tombstone, pin, vote, a chat file's stored copy dropped or kept in the Drive) |
 
@@ -243,6 +244,8 @@ Unknown `do`: notice "Unknown command." Not an admin: "Only room admins can do t
 | `admin`, `unadmin` | `id` | roster and notice to everyone. **Worker:** admin follows the account and its keys (#749); a promoted member gets `{t:'key'}`. **Host:** only while connected |
 | `newchannel`, `deletechannel` | `name` (`channelName`: `[a-z0-9][a-z0-9_-]{0,23}`, `#` and spaces taken) | `{t:'channels', channels, topics}` and a notice; deleting drops the channel's messages, audio and topic; at least one channel |
 | `newvoice`, `deletevoice` | `name` | `{t:'voiceChannels'}`, roster for a delete (its members are out of voice), notice |
+| `renamechannel`, `renamevoice` | `name`, `to` | `{t:'channelRenamed'}`, then the list, a notice; 5 per 10 s. A text channel's history, pins, topic and read places move (links keep the old name); a hosted room in today's app answers that it can't. People in a voice channel stay in it and its scheduled jams follow |
+| `disconnect` | `id` | that member is out of voice: `{t:'moved', by}` to them, the roster, a notice. Admins too, never yourself |
 | `topic` | `name`, `text` (plain, `TOPIC_MAX`, 200; empty clears) | `channels` and a notice |
 | `open` | `open: boolean` | `{t:'open'}` and a notice; **worker:** closing ends strangers' peek keys. **Host:** open lives in memory (a restarted host starts locked) |
 | `deleteroom` | | everything the room keeps goes; everyone gets `{t:'error', msg, code:'deleted'}`. **Host:** only the host's own app ("Only the host can delete a hosted room.") |
@@ -267,6 +270,7 @@ The song document and every change are decided by rules.ts (`jamChange`, `jamAdd
 | `open` | `song` | anyone: `{t:'jamChat', channel: 'jam:<id>', msgs, mine}` (the song chat's newest `SEND`; its system lines come beside them in `system`, which older apps ignore) then `{t:'jamSong', song}` (`jamSongFor`: no `byKey`, with `mine`); an unknown song gets `{t:'jamSong', song: {id, deleted: true}}`. `LIMITS.open` (10 a minute per member): over it the chat comes as `{t:'jamChat', channel, rationed: true}` |
 | `new` | `name?` (40), `bpm?` (30 to 300), `beats?` (1 to 12) | anyone; at most `JAM.SONGS` (20) |
 | `dupsong`, `edit` (`name, bpm, beats, text`), `delsong` | `song` | anyone; `delsong` its maker or an admin |
+| `duptrack` | `song`, `track` | anyone: a copy right after the track, the sender's, its regions on the same files; comments stay behind (#667) |
 | `addtrack` (`name, sound?`), `track` (`track, name, gain, pan, stereo, mute, color, eq, sound`), `deltrack`, `order` (`tracks`) | `song` | anyone; `deltrack` an empty track, or its recorder, or an admin. At most `JAM.TRACKS` (16) |
 | `clip` (`start, in, length, lane, comp, gain, fadeIn, fadeOut, notes`, `to`: another track of the song, same kind, the region moves there), `copy` (`start`, `to`?: a new region on the same file, no upload), `split` (`at`), `join` (`with`), `delclip`, `dellane` (`lane`), `midi` (`track, start, length, name, notes, sound`) | `song, track, clip` | anyone; deletes by the recorder or an admin. Caps: `JAM.CLIPS`, `JAM.LANES`, `JAM.SEGMENTS`, `JAM.NOTES`, `JAM.SONG_NOTES` |
 | `marker` (`marker?, at, name, del?`), `comment` (`comment?, at, len, track, clip, text, color, reply, done, del`) | `song` | anyone; editing or deleting a note: its writer or an admin. `JAM.MARKERS` |

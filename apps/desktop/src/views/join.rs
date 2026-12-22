@@ -433,6 +433,7 @@ impl Shell {
             update_box(&self.update, move |_, cx| {
                 t.update(cx, Self::press_update).ok();
             })
+            .items_center()
         };
         // centred, and scrolled when it's taller than the window (a small window, zoom, a long Your rooms)
         let page = |card: gpui::Stateful<gpui::Div>| {
@@ -533,6 +534,10 @@ impl Shell {
             return page(card);
         }
 
+        let mut error = match &self.room.phase {
+            Phase::Failed(e) | Phase::Removed(e) => Some(problem_text(&typed, e)),
+            _ => self.form_error.clone(),
+        };
         let vm = &self.acct.vm;
         let guest = vm.signed_in.is_none();
         // a private server leads with Sign in with Discord (#694)
@@ -681,9 +686,11 @@ impl Shell {
             if !self.saved.rooms.is_empty() {
                 card = card.child(label("Your rooms")).child(self.your_rooms(cx));
             }
+            // a failure shows under the fields it is about, over Join
             card = card
                 .child(field("Room", &self.address))
-                .child(field("Room password", &self.password));
+                .child(field("Room password", &self.password))
+                .children(error.take().map(|e| error_line(e).id("join-error")));
             let t = this.clone();
             card = card.child(
                 button("join", "Join")
@@ -728,11 +735,7 @@ impl Shell {
             let info = div().id("join-info").role(Role::Status).aria_label(i.clone());
             card = card.child(info.child(i.clone()));
         }
-        // a failure shows over the fields, which a launch join has filled
-        let error = match &self.room.phase {
-            Phase::Failed(e) | Phase::Removed(e) => Some(problem_text(&typed, e)),
-            _ => self.form_error.clone(),
-        };
+        // only when there are no fields above to say it under
         if let Some(e) = error {
             card = card.child(error_line(e).id("join-error"));
         }
@@ -751,15 +754,9 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_1();
-        for (i, ((r, icon), title)) in self
-            .saved
-            .rooms
-            .iter()
-            .zip(rail_icons(&titles))
-            .zip(&titles)
-            .enumerate()
-        {
+        for (i, (r, icon)) in self.saved.rooms.iter().zip(rail_icons(&titles)).enumerate() {
             let color = pf_core::people::color_of(&room_id(&r.address));
+            let title = self.saved.title_at(&r.address);
             let (t1, t2, room, addr) = (this.clone(), this.clone(), r.clone(), r.address.clone());
             let join = crate::widgets::a11y::focus_ring(
                 div()

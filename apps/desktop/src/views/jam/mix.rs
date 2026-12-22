@@ -722,7 +722,6 @@ impl JamView {
         }
         let id = track.id.clone();
         let mut col = frame(("jam-strip", n), color)
-            .w(px(124.))
             .h_full()
             .child(div().flex().child(head_name(div()).child(name.clone())))
             // Re-amp and the rack share the room over the pan, so the inspector's two faders line up
