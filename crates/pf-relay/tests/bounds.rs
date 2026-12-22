@@ -1,6 +1,6 @@
 //! What one address or one member can make the room host hold: messages waiting in and out, connections, odd stored
 //! entries, uploads, and a disk that stops taking saves (#1448).
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::many_single_char_names)]
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -195,13 +195,12 @@ fn uploads_under_way_count_against_the_room_and_the_member() {
         drain(a).into_iter().find(|m| m["t"] == "jamTicket").unwrap()
     };
     let start = |r: &mut Room, t: &str| {
-        let (reply, _wait) = tokio::sync::oneshot::channel();
-        let keep = _wait;
+        let (reply, answer) = tokio::sync::oneshot::channel();
         r.http_event(pf_relay::room::HttpEvent::Ticket {
             ticket: t.into(),
             reply,
         });
-        keep
+        answer
     };
     let mut going = vec![];
     let mut last = String::new();
@@ -219,6 +218,31 @@ fn uploads_under_way_count_against_the_room_and_the_member() {
     assert!(
         ticket(&mut r, &mut a)["ticket"].is_string(),
         "one ended: room for another"
+    );
+}
+
+#[test]
+fn uploads_announced_together_never_pass_the_rooms_size() {
+    let mut r = room(None);
+    let mut a = conn(&mut r, 1, "127.0.0.1");
+    join(&mut r, 1, &mut a, "ann", None).unwrap();
+    say(&mut r, 1, &json!({"t": "jam", "do": "new", "name": "S"}));
+    let song = drain(&mut a).into_iter().find(|m| m["t"] == "jams").unwrap()["jams"][0]["id"].clone();
+    let up = json!({"t": "jam", "do": "upload", "song": song, "ext": "mp3", "size": 50 * 1_048_576, "start": 0, "in": 0, "length": 48_000, "req": 1});
+    for _ in 0..4 {
+        say(&mut r, 1, &up);
+        assert!(
+            drain(&mut a).iter().any(|m| m["ticket"].is_string()),
+            "200 MB in all: the room's size"
+        );
+    }
+    let mut b = conn(&mut r, 2, "10.0.0.2");
+    join(&mut r, 2, &mut b, "bob", None).unwrap();
+    say(&mut r, 2, &up);
+    let no = drain(&mut b).into_iter().find(|m| m["t"] == "jamTicket").unwrap();
+    assert!(
+        no["error"].as_str().unwrap().contains("under way fill the room"),
+        "{no}"
     );
 }
 

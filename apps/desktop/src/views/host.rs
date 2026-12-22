@@ -261,6 +261,7 @@ mod tests {
         cx.run_until_parked();
         (h.window)
             .update(cx, |s, _, cx| {
+                (s.notice, s.info) = (None, None);
                 for entered in [true, false] {
                     s.entered = entered;
                     s.host_saves(true, cx);

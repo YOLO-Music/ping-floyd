@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -94,6 +94,7 @@ pub struct Relay {
     actor: JoinHandle<()>,
     listeners: Vec<JoinHandle<()>>,
     save_failed: watch::Receiver<bool>,
+    people: Arc<AtomicUsize>,
 }
 
 #[derive(Clone)]
@@ -173,7 +174,8 @@ impl Relay {
         };
         let saver = Saver::start(opts.data_file);
         let save_failed = saver.failed();
-        let actor = tokio::spawn(run(room, rx, saver, tx.clone(), jam_dir));
+        let people = Arc::new(AtomicUsize::new(0));
+        let actor = tokio::spawn(run(room, rx, saver, tx.clone(), jam_dir, people.clone()));
         let slots = Slots::default();
         let listeners = std::iter::once(primary)
             .chain(second)
@@ -185,12 +187,18 @@ impl Relay {
             actor,
             listeners,
             save_failed,
+            people,
         })
     }
 
     /// Whether the chat can't be saved just now (a full disk): it is tried again every few seconds.
     pub fn save_failed(&self) -> watch::Receiver<bool> {
         self.save_failed.clone()
+    }
+
+    /// How many are in the room now.
+    pub fn people(&self) -> usize {
+        self.people.load(Ordering::Relaxed)
     }
 
     /// Affects new joins; people already in stay.
@@ -221,6 +229,7 @@ async fn run(
     saver: Saver,
     tx: mpsc::UnboundedSender<Event>,
     jam_dir: PathBuf,
+    people: Arc<AtomicUsize>,
 ) {
     let mut sweep = tokio::time::interval(Duration::from_secs(5));
     let mut save = tokio::time::interval(Duration::from_millis(250));
@@ -246,6 +255,7 @@ async fn run(
                         return;
                     }
                 }
+                people.store(room.people(), Ordering::Relaxed);
                 for (id, q) in room.take_sounds() {
                     let tx = tx.clone();
                     tokio::spawn(async move {
