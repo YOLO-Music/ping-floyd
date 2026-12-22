@@ -194,6 +194,10 @@ pub fn bind_keys(cx: &mut App) {
 /// A question the jam room asks before it acts (deleting is for everyone).
 #[derive(Debug, Clone)]
 enum Ask {
+    /// A message of yours in the song's chat: channel and id.
+    Msg(String, pf_proto::MsgId),
+    /// The `marker` op that deletes it.
+    Marker(Value),
     Takes(Vec<Value>),
     Song(String),
     Note(Value),
@@ -292,6 +296,8 @@ pub struct JamView {
     group_lift: Option<groups::GroupLift>,
     /// What Copy took: (track id, the region as the song has it).
     copied: Vec<(Value, Value)>,
+    /// The plug-in list, while open.
+    plugin_pick: Option<gpui::Entity<crate::widgets::picker::Picker>>,
     menu: Option<OpenMenu>,
     export: Option<Entity<ExportPopover>>,
     drag_out: Option<Entity<DragOut>>,
@@ -451,6 +457,7 @@ impl JamView {
             group_lift: None,
             copied: Vec::new(),
             menu: None,
+            plugin_pick: None,
             export: None,
             drag_out,
             click_held: false,

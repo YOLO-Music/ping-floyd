@@ -38,7 +38,7 @@ pub(crate) struct PeopleUi {
     /// The rename box is open; its blur saves (dropped with it).
     renaming: Option<gpui::Subscription>,
     pub rename: Entity<TextInput>,
-    pub dm_box: Entity<TextInput>,
+    pub dm_box: Entity<crate::widgets::Editor>,
     pub about: Entity<TextInput>,
     pub status_text: Entity<TextInput>,
     /// The status dialog's emoji search, and the emoji picked there (empty: none).
@@ -287,17 +287,7 @@ impl PeopleUi {
             })
         };
         let rename = field("Your name", "your name", |s, _, cx| s.end_rename(true, cx), cx);
-        let t = cx.weak_entity();
-        let dm_box = cx.new(|cx| {
-            TextInput::new("Message", "Message", cx)
-                .tall()
-                .on_submit(move |_, _, cx| {
-                    let t = t.clone(); // deferred, as above
-                    cx.defer(move |cx| {
-                        t.update(cx, Shell::submit_dm).ok();
-                    });
-                })
-        });
+        let dm_box = super::composer::dm_box(&cx.weak_entity(), cx);
         let about = field("About me", "a line or two about you", Shell::about_typed, cx);
         let status_text = field("Custom status", "What's up?", |s, _, cx| s.save_custom(cx), cx);
         let (t1, t2) = (cx.weak_entity(), cx.weak_entity());

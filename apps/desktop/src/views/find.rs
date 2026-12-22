@@ -9,7 +9,7 @@ use gpui::{
 use pf_core::Command;
 use pf_proto::Search;
 
-use super::stickers::{link_picture, picker_tabs, send_tile};
+use super::stickers::{SendInto, link_picture, picker_tabs, send_tile};
 use super::{Shell, pal};
 use crate::widgets::TextInput;
 use crate::widgets::a11y::focus_ring;
@@ -164,10 +164,16 @@ impl Shell {
         window.focus(&input.focus_handle(cx), cx);
     }
 
-    /// The composer's GIF button: trending first, then what's typed; a pick sends its link to the open channel. Its
-    /// Stickers tab (#623) lists the room's stickers over KLIPY's.
+    /// The composer's GIF button: trending first, then what's typed; a pick sends its link to the open direct message
+    /// or channel. Its Stickers tab (#623) lists the room's stickers over KLIPY's.
     pub(super) fn gif_dialog(&mut self, stickers: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(channel) = self.chat.channels.get(self.channel).map(|c| c.name.clone()) else {
+        let dm = self.dm_open().map(|k| SendInto::Dm(k.to_owned()));
+        let channel = self
+            .chat
+            .channels
+            .get(self.channel)
+            .map(|c| SendInto::Channel(c.name.clone()));
+        let Some(into) = dm.or(channel) else {
             return;
         };
         self.send_command(Command::Gifs {
@@ -190,7 +196,7 @@ impl Shell {
                 let g = s.chat.gifs.clone().filter(|g| g.stickers == stickers);
                 if stickers {
                     let typed = g.as_ref().map_or("", |g| g.q.as_str());
-                    col = col.children(s.room_sticker_tiles(&channel, typed, cx));
+                    col = col.children(s.room_sticker_tiles(&into, typed, cx));
                 }
                 let Some(g) = g else {
                     return col.into_any_element();
@@ -220,11 +226,11 @@ impl Shell {
                 let rich = s.compose.rich.clone();
                 let mut grid = div().flex().flex_wrap().gap_2();
                 for (i, r) in g.results.iter().enumerate() {
-                    let (text, ch) = (gif_text(&r.url, r.w, r.h, &g.q), channel.clone());
+                    let (text, to) = (gif_text(&r.url, r.w, r.h, &g.q), into.clone());
                     if stickers {
                         let label = format!("Send sticker: {}", r.title);
                         let picture = link_picture(&rich, &r.preview, cx);
-                        grid = grid.child(send_tile(("gif", i), label, picture, ch, as_sticker(&text), cx));
+                        grid = grid.child(send_tile(("gif", i), label, picture, to, as_sticker(&text), cx));
                         continue;
                     }
                     let thumb = rich.update(cx, |rich, cx| rich.thumb(&r.preview, 128., 96., cx));
@@ -244,11 +250,7 @@ impl Shell {
                         .overflow_hidden()
                         .children(thumb)
                         .on_click(cx.listener(move |s, _, w, cx| {
-                            s.send_command(Command::SendChat {
-                                channel: ch.clone(),
-                                text: text.clone(),
-                                reply: None,
-                            });
+                            s.post(&to, &text, cx);
                             s.close_modal(w, cx);
                         })),
                     );
