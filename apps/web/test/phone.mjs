@@ -1395,6 +1395,13 @@ try {
   await b.evaluate(`$$('dialog .song-li').find((l) => l.textContent.includes('Fixture')).querySelector('.song-row').click()`);
   check('jam (web): a browser on a computer has no Record, import, Export, pop-out, Punch or Mix', await b.until(`return !!$('.song .transport') && !$$('.song button, .song input[type=file]').some((x) => x.type === 'file' || /^(Record|Import|Export|Punch|Pop|Mix)/.test(x.getAttribute('aria-label') ?? x.textContent.trim()))`, 10000), await b.evaluate(`return $$('.song button').map((x) => x.getAttribute('aria-label') ?? x.textContent.trim()).join()`));
   await b.shot('web-computer-song');
+  await clickText(b, '.sidebar .chan', 'Back to chat');
+  await b.send('Emulation.setDeviceMetricsOverride', { width: 701, height: 800, deviceScaleFactor: 1, mobile: false });
+  await sleep(300);
+  check('computer: at 701 px, the narrowest, the message box keeps 160 px or more to type in (#587)', await b.evaluate(`return $('.composer textarea').getBoundingClientRect().width >= 160`), await b.evaluate(`return String($('.composer textarea').getBoundingClientRect().width)`));
+  await b.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await clickText(b, '.sidebar .chan', 'Jam room');
+  await b.until(`return !!$('.main .song .transport')`);
   check('computer: a song opened from the sheet takes the main column, the sheet gone, the member list hidden', await b.evaluate(`return !$('dialog[open]') && !!$('.main .song') && !$('.members') && !$('.composer') && $('.main .song').getBoundingClientRect().right <= innerWidth && $('.top .title').textContent.trim() === 'Fixture'`));
   await clickText(b, '.sidebar .chan', 'Back to chat');
   check('computer: Back to chat brings the conversation and the member list back', await b.until(`return !!$('.composer') && !!$('.members') && !$('.song')`));

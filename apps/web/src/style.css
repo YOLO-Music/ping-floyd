@@ -60,7 +60,7 @@ h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); padding: 1
 .chan.unread { color: var(--fg); font-weight: 600; }
 .badge { margin-left: auto; background: var(--red); color: #fff; border-radius: 9px; padding: 0 6px; font-size: 12px; }
 .in-voice-list { padding-left: 28px; font-size: 13px; color: var(--muted); }
-.behind { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr 240px; grid-template-rows: auto 1fr auto; }
+.behind { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr clamp(150px, 22vw, 240px); /* a narrow window keeps room to type (#587) */ grid-template-rows: auto 1fr auto; }
 .top { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top)); border-bottom: 1px solid var(--bg-3); background: var(--bg); }
 .title svg { width: 18px; height: 18px; vertical-align: -3px; }
 .title { font-size: 16px; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
