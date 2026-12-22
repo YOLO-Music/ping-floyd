@@ -55,6 +55,8 @@ fn is_notify(k: &str) -> bool {
 pub struct SyncStorage {
     dir: PathBuf,
     own: FileStorage,
+    /// `mixer.json`, shared with the mixer: the effect racks saved to the account, and whether they're offered.
+    mixer: FileStorage,
     /// `notify.json`: the notification settings by today's keys, shared with the `Notifier`.
     notify: FileStorage,
 }
@@ -66,6 +68,7 @@ impl SyncStorage {
         Self {
             own: FileStorage::open(dir.join("account.json")),
             notify: FileStorage::open(dir.join("notify.json")),
+            mixer: FileStorage::open(dir.join("mixer.json")),
             dir,
         }
     }
@@ -74,6 +77,21 @@ impl SyncStorage {
     #[must_use]
     pub fn notify_store(&self) -> FileStorage {
         self.notify.clone()
+    }
+
+    /// The mixer's store: the mixer and the account share it, so what one saves the other reads.
+    #[must_use]
+    pub fn mixer_store(&self) -> FileStorage {
+        self.mixer.clone()
+    }
+
+    /// The mixer offers the racks only while the server keeps them and this device can seal them.
+    fn offer_racks(&self) {
+        if self.own.get("racksTaken").is_some() && self.own.get("accountKey").is_some() {
+            self.mixer.set("racksOffered", "1");
+        } else {
+            self.mixer.remove("racksOffered");
+        }
     }
 
     fn me_get(&self, key: &str) -> Option<String> {
@@ -195,6 +213,7 @@ impl Storage for SyncStorage {
             "name" => self.file("name.txt"),
             "rooms" => self.file("rooms.json"),
             "saved" => self.file("saved.json"),
+            "racks" => self.mixer.get(key),
             k if ME.contains(&k) => self.me_get(k),
             "theme" | "accent" => self.pref_get(key),
             k if is_notify(k) => self.notify.get(k),
@@ -213,6 +232,7 @@ impl Storage for SyncStorage {
             k if ME.contains(&k) => return self.me_set(k, Some(value)),
             "theme" | "accent" => return self.pref_set(key, Some(value)),
             k if is_notify(k) => return self.notify.set(k, value),
+            "racks" => return self.mixer.set(key, value),
             _ => {
                 if let Some(url) = key.strip_prefix(ADMIN) {
                     let mut keys = self.admin_keys();
@@ -220,6 +240,9 @@ impl Storage for SyncStorage {
                     self.save_admin_keys(&keys);
                 } else {
                     self.own.set(key, value);
+                    if matches!(key, "racksTaken" | "accountKey") {
+                        self.offer_racks();
+                    }
                 }
                 return;
             }
@@ -237,6 +260,7 @@ impl Storage for SyncStorage {
             k if ME.contains(&k) => self.me_set(k, None),
             "theme" | "accent" => self.pref_set(key, None),
             k if is_notify(k) => self.notify.remove(k),
+            "racks" => self.mixer.remove(key),
             _ => {
                 if let Some(url) = key.strip_prefix(ADMIN) {
                     let mut keys = self.admin_keys();
@@ -245,6 +269,9 @@ impl Storage for SyncStorage {
                     }
                 } else {
                     self.own.remove(key);
+                    if matches!(key, "racksTaken" | "accountKey") {
+                        self.offer_racks();
+                    }
                 }
             }
         }
@@ -255,7 +282,7 @@ impl Storage for SyncStorage {
         keys.extend(self.notify.keys());
         keys.extend(ME.into_iter().filter(|k| self.me_get(k).is_some()).map(String::from));
         keys.extend(
-            ["theme", "accent", "saved"]
+            ["theme", "accent", "saved", "racks"]
                 .into_iter()
                 .filter(|k| self.get(k).is_some())
                 .map(String::from),
@@ -275,6 +302,26 @@ impl Storage for SyncStorage {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_racks_live_with_the_mixer_and_are_offered_only_with_a_key_and_a_server_that_keeps_them() {
+        let dir = std::env::temp_dir().join(format!("pf-acct-racks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = SyncStorage::open(dir.clone());
+        let mixer = s.mixer_store();
+        mixer.set("racks", "{}");
+        assert_eq!(s.get("racks").as_deref(), Some("{}"));
+        assert!(s.keys().iter().any(|k| k == "racks"));
+        s.set("racksTaken", "1");
+        assert_eq!(mixer.get("racksOffered"), None, "no key: it couldn't be sealed");
+        s.set("accountKey", "k");
+        assert_eq!(mixer.get("racksOffered").as_deref(), Some("1"));
+        s.remove("racksTaken");
+        assert_eq!(mixer.get("racksOffered"), None);
+        s.remove("racks");
+        assert_eq!(mixer.get("racks"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn rooms_and_name_are_next_s_own_files_and_the_rest_the_accounts() {

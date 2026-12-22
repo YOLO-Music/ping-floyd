@@ -46,6 +46,8 @@ const SYNC_KEYS: &[&str] = &[
     "stripPresets",
     "presetsGone",
     "saved",
+    // Next's own: the effect racks saved to the account (#1093), sealed like the rooms
+    "racks",
 ];
 /// A room admin's key, a room's channel levels and default, mutes: per room URL.
 const SYNC_PREFIXES: &[&str] = &["adminKey:", "notify:", "notifyRoom:", "mute:"];
@@ -445,6 +447,11 @@ pub(crate) fn scan(st: &impl Storage, stamps: &mut Stamps, now: u64) -> bool {
             continue;
         }
         let h = st.get(&k).as_deref().map(sync_hash);
+        // the racks are a backup: a computer that lost its copy never removes the account's, and takes it again
+        if k == "racks" && h.is_none() {
+            stamps.remove(&k);
+            continue;
+        }
         if stamps.get(&k).and_then(|s| s.hash.clone()) == h {
             continue;
         }
@@ -691,6 +698,20 @@ mod tests {
         assert_eq!(seal::open(&key, "rooms", rooms), st.get("rooms"));
         assert_eq!(set["name"].v.as_deref(), Some("me"));
         assert_eq!(stamps_of(Some(&stamps_text(&stamps))), stamps);
+    }
+
+    #[test]
+    fn the_racks_go_up_sealed_and_a_lost_copy_never_removes_the_accounts() {
+        let st = MemStorage::default();
+        st.set("accountKey", &seal::sync_key("pw pw pw pw", "salt"));
+        st.set("racks", "{}");
+        let mut stamps = Stamps::new();
+        assert!(scan(&st, &mut stamps, 7));
+        let sent = waiting(&st, &stamps);
+        assert!(seal::sealed_of(sent["racks"].v.as_deref().unwrap_or_default()).is_some());
+        st.remove("racks");
+        scan(&st, &mut stamps, 8);
+        assert!(!stamps.contains_key("racks") && !waiting(&st, &stamps).contains_key("racks"));
     }
 
     #[test]

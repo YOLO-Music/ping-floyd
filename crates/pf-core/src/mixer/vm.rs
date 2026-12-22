@@ -210,6 +210,8 @@ pub struct MixerVm {
     pub can_add_app: bool,
     pub scenes: Vec<SavedVm>,
     pub presets: Vec<SavedVm>,
+    /// Effect racks on the account: `None` when signed out, without the sync key, or the server doesn't keep them.
+    pub account_racks: Option<super::RacksVm>,
     /// Loading a scene asks first: the mix isn't a saved scene, or a Low latency strip is in it.
     pub ask_before_load: bool,
     /// The Scenes panel's last word.
@@ -394,6 +396,7 @@ impl Mixer {
             can_add_app: count < super::MAX_STRIPS && self.aux_slots().iter().any(Option::is_none),
             scenes,
             presets,
+            account_racks: self.account_racks.clone(),
             ask_before_load: self.ask_before_load(),
             scene_status: self.scene_status.clone(),
             taking: self.taking.0,

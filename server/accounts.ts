@@ -30,8 +30,16 @@ const SESSION_MS = 30 * 864e5; // a session lasts 30 days from the app's last la
 const FRESH_MS = 10 * 60000; // a first password and Unlink need a sign-in this recent: a copied token alone can't take the account (#765)
 if (GONE_KEEP < 2 * SESSION_MS) throw new Error('accounts.ts: a removal must outlive a session (sync.js GONE_KEEP)');
 const DEVICES = 20; // sessions per account: a sign-in past it ends the least recently used
-const ACCOUNTS_MAX = 5000; // shortcut: a fixed cap against sign-up floods (≤ ~330 MB at 64 KB each); raise it if friends ever reach it
+const ACCOUNTS_MAX = 5000; // shortcut: a fixed cap against sign-up floods (≤ ~1 GB at 64 KB of settings and 128 KB of racks each; the free plan keeps 5 GB); raise it if friends ever reach it
 const BODY_MAX = 3 * SYNC_MAX; // a settings write: its values escaped inside JSON
+// Next's effect racks (#1093): one more secret key, kept here and not in renderer/sync.ts (today's app has no use for
+// it). Outside SYNC_MAX, with its own cap: plug-in states would crowd out every other setting. Its ciphertext holds
+// the app's 96 KB (pf-core's RACKS_MAX), and fits BODY_MAX when a password change sends it with the other secrets.
+const RACKS = 'racks',
+  RACKS_MAX = 132000;
+const kept = (k) => k === RACKS || isSynced(k);
+const secret = (k) => k === RACKS || isSecret(k);
+const sealed = (v) => sealedOf(v, RACKS_MAX); // each key's own cap is its CHECK's
 const USER = /^[a-z0-9_.-]{3,32}$/;
 const PASSWORD_MIN = 10;
 const SHORT = `A password is ${PASSWORD_MIN} to 256 characters.`;
@@ -201,6 +209,7 @@ for (const [k, max] of [
   const plain = CHECK[k];
   CHECK[k] = (v) => sealedOf(v, max) ?? plain(v);
 }
+CHECK[RACKS] = (v) => sealed(v) ?? undefined; // only ever encrypted: no older app sends it plain
 for (const k of [...SYNC_KEYS, ...SYNC_PREFIXES]) if (!CHECK[k]) throw new Error(`accounts.js: no check for the synced key ${k}`);
 const checkOf = (k) => CHECK[k] ?? CHECK[SYNC_PREFIXES.find((p) => k.startsWith(p))];
 
@@ -613,7 +622,7 @@ export class Accounts extends DurableObject {
     const recovery = newCode(),
       ksalt = b64u(random(16)),
       doc = JSON.parse(acct.settings);
-    for (const k of Object.keys(doc)) if (isSecret(k) && sealedOf(doc[k].v)) delete doc[k]; // gone, not a removal: devices keep theirs
+    for (const k of Object.keys(doc)) if (secret(k) && sealed(doc[k].v)) delete doc[k]; // gone, not a removal: devices keep theirs
     this.sql('UPDATE accounts SET pass = ?, recovery = ?, ksalt = ?, settings = ? WHERE id = ?', await hashPassword(body.password), await codeHash(recovery), ksalt, JSON.stringify(doc), acct.id);
     this.sql('DELETE FROM devices WHERE account = ?', acct.id);
     return { token: await this.signedIn(acct.id, body.device, ip), user: acct.user, recovery, ksalt };
@@ -710,10 +719,10 @@ export class Accounts extends DurableObject {
       set = (isObj(body.set) ? body.set : {}) as Record<string, Untrusted>; // each entry's v is checked below
     const doc = JSON.parse(this.sql('SELECT settings FROM accounts WHERE id = ?', me.account)[0].settings); // read after the awaits
     for (const [k, e] of Object.entries<any>(doc)) {
-      if (!isSecret(k) || e.v === null) continue;
-      const v = typeof set[k]?.v === 'string' && sealedOf(set[k].v) ? checkOf(k)(set[k].v) : undefined;
+      if (!secret(k) || e.v === null) continue;
+      const v = typeof set[k]?.v === 'string' && sealed(set[k].v) ? checkOf(k)(set[k].v) : undefined;
       if (v) doc[k] = { v, t: Math.max(e.t, now) };
-      else if (sealedOf(e.v)) delete doc[k];
+      else if (sealed(e.v)) delete doc[k];
     }
     const set1 = this.sql(
       `UPDATE accounts SET pass = ?, settings = ?, recovery = COALESCE(?, recovery) WHERE id = ?${me.pass ? '' : ' AND pass IS NULL'} RETURNING id`,
@@ -910,7 +919,7 @@ export class Accounts extends DurableObject {
   settings(body: Untrusted, ip, me) {
     const row = this.sql('SELECT settings, ksalt FROM accounts WHERE id = ?', me.account)[0],
       doc = JSON.parse(row.settings);
-    const answer = (extra?) => ({ settings: body.enc === 'v1' ? doc : Object.fromEntries(Object.entries<any>(doc).filter(([k, e]) => !isSecret(k) || !sealedOf(e.v))), ksalt: row.ksalt, ...extra });
+    const answer = (extra?) => ({ settings: body.enc === 'v1' ? doc : Object.fromEntries(Object.entries<any>(doc).filter(([k, e]) => !secret(k) || !sealed(e.v))), ksalt: row.ksalt, racks: true, ...extra }); // racks: this server keeps them, so Next offers it
     if (body.set === undefined) return answer();
     if (!isObj(body.set) || Object.keys(body.set).length > 300) return { status: 400, error: 'Bad settings.' };
     const slow = limited((this.writes ??= new Map()), me.device, { n: 30, ms: 60000, error: 'Slow down: too many settings changes.' });
@@ -923,17 +932,20 @@ export class Accounts extends DurableObject {
     const now = Date.now(),
       skipped = [];
     // the doc's size kept as it grows: a key that would pass 64 KB, or a prefix's 50th, is skipped alone
-    const size = (k, e) => (e ? JSON.stringify(k).length + JSON.stringify(e).length + 2 : 0);
+    const size = (k, e) => (e && k !== RACKS ? JSON.stringify(k).length + JSON.stringify(e).length + 2 : 0);
+    const racks = doc[RACKS];
+    delete doc[RACKS]; // pruneSettings doesn't know the key: it would drop racks 60 days old
     let changed = pruneSettings(doc, now), // #599: older removals and keys no longer synced go first, so they never hold the cap
       total = JSON.stringify(doc).length;
+    if (racks) doc[RACKS] = racks;
     const count = (p) => Object.keys(doc).filter((k) => k.startsWith(p) && doc[k].v !== null).length; // removals don't count (#575): the doc's 64 KB caps them
     for (const [k, e] of Object.entries<any>(body.set)) {
-      const v = !isSynced(k) || !isObj(e) || typeof e.t !== 'number' || !Number.isFinite(e.t) ? undefined : e.v === null ? null : typeof e.v === 'string' ? checkOf(k)(e.v) : undefined;
+      const v = !kept(k) || !isObj(e) || typeof e.t !== 'number' || !Number.isFinite(e.t) ? undefined : e.v === null ? null : typeof e.v === 'string' ? checkOf(k)(e.v) : undefined;
       const t = Math.min(Math.max(0, Math.round(e?.t)), now); // a clock ahead can't win forever
       const prefix = SYNC_PREFIXES.find((p) => k.startsWith(p));
       const grown = total + size(k, { v, t }) - size(k, doc[k]);
       // plaintext (an older app, a device without the key) never replaces ciphertext: no wiping, no downgrade
-      if (typeof v === 'string' && isSecret(k) && sealedOf(doc[k]?.v) && !sealedOf(v)) {
+      if (typeof v === 'string' && secret(k) && sealed(doc[k]?.v) && !sealed(v)) {
         skipped.push(k.slice(0, 60));
         continue;
       }

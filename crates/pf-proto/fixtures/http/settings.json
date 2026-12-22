@@ -1,4 +1,4 @@
 [
-  {"settings":{"statusText":{"v":"busy","t":1700000000000},"scenes":{"v":null,"t":1700000000001}},"ksalt":"c2FsdHNhbHRzYWx0c2E"},
-  {"settings":{},"ksalt":"c2FsdHNhbHRzYWx0c2E","skipped":["bogus"]}
+  {"settings":{"statusText":{"v":"busy","t":1700000000000},"scenes":{"v":null,"t":1700000000001}},"ksalt":"c2FsdHNhbHRzYWx0c2E","racks":true},
+  {"settings":{},"ksalt":"c2FsdHNhbHRzYWx0c2E","racks":true,"skipped":["bogus"]}
 ]

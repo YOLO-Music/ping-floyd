@@ -112,6 +112,16 @@ pub fn legacy(today: &Path, key: &str) -> Option<String> {
     serde_json::to_string(&serde_json::json!({ "racks": racks })).ok()
 }
 
+/// A VST3 class id as the other platform writes the same plug-in's: Windows lays the first eight bytes out as a GUID,
+/// the rest the same. Its uid is an alias, so racks cross between a PC and a Mac.
+#[must_use]
+pub fn other_platform(mut id: [u8; 16]) -> [u8; 16] {
+    id[..4].reverse();
+    id[4..6].reverse();
+    id[6..8].reverse();
+    id
+}
+
 /// The uids today's app gave the plug-in `name` by `vendor` (its `plugins.json`), plus today's amp slot for TONE3000:
 /// a saved slot holding one of them is that plug-in.
 #[must_use]
@@ -203,6 +213,14 @@ mod tests {
             (rack["inputs"].clone(), rack["outputs"].clone()),
             (json!([0]), json!([4, 5]))
         );
+    }
+
+    #[test]
+    fn a_class_id_crosses_between_windows_and_the_mac() {
+        // the SDK's INLINE_UID(0x01020304, 0x05060708, 0x090A0B0C, 0x0D0E0F10), as each platform stores it
+        let mac = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        let windows = [4, 3, 2, 1, 6, 5, 8, 7, 9, 10, 11, 12, 13, 14, 15, 16];
+        assert_eq!((other_platform(mac), other_platform(windows)), (windows, mac));
     }
 
     #[test]
