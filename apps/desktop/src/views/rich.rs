@@ -12,9 +12,9 @@ use gpui::{
     StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, StyledText, UnderlineStyle, WeakEntity,
     Window, div, img, px, rgb, rgba,
 };
+use pf_core::chat::highlight;
 use pf_core::chat::media::{self, Pic, Shown};
 use pf_core::chat::{Block, Names, Span};
-use pf_core::helpers::highlight;
 use pf_core::{ChatVm, Command, MessageVm, PreviewVm};
 use pf_proto::MsgId;
 use tokio::sync::mpsc;

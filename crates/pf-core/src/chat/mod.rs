@@ -2,13 +2,16 @@
 //! in a message ([`media`]) are ported from today's `chat-format.ts`, `pics.ts` and `chat-media.ts`; the message box
 //! ([`compose`], [`drafts`], [`suggest`]) from `composer.ts` and `chat-send.ts`.
 
-// product names and TS file names in the docs, as helpers/ does
+// product names and TS file names in the docs
 #![allow(clippy::doc_markdown)]
 
+pub mod beth;
 pub mod compose;
 pub mod drafts;
+pub mod emoji;
 pub mod files;
 pub mod format;
+pub mod highlight;
 pub mod look;
 pub mod media;
 pub mod paste;

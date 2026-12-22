@@ -2,7 +2,7 @@
 //! welcome's history never does, and baby talk turned on or off live gives its fanfare once, with the seed kept.
 #![allow(clippy::unwrap_used)]
 
-use pf_core::helpers::beth::Effect;
+use pf_core::chat::beth::Effect;
 use pf_core::testing::{FakeSocket, ServerEnd, TestClock};
 use pf_core::{Command, Core, Event, JoinRequest, RoomUrl, spawn};
 use serde_json::json;

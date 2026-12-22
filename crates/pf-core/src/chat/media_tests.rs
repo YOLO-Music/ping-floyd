@@ -1,7 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use super::*;
+use crate::testing::ts::{cases, load, same};
 use pf_proto::LinkPreview;
+use serde_json::{Value, json};
 
 fn src(link: &str) -> Option<String> {
     image_of(link).and_then(|p| p.src)
@@ -166,4 +168,27 @@ fn a_sent_picture_goes_by_its_files_name() {
     };
     let pics = pics_of("📎 our set (live).jpg (12 KB)\n[file:abc]", Some(&image));
     assert_eq!(pics[0].name, "our set (live).jpg");
+}
+
+fn pic_json(p: &crate::chat::Pic) -> Value {
+    json!({"link": p.link, "src": p.src, "gif": p.gif, "video": p.video, "ask": p.ask, "q": p.q, "host": p.host, "w": p.w, "h": p.h})
+}
+
+#[test]
+fn pics_match_the_ts() {
+    use crate::chat::media;
+    let f = load(include_str!("../../fixtures/pics.json"));
+    for (i, o) in cases(&f, "imageOf") {
+        let got = media::image_of(i.as_str().unwrap())
+            .as_ref()
+            .map_or(Value::Null, pic_json);
+        same!(got, o, "imageOf {i}");
+    }
+    for (i, o) in cases(&f, "imagesIn") {
+        let got: Vec<Value> = media::images_in(i.as_str().unwrap()).iter().map(pic_json).collect();
+        same!(json!(got), o, "imagesIn {i}");
+    }
+    for (i, o) in cases(&f, "previewHost") {
+        assert_eq!(media::preview_host(i.as_str().unwrap()), o.as_bool().unwrap(), "{i}");
+    }
 }

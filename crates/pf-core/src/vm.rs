@@ -382,7 +382,7 @@ pub enum Event {
     /// A friend rings us into their voice channel.
     Ring { from: MemberId, channel: String },
     /// A live message set off room effects (never history): at most 3, layered.
-    Effects(Vec<crate::helpers::beth::Effect>),
+    Effects(Vec<crate::chat::beth::Effect>),
     /// An admin turned baby talk on or off just now (never the welcome): its fanfare.
     Babytalk(bool),
     /// A scheduled jam you're going to (or may) starts in 10 minutes: a chat notice and a notification.
