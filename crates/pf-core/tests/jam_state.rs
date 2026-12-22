@@ -310,6 +310,42 @@ fn a_lock_lost_over_a_reconnect_leaves_the_take_ours_until_it_stops() {
 }
 
 #[test]
+fn a_lock_granted_late_or_under_a_new_id_keeps_the_take_and_a_refused_one_never_starts_it() {
+    let member = |id: u32, rec: Value| -> pf_proto::Member {
+        serde_json::from_value(json!({ "id": id, "name": "ann", "admin": false, "voice": false, "rec": rec })).unwrap()
+    };
+    let lock = || JamCmd::Lock {
+        tracks: vec![],
+        takes: 1,
+    };
+    // refused outright: never ours
+    let (mut r, _) = Room::new();
+    r.cmd(lock());
+    r.jam.roster(&[member(ME, Value::Null)], 100);
+    assert_eq!(r.jam.my_take(), None);
+
+    // the socket drops before the answer, and we come back as someone new: asked again, granted late
+    r.jam.offline();
+    let back = r.jam.welcome(MemberId(ME + 1), "ann", "ws://room", Vec::new(), 500);
+    assert!(back.send.iter().any(|m| m["do"] == "lock"), "{:?}", back.send);
+    r.jam.roster(&[member(ME + 1, json!("s1"))], 600);
+    assert_eq!(r.jam.my_take().as_deref(), Some("s1"));
+
+    // another id again: the roster without our lock doesn't end the take, and it's asked for again
+    r.jam.offline();
+    let again = r.jam.welcome(MemberId(ME + 2), "ann", "ws://room", Vec::new(), 900);
+    assert!(again.send.iter().any(|m| m["do"] == "lock"));
+    r.jam.roster(&[member(ME + 2, Value::Null)], 1000);
+    assert_eq!(
+        r.jam.my_take().as_deref(),
+        Some("s1"),
+        "no open mic between welcome and grant"
+    );
+    r.cmd(JamCmd::Unlock);
+    assert_eq!(r.jam.my_take(), None);
+}
+
+#[test]
 fn the_rooms_rules_refuse_before_anything_is_sent() {
     let (mut r, _) = Room::new();
     let fx = r.cmd(JamCmd::Op(json!({ "do": "delclip", "track": 1, "clip": 3 })));
