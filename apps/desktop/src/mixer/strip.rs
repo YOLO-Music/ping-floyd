@@ -19,6 +19,7 @@ use super::{
 use crate::palette::pal;
 use crate::views::{FocusNext, FocusPrev};
 use crate::widgets::a11y::{disclosure, focus_ring};
+use crate::widgets::chip::radio_chip;
 use crate::widgets::fader::{fader, scale};
 use crate::widgets::icon;
 use crate::widgets::notice::notice;
@@ -897,7 +898,7 @@ impl MixerWindow {
         let t = this.clone();
         pan_row()
             .debug_selector(move || format!("pan-{}", id.0))
-            .child(super::knob::knob(
+            .child(crate::widgets::knob::knob(
                 ("pan", id.0),
                 &format!("Input {n} pan"),
                 f64::from(s.pan),
@@ -1114,7 +1115,7 @@ impl MixerWindow {
                                 (NoiseMode::Strong, "Strong"),
                             ]
                             .map(|(mode, text)| {
-                                noise_choice(
+                                radio_chip(
                                     ("noise", id.0 * 3 + mode as u32),
                                     format!("Input {n} noise suppression {text}"),
                                     text,
@@ -1913,21 +1914,4 @@ impl SharedId {
     fn color(strip: u32, name: &str) -> gpui::ElementId {
         gpui::ElementId::Name(format!("color-{strip}-{name}").into())
     }
-}
-
-/// One segment of a strip's noise suppression: a radio button, lit when picked.
-fn noise_choice(
-    id: impl Into<gpui::ElementId>,
-    label: String,
-    text: &'static str,
-    on: bool,
-) -> gpui::Stateful<gpui::Div> {
-    let choice = div()
-        .id(id)
-        .role(Role::RadioButton)
-        .aria_label(label)
-        .aria_selected(on)
-        .focusable()
-        .tab_stop(on);
-    face(choice, on).flex_1().px_0().child(text)
 }

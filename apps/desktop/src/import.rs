@@ -33,14 +33,17 @@ use crate::rooms::{DEFAULT_SERVER, SavedRoom, room_url, write_atomic};
 use crate::views::jam::rec::{Kept, OFFSET_MAX};
 use crate::views::saved::SavedMsg;
 
+/// Launches that try to read today's settings before the import gives up on them (each later one tries once).
+const LAUNCHES: u64 = 5;
 /// Written in Next's folder once the settings are over, with what the import said (`jam: false` until the jam files are
-/// too, which a launch that quit mid-copy leaves for the next): then it never runs again.
+/// too, which a launch that quit mid-copy leaves for the next): then it never runs again. `tries` instead: today's
+/// settings couldn't be read in that many launches, so nothing has come over yet.
 const DONE: &str = "imported.json";
 /// Today's page's origin in Chromium's localStorage keys: it loads `index.html` from a file.
 const ORIGIN: &[u8] = b"_file://\x00";
 /// Today's keys (one ending in `:` is a prefix) with no place in Next, and why. Two are in no key: the message sound's own
 /// file (Chromium's `IndexedDB`) and Start with the computer (the system's list, by app).
-const NOT_BROUGHT: [(&str, &str); 28] = [
+const NOT_BROUGHT: [(&str, &str); 27] = [
     ("account", "Next signs in on its own"),
     ("accountKey", "Next signs in on its own"),
     ("accountKsalt", "Next signs in on its own"),
@@ -52,10 +55,6 @@ const NOT_BROUGHT: [(&str, &str); 28] = [
     ("roomsGone", "the account holds the rooms you forgot"),
     ("address", "Next opens the last room of Your rooms"),
     ("guest", "Next's join card keeps its own choice"),
-    (
-        "people",
-        "Next doesn't keep each friend's volume and mute between launches",
-    ),
     ("guitarsOff", "Next starts with friends' instruments on"),
     (
         "outputId",
@@ -98,6 +97,8 @@ pub fn run(base: &Path, settings: &Path) {
     let before: Option<Value> = (before.exists())
         .then(|| fs::read(before).ok().and_then(|b| serde_json::from_slice(&b).ok()))
         .map(Option::unwrap_or_default);
+    let tries = before.as_ref().and_then(|b| b["tries"].as_u64());
+    let before = before.filter(|_| tries.is_none());
     if before.as_ref().is_some_and(|b| b["jam"] != false) {
         return;
     }
@@ -108,8 +109,16 @@ pub fn run(base: &Path, settings: &Path) {
     let mut notes: Vec<String> = (before.as_ref())
         .and_then(|b| serde_json::from_value(b["notes"].clone()).ok())
         .unwrap_or_default();
-    let local = match local_storage(&from.join("Local Storage").join("leveldb")) {
+    let local = match read_today(&from, tries.is_none()) {
         Ok(l) => l,
+        // today's app may be tidying its files right now: nothing is brought in part, and the next launch tries again
+        Err(e) if tries.unwrap_or(0) + 1 < LAUNCHES && !signed_in(settings) => {
+            tracing::warn!("import: today's settings couldn't be read: {e}");
+            if tries.is_none() {
+                let _ = SUMMARY.set("Ping Floyd's settings couldn't be read. The next launch tries again.".into());
+            }
+            return keep(settings, &serde_json::json!({ "tries": tries.unwrap_or(0) + 1 }));
+        }
         Err(e) => {
             notes.push(format!(
                 "Today's app's settings couldn't be read ({e}): set them again here."
@@ -122,7 +131,9 @@ pub fn run(base: &Path, settings: &Path) {
     let mut kept = true;
     if before.is_none() && !signed_in(settings) {
         kept = settings_files(&from, settings, &local, &mut notes);
-        let _ = SUMMARY.set(line(&local).into());
+        if !local.is_empty() {
+            let _ = SUMMARY.set(line(&local).into());
+        }
         if kept {
             done(settings, &notes, false);
         }
@@ -137,6 +148,25 @@ pub fn run(base: &Path, settings: &Path) {
     if let Err(e) = copying {
         tracing::warn!("import: {e}");
     }
+}
+
+/// Today's localStorage, tried a few times at first (`patient`): under a second in all.
+fn read_today(from: &Path, patient: bool) -> Result<BTreeMap<String, String>, String> {
+    let dir = from.join("Local Storage").join("leveldb");
+    if !dir.is_dir() {
+        return Ok(BTreeMap::new()); // today's app never opened its page here
+    }
+    let read = || match local_storage(&dir) {
+        Ok(l) if l.is_empty() => Err("nothing in it".into()),
+        read => read,
+    };
+    for _ in 0..if patient { 3 } else { 0 } {
+        match read() {
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(200)),
+            read => return read,
+        }
+    }
+    read()
 }
 
 /// The join screen's line: a signed-in account's session doesn't come over (Next signs in on its own).
@@ -165,6 +195,10 @@ fn done(settings: &Path, notes: &[String], jam: bool) {
     } else {
         body["jam"] = false.into();
     }
+    keep(settings, &body);
+}
+
+fn keep(settings: &Path, body: &Value) {
     if let Err(e) = write_atomic(&settings.join(DONE), body.to_string().as_bytes()) {
         tracing::warn!("import: {e}");
     }
@@ -240,6 +274,44 @@ fn fill(to: &Path, name: &str, make: impl FnOnce() -> Option<Vec<u8>>) -> bool {
         .is_ok()
 }
 
+/// As `fill`, for a file of settings by key: only the keys it lacks, since a launch whose import couldn't read today's
+/// settings may have made it.
+fn fill_keys<V: AsRef<str>>(to: &Path, name: &str, kept: &BTreeMap<&str, V>) -> bool {
+    let path = to.join(name);
+    let mut all: BTreeMap<String, String> = match fs::read(&path) {
+        Ok(b) => match serde_json::from_slice(&b) {
+            Ok(all) => all,
+            Err(_) => return true, // damaged: Next sets it aside itself
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+        Err(_) => return false,
+    };
+    if all.get("inputs").is_some_and(|i| blank_inputs(i)) && kept.contains_key("inputs") {
+        all.remove("inputs");
+    }
+    let had = all.len();
+    for (k, v) in kept {
+        all.entry((*k).to_owned()).or_insert_with(|| v.as_ref().to_owned());
+    }
+    if all.len() == had {
+        return true;
+    }
+    (serde_json::to_vec(&all).map_err(std::io::Error::other))
+        .and_then(|b| write_atomic(&path, &b))
+        .inspect_err(|e| tracing::warn!("import: {name}: {e}"))
+        .is_ok()
+}
+
+/// Whether `inputs` is only the one strip Next makes itself, as it made it: nothing set there.
+fn blank_inputs(inputs: &str) -> bool {
+    let mut strips: Vec<Map<String, Value>> = serde_json::from_str(inputs).unwrap_or_default();
+    for s in &mut strips {
+        s.remove("arm");
+    }
+    let made = serde_json::json!([{ "id": "", "gain": 1.0, "channel": null, "muted": false, "send": true }]);
+    serde_json::to_value(strips).is_ok_and(|s| s == made)
+}
+
 /// The items of a JSON list that read as `T`; a damaged one is left out.
 fn list<T: DeserializeOwned>(text: &str) -> Option<Vec<T>> {
     let all: Vec<Value> = serde_json::from_str(text).ok()?;
@@ -290,13 +362,25 @@ fn settings_files(from: &Path, to: &Path, local: &BTreeMap<String, String>, note
         let keys: BTreeMap<&str, &str> = under("adminKey:").collect();
         (!keys.is_empty()).then(|| json_of(&keys)).flatten()
     });
-    // which songs, tracks and takes in a room are yours goes by these
-    ok &= fill(to, "account.json", || {
-        let kept: BTreeMap<&str, &str> = (["ownerKey", "ownerKeysOld"].into_iter())
-            .filter_map(|k| Some((k, get(k)?)))
-            .collect();
-        (!kept.is_empty()).then(|| json_of(&kept)).flatten()
-    });
+    // which songs, tracks and takes in a room are yours goes by the owner keys
+    let mut own: BTreeMap<&str, String> = (["ownerKey", "ownerKeysOld"].into_iter())
+        .filter_map(|k| Some((k, get(k)?.to_owned())))
+        .collect();
+    // Next made one of its own while today's couldn't be read: today's is an older one now
+    let made = (fs::read(to.join("account.json")).ok())
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .is_some_and(|a| a["ownerKey"].is_string());
+    if let Some(k) = get("ownerKey").filter(|_| made) {
+        let mut old = vec![k.to_owned()];
+        old.extend(get("ownerKeysOld").and_then(list::<String>).unwrap_or_default());
+        old.truncate(2);
+        own.insert("ownerKeysOld", serde_json::to_string(&old).unwrap_or_default());
+    }
+    let people: BTreeMap<String, Map<String, Value>> = entries_of(get("people").unwrap_or_default());
+    if !people.is_empty() {
+        own.insert("people", serde_json::to_string(&people).unwrap_or_default());
+    }
+    ok &= fill_keys(to, "account.json", &own);
     ok &= fill(to, "me.json", || {
         let mut me = Me {
             pic: get("pic").filter(|p| p.starts_with("data:image/")).map(Into::into),
@@ -412,43 +496,38 @@ fn settings_files(from: &Path, to: &Path, local: &BTreeMap<String, String>, note
             .collect();
         (!drafts.is_empty()).then(|| json_of(&drafts)).flatten()
     });
-    ok &= fill(to, "notify.json", || {
-        let kept: BTreeMap<&str, &str> = local
-            .iter()
-            .filter(|(k, _)| is_notify(k) || k.starts_with("mentionsSeen:"))
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect();
-        (!kept.is_empty()).then(|| json_of(&kept)).flatten()
-    });
+    let kept: BTreeMap<&str, &str> = (local.iter())
+        .filter(|(k, _)| is_notify(k) || k.starts_with("mentionsSeen:"))
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    ok &= fill_keys(to, "notify.json", &kept);
     // the mixer's own keys; its racks (a scene's and a preset's too) it reads from today's folder itself, as each is asked
     // for. The lists have no sync stamp, so a sign-in unites them with the account's, and what was deleted stays deleted
-    ok &= fill(to, "mixer.json", || {
-        let text = |l: Vec<Json>| (!l.is_empty()).then(|| Json::Arr(l).stringify());
-        let gone = gone_from(get("presetsGone"));
-        let kept: BTreeMap<&str, String> = [
-            (
-                "inputs",
-                get("inputs").and_then(|i| serde_json::to_string(&list::<Map<String, Value>>(i)?).ok()),
-            ),
-            ("protect", get("protect").map(Into::into)),
-            (
-                "mixerView",
-                get("mixerTab")
-                    .filter(|t| matches!(*t, "inputs" | "friends"))
-                    .map(Into::into),
-            ),
-            ("scenes", text(scenes_from(get("scenes")))),
-            ("stripPresets", text(presets_from(get("stripPresets")))),
-            (
-                "presetsGone",
-                (!gone.is_empty()).then(|| serde_json::to_string(&gone).ok()).flatten(),
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(k, v)| Some((k, v?)))
-        .collect();
-        (!kept.is_empty()).then(|| json_of(&kept)).flatten()
-    });
+    let text = |l: Vec<Json>| (!l.is_empty()).then(|| Json::Arr(l).stringify());
+    let gone = gone_from(get("presetsGone"));
+    let kept: BTreeMap<&str, String> = [
+        (
+            "inputs",
+            get("inputs").and_then(|i| serde_json::to_string(&list::<Map<String, Value>>(i)?).ok()),
+        ),
+        ("protect", get("protect").map(Into::into)),
+        (
+            "mixerView",
+            get("mixerTab")
+                .filter(|t| matches!(*t, "inputs" | "friends"))
+                .map(Into::into),
+        ),
+        ("scenes", text(scenes_from(get("scenes")))),
+        ("stripPresets", text(presets_from(get("stripPresets")))),
+        (
+            "presetsGone",
+            (!gone.is_empty()).then(|| serde_json::to_string(&gone).ok()).flatten(),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(k, v)| Some((k, v?)))
+    .collect();
+    ok &= fill_keys(to, "mixer.json", &kept);
     ok &= fill(to, "jam/rec.json", || {
         let mut k = Kept {
             click: on("jamClick"),
@@ -782,7 +861,7 @@ mod tests {
 
     fn wait_done(to: &Path) -> Value {
         for _ in 0..500 {
-            if to.join(DONE).exists() && read(to, DONE)["jam"] != false {
+            if to.join(DONE).exists() && read(to, DONE)["jam"] != false && read(to, DONE)["tries"].is_null() {
                 return read(to, DONE);
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -913,6 +992,7 @@ mod tests {
             (format!("adminKey:{U}"), "made-up".into()),
             one("ownerKey", "o1"),
             one("ownerKeysOld", r#"["o0"]"#),
+            one("people", r#"{"Broken":5,"Sam":{"muted":true,"volume":0.25}}"#),
             one("pic", "data:image/jpeg;base64,AAAA"),
             one("profile", r##"{"color":"#ff0000","font":7,"about":"hi"}"##), // one damaged field
             one("statusText", "practising"),
@@ -1052,7 +1132,10 @@ mod tests {
         );
 
         let own = read(&to, "account.json");
-        assert_eq!(own, serde_json::json!({"ownerKey": "o1", "ownerKeysOld": r#"["o0"]"#}));
+        assert_eq!(
+            own,
+            serde_json::json!({"ownerKey": "o1", "ownerKeysOld": r#"["o0"]"#, "people": r#"{"Sam":{"muted":true,"volume":0.25}}"#})
+        );
         let saved: Vec<SavedMsg> = serde_json::from_value(read(&to, "saved.json")).unwrap();
         assert_eq!(
             (saved.len(), saved[0].snippet.as_str()),
@@ -1136,7 +1219,9 @@ mod tests {
         run(&t.0, &to);
         wait_done(&to);
         assert!(to.join("rooms.json").exists());
-        assert_eq!(read(&to, "mixer.json"), serde_json::json!({"protect": "on"}));
+        let mixer = read(&to, "mixer.json");
+        assert_eq!(mixer["protect"], "on", "set in Next");
+        assert!(mixer["scenes"].is_string(), "what it lacked came over");
         assert_eq!(read(&to.join("jam"), "rec.json"), serde_json::json!({}));
 
         // quit while the jam files were copied: only those go on, since what's gone by then was removed in Next
@@ -1159,6 +1244,42 @@ mod tests {
     }
 
     #[test]
+    fn settings_that_could_not_be_read_come_over_at_a_later_launch() {
+        let t = Temp::new("later");
+        let to = profile(&t.0, &every_key());
+        let current = t.0.join("ping-floyd/Local Storage/leveldb/CURRENT");
+        let good = fs::read(&current).unwrap();
+        fs::write(&current, "MANIFEST-999999\n").unwrap(); // today's app is just writing it
+        run(&t.0, &to);
+        assert_eq!(read(&to, DONE), serde_json::json!({ "tries": 1 }));
+        // Next is used meanwhile
+        fs::write(to.join("name.txt"), "Bea").unwrap();
+        fs::write(to.join("account.json"), r#"{"ownerKey":"made-here"}"#).unwrap();
+        let blank = r#"[{"id":"","gain":1.0,"channel":null,"muted":false,"send":true,"arm":"a1"}]"#; // as its mixer makes it
+        fs::write(
+            to.join("mixer.json"),
+            serde_json::json!({ "inputs": blank }).to_string(),
+        )
+        .unwrap();
+        fs::write(&current, good).unwrap();
+        run(&t.0, &to);
+        wait_done(&to);
+        assert!(to.join("rooms.json").exists() && to.join("notify.json").exists());
+        assert_eq!(fs::read_to_string(to.join("name.txt")).unwrap(), "Bea");
+        let own = read(&to, "account.json");
+        assert_eq!(
+            (&own["ownerKey"], &own["ownerKeysOld"]),
+            (&"made-here".into(), &r#"["o1","o0"]"#.into())
+        );
+        assert!(own["people"].as_str().unwrap().contains("Sam"));
+        assert!(read(&to, "mixer.json")["inputs"].as_str().unwrap().contains("g1"));
+        assert!(
+            !blank_inputs(&blank.replace("1.0", "0.5")),
+            "a strip that was set stays"
+        );
+    }
+
+    #[test]
     fn a_damaged_or_missing_folder_never_stops_the_launch() {
         let t = Temp::new("bad");
         let to = t.0.join("Ping Floyd Next");
@@ -1175,7 +1296,14 @@ mod tests {
         fs::write(t.0.join("ping-floyd/tray.json"), "{oops").unwrap();
         let to = t.0.join("Ping Floyd Next");
         fs::create_dir_all(&to).unwrap();
-        run(&t.0, &to);
+        for n in 1..LAUNCHES {
+            let began = std::time::Instant::now();
+            run(&t.0, &to);
+            assert!(began.elapsed().as_secs() < 5, "the launch goes on");
+            assert_eq!(read(&to, DONE), serde_json::json!({ "tries": n }), "not finished");
+            assert_eq!(fs::read_dir(&to).unwrap().count(), 1, "nothing half done");
+        }
+        run(&t.0, &to); // it gives up, once
         let notes = wait_done(&to);
         assert!(
             notes["notes"][0].as_str().unwrap().contains("couldn't be read"),
