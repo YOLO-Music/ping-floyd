@@ -9,7 +9,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-use super::{rooms_cut, rooms_kept, seal};
+use super::kept::{ROOMS_GONE_MAX, ROOMS_MAX, fitting, rooms_cut};
+use super::seal;
 use crate::Storage;
 
 const SYNC_KEYS: &[&str] = &[
@@ -55,7 +56,6 @@ const SYNC_PREFIXES: &[&str] = &["adminKey:", "notify:", "notifyRoom:", "mute:"]
 /// Merged, never replaced: scenes and strip presets (minus the deleted ids) and Your rooms (minus the forgotten ones).
 pub(crate) const UNITED: &[&str] = &["presetsGone", "scenes", "stripPresets", "roomsGone", "rooms"];
 
-const ROOMS_GONE_MAX: usize = 30;
 const SCENES_MAX: usize = 12;
 const PRESETS_MAX: usize = 24;
 const SCENES_CHARS: usize = 12_288;
@@ -164,7 +164,7 @@ fn js_number(t: f64) -> serde_json::Value {
 
 /// Two devices' saved rooms united (`roomsUnion`): per room the later join, with the password saved later (joining again
 /// proves nothing about it), minus the rooms forgotten since; newest first, the account's first among equal ones.
-/// As many as are kept (`rooms_kept`), and the addresses of the rest.
+/// As many as are kept (`ROOMS_MAX`), and the addresses of the rest.
 pub(crate) fn rooms_union(remote: Option<&str>, local: Option<&str>, gone: &str) -> (String, Vec<String>) {
     let forgot: Vec<Dated> = items(Some(gone)).iter().filter_map(|r| dated(r)).collect();
     // address, last joined, password saved, the item
@@ -188,9 +188,24 @@ pub(crate) fn rooms_union(remote: Option<&str>, local: Option<&str>, gone: &str)
     // stable, as Array.prototype.sort
     by.sort_by(|a, b| b.1.total_cmp(&a.1));
     let all: Vec<&RawValue> = by.iter().map(|(.., r)| &**r).collect();
-    let n = rooms_kept(&all.iter().map(|r| r.get()).collect::<Vec<_>>());
+    let n = all.len().min(ROOMS_MAX);
     let kept = join(&all[..n]);
     (kept, by.drain(n..).map(|(a, ..)| a).collect())
+}
+
+/// A value as the account holds it: of Your rooms and the forgotten ones, what it has room for. The rest stays here, as
+/// the ones today's app cuts do (`unite_rooms`). Also the addresses of the rest.
+pub(crate) fn as_sent(k: &str, v: String) -> (String, Vec<String>) {
+    if !matches!(k, "rooms" | "roomsGone") {
+        return (v, Vec::new());
+    }
+    let all = items(Some(&v));
+    let (fit, left) = fitting(&all);
+    if left.is_empty() {
+        return (v, Vec::new());
+    }
+    let left = left.iter().filter_map(|r| dated(r)).map(|r| r.address).collect();
+    (join(&fit), left)
 }
 
 /// A saved room with its last join at `t`, its password saved at `p`.
@@ -666,7 +681,7 @@ pub(crate) fn unite_rooms(st: &impl Storage, stamps: &mut Stamps, remote: &Doc, 
                     st.set("roomsCut", &said);
                 }
             }
-            let held = rv == Some(value.as_str());
+            let held = rv == Some(as_sent(k, value.clone()).0.as_str());
             if !held && already_sent(stamps, k, &value, r) {
                 break;
             }
@@ -771,7 +786,7 @@ pub(crate) fn waiting(st: &impl Storage, stamps: &Stamps) -> (BTreeMap<String, S
         }
         let v = match k.as_str() {
             "scenes" | "stripPresets" => v.map(|v| as_kept(&v)),
-            _ => v,
+            _ => v.map(|v| as_sent(k, v).0),
         };
         let v = match (&key, v, secret) {
             (Some(key), Some(v), true) => match seal::seal(key, k, &v) {
@@ -823,7 +838,6 @@ pub(crate) fn open_secrets(key: Option<&str>, remote: &Doc) -> (Doc, Vec<String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ROOMS_MAX;
     use crate::testing::MemStorage;
 
     #[test]

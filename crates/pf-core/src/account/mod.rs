@@ -11,7 +11,7 @@ mod person;
 pub(crate) mod seal;
 mod sync;
 
-pub use kept::{ROOMS_MAX, rooms_cut, rooms_kept};
+pub use kept::{ROOMS_GONE_MAX, ROOMS_MAX, rooms_cut};
 pub use owner::is_ours;
 
 pub(crate) use sync::as_kept;
@@ -120,7 +120,7 @@ pub enum AccountEvent {
     SettingsChanged,
     /// A sync changed the saved scenes or strip presets: the mixer reads them again.
     ListsChanged,
-    /// Your rooms was full, so a sync dropped the rooms this names (`rooms_cut`'s words).
+    /// A sync dropped rooms because Your rooms was full, or the account has no room for some: the words, naming them.
     RoomsCut(String),
     /// A sign-out you asked for is done: the join screen, nothing auto-joins.
     SignedOut,
@@ -504,6 +504,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             "racksSaving",
             "racksPull",
             "roomsCut",
+            "roomsUnsent",
             "accountChanging",
         ] {
             self.api.st.remove(k);
