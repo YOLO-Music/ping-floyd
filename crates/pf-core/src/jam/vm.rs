@@ -123,6 +123,12 @@ pub struct WaitingTake {
     pub track: Option<Value>,
     pub start: f64,
     pub length: f64,
+    /// Where in its file it begins, and the file: it plays here until it's answered.
+    #[serde(rename = "in")]
+    pub at: f64,
+    pub path: String,
+    /// It was recorded over a region and lands in its place.
+    pub over: bool,
 }
 
 /// A file going up or down.
