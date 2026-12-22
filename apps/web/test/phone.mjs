@@ -2243,7 +2243,7 @@ try {
   check('a reminder chip sets it (shown, saved with remindAt)', await a.until(`return /^Reminder /.test($('.saved .hint')?.textContent ?? '') && !!JSON.parse(localStorage.saved)[0].remindAt`));
   // a due reminder fires: its toast names the message (the page checks every 30 s), and the list says it was sent
   await a.evaluate(`const l = JSON.parse(localStorage.saved); l[0].remindAt = Date.now() - 1000; localStorage.saved = JSON.stringify(l)`);
-  check('a due reminder fires as a toast "Reminder: <name>" and the list says Reminder sent', (await a.until(`return /^Reminder: /.test($('.toast-card')?.textContent ?? '')`, 40000)) && (await a.until(`return $('.saved .hint')?.textContent === 'Reminder sent'`, 10000)), await a.evaluate(`return document.visibilityState + ' ' + JSON.stringify(__notes.map((n) => n.title)) + ' ' + $('.toasts')?.textContent + ' | ' + $('.saved .hint')?.textContent`));
+  check('a due reminder fires as a toast "Reminder: <name>" and the list says Reminder sent', (await a.until(`return /^Reminder: /.test($('.toast-card')?.textContent ?? '')`, 40000)) && (await a.until(`return $('.saved .hint')?.textContent === 'Reminder sent'`, 10000)), await a.evaluate(`return document.visibilityState + ' ' + JSON.stringify(__notes.map((n) => n.title)) + ' ' + $('.toasts')?.textContent + ' | ' + $('.saved .hint')?.textContent + ' | ' + (Date.now() - JSON.parse(localStorage.saved)[0].remindAt) + ' ' + localStorage.saved.slice(0, 600) + ' ' + performance.now()`));
   await a.evaluate(`$('.saved .chip.icon').click()`);
   check('the x chip empties the list', await a.until(`return /Nothing saved/.test($('.saved').textContent) && localStorage.saved === '[]'`));
   await a.key('Escape');
