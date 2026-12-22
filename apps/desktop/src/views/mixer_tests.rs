@@ -382,3 +382,90 @@ fn a_lone_inputs_own_mute_shows_and_is_cleared_out_of_voice(cx: &mut TestAppCont
     let sent: Vec<C> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
     assert!(sent.contains(&C::Mute { strip: id, on: false }), "{sent:?}");
 }
+
+fn mic(id: &str, name: &str) -> pf_core::AudioDevice {
+    pf_core::AudioDevice {
+        id: id.into(),
+        name: name.into(),
+        inputs: 1,
+        outputs: 0,
+        loopback: None,
+        default_output: false,
+        default_input: false,
+    }
+}
+
+#[gpui::test]
+fn a_strips_device_is_picked_on_it_says_when_its_unplugged_and_is_locked_during_a_take(cx: &mut TestAppContext) {
+    let h = shell("mixer-source", false, cx);
+    let (commands, mut sent) = mpsc::unbounded_channel();
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let strip = m.vm().strips[0].id;
+    m.apply(C::Devices(vec![mic("a", "Studio Mic"), mic("b", "Studio Mic")]), &st);
+    m.apply(C::StripDevice { strip, id: "a".into() }, &st);
+    let (tx, rx) = watch::channel(m.vm());
+    h.window
+        .update(cx, |s, _, cx| {
+            s.mixer.commands = commands;
+            s.mixer.vm = rx;
+            s.toggle_mixer(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    let mut picks = move || {
+        std::iter::from_fn(|| sent.try_recv().ok())
+            .filter(|c| matches!(c, C::StripDevice { .. }))
+            .collect::<Vec<_>>()
+    };
+
+    // two alike are told apart; the one it's on sends nothing
+    click(&mut v, "source-0");
+    click(&mut v, "Input 1: use Studio Mic #1");
+    assert_eq!(picks(), []);
+    click(&mut v, "source-0");
+    click(&mut v, "Input 1: use Studio Mic #2");
+    assert_eq!(picks(), [C::StripDevice { strip, id: "b".into() }]);
+    assert!(
+        v.debug_bounds("Input 1: use Studio Mic #2").is_none(),
+        "a pick closes it"
+    );
+
+    // its mic goes: the one alike is never taken for it, the user picks
+    m.apply(C::Devices(vec![mic("b", "Studio Mic")]), &st);
+    tx.send(m.vm()).unwrap();
+    v.run_until_parked();
+    assert!(v.debug_bounds("source-state-0: Pick your mic").is_some());
+    click(&mut v, "source-0");
+    assert!(v.debug_bounds("Studio Mic, unplugged").is_some());
+    click(&mut v, "Input 1: use Studio Mic");
+    assert_eq!(picks(), [C::StripDevice { strip, id: "b".into() }]);
+
+    m.apply(C::Devices(vec![mic("w", "Webcam")]), &st);
+    tx.send(m.vm()).unwrap();
+    v.run_until_parked();
+    assert!(v.debug_bounds("source-state-0: Unplugged").is_some());
+
+    // during a take: an open list closes, and it doesn't open
+    click(&mut v, "source-0");
+    m.apply(C::Taking(true), &st);
+    tx.send(m.vm()).unwrap();
+    v.run_until_parked();
+    assert!(v.debug_bounds("source-locked-0").is_some());
+    assert!(v.debug_bounds("Input 1: use Webcam").is_none());
+    click(&mut v, "source-0");
+    assert!(v.debug_bounds("Input 1: use Webcam").is_none());
+
+    // a short window reaches it through the strip's settings
+    m.apply(C::Taking(false), &st);
+    tx.send(m.vm()).unwrap();
+    v.simulate_resize(size(px(640.), px(440.)));
+    v.run_until_parked();
+    assert!(v.debug_bounds("source-0").is_none_or(|b| b.size.height == px(0.)));
+    click(&mut v, "name-0");
+    click(&mut v, "source-0");
+    click(&mut v, "Input 1: use Webcam");
+    assert_eq!(picks(), [C::StripDevice { strip, id: "w".into() }]);
+}

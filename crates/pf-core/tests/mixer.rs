@@ -3125,3 +3125,18 @@ fn a_strip_preset_never_turns_a_mic_into_a_daw_or_back() {
         assert_eq!(m.vm().strips[onto].daw, daw);
     }
 }
+
+#[test]
+fn a_strips_device_is_not_changed_during_a_take() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Devices(vec![device("a", 2, 2, None), device("b", 2, 2, None)]), &st);
+    let strip = m.vm().strips[0].id;
+    m.apply(C::StripDevice { strip, id: "a".into() }, &st);
+    m.apply(C::Taking(true), &st);
+    assert_eq!(m.apply(C::StripDevice { strip, id: "b".into() }, &st), []);
+    assert_eq!(m.vm().strips[0].source_id.as_deref(), Some("a"));
+    m.apply(C::Taking(false), &st);
+    m.apply(C::StripDevice { strip, id: "b".into() }, &st);
+    assert_eq!(m.vm().strips[0].source_id.as_deref(), Some("b"));
+}
