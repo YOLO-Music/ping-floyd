@@ -137,7 +137,7 @@ mod jobs {
     use crate::jam::pass::{bounce_job, bounce_jobs};
 
     #[test]
-    fn my_unbounced_regions_on_built_in_sounds_are_due_once_per_version() {
+    fn my_unbounced_regions_are_due_once_per_version() {
         let song = |v: u32| {
             json!({ "id": "s", "bpm": 120, "tracks": [
                 { "id": 1, "name": "Keys", "sound": {"kind": "keys"}, "clips": [
@@ -150,7 +150,8 @@ mod jobs {
             ]})
         };
         let jobs = bounce_jobs(None, &song(1), "me");
-        assert_eq!(jobs.len(), 1, "{jobs:?}");
+        assert_eq!(jobs.len(), 2, "{jobs:?}");
+        assert_eq!((jobs[1].clip.clone(), jobs[1].kind.as_str()), (json!(20), "plugin"));
         assert_eq!((jobs[0].clip.clone(), jobs[0].kind.as_str()), (json!(10), "keys"));
         assert_eq!(jobs[0].notes, vec![0.0, 24_000.0, 60.0, 100.0], "a quarter at 120 bpm");
         assert!(
@@ -162,10 +163,6 @@ mod jobs {
             bounce_job(&song(1), &json!(11)).map(|j| j.v),
             Some(1.0),
             "Bounce now: bob's too"
-        );
-        assert!(
-            bounce_job(&song(1), &json!(20)).is_none(),
-            "a plug-in instrument's isn't ours to bounce"
         );
     }
 }

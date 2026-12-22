@@ -176,10 +176,22 @@ pub(crate) fn output(vm: &MixerVm) -> Content {
     }
 }
 
-/// The installed plug-ins for a slot: one group per maker, by name.
+/// The installed effects for a slot.
 pub(crate) fn plugins(list: &[Plugin], title: String, note: Option<String>, foot: Vec<String>) -> Content {
+    Content {
+        title,
+        sections: by_maker(list, false),
+        note,
+        empty: "No plug-ins found".into(),
+        foot,
+        ..Content::default()
+    }
+}
+
+/// The instruments, or the effects: one group per maker, by name.
+pub(crate) fn by_maker(list: &[Plugin], instruments: bool) -> Vec<Section> {
     let mut makers: BTreeMap<String, Vec<Choice>> = BTreeMap::new();
-    for p in list {
+    for p in list.iter().filter(|p| p.instrument == instruments) {
         makers.entry(p.vendor.clone()).or_default().push(Choice {
             key: p.uid.clone(),
             name: p.name.clone(),
@@ -187,7 +199,7 @@ pub(crate) fn plugins(list: &[Plugin], title: String, note: Option<String>, foot
             ..Choice::default()
         });
     }
-    let sections = (makers.into_iter())
+    (makers.into_iter())
         .map(|(heading, mut rows)| {
             rows.sort_by_key(|r| r.name.to_lowercase());
             Section {
@@ -196,15 +208,7 @@ pub(crate) fn plugins(list: &[Plugin], title: String, note: Option<String>, foot
                 rows,
             }
         })
-        .collect();
-    Content {
-        title,
-        sections,
-        note,
-        empty: "No plug-ins found".into(),
-        foot,
-        ..Content::default()
-    }
+        .collect()
 }
 
 /// An output picker that sends its picks to `send`; `vm` is read at the pick, for which pair a chip is.

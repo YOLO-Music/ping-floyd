@@ -156,7 +156,11 @@ impl Mixer {
             strip.input.rest.insert(JAM_DRY.into(), d.clone());
         }
         for (slot, saved) in strip.slots.iter_mut().zip(rack.slots.into_iter().take(SLOTS)) {
-            *slot = saved.map(|saved| Slot { saved, failed: None });
+            *slot = saved.map(|saved| Slot {
+                saved,
+                failed: None,
+                turns: 0,
+            });
         }
         strip
     }

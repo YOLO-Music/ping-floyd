@@ -661,7 +661,7 @@ pub(crate) fn sends(
     }
 }
 
-pub(crate) use pick::{output as output_content, output_picker, plugins as plugin_content};
+pub(crate) use pick::{by_maker, output as output_content, output_picker, plugins as plugin_content};
 pub(crate) use slots::slot_menu;
 
 /// Where a picker sends its pick: the mixer's window or the shell.
