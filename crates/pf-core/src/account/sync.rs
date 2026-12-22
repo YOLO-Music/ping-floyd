@@ -498,7 +498,7 @@ pub(crate) fn open_secrets(key: Option<&str>, remote: &Doc) -> (Doc, Vec<String>
         let Some(v) = e.v.as_deref().filter(|_| seal::is_secret(k)) else {
             continue;
         };
-        if seal::sealed_of(v).is_none() {
+        if !seal::is_envelope(k, v) {
             if key.is_some() {
                 plain.push(k.clone());
             }

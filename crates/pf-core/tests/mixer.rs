@@ -3456,6 +3456,34 @@ fn the_device_already_heard_keeps_its_pair_when_picked_and_its_pair_waits_for_a_
 }
 
 #[test]
+fn racks_from_the_account_are_cleaned_as_a_scene_is() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    st.set("racksOffered", "1");
+    let slot = |uid: &str| json!({"slots": [{"uid": uid}]});
+    st.set(
+        "racks",
+        &json!({
+            "from": "PC",
+            "inputs": [
+                {"id": "a", "type": "guitar", "key": "k1", "gain": 99.0},
+                7,
+                {"id": "b", "type": "guitar", "key": "k2"}
+            ],
+            "racks": {"k1": slot("VST3-one"), "k2": slot("VST3-two")}
+        })
+        .to_string(),
+    );
+    let mut m = Mixer::load(&st);
+    m.apply(C::Scene(S::LoadRacks), &st);
+    let vm = m.vm();
+    let uids: Vec<_> = vm.strips.iter().map(|s| s.slots[0].uid.clone().unwrap()).collect();
+    assert_eq!(uids, ["VST3-one", "VST3-two"], "each rack on its own strip");
+    let inputs: serde_json::Value = serde_json::from_str(&st.get("inputs").unwrap()).unwrap();
+    assert_eq!(inputs[0]["gain"], json!(8.0), "within the fader's range");
+}
+
+#[test]
 fn a_default_mic_can_pick_its_output_and_an_unplugged_pick_says_where_you_hear_instead() {
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);
