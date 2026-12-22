@@ -2,9 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{
-    ClickEvent, Context, CursorStyle, Entity, KeyDownEvent, Role, SharedString, Styled, Window, div, prelude::*, rgb,
-};
+use gpui::{ClickEvent, Context, CursorStyle, Role, SharedString, Styled, Window, div, prelude::*, rgb};
 use pf_core::jam::state::JamCmd;
 use pf_core::jam::vm::TrackSize;
 use serde_json::{Value, json};

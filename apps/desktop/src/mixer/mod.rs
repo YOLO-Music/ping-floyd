@@ -893,7 +893,7 @@ impl Render for MixerWindow {
             // the app's one notice (#1452), here too
             .children(
                 (self.ptt.as_ref().and_then(WeakEntity::upgrade))
-                    .and_then(|s| s.update(cx, |s, cx| s.render_notice(cx))),
+                    .and_then(|s| s.update(cx, crate::views::Shell::render_notice)),
             )
     }
 }
