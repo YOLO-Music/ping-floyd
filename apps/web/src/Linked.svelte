@@ -4,6 +4,7 @@
   import { send } from './core.svelte.js';
   import { ui } from './page.svelte.js';
   import { want } from './jam-play.svelte.js';
+  import { notesView } from './jam-notes.svelte.js';
   import Icon from './Icon.svelte';
 
   let { text } = $props();
@@ -12,6 +13,7 @@
     const [id, bar] = link.slice(4).split('@');
     want.id = id;
     want.bar = Number(bar);
+    notesView.peek = { song: id, bar: want.bar }; // that bar's notes show even when notes are hidden
     ui.tab = 'jams';
     ui.jam = true;
     ui.call = false;
