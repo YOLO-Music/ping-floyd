@@ -119,7 +119,7 @@ enum Close {
 }
 
 /// Close button quits, or no tray to hide in: quit. Else hide, but an update installs only on a real quit, which a
-/// tray app rarely gets: out of voice, restart into it (main.ts's close handler).
+/// tray app rarely gets: out of voice with nothing to lose, restart into it (main.ts's close handler).
 fn on_close(close_quits: bool, update_ready: bool, in_voice: bool) -> Close {
     if close_quits || !platform::HAS_TRAY {
         Close::Quit
@@ -187,13 +187,23 @@ impl Shell {
         });
     }
 
-    /// The window's close button (and ⌘W): `true` lets it close (and the app quit).
-    pub(super) fn close_main(&mut self, cx: &mut Context<Self>) -> bool {
+    /// What the close button does now.
+    fn close_choice(&self, cx: &gpui::App) -> Close {
         let ready = matches!(self.update, UpdateState::Ready { .. });
         // a take under way is never cut by the X: it hides, whatever the close setting says
         let taking = self.jam.read(cx).taking();
-        let quits = self.prefs.close_quits && !taking;
-        match on_close(quits, ready && !taking, self.room.call.voice.is_some()) {
+        let busy = taking || self.quit_question(cx).is_some();
+        on_close(
+            self.prefs.close_quits && !taking,
+            ready && !busy,
+            self.room.call.voice.is_some(),
+        )
+    }
+
+    /// The window's close button (and ⌘W): `true` lets it close (and the app quit).
+    pub(super) fn close_main(&mut self, cx: &mut Context<Self>) -> bool {
+        let taking = self.jam.read(cx).taking();
+        match self.close_choice(cx) {
             Close::Quit => {
                 // the song's window or the mixer would keep the app running with no way back to it (never mid-take:
                 // where there's no tray to hide in, that stays as it was)
@@ -525,5 +535,33 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert!(front(cx));
+    }
+
+    #[gpui::test]
+    fn an_update_never_restarts_over_a_hosted_room(cx: &mut gpui::TestAppContext) {
+        let h = super::super::harness::shell("tray-hosting", false, cx);
+        cx.run_until_parked();
+        let fake = crate::update::FakeUpdater::default();
+        let task = h
+            .window
+            .update(cx, |s, _, _| {
+                s.updater = Box::new(fake.clone());
+                s.update = UpdateState::Ready {
+                    version: "9.0.0".into(),
+                };
+                s.prefs.close_quits = false;
+                s.host_ui.host.start("pw", 0)
+            })
+            .unwrap();
+        h.rt.block_on(task).unwrap().unwrap();
+        h.window
+            .update(cx, |s, _, cx| {
+                // (close_main itself hides through the platform, which the test one can't)
+                assert_eq!(s.close_choice(cx), Close::Hide, "the X hides");
+                s.press_update(cx);
+                assert_eq!(fake.calls(), Vec::<&str>::new(), "Restart to update asks first");
+                assert!(s.confirm.is_some(), "it asks");
+            })
+            .unwrap();
     }
 }

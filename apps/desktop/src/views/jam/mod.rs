@@ -545,7 +545,7 @@ fn un_at(p: Pixels, scale: f32) -> f32 {
 
 /// The layout the app keeps for the jam room (`JamEvent::Layout`), read back at launch; a bad file is the default.
 pub fn load_layout(settings: &Path) -> Layout {
-    std::fs::read(settings.join("jam-layout.json"))
+    crate::rooms::read_settled(&settings.join("jam-layout.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
@@ -553,9 +553,8 @@ pub fn load_layout(settings: &Path) -> Layout {
 
 /// Keeps the jam room's layout for the next launch (written whole, then renamed).
 pub fn save_layout(settings: &Path, l: &Layout) -> std::io::Result<()> {
-    let tmp = settings.join("jam-layout.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(l).map_err(std::io::Error::other)?)?;
-    std::fs::rename(tmp, settings.join("jam-layout.json"))
+    let bytes = serde_json::to_vec(l).map_err(std::io::Error::other)?;
+    crate::rooms::write_fresh(&settings.join("jam-layout.json"), &bytes)
 }
 
 #[cfg(test)]

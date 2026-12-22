@@ -144,6 +144,9 @@ pub(crate) fn pic_image(url: &str) -> Option<Arc<Image>> {
         _ => return None,
     };
     let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    if !crate::images::fits(&bytes) {
+        return None;
+    }
     let image = Arc::new(Image::from_bytes(format, bytes));
     PICS.with(|p| {
         let mut p = p.borrow_mut();
@@ -795,5 +798,28 @@ mod shell_tests {
         window.run_until_parked();
         let card = h.window.read_with(&window, |s, _| s.people_ui.card.clone()).unwrap();
         assert_eq!(card, Some(MemberId(2)));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod pic_tests {
+    use base64::Engine as _;
+
+    /// #1448: a tiny file can claim a huge picture; GPUI would decode up to 512 MB of it.
+    #[test]
+    fn a_picture_too_big_to_decode_is_not_shown() {
+        let data = |w: u32, h: u32| {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::GrayImage::new(w, h)
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+            )
+        };
+        assert!(super::pic_image(&data(64, 64)).is_some());
+        assert!(super::pic_image(&data(5_000, 4_000)).is_none());
     }
 }

@@ -31,6 +31,7 @@ pub fn flush_saves() {
     let (done, wait) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         stores.iter().for_each(FileStorage::write_pending);
+        crate::rooms::flush_late();
         let _ = done.send(());
     });
     if wait.recv_timeout(QUIT_WAIT).is_err() {

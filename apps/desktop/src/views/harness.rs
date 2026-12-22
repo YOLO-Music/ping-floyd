@@ -19,7 +19,7 @@ pub(super) struct Harness {
     /// The store (and with it the calls and their engine) ends when this drops.
     _store: mpsc::UnboundedSender<Command>,
     _mixer: watch::Sender<pf_core::MixerVm>,
-    _rt: tokio::runtime::Runtime,
+    pub rt: tokio::runtime::Runtime,
     _dir: std::path::PathBuf,
 }
 
@@ -180,7 +180,7 @@ pub(super) fn shell(name: &str, engine: bool, cx: &mut TestAppContext) -> Harnes
         apart,
         _store: core.commands,
         _mixer: mixer_tx,
-        _rt: rt,
+        rt,
         _dir: dir,
     }
 }

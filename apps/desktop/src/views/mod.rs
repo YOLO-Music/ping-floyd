@@ -181,6 +181,19 @@ pub fn hang_up_on_quit(commands: mpsc::UnboundedSender<pf_core::Command>, cx: &m
 }
 
 #[cfg(test)]
+/// #1448: the Drive sign-in page went to the browser around the test copy's guard.
+#[cfg(test)]
+#[gpui::test]
+fn a_test_copy_opens_no_drive_sign_in(cx: &mut gpui::TestAppContext) {
+    let h = harness::shell("drive-signin", false, cx);
+    cx.run_until_parked();
+    let url = "https://example.test/sign-in".to_owned();
+    h.window
+        .update(cx, |s, _, cx| s.event(Event::DriveSignIn(url), cx))
+        .unwrap();
+    assert_eq!(cx.opened_url(), None);
+}
+
 #[gpui::test]
 fn quitting_hangs_up(cx: &mut gpui::TestAppContext) {
     let (commands, mut sent) = mpsc::unbounded_channel();
@@ -530,19 +543,26 @@ impl Shell {
             if self.jam.read(cx).taking() {
                 return self.ask_stop_take(None, cx);
             }
-            // the restart exits at once, with no quit hook: hang up first, so friends don't hold our tile
-            let voice = self.me_in_voice();
-            if voice.is_some() {
-                self.send_command(pf_core::Command::SetVoice(None));
-                std::thread::sleep(std::time::Duration::from_millis(80)); // the core's thread sends it
-            }
-            self.updater.restart_to_update();
-            // still here, so the installer didn't start: back into the call (not from another room: its connection went)
-            if voice.is_some() && !self.call_apart() {
-                self.send_command(pf_core::Command::SetVoice(voice));
+            match self.quit_question(cx) {
+                Some(q) => self.ask(q, "Restart", Self::restart_into_update, cx),
+                None => self.restart_into_update(cx),
             }
         } else {
             self.updater.check();
+        }
+    }
+
+    fn restart_into_update(&mut self, _: &mut Context<Self>) {
+        // the restart exits at once, with no quit hook: hang up first, so friends don't hold our tile
+        let voice = self.me_in_voice();
+        if voice.is_some() {
+            self.send_command(pf_core::Command::SetVoice(None));
+            std::thread::sleep(std::time::Duration::from_millis(80)); // the core's thread sends it
+        }
+        self.updater.restart_to_update();
+        // still here, so the installer didn't start: back into the call (not from another room: its connection went)
+        if voice.is_some() && !self.call_apart() {
+            self.send_command(pf_core::Command::SetVoice(voice));
         }
     }
 
@@ -575,7 +595,7 @@ impl Shell {
                 self.announcer.say(&s);
                 self.got_notice(&s);
             }
-            Event::DriveSignIn(url) => cx.open_url(&url),
+            Event::DriveSignIn(url) => crate::platform::open_url(&url, cx),
             Event::SessionReset => self.notice = Some("Reconnected to a new session.".into()),
             // the room made us admin: keep its key and send it with every join (today's `adminKey:<url>`)
             Event::Key(k) => {

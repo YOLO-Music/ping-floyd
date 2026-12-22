@@ -113,11 +113,11 @@ impl JamView {
             k.songs.insert(song.clone(), self.rec.arms.clone());
         }
         k.inputs.insert(song.clone(), self.rec.inputs.clone());
-        let tmp = dir.join("rec.json.tmp");
-        let ok = serde_json::to_vec(&k)
-            .ok()
-            .and_then(|b| std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&tmp, b)).ok())
-            .and_then(|()| std::fs::rename(&tmp, dir.join("rec.json")).ok());
+        let ok = serde_json::to_vec(&k).ok().and_then(|b| {
+            std::fs::create_dir_all(dir)
+                .and_then(|()| crate::rooms::write_fresh(&dir.join("rec.json"), &b))
+                .ok()
+        });
         if ok.is_none() {
             tracing::warn!("couldn't keep the jam room's arms");
         }
