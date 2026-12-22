@@ -1142,11 +1142,12 @@ impl Mixer {
         uid == "amp" || (self.plugins.iter()).any(|p| p.uid == uid && (t3000(&p.name) || t3000(&p.vendor)))
     }
 
+    /// The scanned plug-in's name; never its id (before a scan ends, or uninstalled).
     fn plugin_name(&self, uid: &str) -> String {
         self.plugins
             .iter()
             .find(|p| p.uid == uid)
-            .map_or_else(|| uid.to_owned(), |p| p.name.clone())
+            .map_or_else(|| "Plug-in not found".to_owned(), |p| p.name.clone())
     }
 
     fn at(&self, id: StripId) -> Option<usize> {
