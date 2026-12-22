@@ -303,8 +303,7 @@ fn marks(max: f64, limit: f64, h: f32) -> Vec<(f64, &'static str)> {
         .find(|k| clear(k))
         .unwrap_or_else(|| with(&[m24]));
     for (db, text) in [(6.0, "+6"), (-6.0, "−6")] {
-        // the peak readout sits just above the fader: a number at the very top would touch it
-        if db <= limit && y(db) >= 8.0 && kept.iter().all(|&(k, _)| (y(k) - y(db)).abs() >= MARK_GAP) {
+        if db <= limit && kept.iter().all(|&(k, _)| (y(k) - y(db)).abs() >= MARK_GAP) {
             kept.push((db, text));
         }
     }
@@ -358,8 +357,7 @@ mod tests {
         let texts = |top, h| marks(top, top, h).into_iter().map(|m| m.1).collect::<Vec<_>>();
         assert_eq!(texts(18.0, 165.), ["0", "−12", "−24", "−36", "−48", "−∞"]);
         assert_eq!(texts(6.0, 80.), ["0", "−24", "−∞"]);
-        assert_eq!(texts(6.0, FADER_H)[..2], ["0", "−6"]);
-        assert_eq!(texts(18.0, 2.0 * FADER_H)[..2], ["+6", "0"]);
+        assert_eq!(texts(6.0, FADER_H)[..3], ["+6", "0", "−6"]);
         for top in [6.0, 12.0, 18.0] {
             #[allow(clippy::cast_precision_loss)] // small heights
             for h in (80..=240).map(|h| h as f32) {
