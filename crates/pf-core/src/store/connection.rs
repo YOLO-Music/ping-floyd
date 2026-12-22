@@ -198,13 +198,16 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 since: since.into_iter().map(|(k, v)| (k, Ms(v))).collect(),
             }
         });
+        let mut keys = self.identity.owner_keys(&req.url).into_iter();
+        let owner_key = keys.next();
+        let old: Vec<String> = keys.collect();
         ClientMsg::Join(Join {
             v: 2, // the protocol we speak (#544)
             name: Some(req.name),
             password: Some(req.password),
             key: self.room.key.clone().or(req.key),
-            owner_key: req.owner_key,
-            owner_keys_old: (!req.owner_keys_old.is_empty()).then_some(req.owner_keys_old),
+            owner_key,
+            owner_keys_old: (!old.is_empty()).then_some(old),
             identity,
             // a lite session never resumes (the server ignores one)
             resume: if lite.is_some() { None } else { self.resume.clone() },

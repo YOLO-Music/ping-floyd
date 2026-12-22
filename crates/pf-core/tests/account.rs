@@ -488,6 +488,52 @@ async fn an_identity_for_the_rooms_origin_and_none_for_a_guest_or_a_slow_server(
     assert_eq!(st.get("account"), None);
 }
 
+/// Each join carries this install's ownerKey as that room may know it: the same after a rejoin and in a lite join, and
+/// after a sign-in the account's, with the install's own beside it.
+#[tokio::test(start_paused = true)]
+async fn every_join_says_who_made_what() {
+    let st = MemStorage::default();
+    let (_account, identity, _task) = spawn_account(
+        "wss://example.test",
+        "Test app",
+        FakeHttp::new(|_, _| None),
+        st.clone(),
+        TestClock::default(),
+    );
+    let (socket, mut net) = FakeSocket::new();
+    let mut joined = async |url: &str, lite: bool| -> Value {
+        let (core, task) = spawn_with(socket.clone(), TestClock::default(), identity.clone());
+        tokio::spawn(task);
+        let req = JoinRequest {
+            url: RoomUrl(url.into()),
+            lite: lite.then(Default::default),
+            ..JoinRequest::default()
+        };
+        core.commands.send(Command::Join(Box::new(req))).unwrap();
+        let mut s = net.accept().await.unwrap();
+        let t = tokio::time::timeout(Duration::from_secs(5), s.from_client.recv());
+        serde_json::from_str(&t.await.unwrap().unwrap()).unwrap()
+    };
+    let ours = "wss://example.test/room/jam";
+    let first = joined(ours, false).await;
+    let mine = st.get("ownerKey").unwrap();
+    assert_eq!(first["ownerKey"], *mine);
+    assert_eq!(first.get("ownerKeysOld"), None);
+    assert_eq!(joined(ours, false).await["ownerKey"], *mine);
+    assert_eq!(joined(ours, true).await["ownerKey"], *mine, "a lite join too");
+    let host = joined("ws://192.168.1.5:7777", false).await;
+    assert!(
+        host["ownerKey"].is_string() && host["ownerKey"] != *mine,
+        "a host gets its own"
+    );
+
+    st.set("ownerKey", "the-accounts-own-key-0123");
+    st.set("ownerKeysOld", &json!([mine]).to_string());
+    let signed_in = joined(ours, false).await;
+    assert_eq!(signed_in["ownerKey"], "the-accounts-own-key-0123");
+    assert_eq!(signed_in["ownerKeysOld"], json!([mine]));
+}
+
 #[tokio::test(start_paused = true)]
 async fn one_account_is_one_person_and_voice_on_another_device_moves_us_out() {
     let (socket, mut net) = FakeSocket::new();

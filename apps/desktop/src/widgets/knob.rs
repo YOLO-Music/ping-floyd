@@ -11,9 +11,9 @@ use gpui::{
     rgb,
 };
 
-use super::look;
+use super::Slider;
+use crate::mixer::look;
 use crate::palette::pal;
-use crate::widgets::Slider;
 
 /// The knob's size.
 pub const SIZE: f32 = 34.0;
