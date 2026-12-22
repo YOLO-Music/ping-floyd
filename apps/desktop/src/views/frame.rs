@@ -197,7 +197,7 @@ impl Shell {
             .child(jam_row)
             .children(self.render_songs(window, cx));
         if self.room.phase != pf_core::Phase::Joined {
-            scroll = scroll.child(div().id("reconnecting").role(Role::Status).p_2().child("Reconnecting…"));
+            scroll = scroll.child(crate::widgets::notice::line("reconnecting", "Reconnecting…".into()).p_2());
         }
         let t2 = this.clone();
         let update_wanted = matches!(
