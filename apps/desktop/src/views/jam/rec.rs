@@ -604,7 +604,7 @@ impl JamView {
         let takes = self.rec_arm(&song.id, &dir, start, st.cut, &[]);
         // the engine ends a punch by itself, its strips' latency past the punch-out (#1120)
         let until = record::punch_out(t.punch, t.cycle);
-        self.player.record(true, until);
+        self.player.record(true, until, st.cut.map(|c| c.start));
         if st.restart {
             self.player.cycle(self.loop_span());
             self.transport.pos = st.from;
@@ -776,6 +776,11 @@ impl JamView {
                     if let Some(e) = &d.error {
                         let what = if t.dry { "A take's dry copy" } else { "A take" };
                         self.status = Some(format!("{what} couldn't be saved: {e}"));
+                    } else if d.moved >= 48.0 {
+                        self.status = Some(format!(
+                            "Your headphones changed while recording: from there on, this take is up to {:.0} ms out of time.",
+                            d.moved / 48.0
+                        ));
                     }
                     if t.dry {
                         continue;
@@ -831,7 +836,7 @@ impl JamView {
                         #[allow(clippy::cast_possible_truncation)] // samples
                         let start = self.now().round() as i64;
                         let takes = self.rec_arm(&song.id, &dir, start, until.and(cut), &after);
-                        self.player.record(true, until);
+                        self.player.record(true, until, until.and(cut).map(|c| c.start));
                         Phase::Recording { takes, until, cut }
                     }
                     (Next::Over, ..) => {

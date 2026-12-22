@@ -220,6 +220,9 @@ pub enum Request {
         /// strip has recorded what was played up to it (its latency past it). Then `<file>.done` comes unasked.
         #[serde(default)]
         until: Option<f64>,
+        /// The record point on the playhead (samples), when a pre-roll plays up to it; `None`: where the count-in ends.
+        #[serde(default)]
+        from: Option<f64>,
     },
     /// A stereo source beside the device in aux slot `slot` (0 to [`crate::AUX`] − 1), which strips read as
     /// [`InputSpec::Aux`]: an app's sound (Add app) or another device's input (the DAW strip's virtual cable). It runs
@@ -348,6 +351,10 @@ pub struct JamTakeDone {
     pub cycle: Option<(f64, f64)>,
     /// Frames lost (the writer fell behind): its timing can't be trusted past them.
     pub dropped: u64,
+    /// The most the output moved while it recorded, in samples (headphones dropped out, or came back): what was played
+    /// then is that far from its place. `latency` is the one it started with.
+    #[serde(default)]
+    pub moved: f64,
     /// Why it couldn't be written, if it couldn't.
     pub error: Option<String>,
 }

@@ -138,11 +138,13 @@ impl Mixer {
                 st.set("monitorOutput", &first.to_string());
                 vec![self.monitor_change()]
             }
-            // the one already picked keeps its output pair
-            MixerCommand::OutputDevice(id) if id != self.output_pick => {
+            MixerCommand::OutputDevice(id) => {
                 st.set("monitorDevice", id.as_deref().unwrap_or_default());
-                self.other_output = 0;
-                st.set("monitorDeviceOutput", "0");
+                // the device already heard (picked, or the default standing in) keeps its output pair
+                if id != self.output_device() {
+                    self.other_output = 0;
+                    st.set("monitorDeviceOutput", "0");
+                }
                 self.output_pick = id;
                 vec![] // `sync` tells the engine
             }

@@ -682,6 +682,8 @@ impl JamView {
         let mut rack = look::well()
             .p(px(2.))
             .id(("jam-rack", n))
+            .role(gpui::Role::Group)
+            .accessibility_id(crate::widgets::SCROLLS)
             .flex()
             .flex_col()
             .flex_1()
