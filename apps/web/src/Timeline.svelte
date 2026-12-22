@@ -10,6 +10,7 @@
   import { dbText } from './db.js';
   import Sheet from './ui/Sheet.svelte';
   import NoteCard from './NoteCard.svelte';
+  import Roll from './Roll.svelte';
   import { songNotes, drawn, barOf, showSide } from './jam-notes.svelte.js';
   import { colorOf } from './pkg/pf_wasm.js';
   import { onColor } from './appearance.js';
@@ -167,6 +168,11 @@
   }
   const stateOf = (c) => (!c.notes ? '' : !c.blob ? 'Not bounced yet' : c.stale ? 'Out of date' : '');
 
+  let rolled = $state(null); // the MIDI region whose notes are open
+  const roll = $derived(song.tracks.flatMap((t, i) => (t.clips ?? []).map((c) => ({ c, color: colorOfTrack(t, i) }))).find((r) => r.c.id === rolled && r.c.notes));
+  let opener; // the region the roll came from: closing gives it the focus back
+  const open = (e, c) => (e.stopPropagation(), (opener = e.currentTarget), (rolled = c.id));
+  const closeRoll = () => ((rolled = null), opener?.focus());
   let shown = $state({}); // track id -> its takes are listed (a computer)
   let sheet = $state(null); // the track whose bottom sheet is open (a phone)
   const sheeted = $derived(song.tracks.find((t) => t.id === sheet));
@@ -241,7 +247,8 @@
             <div class="lane" style:width="{width}px" style:background-size="{bar * pps}px 100%" onclick={(e) => seek(atX(e))}>
               {#each t.clips ?? [] as c (c.id)}
                 {@const px = (c.length / RATE) * pps}
-                <div class="region" class:stale={!!stateOf(c)} style:left="{(c.start / RATE) * pps}px" style:width="{px}px">
+                <!-- svelte-ignore a11y_no_static_element_interactions (only a region with notes is a button) -->
+                <div class="region" class:stale={!!stateOf(c)} style:left="{(c.start / RATE) * pps}px" style:width="{px}px" role={c.notes ? 'button' : undefined} tabindex={c.notes ? 0 : undefined} aria-label={c.notes ? `Show the notes of ${c.name ?? 'this region'}` : undefined} onclick={c.notes ? (e) => open(e, c) : undefined} onkeydown={c.notes ? (e) => e.key === 'Enter' && open(e, c) : undefined}>
                   <span class="region-name">{c.name ?? (c.notes ? 'Notes' : c.lanes ? `${c.lanes.length} passes` : 'Take')}{c.by ? ` · ${c.by}` : ''}{stateOf(c) ? ` · ${stateOf(c)}` : ''}</span>
                   {#if c.notes}
                     <span class="midi">{#each notesOf(c) as [x, w, y], n (n)}<i style:left="{x}%" style:width="{w}%" style:top="{y}%"></i>{/each}</span>
@@ -277,13 +284,14 @@
       <!-- empty lanes carry the grid down to the bottom -->
       <div class="row rest">
         <div class="head"></div>
-        <div class="rest-lane" style:width="{width}px" style:background-size="{bar * pps}px 100%"><p class="hint where">{time(player.len)} long. Edit and import in the desktop app.</p></div>
+        <div class="rest-lane" style:width="{width}px" style:background-size="{bar * pps}px 100%"><p class="hint where">{time(player.len)} long. Edit in the desktop app.</p></div>
       </div>
     {/if}
     <div class="at" style:left="{head + player.pos * pps}px" aria-hidden="true"></div>
   </div>
 </div>
-{#if ui.phone}<p class="hint where">{time(player.len)} long. Edit and import in the desktop app.</p>{/if}
+{#if roll}<Roll clip={roll.c} color={roll.color} {beats} {beat} onclose={closeRoll} />{/if}
+{#if ui.phone}<p class="hint where">{time(player.len)} long. Edit in the desktop app.</p>{/if}
 
 {#if pinnedNotes.length}
   <Sheet label={pinnedNotes.length > 1 ? 'Notes here' : `Note by ${pinnedNotes[0].by}`} onclose={() => (pinned = null)}>
