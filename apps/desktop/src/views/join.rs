@@ -1,8 +1,10 @@
 //! The join screen (web.md, "Your rooms"; accounts.md): your picture and name, Sign in with Discord (the browser's code
 //! typed back), Your rooms, room and password, Join, the launch join's quiet "Joining <room>…", and the update button.
+use std::sync::{Arc, OnceLock};
+
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, div,
+    AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, Image, ImageFormat, InteractiveElement,
+    IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, div,
     prelude::FluentBuilder as _, rgb,
 };
 use pf_core::{AccountCommand, AccountCore, AccountEvent, AccountVm, Phase};
@@ -11,13 +13,25 @@ use tokio::sync::mpsc;
 use super::rail::{rail_icons, room_face};
 use super::{Focus, Shell, button, pal, problem_text, quiet, retry_text};
 use crate::account_store::SyncStorage;
+use crate::mixer::look;
 use crate::rooms::{SavedRoom, room_id};
 use crate::settings_nav::Section;
 use crate::update::update_box;
 use crate::widgets::TextInput;
+use crate::widgets::button::ghost;
 
 /// The only page Sign in with Discord may open in the browser (today's `open-discord` check in main.js).
 const DISCORD_AUTHORIZE: &str = "https://discord.com/oauth2/authorize?";
+
+/// The app's icon, decoded once.
+fn app_icon() -> Arc<Image> {
+    static ICON: OnceLock<Arc<Image>> = OnceLock::new();
+    ICON.get_or_init(|| {
+        let png = include_bytes!("../../../../build/icon.png");
+        Arc::new(Image::from_bytes(ImageFormat::PNG, png.to_vec()))
+    })
+    .clone()
+}
 
 /// The account as the join screen uses it.
 pub(super) struct JoinAccount {
@@ -412,22 +426,16 @@ impl Shell {
             .flex_col()
             .gap_3()
             .p_6()
-            .rounded(gpui::rems(0.5))
+            .rounded(gpui::rems(1.))
+            .border_1()
+            .border_color(rgb(look::line()))
             .bg(rgb(p.panel))
-            .child(
-                div()
-                    .text_center()
-                    .text_size(gpui::rems(28. / 16.))
-                    .font_weight(FontWeight::BOLD)
-                    .child("Ping Floyd Next"),
-            )
-            .child(
-                div()
-                    .text_center()
-                    .italic()
-                    .text_color(rgb(p.muted))
-                    .child("Is there anybody out there?"),
-            );
+            .shadow(vec![look::shadow(
+                12.,
+                40.,
+                if look::light() { 0.12 } else { 0.4 },
+                false,
+            )]);
         let update = {
             let t = this.clone();
             update_box(&self.update, move |_, cx| {
@@ -435,37 +443,64 @@ impl Shell {
             })
             .items_center()
         };
+        let backdrop = gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(rgb(look::mix(p.bg, p.accent, 0.22)), 0.),
+            gpui::linear_color_stop(rgb(p.bg), 0.7),
+        );
         // centred, and scrolled when it's taller than the window (a small window, zoom, a long Your rooms)
         let page = |card: gpui::Stateful<gpui::Div>| {
             crate::widgets::scroll(
                 "join-bar",
-                div().id("join-page").size_full().overflow_y_scroll().child(
-                    div()
-                        .w_full()
-                        .min_h_full()
-                        .py_6()
-                        .flex()
-                        .justify_center()
-                        .items_center()
-                        .child(card),
-                ),
+                div()
+                    .id("join-page")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .bg(backdrop)
+                    .child(
+                        div()
+                            .w_full()
+                            .min_h_full()
+                            .py_6()
+                            .flex()
+                            .justify_center()
+                            .items_center()
+                            .child(card),
+                    ),
             )
         };
 
-        // the picture of the room being joined, or typed, if this device has seen it
+        // the picture of the room being joined, or typed, if this device has seen it; else the app's own
         let room = if waiting {
             self.joining_room()
         } else {
             Some(typed.clone())
         };
-        if let Some(i) = room.and_then(|r| self.saved.pic(&r)).and_then(super::people::pic_image) {
-            card = card.child(
-                div()
-                    .flex()
-                    .justify_center()
-                    .child(gpui::img(i).size(gpui::rems(64. / 16.)).rounded(gpui::rems(1.))),
-            );
-        }
+        let face = room.and_then(|r| self.saved.pic(&r)).and_then(super::people::pic_image);
+        card = card.child(
+            div()
+                .flex()
+                .justify_center()
+                .items_center()
+                .gap_4()
+                .pb_2()
+                .child(
+                    gpui::img(face.unwrap_or_else(app_icon))
+                        .size(gpui::rems(56. / 16.))
+                        .flex_none()
+                        .rounded(gpui::rems(14. / 16.)),
+                )
+                .child(
+                    div()
+                        .child(
+                            div()
+                                .text_size(gpui::rems(24. / 16.))
+                                .font_weight(FontWeight::BOLD)
+                                .child(crate::APP_NAME),
+                        )
+                        .child(div().text_color(rgb(p.muted)).child("Is there anybody out there?")),
+                ),
+        );
 
         // a join on its way (launch, a retry, a switch): only its status and Cancel, never the form (no flash of it)
         if waiting {
@@ -545,14 +580,19 @@ impl Shell {
             let t = this.clone();
             card = card
                 .child(
-                    button("discord-lead", "Sign in with Discord")
-                        .flex()
-                        .justify_center()
-                        .py_2()
-                        .font_weight(FontWeight::BOLD)
-                        .on_click(move |_, _, cx| {
-                            t.update(cx, |s, cx| s.discord_start(false, cx)).ok();
-                        }),
+                    // the one main action, until the room fields bring Join
+                    if self.join_folded() {
+                        button("discord-lead", "Sign in with Discord")
+                    } else {
+                        quiet("discord-lead", "Sign in with Discord")
+                    }
+                    .flex()
+                    .justify_center()
+                    .py_2()
+                    .font_weight(FontWeight::BOLD)
+                    .on_click(move |_, _, cx| {
+                        t.update(cx, |s, cx| s.discord_start(false, cx)).ok();
+                    }),
                 )
                 .child(
                     div()
@@ -628,63 +668,44 @@ impl Shell {
                     .flex()
                     .items_end()
                     .gap_3()
-                    .child(super::people::avatar(&name_now, pic.as_deref(), None, 40.).mb_1())
+                    .child(super::people::avatar(&name_now, pic.as_deref(), None, 40.))
                     .child(div().flex_1().child(field("Your name", &self.name))),
             );
-            // the account line: signed in (name, Sign out), or the quiet way in
-            match &vm.signed_in {
-                Some(s) => {
-                    let (t, t0) = (this.clone(), this.clone());
-                    card = card.child(
-                        div()
-                            .id("signed-in")
-                            .flex()
-                            .justify_center()
-                            .items_center()
-                            .gap_1()
-                            .text_color(rgb(p.link))
-                            .child("Signed in as")
-                            .child(div().font_weight(FontWeight::BOLD).child(s.user.clone()))
-                            .when(s.discord, |d| {
-                                d.child(div().text_color(rgb(p.muted)).child("(Discord)"))
+            // the account line: signed in (name, Sign out); the ways in are under Join
+            if let Some(s) = &vm.signed_in {
+                let (t, t0) = (this.clone(), this.clone());
+                card = card.child(
+                    div()
+                        .id("signed-in")
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .gap_1()
+                        .text_color(rgb(p.link))
+                        .child("Signed in as")
+                        .child(div().font_weight(FontWeight::BOLD).child(s.user.clone()))
+                        .when(s.discord, |d| {
+                            d.child(div().text_color(rgb(p.muted)).child("(Discord)"))
+                        })
+                        .child(link("manage", "Manage").on_click(move |_, _, cx| {
+                            t0.update(cx, |s, cx| s.open_settings(Section::Account, cx)).ok();
+                        }))
+                        .child(div().text_color(rgb(p.muted)).child("·"))
+                        .child(link("sign-out", "Sign out").on_click(move |_, _, cx| {
+                            t.update(cx, |s, cx| {
+                                s.acct.send(AccountCommand::SignOut { everywhere: false });
+                                cx.notify();
                             })
-                            .child(link("manage", "Manage").on_click(move |_, _, cx| {
-                                t0.update(cx, |s, cx| s.open_settings(Section::Account, cx)).ok();
-                            }))
-                            .child(div().text_color(rgb(p.muted)).child("·"))
-                            .child(link("sign-out", "Sign out").on_click(move |_, _, cx| {
-                                t.update(cx, |s, cx| {
-                                    s.acct.send(AccountCommand::SignOut { everywhere: false });
-                                    cx.notify();
-                                })
-                                .ok();
-                            })),
-                    );
-                }
-                None if vm.discord_on && !vm.private => {
-                    let t = this.clone();
-                    card = card.child(
-                        div()
-                            .flex()
-                            .justify_center()
-                            .gap_1()
-                            .child(link("discord", "Sign in with Discord").on_click(move |_, _, cx| {
-                                t.update(cx, |s, cx| s.discord_start(false, cx)).ok();
-                            }))
-                            .child(div().text_color(rgb(p.muted)).child("· optional")),
-                    );
-                }
-                None => {
-                    let t = this.clone();
-                    card = card.child(div().flex().justify_center().child(
-                        link("sign-in-pw", "Sign in with a password").on_click(move |_, _, cx| {
-                            t.update(cx, |s, cx| s.open_settings(Section::Account, cx)).ok();
-                        }),
-                    ));
-                }
+                            .ok();
+                        })),
+                );
             }
             if !self.saved.rooms.is_empty() {
-                card = card.child(label("Your rooms")).child(self.your_rooms(cx));
+                card = card.child(
+                    (div().flex().flex_col().gap_1())
+                        .child(label("Your rooms"))
+                        .child(self.your_rooms(cx)),
+                );
             }
             // a failure shows under the fields it is about, over Join
             card = card
@@ -697,15 +718,51 @@ impl Shell {
                     .flex()
                     .justify_center()
                     .py_2()
+                    .font_weight(FontWeight::BOLD)
                     .on_click(move |_, _, cx| {
                         t.update(cx, Shell::join_another).ok();
                     }),
             );
+            if guest {
+                let t = this.clone();
+                let discord = vm.discord_on && !vm.private;
+                let (id, text) = if discord {
+                    ("discord", "Sign in with Discord")
+                } else {
+                    ("sign-in-pw", "Sign in with a password")
+                };
+                let way = quiet(id, text)
+                    .flex()
+                    .justify_center()
+                    .py_2()
+                    .on_click(move |_, _, cx| {
+                        t.update(cx, |s, cx| {
+                            if discord {
+                                s.discord_start(false, cx);
+                            } else {
+                                s.open_settings(Section::Account, cx);
+                            }
+                        })
+                        .ok();
+                    });
+                card = card.child(way).when(discord, |d| {
+                    d.child(
+                        div()
+                            .text_center()
+                            .text_size(gpui::rems(12. / 16.))
+                            .text_color(rgb(p.muted))
+                            .child("Optional: you can join without an account."),
+                    )
+                });
+            }
         }
-        let mut row = div().flex().flex_wrap().justify_center().gap_2();
+        let mut row = (div().flex().flex_wrap().justify_center().gap_1())
+            .pt_3()
+            .border_t_1()
+            .border_color(rgb(look::line()));
         if self.adding {
             let t = this.clone();
-            row = row.child(quiet("back", "Back to the room").on_click(move |_, _, cx| {
+            row = row.child(ghost("back", "Back to the room").on_click(move |_, _, cx| {
                 t.update(cx, |s, cx| {
                     s.adding = false;
                     cx.notify();
@@ -715,7 +772,7 @@ impl Shell {
         }
         let t = this.clone();
         row = row.child(
-            quiet(
+            ghost(
                 "host",
                 self.host_ui.host.port().map_or_else(
                     || "Or host a server on this computer".to_string(),
@@ -727,7 +784,7 @@ impl Shell {
             }),
         );
         let t = this.clone();
-        row = row.child(quiet("settings", "Settings").on_click(move |_, _, cx| {
+        row = row.child(ghost("settings", "Settings").on_click(move |_, _, cx| {
             t.update(cx, |s, cx| s.open_settings(Section::Appearance, cx)).ok();
         }));
         card = card.child(row);
@@ -739,7 +796,10 @@ impl Shell {
         if let Some(e) = error {
             card = card.child(error_line(e).id("join-error"));
         }
-        page(card.child(update).child(self.version_line()))
+        let foot = (div().flex().flex_wrap().justify_center().items_center().gap_3())
+            .child(update)
+            .child(self.version_line());
+        page(card.child(foot))
     }
 
     /// Your rooms: a row each with the rail's letter icon; a click (or Enter) joins with the name as typed, × forgets.
@@ -753,7 +813,11 @@ impl Shell {
             .aria_label("Your rooms")
             .flex()
             .flex_col()
-            .gap_1();
+            .p_1()
+            .rounded(gpui::rems(0.5))
+            .border_1()
+            .border_color(rgb(look::line()))
+            .bg(rgb(p.bg));
         for (i, (r, icon)) in self.saved.rooms.iter().zip(rail_icons(&titles)).enumerate() {
             let color = pf_core::people::color_of(&room_id(&r.address));
             let title = self.saved.title_at(&r.address);
@@ -769,8 +833,8 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .p_1()
-                    .rounded(gpui::rems(0.25))
+                    .p_2()
+                    .rounded(gpui::rems(6. / 16.))
                     .hover(|s| s.bg(rgb(p.hover)))
                     .child(
                         div()
@@ -786,7 +850,7 @@ impl Shell {
                             .font_weight(FontWeight::BOLD)
                             .child(room_face(self.saved.pic(&r.address), icon, gpui::rems(18. / 16.))),
                     )
-                    .child(title.clone())
+                    .child(div().font_weight(FontWeight::MEDIUM).child(title.clone()))
                     .on_click(move |_, _, cx| {
                         t1.update(cx, |s, cx| {
                             s.address.update(cx, |t, cx| t.set_text(&room.address, cx));
