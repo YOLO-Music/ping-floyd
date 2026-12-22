@@ -109,6 +109,8 @@ pub enum AccountEvent {
     Recovery { code: String, reload: bool },
     /// Settings came from the account: read them again and rejoin (today's reload).
     SettingsChanged,
+    /// A sync changed the saved scenes or strip presets: the mixer reads them again.
+    ListsChanged,
     /// A sign-out you asked for is done: the join screen, nothing auto-joins.
     SignedOut,
     /// Discord's page: desktop opens it in the browser and waits for the code; web goes there (keeping `flow` for
@@ -456,6 +458,9 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             "syncSkip",
             "racks",
             "racksTaken",
+            // what this account last held; `:more`, the lists' overflow, stays: it may be only here
+            "scenes:base",
+            "stripPresets:base",
         ] {
             self.api.st.remove(k);
         }

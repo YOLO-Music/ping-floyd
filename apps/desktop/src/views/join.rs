@@ -214,6 +214,7 @@ impl Shell {
                 );
             }
             AccountEvent::SettingsChanged => self.reload_synced(cx),
+            AccountEvent::ListsChanged => self.reread_mixer(),
             AccountEvent::SignedOut => {
                 self.reload_synced(cx); // "remove my rooms" may have emptied them
                 self.account_mode(super::account::Mode::SignIn, cx); // not left on Create account
@@ -240,8 +241,18 @@ impl Shell {
 
     /// The account changed Your rooms or the name: read them again (the rejoin today's reload does isn't needed: the room
     /// you're in stays).
+    /// The mixer reads its saved scenes, presets and account racks again: a sync may have changed them.
+    fn reread_mixer(&self) {
+        drop(
+            self.mixer
+                .commands
+                .send(pf_core::MixerCommand::Scene(pf_core::SceneCommand::Look)),
+        );
+    }
+
     fn reload_synced(&mut self, cx: &mut Context<Self>) {
         self.saved = Saved::load(&self.settings);
+        self.reread_mixer();
         // the account brought your status, chat font, picture, theme, accent and Saved: read them again
         let mut me = crate::me::MeFile::load(&self.settings);
         if !super::people::is_status_emoji(&me.me.status.emoji) {
@@ -651,7 +662,8 @@ impl Shell {
         }));
         card = card.child(row);
         if let Some(i) = &self.info {
-            card = card.child(div().id("join-info").role(Role::Status).child(i.clone()));
+            let info = div().id("join-info").role(Role::Status).aria_label(i.clone());
+            card = card.child(info.child(i.clone()));
         }
         // a failure shows over the fields, which a launch join has filled
         let error = match &self.room.phase {
@@ -906,6 +918,8 @@ pub(super) fn error_line(e: String) -> gpui::Stateful<gpui::Div> {
         .id("account-error")
         .debug_selector(|| "account-error".into())
         .role(Role::Alert)
+        // a child's text isn't in the accessibility tree: the line says it itself
+        .aria_label(SharedString::from(e.clone()))
         .text_color(rgb(pal().error))
         .child(SharedString::from(e))
 }

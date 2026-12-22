@@ -2124,13 +2124,18 @@ impl JamView {
 
     /// Leaves the open song: stops it here (the others play on) and closes it.
     pub fn close_song(&mut self) {
+        self.stop_playing();
+        self.send(JamCmd::Close);
+    }
+
+    /// The transport and a take end, as before the song goes.
+    fn stop_playing(&mut self) {
         if self.vm.together.play.as_ref().is_some_and(|p| p.joined) {
             self.send(JamCmd::LeavePlay);
         }
         self.transport.stop(Instant::now(), None);
         self.player.stop();
         self.rec_stopped();
-        self.send(JamCmd::Close);
     }
 
     /// The open song.

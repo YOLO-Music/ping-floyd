@@ -3523,6 +3523,40 @@ fn a_default_mic_can_pick_its_output_and_an_unplugged_pick_says_where_you_hear_i
     assert_eq!(shown(&again).2, why);
 }
 
+/// What a sync puts in the store while the mixer runs (#1426): the next save adds to it, and Look shows it.
+#[test]
+fn a_synced_scene_shows_and_survives_the_next_save_and_loads_without_its_racks() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let theirs = "11111111-1111-4111-8111-111111111111";
+    st.set(
+        "scenes",
+        &json!([{"id": theirs, "name": "From the PC", "at": 1,
+                 "inputs": [{"id": "x", "type": "guitar", "key": "pc1"}]}])
+        .to_string(),
+    );
+    m.apply(
+        C::Scene(S::Save {
+            name: "Here".into(),
+            at: 2,
+        }),
+        &st,
+    );
+    let names: Vec<_> = m.vm().scenes.iter().map(|s| s.name.clone()).collect();
+    assert_eq!(names, ["From the PC", "Here"]);
+    // its plug-in settings never left the other computer: it loads, and says so
+    m.apply(C::Scene(S::Load(theirs.into())), &st);
+    let status = m.vm().scene_status.unwrap();
+    assert!(status.contains("on the computer that saved it"), "{status}");
+    assert_eq!(m.vm().strips.len(), 1);
+    assert!(st.get("scenes").unwrap().contains("Here"), "loading removes no scene");
+    st.set("scenes:more", &st.get("scenes").unwrap());
+    m.apply(C::Scene(S::Look), &st);
+    let status = m.vm().scene_status.unwrap();
+    assert!(status.starts_with("2 more saved scenes"), "{status}");
+}
+
 #[test]
 fn a_fresh_strip_lights_the_output_of_what_the_engine_opened() {
     let st = MemStorage::default();
@@ -3597,4 +3631,51 @@ fn alone_in_a_channel_is_in_it_but_has_no_one_to_play_for() {
     assert!(m.vm().in_channel && !m.vm().can_play_all);
     m.apply(C::InCall(true), &st); // someone else is there: the call starts
     assert!(m.vm().can_play_all);
+}
+
+/// #1396: a strip with no device named opens two inputs, so an interface's In 3 to In 8 were offered and silent.
+#[test]
+fn a_fresh_strip_picking_in_3_opens_its_device_with_every_input() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::Devices(vec![device("other", 2, 2, None), device("18i20", 8, 8, None)]),
+        &st,
+    );
+    m.apply(C::Shown, &st);
+    // a second fresh strip: the pick on it must open the device too, though the first one leads
+    m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: String::new(),
+            low_latency: false,
+        },
+        &st,
+    );
+    m.apply(
+        C::Picked {
+            device: "18i20".into(),
+            path: "Core Audio".into(),
+            refused: None,
+        },
+        &st,
+    );
+    let strip = m.vm().strips[1].id;
+    let pick = |c| C::Channel {
+        strip,
+        channel: Some(c),
+    };
+    let opens = |out: Vec<EngineChange>| {
+        out.into_iter().find_map(|c| match c {
+            EngineChange::Open(o) => Some((o.id, o.inputs, o.outputs)),
+            _ => None,
+        })
+    };
+    assert_eq!(opens(m.apply(pick(1), &st)), None, "In 2 is open already");
+    m.apply(C::Taking(true), &st);
+    assert_eq!(m.apply(pick(2), &st), [], "not during a take");
+    m.apply(C::Taking(false), &st);
+    assert_eq!(opens(m.apply(pick(2), &st)), Some(("18i20".into(), 8, 8)));
+    assert_eq!(m.vm().strips[1].source_id.as_deref(), Some("18i20"), "saved on it");
+    assert_eq!(opens(m.apply(pick(7), &st)), None, "all open now");
 }

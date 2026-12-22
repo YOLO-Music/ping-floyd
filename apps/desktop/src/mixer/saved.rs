@@ -22,13 +22,21 @@ pub struct FileStorage {
 }
 
 impl FileStorage {
-    /// Reads `path` (a missing or broken file is empty).
+    /// Reads `path`. A missing file is empty; one that can't be read is set aside first, so no save writes over it.
     #[must_use]
     pub fn open(path: PathBuf) -> Self {
-        let map = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let read = std::fs::read(&path);
+        let missing = matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        let map = read.ok().and_then(|b| serde_json::from_slice(&b).ok());
+        if map.is_none() && !missing {
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            if let Err(e) = std::fs::rename(&path, path.with_extension(format!("json.broken-{at}"))) {
+                tracing::warn!("setting a broken {} aside: {e}", path.display());
+            }
+        }
+        let map = map.unwrap_or_default();
         Self {
             path,
             map: Arc::new(Mutex::new(map)),
@@ -120,6 +128,20 @@ mod tests {
     use pf_core::Storage as _;
 
     use super::FileStorage;
+
+    #[test]
+    fn a_broken_file_is_set_aside_not_written_over() {
+        let dir = std::env::temp_dir().join(format!("pf-mixer-broken-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mixer.json");
+        std::fs::write(&path, "{\"scenes\": half").unwrap();
+        assert_eq!(FileStorage::open(path.clone()).keys(), Vec::<String>::new());
+        let aside: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()).collect();
+        assert_eq!(aside.len(), 1);
+        assert_ne!(aside[0], path);
+        assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), "{\"scenes\": half");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn values_survive_a_restart() {

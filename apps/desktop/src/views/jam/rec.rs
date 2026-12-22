@@ -38,8 +38,8 @@ const QUIET: Duration = Duration::from_secs(3);
 const HEARD: f32 = 1e-3;
 
 /// The song's ← was pressed mid-take: the shell asks "Stop recording? The take so far is kept." first (today's
-/// `closeSongView`), as leaving or switching rooms does.
-pub struct StopAsk;
+/// `closeSongView`), as leaving or switching rooms does. With a song: another one was clicked, and opens after Stop.
+pub struct StopAsk(pub Option<String>);
 
 impl EventEmitter<StopAsk> for JamView {}
 
@@ -50,6 +50,8 @@ pub(super) struct Rec {
     /// Strip key → the track it records onto (`None`: a new track).
     pub(super) arms: Vec<(String, Option<Value>)>,
     pub(super) click: bool,
+    /// The song to open once the take under way has landed (Stop, asked by a click on it).
+    then_open: Option<String>,
     /// Bars of count-in: 0, 1 or 2.
     pub(super) count_in: u32,
     pub(super) punch: bool,
@@ -294,9 +296,24 @@ impl JamView {
     pub fn may_open(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         let held = self.taking() && self.song_id.as_deref() != Some(id);
         if held {
-            cx.emit(StopAsk);
+            cx.emit(StopAsk(Some(id.to_owned())));
         }
         !held
+    }
+
+    /// Stop, on the question: the take ends and is kept. Then `then` opens (once the take is saved; one that fails
+    /// leaves you here with why), else the song closes.
+    pub fn stop_take(&mut self, then: Option<String>, cx: &mut Context<Self>) {
+        let Some(id) = then else {
+            return self.close_song();
+        };
+        self.stop_playing();
+        if self.rec.busy() {
+            self.rec.then_open = Some(id);
+        } else if !self.rec.lost {
+            // one cut while the question was up stays here, saying why
+            self.open_asked(&id, cx);
+        }
     }
 
     /// A click on a song in the jam room's own list or menu.
@@ -310,7 +327,7 @@ impl JamView {
     /// The song's ←: mid-take it asks first (the shell's `StopAsk`).
     pub(super) fn close_asked(&mut self, cx: &mut Context<Self>) {
         if self.taking() {
-            cx.emit(StopAsk);
+            cx.emit(StopAsk(None));
         } else {
             self.close_song();
         }
@@ -890,6 +907,7 @@ impl JamView {
                 if takes.iter().all(|t| t.done) || since.elapsed() > DONE_WAIT {
                     if !takes.iter().all(|t| t.done) {
                         self.status = Some("A take didn't finish: the audio engine stopped answering.".into());
+                        self.rec.lost = true;
                     }
                     self.send(JamCmd::Unlock);
                     Phase::Idle
@@ -906,6 +924,9 @@ impl JamView {
             Phase::Recording { .. } | Phase::Stopping { .. }
         )));
         self.rec.phase = phase;
+        if !going && let Some(id) = self.rec.then_open.take().filter(|_| !self.rec.lost) {
+            self.open_asked(&id, cx);
+        }
         cx.notify();
         going
     }
@@ -1456,6 +1477,57 @@ mod tests {
             .unwrap();
         assert_eq!(sent(&mut h), ["take", "unlock"]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn stop_stays_on_the_song_when_the_take_cannot_be_saved(cx: &mut TestAppContext) {
+        let cases = [
+            ("null", false, true),
+            (r#""disk full""#, false, false),
+            ("null", true, false),
+        ];
+        for (n, (error, cut, opens)) in cases.into_iter().enumerate() {
+            let mut h = shell(&format!("jam-stop-open-{n}"), false, cx);
+            let dir = std::env::temp_dir().join(format!("pf-stop-open-{n}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let done =
+                format!(r#"{{"at":0,"head":0,"frames":4800,"latency":0.0,"cycle":null,"dropped":0,"error":{error}}}"#);
+            std::fs::write(dir.join("t.flac.done"), done).unwrap();
+            let take = Take {
+                id: "t".into(),
+                key: "mic".into(),
+                path: dir.join("t.flac"),
+                done: false,
+                dry: false,
+            };
+            sent(&mut h);
+            let opened = h
+                .window
+                .update(cx, |s, _, cx| {
+                    s.jam.update(cx, |j, cx| {
+                        j.rec.phase = Phase::Recording {
+                            takes: vec![take],
+                            until: None,
+                            cut: None,
+                        };
+                        j.stop_take(Some("s2".into()), cx);
+                        // the device stopping marks the take as `engine_check` does
+                        j.rec.lost |= cut;
+                        assert!(!j.rec_tick(cx));
+                        // and one cut before the answer keeps you here too
+                        if cut {
+                            j.stop_take(Some("s2".into()), cx);
+                        }
+                        j.status.clone()
+                    })
+                })
+                .unwrap();
+            let sent: Vec<Command> = std::iter::from_fn(|| h.commands.try_recv().ok()).collect();
+            let open = sent.contains(&Command::Jam(JamCmd::Open("s2".into())));
+            assert_eq!(open, opens, "{sent:?}");
+            assert_eq!(opened.is_some_and(|s| s.contains("disk full")), error != "null");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     /// #1420's review: moved headphones never hide why a take was lost or cut off, whichever file lands first.
