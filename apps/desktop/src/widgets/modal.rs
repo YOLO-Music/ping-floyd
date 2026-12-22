@@ -27,7 +27,7 @@ pub fn card(width: f32) -> gpui::Div {
         .w(gpui::rems(width / 16.))
         .p(gpui::rems(24. / 16.))
         .rounded(gpui::rems(12. / 16.))
-        .bg(rgb(pal().deep))
+        .bg(rgb(pal().panel)) // not `deep`: in a light theme it is the quiet buttons' own grey
         .text_color(rgb(pal().text))
         .flex()
         .flex_col()

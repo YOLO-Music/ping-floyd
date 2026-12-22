@@ -56,6 +56,10 @@ fn dialog(vm: &RingVm, on: &OnAction, first: &gpui::FocusHandle) -> gpui::Statef
         |id: &'static str, label: &'static str, primary: bool| crate::widgets::button::pick(id, label, primary);
     crate::widgets::modal::card(W)
         .id("ring-dialog")
+        // no scrim under it: an edge and a shadow set it off from what it floats over
+        .border_1()
+        .border_color(rgb(pal().row))
+        .shadow_lg()
         .role(Role::AlertDialog)
         .aria_label(vm.title.clone())
         .occlude()

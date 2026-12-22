@@ -880,17 +880,19 @@ impl Shell {
                 col = col.child(self.msg_sound_row(cx));
             }
             if sw == Switch::Toast {
-                col = col.child(quiet("notify-test", "Send a test notification").on_click(cx.listener(
-                    |s, _, _, _| {
-                        let general = s.chat.channels.first().map_or_else(String::new, |c| c.name.clone());
-                        os::show(
-                            crate::APP_NAME,
-                            "Notifications are on.",
-                            &s.notify_ui.clicks,
-                            Target::Channel(general),
-                        );
-                    },
-                )));
+                col = col.child(
+                    quiet("notify-test", "Send a test notification")
+                        .self_start()
+                        .on_click(cx.listener(|s, _, _, _| {
+                            let general = s.chat.channels.first().map_or_else(String::new, |c| c.name.clone());
+                            os::show(
+                                crate::APP_NAME,
+                                "Notifications are on.",
+                                &s.notify_ui.clicks,
+                                Target::Channel(general),
+                            );
+                        })),
+                );
             }
         }
         col.into_any_element()

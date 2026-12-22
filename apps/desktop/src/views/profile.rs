@@ -19,6 +19,7 @@ use crate::me::avatar_from;
 use crate::palette::pal;
 use crate::widgets::MenuItem;
 use crate::widgets::a11y::focus_ring;
+use crate::widgets::button::icon_btn;
 use crate::widgets::button::pick;
 use crate::widgets::popover::popover_frame;
 
@@ -404,9 +405,8 @@ impl Shell {
         let chip_row = chips(&p).into_iter().map(chip);
         let line = people::shown_line(&p);
         let (id1, p2) = (p.id.clone(), p.clone());
-        let more = btn("card-more", "", false)
-            .child(crate::widgets::icon("ellipsis", 16., rgb(pal().text)))
-            .aria_label(SharedString::from(format!("More for {}", p.name)))
+        let more = icon_btn("card-more", "ellipsis", format!("More for {}", p.name), None)
+            .bg(rgb(pal().row))
             .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
                 let items = s.shared_items(&p2, false, cx);
                 s.open_menu(p2.name.clone(), e.position(), items, w, cx);

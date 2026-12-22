@@ -135,7 +135,7 @@ impl Shell {
     }
 
     /// Closes whatever dialog is open and gives focus back to what opened it.
-    fn close_dialog(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_dialog(&mut self, cx: &mut Context<Self>) {
         self.switcher = None;
         self.shortcuts = None;
         self.dialog.closing();
@@ -908,7 +908,14 @@ impl Shell {
             .max_h(gpui::relative(0.85))
             .overflow_y_scroll()
             .gap_1()
-            .child(div().flex().justify_between().child("Keyboard shortcuts").child(close));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child("Keyboard shortcuts")
+                    .child(close),
+            );
         for (acc, what) in SHORTCUTS {
             body = body.child(
                 div()

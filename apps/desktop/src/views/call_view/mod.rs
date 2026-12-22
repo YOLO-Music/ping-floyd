@@ -148,14 +148,14 @@ fn chip(text: &'static str) -> gpui::Div {
 /// The marks after a name: you, their mic, Mute for me, Connecting…, their delay and bars.
 fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
     // tiles are dark in every theme; the sidebar's rows are the theme's
-    let colors = if key == "tile" {
-        [RED, AMBER, GREEN]
+    let (colors, muted) = if key == "tile" {
+        ([RED, AMBER, GREEN], ON_TILE_MUTED)
     } else {
-        [pal().error, pal().caution, pal().positive]
+        ([pal().error, pal().caution, pal().positive], pal().muted)
     };
     let mut out = Vec::new();
     if t.you {
-        out.push(div().text_color(rgb(ON_TILE_MUTED)).child("you").into_any_element());
+        out.push(div().text_color(rgb(muted)).child("you").into_any_element());
     }
     if let Some(m) = t.mic.label() {
         out.push(
@@ -183,7 +183,7 @@ fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
             div()
                 .id(SharedString::from(format!("{key}-ms-{}", t.id.0)))
                 .tooltip(tip(text.clone()))
-                .text_color(rgb(pal().muted))
+                .text_color(rgb(muted))
                 .child(d.clone())
                 .into_any_element(),
         );
