@@ -20,7 +20,7 @@ use crate::palette::pal;
 use crate::views::call_model::CallFeed;
 use crate::views::ears::{Track, ears_vm, with_db, with_mute_toggled};
 use crate::widgets::a11y::FocusRule;
-use crate::widgets::fader::{Travel, fader, scale};
+use crate::widgets::fader::{Travel, fader, scale_at};
 
 /// What the Friends view needs of the app: who is here, our call, and where My ears changes go.
 #[derive(Clone)]
@@ -175,7 +175,7 @@ impl MixerWindow {
         let (mut titles, mut peaks, mut zone, mut values, mut mutes) = (
             strip::pan_row().gap_0(),
             div().flex().flex_none(),
-            strip::fader_zone(look::FADER_YIELDS, height).gap_0(),
+            strip::fader_zone(0., height).gap_0(),
             div().flex(),
             div().flex(),
         );
@@ -232,7 +232,7 @@ impl MixerWindow {
                         window,
                         cx,
                     ))
-                    .child(scale(travel))
+                    .child(scale_at(travel, height))
                     .child(look::meter(
                         part("meter"),
                         format!("{} {what} level", p.name),

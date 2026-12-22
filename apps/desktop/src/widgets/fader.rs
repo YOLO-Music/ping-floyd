@@ -283,30 +283,27 @@ fn cap(frac: f32, held: bool) -> impl IntoElement {
     )
 }
 
-/// The labels that clear each other by 12 px on a track `h` px tall; 0 dB wins over +6.
+/// The labels that clear each other by 12 px on a track `h` px tall, top to bottom. 0, −∞, −12 and −24 take their
+/// place first; the others fill what room is left.
 fn marks(max: f64, limit: f64, h: f32) -> Vec<(f64, &'static str)> {
     let y = |db: f64| (1.0 - fraction(db, max) as f32) * h;
-    let mut last = f32::MIN;
-    [
-        (6.0, "+6"),
+    let mut kept: Vec<(f64, &'static str)> = Vec::new();
+    for (db, text) in [
         (0.0, "0"),
-        (-6.0, "−6"),
+        (FLOOR_DB, "−∞"),
         (-12.0, "−12"),
         (-24.0, "−24"),
+        (6.0, "+6"),
         (-36.0, "−36"),
+        (-6.0, "−6"),
         (-48.0, "−48"),
-        (FLOOR_DB, "−∞"),
-    ]
-    .into_iter()
-    .filter(|&(db, _)| {
-        let crowds_zero = db > 0.0 && limit >= 0.0 && y(0.0) - y(db) < 12.0;
-        if db > limit || crowds_zero || y(db) - last < 12.0 {
-            return false;
+    ] {
+        if db <= limit && kept.iter().all(|&(k, _)| (y(k) - y(db)).abs() >= 12.0) {
+            kept.push((db, text));
         }
-        last = y(db);
-        true
-    })
-    .collect()
+    }
+    kept.sort_by(|a, b| b.0.total_cmp(&a.0));
+    kept
 }
 
 /// The dB numbers and ticks beside a fader, on its scale (`+6 0 −6 −12 −24 −36 −48 −∞`): a label within 12 px of
@@ -362,6 +359,31 @@ mod tests {
         let texts = |h| marks(6.0, 6.0, h).into_iter().map(|m| m.1).collect::<Vec<_>>();
         assert_eq!(texts(FADER_H)[..3], ["+6", "0", "−6"]);
         assert_eq!(texts(120.), ["0", "−12", "−24", "−36", "−48", "−∞"]);
+    }
+
+    #[test]
+    fn no_two_marks_touch_and_the_main_four_stay() {
+        for top in [6.0, 12.0, 18.0] {
+            #[allow(clippy::cast_precision_loss)] // small heights
+            for h in (80..=240).map(|h| h as f32) {
+                let kept = marks(top, top, h);
+                for two in kept.windows(2) {
+                    let gap = (fraction(two[0].0, top) - fraction(two[1].0, top)) as f32 * h;
+                    assert!(
+                        gap >= 12.0,
+                        "{} and {} are {gap} apart at {h} (top {top})",
+                        two[0].1,
+                        two[1].1
+                    );
+                }
+                for db in [0.0, -12.0, -24.0, FLOOR_DB] {
+                    assert!(
+                        kept.iter().any(|m| (m.0 - db).abs() < 0.1),
+                        "{db} gone at {h} (top {top})"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
