@@ -209,7 +209,7 @@ impl Shell {
                 }),
         );
         all.extend(self.saved.rooms.iter().enumerate().map(|(i, r)| Found {
-            label: self.saved.title(&r.address),
+            label: self.saved.title_at(&r.address), // found by its address too
             kind: "Room",
             place: Place::Room(i),
         }));

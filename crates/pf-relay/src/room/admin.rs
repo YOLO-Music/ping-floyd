@@ -3,7 +3,11 @@ use super::*;
 
 /// rules.ts `renameChange`: `(from, to, channels)`, `None` when `to` is its name already, or the room's words.
 fn rename_change(channels: &[String], msg: &Value) -> Result<Option<(String, String, Vec<String>)>, String> {
-    let tag = if str_of(msg.get("do")) == "renamevoice" { "🔊 " } else { "#" };
+    let tag = if str_of(msg.get("do")) == "renamevoice" {
+        "🔊 "
+    } else {
+        "#"
+    };
     let from = channel_name(msg.get("name"));
     let Some(from) = from.clone().filter(|f| channels.contains(f)) else {
         let typed: String = str_of(msg.get("name")).chars().take(24).collect();
@@ -18,7 +22,10 @@ fn rename_change(channels: &[String], msg: &Value) -> Result<Option<(String, Str
     if channels.contains(&to) {
         return Err(format!("{tag}{to} already exists."));
     }
-    let next = channels.iter().map(|c| if *c == from { to.clone() } else { c.clone() }).collect();
+    let next = channels
+        .iter()
+        .map(|c| if *c == from { to.clone() } else { c.clone() })
+        .collect();
     Ok(Some((from, to, next)))
 }
 
@@ -26,7 +33,11 @@ impl Room {
     /// `channelRenamed` goes first, so apps move what they keep under the old name before the new list arrives.
     pub(super) fn rename_channel(&mut self, id: u32, me: &Who, msg: &Value) {
         let voice = str_of(msg.get("do")) == "renamevoice";
-        let channels = if voice { self.voice_channels.clone() } else { self.texts() };
+        let channels = if voice {
+            self.voice_channels.clone()
+        } else {
+            self.texts()
+        };
         let (from, to, next) = match rename_change(&channels, msg) {
             Err(e) => return self.notice(id, &e, None),
             Ok(None) => return,
@@ -87,7 +98,12 @@ impl Room {
 
     /// Out of voice, still in the room: their app hangs up on `moved`, as for a move to another device.
     pub(super) fn disconnect(&mut self, id: u32, me: &Who, them: u32) {
-        let Some(name) = self.members.get(&them).filter(|m| m.voice.is_some()).map(|m| m.name.clone()) else {
+        let Some(name) = self
+            .members
+            .get(&them)
+            .filter(|m| m.voice.is_some())
+            .map(|m| m.name.clone())
+        else {
             return self.notice(id, "They aren't in voice.", None);
         };
         if let Some(m) = self.members.get_mut(&them) {

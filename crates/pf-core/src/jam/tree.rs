@@ -148,6 +148,7 @@ mod tests {
 
     fn chat(name: &str, unread: u32, mentions: u32) -> ChannelVm {
         ChannelVm {
+            was: None,
             name: name.into(),
             topic: String::new(),
             messages: Vec::new(),

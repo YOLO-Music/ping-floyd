@@ -336,6 +336,7 @@ fn profile_json(p: Option<&Profile>) -> String {
 
 fn blank_channel(name: &str) -> ChannelVm {
     ChannelVm {
+        was: None,
         name: name.to_owned(),
         topic: String::new(),
         messages: Vec::new(),
@@ -1711,10 +1712,13 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.paint_people();
             }
             // our account joined voice on another device, or an admin disconnected us: out of voice here, still in the room
-            ServerMsg::Moved { .. } => {
+            ServerMsg::Moved { by } => {
                 self.voice = None;
                 self.send_voice(None);
-                self.event(Event::Moved);
+                // an admin's disconnect (#667) is told by the room's notice, not as a move to another device
+                if by.is_none() {
+                    self.event(Event::Moved);
+                }
             }
             ServerMsg::Open { open } => self.room.open = open,
             ServerMsg::RoomLook { name, pic } => self.set_look(name, pic),

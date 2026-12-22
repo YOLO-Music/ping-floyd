@@ -19,7 +19,11 @@ pub(super) fn change(cx: &Cx<'_>) -> Value {
     let mut copy = track.clone();
     del(&mut copy, "byKey");
     set(&mut copy, "id", numv(next));
-    set(&mut copy, "name", format!("{} copy", plain(track.get("name"), 35)).into());
+    set(
+        &mut copy,
+        "name",
+        format!("{} copy", plain(track.get("name"), 35)).into(),
+    );
     set(&mut copy, "by", cx.me.name.clone().into());
     by_key_into(&mut copy, cx.me);
     let mine: Vec<Value> = clips

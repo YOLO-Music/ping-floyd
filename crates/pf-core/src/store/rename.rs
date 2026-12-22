@@ -1,5 +1,5 @@
 //! An admin renamed a channel (#667): what we keep under its old name moves to the new one, before the new list arrives.
-use super::*;
+use super::{BTreeMap, Clock, Identity, ReadStore, Socket, Store, Voice};
 
 impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     pub(super) fn channel_renamed(&mut self, from: &str, to: &str, voice: bool) {
@@ -19,6 +19,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         } else {
             if let Some(c) = self.chat.channels.iter_mut().find(|c| c.name == from) {
                 to.clone_into(&mut c.name);
+                c.was = Some(from.to_owned());
             }
             move_key(&mut self.reads, from, to);
             move_key(&mut self.read_out, from, to);
@@ -35,11 +36,6 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             }
             self.save_reads();
         }
-        self.event(Event::ChannelRenamed {
-            from: from.to_owned(),
-            to: to.to_owned(),
-            voice,
-        });
     }
 }
 

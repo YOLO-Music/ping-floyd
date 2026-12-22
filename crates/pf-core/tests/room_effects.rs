@@ -116,12 +116,25 @@ async fn a_renamed_channel_keeps_its_messages_and_a_renamed_voice_channel_keeps_
     let says = |v: serde_json::Value| s.to_client.send(v.to_string()).unwrap();
     says(json!({"t":"channelRenamed","from":"general","to":"lobby"}));
     says(json!({"t":"channels","channels":["lobby"],"topics":{}}));
-    let c = core.chat.wait_for(|c| c.channels[0].name == "lobby").await.unwrap().clone();
+    let c = core
+        .chat
+        .wait_for(|c| c.channels[0].name == "lobby")
+        .await
+        .unwrap()
+        .clone();
     assert_eq!(c.channels[0].messages.len(), 1);
+    assert_eq!(
+        c.channels[0].was.as_deref(),
+        Some("general"),
+        "the app moves its draft and bell"
+    );
 
     says(json!({"t":"voiceChannels","voiceChannels":["lounge"]}));
     core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
-    core.room.wait_for(|r| r.call.voice.as_deref() == Some("lounge")).await.unwrap();
+    core.room
+        .wait_for(|r| r.call.voice.as_deref() == Some("lounge"))
+        .await
+        .unwrap();
     while s.from_client.try_recv().is_ok() {}
     says(json!({"t":"channelRenamed","from":"lounge","to":"studio","voice":true}));
     says(json!({"t":"voiceChannels","voiceChannels":["studio"]}));

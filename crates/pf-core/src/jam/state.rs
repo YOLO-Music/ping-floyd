@@ -959,7 +959,11 @@ impl JamState {
             JamCmd::Dup(song) => self.direct(json!({ "t": "jam", "do": "dupsong", "song": song }), now, &mut fx),
             JamCmd::DupTrack(track) => {
                 if let Some(song) = self.open.as_ref().map(|o| o.id.clone()) {
-                    self.direct(json!({ "t": "jam", "do": "duptrack", "song": song, "track": track }), now, &mut fx);
+                    self.direct(
+                        json!({ "t": "jam", "do": "duptrack", "song": song, "track": track }),
+                        now,
+                        &mut fx,
+                    );
                 }
             }
             JamCmd::Delete(song) => self.direct(json!({ "t": "jam", "do": "delsong", "song": song }), now, &mut fx),

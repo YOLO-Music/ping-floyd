@@ -727,15 +727,9 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_1();
-        for (i, ((r, icon), title)) in self
-            .saved
-            .rooms
-            .iter()
-            .zip(rail_icons(&titles))
-            .zip(&titles)
-            .enumerate()
-        {
+        for (i, (r, icon)) in self.saved.rooms.iter().zip(rail_icons(&titles)).enumerate() {
             let color = pf_core::people::color_of(&room_id(&r.address));
+            let title = self.saved.title_at(&r.address);
             let (t1, t2, room, addr) = (this.clone(), this.clone(), r.clone(), r.address.clone());
             let join = crate::widgets::a11y::focus_ring(
                 div()

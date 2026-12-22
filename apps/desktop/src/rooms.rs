@@ -236,6 +236,17 @@ impl Saved {
         name.unwrap_or_else(|| address.to_string())
     }
 
+    /// The title with the address beside it when they differ: an admin picks the name, so two rooms can share one.
+    #[must_use]
+    pub fn title_at(&self, address: &str) -> String {
+        let title = self.title(address);
+        if title.eq_ignore_ascii_case(address) {
+            title
+        } else {
+            format!("{title} ({})", room_id(address))
+        }
+    }
+
     /// The room's picture, a data URL, if it has one.
     #[must_use]
     pub fn pic(&self, address: &str) -> Option<&str> {
@@ -340,6 +351,10 @@ mod tests {
         );
         let synced = fs::read_to_string(dir.join("rooms.json")).unwrap();
         assert_eq!(synced, r#"[{"address":"jam","password":"pw","t":1}]"#, "today's shape");
+        assert_eq!(
+            (s.title_at("Jam"), s.title_at("other")),
+            ("The Band (jam)".to_string(), "other".to_string())
+        );
         s.set_look("jam", None, None).unwrap();
         assert_eq!(Saved::load(&dir).title("jam"), "jam");
         s.set_look("jam", Some("Again"), None).unwrap();
