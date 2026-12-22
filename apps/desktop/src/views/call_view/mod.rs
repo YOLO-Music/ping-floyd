@@ -447,6 +447,32 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, on: &OnActi
     area.child(middle).child(dock)
 }
 
+/// Who is in a voice channel (or a song's jam voice), a row each under it.
+pub(super) fn voice_people(c: &VoiceChannelVm, on: &OnAction) -> Vec<gpui::Stateful<gpui::Div>> {
+    (c.people.iter())
+        .map(|p| {
+            let row = div()
+                .id(("voice-row", p.id.0))
+                .pl(gpui::rems(26. / 16.))
+                .py(gpui::rems(3. / 16.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .overflow_hidden()
+                .text_sm()
+                .text_color(rgb(if p.speaking { pal().text } else { pal().muted }))
+                .child(avatar(p, 24.0).border_2().border_color(if p.speaking {
+                    rgb(pal().positive).into()
+                } else {
+                    transparent_black()
+                }))
+                .child(div().flex_shrink_0().whitespace_nowrap().child(p.name.clone()))
+                .children(marks(p, "row"));
+            opens_ears(row, p, on)
+        })
+        .collect()
+}
+
 /// The sidebar's voice channels: each joins on click, ours highlighted, with who is in each under it. Right-click or
 /// Shift+F10 opens a channel's menu; `can_add` shows the admins' "+".
 pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui::Div {
@@ -524,26 +550,7 @@ pub fn voice_list(list: &[VoiceChannelVm], can_add: bool, on: &OnAction) -> gpui
                 ))
                 .child(c.name.clone()),
         );
-        for p in &c.people {
-            let row = div()
-                .id(("voice-row", p.id.0))
-                .pl(gpui::rems(26. / 16.))
-                .py(gpui::rems(3. / 16.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .overflow_hidden()
-                .text_sm()
-                .text_color(rgb(if p.speaking { pal().text } else { pal().muted }))
-                .child(avatar(p, 24.0).border_2().border_color(if p.speaking {
-                    rgb(pal().positive).into()
-                } else {
-                    transparent_black()
-                }))
-                .child(div().flex_shrink_0().whitespace_nowrap().child(p.name.clone()))
-                .children(marks(p, "row"));
-            out = out.child(opens_ears(row, p, on));
-        }
+        out = out.children(voice_people(c, on));
     }
     out
 }
@@ -722,7 +729,7 @@ impl Shell {
         self.voice_action(&CallAction::JoinVoice(name.to_owned()), at, window, cx);
     }
 
-    fn on_action(cx: &mut Context<Self>) -> OnAction {
+    pub(super) fn on_action(cx: &mut Context<Self>) -> OnAction {
         let this = cx.weak_entity();
         Rc::new(move |a, w, cx| {
             let at = w.mouse_position();

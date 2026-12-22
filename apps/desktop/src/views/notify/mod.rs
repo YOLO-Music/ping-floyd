@@ -132,7 +132,7 @@ fn until(t: u64) -> String {
 }
 
 impl Shell {
-    fn here_url(&self) -> Option<String> {
+    pub(super) fn here_url(&self) -> Option<String> {
         self.current_url.clone().filter(|_| self.entered)
     }
 
