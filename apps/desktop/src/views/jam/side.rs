@@ -598,6 +598,7 @@ impl JamView {
         if !self.may_open(id, cx) {
             return;
         }
+        self.nt.peek = Some((id.to_owned(), bar));
         self.link_song = Some(id.to_owned());
         self.go_bar = Some(bar);
         self.show(Some(id), cx);

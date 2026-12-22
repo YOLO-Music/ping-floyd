@@ -350,6 +350,18 @@ Four kinds of thread, and nothing else:
 - `pf-core` tests drive commands and assert on view models.
 - The ported e2e checks (parity.md "Tests") run against the headless core where they don't need pixels, and against the app where they do.
 
+### ADR-027: One library of controls, and one way to do each job
+**Decision (2026-12-21).** ADR-020 to 026 say how the crates and the core are laid out, but nothing said how the UI is. #641 decided it for today's app (switch, segments, picker, setting row, card, chip, slider with a value); that carries over to Next.
+- **Desktop:** `apps/desktop/src/widgets/` is the library. **Web:** shared Svelte components in `apps/web/src/ui/`, with `controls.css`. Each control has its look, keyboard, focus, disabled state (with its reason) and screen-reader name in that one place, and knows nothing about rooms, songs or audio.
+- **Whole interactions are controls too:** pick one from a list (search past 8 rows, groups, the current one marked), rename in place, ask before deleting, chip, knob, badge, status line, empty and loading states.
+- **A view only arranges controls** and sends commands. If a control is missing, it's added to the library first.
+- **The same job works the same way on every screen,** on desktop, in a pop-out and on the web, except where touch or the browser forces a difference.
+- **Colours, sizes and spacing** come from `palette.rs` and the library, never from numbers in a view.
+
+**Why.** Screens built in parallel shared the small parts and each made the larger ones: picking an audio device worked five ways (#1450).
+
+**Check.** A test fails when a view or the mixer builds its own clickable control (a short list of exceptions, such as the timeline's own drawing). `depcheck` fails on a source file over 1,000 lines without its tests; ADR-022's ~600 stays the aim.
+
 ---
 
 ## Part 5: The two changes

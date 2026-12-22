@@ -818,6 +818,13 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 });
                 self.ask_ticket(id, f);
             }
+            Command::StoreTake { id, mut take } => {
+                if let Some(o) = take.as_object_mut() {
+                    o.insert("t".into(), "jam".into());
+                    o.insert("do".into(), "upload".into());
+                    self.ask_ticket(id, take);
+                }
+            }
             Command::Schedule(c) => self.schedule_command(c),
             Command::Jam(c) => {
                 let fx = self.jam.command(c, self.clock.now_ms());

@@ -2,6 +2,7 @@
 import init, { App, roomUrl, fileLine, fileKind, scenesFrom, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind } from './pkg/pf_wasm.js';
 import { showAlerts, applyVm } from './notify.svelte.js';
 import { onFileEvent } from './upload.svelte.js';
+import { onTicket } from './record.svelte.js';
 import { onEffects } from './effects.svelte.js';
 import * as chain from './mic-chain.js';
 export { fileLine, fileKind, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind }; // pf-core's chat format and message box (pf-wasm chat.rs)
@@ -71,7 +72,7 @@ function onEvent({ t, c }) {
   if (t === 'sound') playSound(c.from, c.url);
   else if (t === 'notice') notice(c);
   else if (t === 'effects') onEffects(c);
-  else if (t === 'fileTicket' || t === 'fileRefused') onFileEvent(t, c);
+  else if (t === 'fileTicket' || t === 'fileRefused') onTicket(t, c) || onFileEvent(t, c);
   else if (t === 'key' && session.url)
     put(`adminKey:${session.url}`, c); // the room's admin key: join with it next time
   else if (t === 'jam' && c.Opened) send('jam', { Open: c.Opened }); // a song we made opens

@@ -6,6 +6,8 @@
   import { player, use, play, pause, release, seek, want, toggleLoop, toggleClick } from './jam-play.svelte.js';
   import Timeline from './Timeline.svelte';
   import { ui, joinVoice } from './page.svelte.js';
+  import { rec, stop as stopTake } from './record.svelte.js';
+  import Recorder from './Recorder.svelte';
   import Icon from './Icon.svelte';
   import Linked from './Linked.svelte';
   import SongNotes from './SongNotes.svelte';
@@ -69,7 +71,7 @@
   {:else}
     <div class="transport" role="group" aria-label="Transport">
       <button class="icon to-start" aria-label="Back to the start" onclick={() => seek(player.loopOn && player.loop ? player.loop[0] : 0)}><Icon name="skip-back" /></button>
-      <button class="primary round" aria-label={player.playing || player.loading ? 'Pause' : 'Play'} onclick={() => (player.playing || player.loading ? pause() : play())}>
+      <button class="primary round" aria-label={player.playing || player.loading ? 'Pause' : 'Play'} onclick={() => (rec.state === 'recording' ? stopTake() : player.playing || player.loading ? pause() : play())}>
         <Icon name={player.playing || player.loading ? 'pause' : 'play'} />
       </button>
       <div class="lcd">
@@ -81,6 +83,7 @@
       <button class="icon mode" aria-label="Loop" title="Loop the cycle on the ruler" aria-pressed={player.loopOn} onclick={toggleLoop}><Icon name="repeat" /></button>
       <button class="icon mode" aria-label="Click" title="The metronome: only you hear it" aria-pressed={player.click} onclick={toggleClick}><Icon name="metronome" /></button>
     </div>
+    <Recorder {open} />
     {#if player.loading}<p class="hint" role="status">Loading the takes…</p>{/if}
     {#if player.error}<p class="hint warn" role="alert">{player.error}</p>{/if}
 

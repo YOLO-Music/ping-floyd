@@ -313,6 +313,9 @@ pub struct JamView {
     sel: BTreeSet<String>,
     folders: BTreeSet<String>,
     drag: Option<Drag>,
+    /// Where the drag's pointer last was (and Alt), and what keeps scrolling while it's held at an edge.
+    drag_at: (f64, f32, bool),
+    drag_tick: Option<gpui::Task<()>>,
     free: bool,
     moved: bool,
     /// A track header lifted for reordering: its id, the pointer's y in the tracks, and where on the header it was grabbed.
@@ -471,6 +474,8 @@ impl JamView {
             sel: BTreeSet::new(),
             folders: BTreeSet::new(),
             drag: None,
+            drag_at: (0.0, 0.0, false),
+            drag_tick: None,
             free: false,
             moved: false,
             reorder: None,
@@ -1741,6 +1746,7 @@ impl JamView {
                 })
             }
         };
+        self.drag_tick = self.drag.is_some().then(|| Self::every_frame(Self::drag_scroll, cx));
         cx.notify();
     }
 
@@ -1760,17 +1766,17 @@ impl JamView {
             }
         };
         let paste = paste_item(&me);
-        let note = |label: &'static str, span: Option<(f64, f64)>| {
+        let note = |label: &'static str, mode: notes::Mode| {
             let me = me.clone();
             MenuItem::new(label, move |w, cx| {
-                me.update(cx, |s, cx| s.compose_note(span, w, cx)).ok();
+                me.update(cx, |s, cx| s.compose_note(mode.clone(), w, cx)).ok();
             })
         };
+        let here = self.geo.at(x).max(0.0);
         let items = if y < RULER_H {
-            let at = (self.geo.at(x).max(0.0), 0.0);
-            let mut items = vec![note("Add note here", Some(at)).hint("N")];
+            let mut items = vec![note("Add note here", notes::Mode::At(here, 0.0, None))];
             if let Some((a, b)) = self.cycle.filter(|_| self.cycle_on) {
-                items.push(note("Add note on the cycle", Some((a, b - a))));
+                items.push(note("Add note on the cycle", notes::Mode::At(a, b - a, None)));
             }
             items
         } else if let Hit::Region { t, c, .. } = hit(&s, &self.geo, &rows, &self.folders, x, y, self.y0) {
@@ -1779,16 +1785,24 @@ impl JamView {
             if !self.sel.contains(&key) {
                 self.sel = BTreeSet::from([key]);
             }
-            self.take_items(cx)
+            let on = (s.tracks[t].id.clone(), Some(s.tracks[t].clips[c].id.clone()));
+            self.take_items(Some(notes::Mode::At(here, 0.0, Some(on))), cx)
         } else {
-            vec![paste, MenuItem::new("Import audio…", act(Self::import_picked))]
+            let mut items = vec![paste, MenuItem::new("Import audio…", act(Self::import_picked))];
+            let at = y - RULER_H + self.y0;
+            if let Some((t, _)) = s.tracks.iter().zip(&rows).find(|(_, r)| (r.y..r.y + r.h).contains(&at)) {
+                self.track = Some(t.id.to_string());
+                let on = Some((t.id.clone(), None));
+                items.insert(0, note("Add note here", notes::Mode::At(here, 0.0, on)));
+            }
+            items
         };
         let label = if y < RULER_H { "Ruler" } else { "Take" };
         self.open_menu(label, e.position, items, window, cx);
     }
 
-    /// The take menu, on what is selected.
-    fn take_items(&self, cx: &mut Context<Self>) -> Vec<MenuItem> {
+    /// The take menu, on what is selected; `here`: the note a right-click's point would add.
+    fn take_items(&self, here: Option<notes::Mode>, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let me = cx.weak_entity();
         let act = |f: fn(&mut Self, &mut Context<Self>)| {
             let me = me.clone();
@@ -1805,10 +1819,15 @@ impl JamView {
             ),
             MenuItem::new("Copy", act(Self::copy)).hint(if cfg!(target_os = "macos") { "⌘C" } else { "Ctrl+C" }),
             paste_item(&me),
-            MenuItem::new("Add note", move |w, cx| {
-                note.update(cx, |s, cx| s.compose_note(None, w, cx)).ok();
-            })
-            .hint("N"),
+            match here {
+                Some(mode) => MenuItem::new("Add note here", move |w, cx| {
+                    note.update(cx, |s, cx| s.compose_note(mode.clone(), w, cx)).ok();
+                }),
+                None => MenuItem::new("Add note", move |w, cx| {
+                    note.update(cx, |s, cx| s.compose_note(notes::Mode::New, w, cx)).ok();
+                })
+                .hint("N"),
+            },
             MenuItem::new(
                 "Gain back to 0 dB",
                 act(|s, cx| s.with_song(|s, sel, _| gain_ops(s, sel, None), cx)),
@@ -1902,12 +1921,9 @@ impl JamView {
         }
         let Some(s) = self.song.clone() else { return };
         let (x, y) = self.local(e.position);
-        let at = self.geo.at(x);
-        let size = self.size();
-        let own = self.own_heights().clone();
         // a region's drag changes the picture only when it lands somewhere else: with Snap, a beat at a time
         let before = (self.drag_mark(&s), self.drag_ops_now(&s), self.geo.x0, self.y0);
-        let Some(d) = &mut self.drag else {
+        if self.drag.is_none() {
             // the pointer's shape says what a press would do there
             let rows = rows(&s, self.size(), self.own_heights(), &self.folders);
             let style = match hit(&s, &self.geo, &rows, &self.folders, x, y, self.y0) {
@@ -1929,22 +1945,35 @@ impl JamView {
                 cx.notify();
             }
             return;
-        };
+        }
         if e.pressed_button != Some(MouseButton::Left) {
             return;
         }
         self.moved = true;
         self.free = free_of(e.modifiers, cx);
-        let mut across = false;
+        self.drag_at = (x, y, e.modifiers.alt);
+        self.drag_to(&s, x, y, e.modifiers.alt);
+        self.edge_step(&s, x, y);
+        if before.0.is_none() || before != (self.drag_mark(&s), self.drag_ops_now(&s), self.geo.x0, self.y0) {
+            cx.notify();
+        }
+    }
+
+    /// The drag under way, taken to the pointer at `(x, y)`.
+    fn drag_to(&mut self, s: &Song, x: f64, y: f32, alt: bool) {
+        let at = self.geo.at(x);
+        let size = self.size();
+        let own = self.own_heights().clone();
+        let y0 = self.y0;
+        let Some(d) = &mut self.drag else { return };
         match d {
             Drag::Move {
                 from, by, t0, dt, copy, ..
             } => {
-                *copy = e.modifiers.alt;
+                *copy = alt;
                 *by = at - *from;
-                let rows = rows(&s, size, &own, &self.folders);
-                *dt = row_at(&rows, y - RULER_H + self.y0).cast_signed() - (*t0).cast_signed();
-                across = *dt != 0;
+                let rows = rows(s, size, &own, &self.folders);
+                *dt = row_at(&rows, y - RULER_H + y0).cast_signed() - (*t0).cast_signed();
             }
             Drag::Trim { to, .. } | Drag::Fade { to, .. } => *to = at,
             Drag::Swipe { x1, .. } => *x1 = at,
@@ -1952,9 +1981,14 @@ impl JamView {
             Drag::Scrub => self.seek(at),
             Drag::Marquee { x1, y1, .. } => {
                 *x1 = at;
-                *y1 = y - RULER_H + self.y0;
+                *y1 = y - RULER_H + y0;
             }
         }
+    }
+
+    /// One step of the scroll a drag held past an edge asks for; whether the view moved.
+    fn edge_step(&mut self, s: &Song, x: f64, y: f32) -> bool {
+        let was = (self.geo.x0, self.y0);
         // a drag past the edge scrolls the view
         if x > self.geo.width - 8.0 {
             self.geo.scroll(12.0);
@@ -1962,14 +1996,28 @@ impl JamView {
             self.geo.scroll(-12.0);
         }
         // on the way to another track: the top and bottom edges scroll too
-        if across {
-            let total = rows(&s, size, &own, &self.folders).last().map_or(0.0, |r| r.y + r.h);
+        if matches!(&self.drag, Some(Drag::Move { dt, .. }) if *dt != 0) {
+            let total = rows(s, self.size(), self.own_heights(), &self.folders)
+                .last()
+                .map_or(0.0, |r| r.y + r.h);
             let view = un(self.bounds.get().size.height) - RULER_H;
             self.y0 = edge_scroll(self.y0, y - RULER_H, view, total);
         }
-        if before.0.is_none() || before != (self.drag_mark(&s), self.drag_ops_now(&s), self.geo.x0, self.y0) {
+        was != (self.geo.x0, self.y0)
+    }
+
+    /// One frame of a drag held still at an edge; false once it's let go.
+    fn drag_scroll(&mut self, cx: &mut Context<Self>) -> bool {
+        let (true, Some(s)) = (self.drag.is_some(), self.song.clone()) else {
+            return false;
+        };
+        let (x, y, alt) = self.drag_at;
+        // a press that never moved is a click, even at an edge
+        if self.moved && self.edge_step(&s, x, y) {
+            self.drag_to(&s, x, y, alt);
             cx.notify();
         }
+        true
     }
 
     /// What a drag would send now, or why not: the song's own refusals, and a track someone else records on.
@@ -2065,17 +2113,22 @@ impl JamView {
     fn lift(&mut self, id: String, y: f32, grab: f32, cx: &mut Context<Self>) {
         self.reorder = Some((id, y, grab));
         self.moved = false;
-        self.reorder_tick = Some(cx.spawn(async move |this, cx| {
+        self.reorder_tick = Some(Self::every_frame(Self::reorder_scroll, cx));
+        cx.notify();
+    }
+
+    /// Runs `step` every frame until it says stop (or the task is dropped).
+    fn every_frame(step: fn(&mut Self, &mut Context<Self>) -> bool, cx: &mut Context<Self>) -> gpui::Task<()> {
+        cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(16))
                     .await;
-                if !this.update(cx, Self::reorder_scroll).unwrap_or(false) {
+                if !this.update(cx, step).unwrap_or(false) {
                     break;
                 }
             }
-        }));
-        cx.notify();
+        })
     }
 
     /// One frame of a lifted header held near the top or bottom edge; false once it's let go.
@@ -2334,6 +2387,19 @@ fn bar_well() -> gpui::Div {
         .border_1()
         .border_color(rgb(line()))
         .shadow(vec![shadow(1., 3., if light() { 0.15 } else { 0.35 }, true)])
+}
+
+/// Why no other track takes the selected regions.
+fn no_track_takes(s: &Song, sel: &BTreeSet<String>) -> &'static str {
+    let picks = model::picked(s, sel);
+    let midi = picks.iter().filter(|(t, _)| t.instrument).count();
+    if midi == 0 {
+        "No other audio track to take this: add one first."
+    } else if midi == picks.len() {
+        "No other instrument track to take this: add one first."
+    } else {
+        "Audio and MIDI regions can't go on one track: pick one kind."
+    }
 }
 
 type Step = fn(&Song, &BTreeSet<String>, f64) -> Vec<Value>;
@@ -3193,7 +3259,8 @@ impl JamView {
                     })
                     .when(wide, |d| d.child(heights))
                     .child(self.chat_button(cx))
-                    .when(wide, |d| d.child(self.notes_button(cx))),
+                    // hidden notes: the chip and its count stay at every width, so they aren't forgotten
+                    .when(wide || self.vm.layout.hide_notes, |d| d.child(self.notes_button(cx))),
             );
         // Mix tints the song (today's `.jam.mixing`): an accent line under the bar
         let strip = strip
@@ -3345,16 +3412,21 @@ impl JamView {
             .children((picked.len() == 1).then(|| self.bounce_state(first, cx)).flatten())
             .children((picked.len() == 1).then(|| self.wet_dry(first, cx)).flatten())
             .child(btn("jam-copy", "Copy", "Copy (Ctrl/⌘ + C)").on_click(cx.listener(|s, _, _, cx| s.copy(cx))))
-            .child(
-                btn("jam-to-track", "To track…", "Move or copy to another track").on_click(cx.listener(
-                    |s, e: &ClickEvent, w, cx| {
-                        let items = s.track_subs(cx);
-                        if !items.is_empty() {
-                            s.open_menu("To track", e.position(), items, w, cx);
+            .child({
+                let why = (model::onto(s, &self.sel, false).is_empty()).then(|| no_track_takes(s, &self.sel));
+                let tip = why.unwrap_or("Move or copy to another track");
+                btn("jam-to-track", "To track…", tip)
+                    .debug_selector(|| "jam-to-track".into())
+                    .when(why.is_some(), |d| d.opacity(0.4).aria_disabled(true))
+                    .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                        if let Some(why) = why {
+                            s.status = Some(why.to_owned());
+                            return cx.notify();
                         }
-                    },
-                )),
-            )
+                        let items = s.track_subs(cx);
+                        s.open_menu("To track", e.position(), items, w, cx);
+                    }))
+            })
             .when(!self.copied.is_empty(), |d| {
                 d.child(
                     btn("jam-paste", "Paste", "Paste at the playhead (Ctrl/⌘ + V)")
@@ -3847,7 +3919,7 @@ impl JamView {
                                 if !s.sel.contains(&key) {
                                     s.sel = BTreeSet::from([key.clone()]);
                                 }
-                                let items = s.take_items(cx);
+                                let items = s.take_items(None, cx);
                                 s.open_menu("Take", e.position(), items, w, cx);
                             }))
                             .child("⋯")
@@ -4060,6 +4132,8 @@ fn drop_index(rows: &[Row], from: usize, y: f32) -> usize {
 /// What the canvas paints, taken by value (it runs after render).
 struct Paint {
     song: Rc<Song>,
+    /// The notes over a range: from, to, and their lane's row (none: every track).
+    bands: Vec<(f64, f64, Option<usize>)>,
     geo: Geo,
     rows: Vec<Row>,
     /// Each row's y (a lifted track's regions travel with its header).
@@ -4159,8 +4233,8 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             q(a.r(x, RULER_H - MARK_H - 6., 1., 6.), rgb(pal().row));
         }
     }
-    for (n0, n1) in JamView::note_bands(&p.song) {
-        // a note over a range: shaded across the tracks
+    // a note over a range with no lane: shaded across the tracks (a lane's own is drawn over its regions, below)
+    for &(n0, n1, _) in p.bands.iter().filter(|b| b.2.is_none()) {
         let (xa, xb) = (g.x(n0) as f32, g.x(n1) as f32);
         q(a.r(xa, RULER_H, xb - xa, h - RULER_H), alpha(pal().link, 0.08));
     }
@@ -4257,6 +4331,14 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
                     q(a.r(xa, ly, xb - xa, LANE_H - 1.), alpha(pal().accent, 0.35));
                 }
             }
+        }
+        for &(n0, n1, _) in p.bands.iter().filter(|b| b.2 == Some(ti)) {
+            let (xa, xb) = (g.x(n0) as f32, g.x(n1) as f32);
+            let y0 = top.max(RULER_H);
+            q(
+                a.r(xa, y0, xb - xa, (top + r.base - y0).max(0.0)),
+                alpha(pal().link, 0.22),
+            );
         }
     }
     // your takes on their way up: a ghost where each lands, with a ring turning (a pulse) at its corner
@@ -4586,6 +4668,9 @@ impl JamView {
                 if s.lcd_cancel(window, cx) {
                     return;
                 }
+                if s.close_pin(window, cx) {
+                    return cx.notify();
+                }
                 // the rename box's own Escape never runs: this one comes first, and hands the keys back
                 if s.naming.take().is_some() {
                     window.focus(&s.focus, cx);
@@ -4618,7 +4703,7 @@ impl JamView {
                 s.with_song(|s, sel, _| gain_ops(s, sel, Some(-1.0)), cx);
             }))
             .on_action(cx.listener(|s, _: &NextChange, _, cx| s.next_change(cx)))
-            .on_action(cx.listener(|s, _: &AddNote, w, cx| s.compose_note(None, w, cx)))
+            .on_action(cx.listener(|s, _: &AddNote, w, cx| s.compose_note(notes::Mode::New, w, cx)))
             .on_action(cx.listener(|s, _: &Taller, _, _| s.set_size(true)))
             .on_action(cx.listener(|s, _: &Shorter, _, _| s.set_size(false)))
             .on_action(cx.listener(|s, _: &FitTracks, _, cx| s.fit_tracks(cx)))
@@ -4742,10 +4827,12 @@ impl Render for JamView {
             (_, Some(m)) => Some((m.t, m.c, m.k, m.from, m.to)),
             _ => None,
         };
+        let p_tops = slots(&rows, self.lifted());
         let p = Paint {
+            bands: self.note_bands(&shown),
             song: shown.clone(),
             geo: self.geo,
-            tops: slots(&rows, self.lifted()),
+            tops: p_tops.clone(),
             lifted: self.lifted().map(|l| l.0),
             rows: rows.clone(),
             y0: self.y0,
@@ -4789,6 +4876,7 @@ impl Render for JamView {
                     .size_full(),
             )
             .children(self.render_labels(&shown, &rows, cx))
+            .children(self.render_pins(&shown, &rows, &p_tops, cx))
             .children(self.drag_overlay(&rows))
             .child({
                 let (bar, beat, _) = shown.bar_beat(pos);
@@ -4844,6 +4932,12 @@ impl Render for JamView {
         self.inspector = self.vm.layout.inspector_open.unwrap_or(wide_window);
         self.lcd_follow_selection(window, cx);
         let (bar, strip) = self.render_bar(&shown, pos, cx);
+        // a friend deleted the note whose popover was open
+        let gone = |id: &Value| (self.song.as_deref()).is_none_or(|s| !s.notes.iter().any(|n| n.id == *id));
+        if self.nt.open.as_ref().is_some_and(|(id, _)| gone(id)) {
+            self.close_pin(window, cx);
+        }
+        let pin = self.render_pin_popover(cx);
         // Export's popover over the tracks' top-left, the open menu where it was opened
         let export = self.export.clone().map(|p| {
             deferred(
@@ -4887,6 +4981,7 @@ impl Render for JamView {
             .child(div().flex_1().min_h(u(0.)).flex().children(inspector).child(main))
             .children(export)
             .children(menu)
+            .children(pin)
     }
 }
 

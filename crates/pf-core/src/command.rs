@@ -74,6 +74,13 @@ pub enum Command {
         /// The waveform, 0 to 1.
         peaks: Vec<f64>,
     },
+    /// Ask the room to take a jam take recorded in the browser (jam `upload`, the desktop outbox's own message: `take`
+    /// holds its `song`, `track`, `ext`, `size` and place), answered as [`Command::StoreFile`] is; the file goes to the
+    /// ticket's URL.
+    StoreTake {
+        id: String,
+        take: serde_json::Value,
+    },
     /// Post a poll: 2 to 10 options; `hours` closes it after that long.
     SendPoll {
         channel: String,
