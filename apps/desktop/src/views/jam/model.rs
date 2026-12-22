@@ -609,13 +609,16 @@ pub fn hit(song: &Song, g: &Geo, rows: &[Row], open: &BTreeSet<String>, x: f64, 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Drag {
     /// The regions picked (track, clip, start before), moved by `by` samples and `dt` tracks down (negative: up), as
-    /// far as the pointer went from the row `t0` it was pressed on.
+    /// far as the pointer went from the row `t0` it was pressed on. `grab`: the pick under the pointer. `copy` (Alt):
+    /// they stay, and new regions on the same files land there.
     Move {
         picks: Vec<(usize, usize, f64)>,
         from: f64,
         by: f64,
         t0: usize,
         dt: isize,
+        grab: usize,
+        copy: bool,
     },
     Trim {
         t: usize,
@@ -717,24 +720,85 @@ pub fn row_at(rows: &[Row], y: f32) -> usize {
         .unwrap_or_else(|| rows.len().saturating_sub(1))
 }
 
+/// How far a move goes: whole beats unless free, never taking a region before the song.
+fn move_by(song: &Song, picks: &[(usize, usize, f64)], by: f64, free: bool) -> f64 {
+    let by = if free {
+        by.round()
+    } else {
+        (by / song.beat()).round() * song.beat()
+    };
+    let low = picks.iter().map(|p| p.2).fold(f64::INFINITY, f64::min);
+    by.max(-low).round()
+}
+
+/// The track row and the sample a dragged region (or its trimmed edge) is at: where its tag and grid line go.
+pub fn drag_at(song: &Song, d: &Drag, free: bool) -> Option<(usize, f64)> {
+    match d {
+        Drag::Move {
+            picks,
+            by,
+            t0,
+            dt,
+            grab,
+            ..
+        } => {
+            let to = t0.saturating_add_signed(*dt).min(song.tracks.len().checked_sub(1)?);
+            Some((to, picks.get(*grab)?.2 + move_by(song, picks, *by, free)))
+        }
+        Drag::Trim { t, c, edge, to } => {
+            let (_, cl) = pick(song, *t, *c).ok()?;
+            let p = trimmed(&cl.raw, *edge, snap(song, *to, free), TRIM_MIN);
+            Some((
+                *t,
+                if *edge == Edge::Start {
+                    p.start
+                } else {
+                    p.start + p.length
+                },
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The selected regions moved (or copied) onto each other track that takes their kind: the take menu's way to do what a
+/// drag across lanes does.
+pub fn onto<'a>(song: &'a Song, sel: &BTreeSet<String>, copy: bool) -> Vec<(&'a Track, Vec<Value>)> {
+    let picks = picked(song, sel);
+    let kind = if copy { "copy" } else { "clip" };
+    song.tracks
+        .iter()
+        .filter(|to| picks.iter().all(|(t, _)| t.instrument == to.instrument))
+        .map(|to| {
+            let ops = picks
+                .iter()
+                .filter(|(t, _)| t.id != to.id)
+                .map(|(t, c)| {
+                    let at = fields(&[("start", json!(c.start.round())), ("to", to.id.clone())]);
+                    op(kind, t, c, at)
+                })
+                .collect::<Vec<_>>();
+            (to, ops)
+        })
+        .filter(|(_, ops)| !ops.is_empty())
+        .collect()
+}
+
 /// What a finished drag sends (today's op frames, without `t` and `song`), or the status line's words.
 pub fn ops_of(song: &Song, d: &Drag, free: bool) -> Result<Vec<Value>, String> {
     Ok(match d {
-        Drag::Move { picks, by, dt, .. } => {
-            let by = if free {
-                by.round()
-            } else {
-                (by / song.beat()).round() * song.beat()
-            };
-            let low = picks.iter().map(|p| p.2).fold(f64::INFINITY, f64::min);
-            let by = by.max(-low).round();
+        Drag::Move {
+            picks, by, dt, copy, ..
+        } => {
+            let by = move_by(song, picks, *by, free);
             if by == 0.0 && *dt == 0 {
                 return Ok(Vec::new());
             }
             let mut ops = Vec::new();
             for (t, c, s0) in picks {
                 let Ok((tr, cl)) = pick(song, *t, *c) else { continue };
-                let mut o = op("clip", tr, cl, fields(&[("start", json!((s0 + by).round()))]));
+                let kind = if *copy { "copy" } else { "clip" };
+                let mut o = op(kind, tr, cl, fields(&[("start", json!((s0 + by).round()))]));
                 if *dt != 0 {
                     // regions keep their kind: audio on audio tracks, MIDI on instrument tracks (the room says so too)
                     let to = t
@@ -802,6 +866,15 @@ pub fn preview(song: &Song, d: &Drag, free: bool) -> Option<Song> {
         let Some((t, c)) = out.find(&o["clip"].to_string()) else {
             continue;
         };
+        // a copy: the region stays, a second one lands (its own key: the same element twice otherwise)
+        if o["do"] == "copy" {
+            let mut cl = out.tracks[t].clips[c].clone();
+            cl.key.push_str("+copy");
+            cl.start = o["start"].as_f64().unwrap_or(cl.start);
+            let to = out.tracks.iter().position(|x| Some(&x.id) == o.get("to")).unwrap_or(t);
+            out.tracks[to].clips.push(cl);
+            continue;
+        }
         // across tracks: the region leaves its row for the one it went to
         if let Some(to) = out
             .tracks
@@ -1261,6 +1334,8 @@ mod tests {
             by: 26000.0,
             t0: 0,
             dt: 0,
+            grab: 0,
+            copy: false,
         };
         let ops = ops_of(&s, &d, false).unwrap();
         assert_eq!(
@@ -1275,8 +1350,26 @@ mod tests {
             by: -1e9,
             t0: 0,
             dt: 0,
+            grab: 0,
+            copy: false,
         };
         assert_eq!(ops_of(&s, &back, false).unwrap()[0]["start"], json!(0.0));
+    }
+
+    #[test]
+    fn the_menu_moves_or_copies_onto_every_other_track_of_the_kind() {
+        let mut s = song();
+        let sel = BTreeSet::from([s.tracks[0].clips[0].key.clone()]);
+        let names = |copy| onto(&s, &sel, copy).into_iter().map(|(_, o)| o).collect::<Vec<_>>();
+        assert_eq!(
+            names(false),
+            [vec![
+                json!({"do": "clip", "track": 1, "clip": 10, "start": 96000.0, "to": 2})
+            ]]
+        );
+        assert_eq!(names(true)[0][0]["do"], "copy");
+        s.tracks[1].instrument = true;
+        assert!(onto(&s, &sel, false).is_empty());
     }
 
     #[test]
@@ -1288,6 +1381,8 @@ mod tests {
             by: 0.0,
             t0: 0,
             dt: 1,
+            grab: 0,
+            copy: false,
         };
         assert_eq!(
             ops_of(&s, &d, false).unwrap(),
@@ -1305,6 +1400,8 @@ mod tests {
             by: 0.0,
             t0: 0,
             dt: 5,
+            grab: 0,
+            copy: false,
         };
         assert_eq!(ops_of(&s, &off, false), Err("There is no track there.".to_owned()));
         let mut kinds = s.clone();
@@ -1371,6 +1468,8 @@ mod tests {
             by: 1000.0,
             t0: 0,
             dt: 0,
+            grab: 0,
+            copy: false,
         };
         assert_eq!(preview(&s, &m, false), None, "under half a beat: stays");
     }
