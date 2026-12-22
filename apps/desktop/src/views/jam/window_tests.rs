@@ -866,8 +866,11 @@ fn song_settings_holds_the_songs_and_your_own(cx: &mut TestAppContext) {
     draw(&mut v);
     sent(&mut h);
     jam(&h, &mut v, |j, _, cx| {
-        j.menu_name(" Red ");
-        j.menu_name("  ");
+        let field = j.bars.as_ref().unwrap().name.clone();
+        for name in [" Red ", "  "] {
+            field.update(cx, |t, cx| t.set_text(name, cx));
+            j.name_apply(cx);
+        }
         j.toggle_follow(cx);
     });
     let ops: Vec<Value> = sent(&mut h)
@@ -890,4 +893,65 @@ fn song_settings_holds_the_songs_and_your_own(cx: &mut TestAppContext) {
     v.simulate_click(at, Modifiers::none());
     draw(&mut v);
     assert!(jam(&h, &mut v, |j, _, _| j.bars.is_none() && j.ask.is_some()));
+}
+
+/// The name in Song settings saves when you leave it, only if you changed it; a friend's rename doesn't wipe typing.
+#[gpui::test]
+fn the_menus_song_name_saves_on_leaving_and_keeps_what_you_type(cx: &mut TestAppContext) {
+    use gpui::Focusable as _;
+    let (mut h, mut v) = jam_window("jam-name", &json!([track(1, "")]), cx);
+    v.update(|w, _| w.activate_window()); // focus events need the window in use
+    jam(&h, &mut v, super::JamView::toggle_bars);
+    draw(&mut v);
+    let typed = |h: &mut Harness, v: &mut VisualTestContext, name: Option<&str>| {
+        jam(h, v, |j, w, cx| {
+            let field = j.bars.as_ref().unwrap().name.clone();
+            w.focus(&field.focus_handle(cx), cx);
+            if let Some(n) = name {
+                field.update(cx, |t, cx| t.set_text(n, cx));
+            }
+        });
+        draw(v);
+    };
+    let leave = |h: &mut Harness, v: &mut VisualTestContext| {
+        jam(h, v, |j, w, cx| w.focus(&j.focus_handle(cx), cx));
+        draw(v);
+        sent(h)
+            .into_iter()
+            .filter_map(|c| match c {
+                Command::Jam(JamCmd::Op(o)) => Some(o),
+                _ => None,
+            })
+            .collect::<Vec<Value>>()
+    };
+    sent(&mut h);
+    typed(&mut h, &mut v, None);
+    assert_eq!(leave(&mut h, &mut v), Vec::<Value>::new(), "nothing changed");
+    typed(&mut h, &mut v, Some("Red"));
+    let mut renamed = open(&json!([track(1, "")]));
+    renamed.open.as_mut().unwrap().song = Some(std::sync::Arc::new(
+        json!({ "name": "Green", "bpm": 120, "tracks": [track(1, "")] }),
+    ));
+    jam(&h, &mut v, |j, _, cx| j.set_vm(renamed, cx));
+    draw(&mut v);
+    assert_eq!(
+        jam(&h, &mut v, |j, _, cx| j
+            .bars
+            .as_ref()
+            .unwrap()
+            .name
+            .read(cx)
+            .text()
+            .to_owned()),
+        "Red"
+    );
+    assert_eq!(leave(&mut h, &mut v), [json!({ "do": "edit", "name": "Red" })]);
+    // and closing the menu with a name typed saves it too
+    typed(&mut h, &mut v, Some("Gold"));
+    jam(&h, &mut v, super::JamView::toggle_bars);
+    assert!(
+        sent(&mut h)
+            .iter()
+            .any(|c| matches!(c, Command::Jam(JamCmd::Op(o)) if o["name"] == "Gold"))
+    );
 }

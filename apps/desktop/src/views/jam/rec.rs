@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    ClickEvent, Context, Entity, EventEmitter, Focusable, IntoElement, Role, StatefulInteractiveElement, Styled,
-    Window, div, prelude::*, rgb,
+    ClickEvent, Context, Entity, EventEmitter, Focusable, IntoElement, Length, Role, StatefulInteractiveElement,
+    Styled, Window, div, prelude::*, rgb,
 };
 use pf_core::jam::files::{dry_file, take_file};
 use pf_core::jam::pass::Span;
@@ -604,7 +604,7 @@ impl JamView {
         let takes = self.rec_arm(&song.id, &dir, start, st.cut, &[]);
         // the engine ends a punch by itself, its strips' latency past the punch-out (#1120)
         let until = record::punch_out(t.punch, t.cycle);
-        self.player.record(true, until);
+        self.player.record(true, until, st.cut.map(|c| c.start));
         if st.restart {
             self.player.cycle(self.loop_span());
             self.transport.pos = st.from;
@@ -776,6 +776,11 @@ impl JamView {
                     if let Some(e) = &d.error {
                         let what = if t.dry { "A take's dry copy" } else { "A take" };
                         self.status = Some(format!("{what} couldn't be saved: {e}"));
+                    } else if d.moved >= 48.0 {
+                        self.status = Some(format!(
+                            "Your headphones changed while recording: from there on, this take is up to {:.0} ms out of time.",
+                            d.moved / 48.0
+                        ));
                     }
                     if t.dry {
                         continue;
@@ -831,7 +836,7 @@ impl JamView {
                         #[allow(clippy::cast_possible_truncation)] // samples
                         let start = self.now().round() as i64;
                         let takes = self.rec_arm(&song.id, &dir, start, until.and(cut), &after);
-                        self.player.record(true, until);
+                        self.player.record(true, until, until.and(cut).map(|c| c.start));
                         Phase::Recording { takes, until, cut }
                     }
                     (Next::Over, ..) => {
@@ -1132,7 +1137,7 @@ impl JamView {
     /// A track's R (#1102, today's menu): "Record <strip> here" for each of the mixer's strips, ticked on the one
     /// armed here, and Don't record here. Not on an instrument track.
     #[allow(clippy::too_many_lines)] // one R: its menu, its warnings
-    pub(super) fn track_arm(&self, t: &Track, i: usize, cx: &mut Context<Self>) -> Option<Arm> {
+    pub(super) fn track_arm(&self, t: &Track, i: usize, h: Length, cx: &mut Context<Self>) -> Option<Arm> {
         if t.instrument || self.read_only() {
             return None;
         }
@@ -1158,7 +1163,7 @@ impl JamView {
         )
         .flex_none()
         .w(u(24.))
-        .h(u(22.))
+        .h(h) // as tall as the M and S beside it
         .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
             if s.rec.busy() {
                 s.status = Some("The arms wait for the take.".into());

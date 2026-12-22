@@ -26,6 +26,10 @@ use crate::widgets::{MenuItem, icon};
 
 /// A rack shows one insert and the empty slot under it whole.
 const RACK_MIN: f32 = 56.;
+/// The least Console height with room for the strips' name plates.
+const PLATE_FROM: f32 = 360.;
+/// A short fader's cap stands above its row: this keeps it off the peak readout.
+pub(super) const CAP_CLEAR: f32 = 6.;
 /// Sets the inspector's strip ids apart from the Console's.
 const INSPECTOR_IDS: usize = 1_000_000;
 const LOOKING: &str = "Looking for plug-ins: they show here once found.";
@@ -678,6 +682,8 @@ impl JamView {
         let mut rack = look::well()
             .p(px(2.))
             .id(("jam-rack", n))
+            .role(gpui::Role::Group)
+            .accessibility_id(crate::widgets::SCROLLS)
             .flex()
             .flex_col()
             .flex_1()
@@ -735,7 +741,7 @@ impl JamView {
         let rack_at = found.map(|f| f.0);
         // no rack (no insert, outside Mix), nothing to read: no meter rather than a dead one
         let meter = (rack_at.and_then(|k| self.mix.meters.get(k).cloned())).unwrap_or_default();
-        let arm = self.track_arm(&track, i, cx).map(|a| a.r);
+        let arm = self.track_arm(&track, i, px(look::LAMP_H).into(), cx).map(|a| a.r);
         let (mute, solo) = self.track_lamps(&track, ("jam-mix-mute", "jam-mix-solo"), ("Mute", "Solo"), i, cx);
         let pan = {
             let (me, t) = (cx.weak_entity(), track.clone());
@@ -813,6 +819,7 @@ impl JamView {
             })
             .child(
                 fader_zone(look::FADER_YIELDS, FADER_H)
+                    .mt(px(CAP_CLEAR))
                     .child(level)
                     // the Console's fader gets what its strip's other rows leave of it
                     .child(scale_at(TOP_DB, if insp { FADER_H } else { console_h(window) - 264. }))
@@ -823,7 +830,7 @@ impl JamView {
                     .h_auto()
                     .child(div().flex().child(fader_value(text)))
                     .child(div().flex().gap_1().child(mute).child(solo).children(arm))
-                    .child(plate(name.clone(), color)),
+                    .children((insp || console_h(window) >= PLATE_FROM).then(|| plate(name.clone(), color))),
             );
         col.into_any_element()
     }

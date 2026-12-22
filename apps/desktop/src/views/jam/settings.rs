@@ -41,8 +41,14 @@ impl JamView {
     pub(super) fn render_song_settings(&self, s: &Song, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let bars = self.render_bars(s, cx)?;
         let b = self.bars.as_ref()?;
-        if b.name_shown.replace(s.name.clone()) != s.name {
-            b.name.update(cx, |t, cx| t.set_text(&s.name, cx));
+        // another's rename shows in the box unless you have typed something else there
+        let (seen, sent) = b.name_seen.borrow().clone();
+        if seen != s.name {
+            let text = b.name.read(cx).text().trim();
+            if text == seen.trim() || text == sent {
+                b.name.update(cx, |t, cx| t.set_text(&s.name, cx));
+            }
+            *b.name_seen.borrow_mut() = (s.name.clone(), String::new());
         }
         let panel = div()
             .occlude() // what is under it takes no click
@@ -132,6 +138,7 @@ impl JamView {
                     .text_color(rgb(pal().error))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.ask = id.clone().map(Ask::Song);
+                        s.name_apply(cx);
                         s.bars = None;
                         cx.notify();
                     })),
@@ -186,6 +193,7 @@ impl JamView {
                     "Notifications for this song's chat and notes",
                 )
                 .on_click(cx.listener(|s, _, _, cx| {
+                    s.name_apply(cx);
                     s.bars = None;
                     cx.emit(side::SongBell);
                     cx.notify();

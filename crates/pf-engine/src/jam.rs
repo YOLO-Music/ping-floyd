@@ -284,8 +284,16 @@ struct Writer {
     finish: Sender<Finish>,
     /// The armed strips, for each take's latency: each with its aux path's delay (see [`Control::latency_of`]).
     strips: Vec<(usize, Option<f64>)>,
-    /// How late the output was heard when it started recording: the take's place, wherever the output moves meanwhile.
+    /// How late the output was heard when what it keeps began (see [`Control::kept`]): the take's place, wherever the
+    /// output moves meanwhile.
     out: Option<f64>,
+    /// The most the output moved from there since.
+    moved: f64,
+    /// The takes begun when it was armed, if none was under way.
+    since: Option<u64>,
+    /// The record request's point and punch-out ([`Request::JamRecord`]).
+    from: Option<f64>,
+    until: Option<f64>,
 }
 
 /// The end of a take, to its writer.
@@ -294,6 +302,8 @@ struct Finish {
     seq: Option<u64>,
     /// Each take's latency.
     latency: Vec<f64>,
+    /// See [`JamTakeDone::moved`].
+    moved: f64,
     cycle: Option<(f64, f64)>,
 }
 
@@ -480,6 +490,7 @@ impl Control {
                 .iter()
                 .map(|&(s, a)| self.latency_of(s, a, self.output()))
                 .collect(),
+            moved: 0.0,
             cycle: self.cycle,
         };
         let spawned = std::thread::Builder::new()
@@ -491,6 +502,10 @@ impl Control {
                     finish,
                     strips,
                     out: None,
+                    moved: 0.0,
+                    since,
+                    from: None,
+                    until: None,
                 });
             }
             Err(e) => eprintln!("jam: no take writer: {e}"),
@@ -513,12 +528,42 @@ impl Control {
     }
 
     /// The monitor now plays on another device `late` frames after the callback, or on the device's own (`None`):
-    /// takes that start from now on are placed by it, and the playhead and the group click follow it.
+    /// what a take keeps from now on is placed by it, and the playhead and the group click follow it.
     pub(crate) fn monitor_late(&mut self, late: Option<f64>) {
-        if late != self.elsewhere {
-            self.elsewhere = late;
-            self.send(Msg::Late(self.output().round() as u64));
+        if late == self.elsewhere {
+            return;
         }
+        self.elsewhere = late;
+        let out = self.output();
+        self.send(Msg::Late(out.round() as u64));
+        let kept = self.kept();
+        let Some(w) = &mut self.writer else { return };
+        let Some(was) = w.out else { return };
+        if kept {
+            w.moved = w.moved.max((out - was).abs());
+        } else {
+            w.out = Some(out);
+            self.recording.1 = self.stop(); // the punch-out waits for the latency
+            self.send(Msg::Record(true, self.seq, self.recording.1));
+        }
+    }
+
+    /// Whether the take under way plays what it keeps: past its count-in, and the pre-roll to the record point.
+    fn kept(&self) -> bool {
+        let (Some(w), rec) = (&self.writer, &self.rec) else {
+            return false;
+        };
+        let begun = w.since.is_none_or(|b| rec.begun.load(Acquire) != b);
+        let past = rec.frames.load(Relaxed).checked_sub(rec.head.load(Relaxed));
+        begun && past.is_some_and(|p| w.from.is_none_or(|f| rec.at.load(Relaxed) + p >= sample(f)))
+    }
+
+    /// Where the callback ends the take under way by itself: once its slowest strip's frames reach the punch-out.
+    fn stop(&self) -> Option<u64> {
+        let w = self.writer.as_ref()?;
+        let out = w.out.unwrap_or_else(|| self.output());
+        let slowest = (w.strips.iter().map(|&(s, a)| self.latency_of(s, a, out))).fold(0.0, f64::max);
+        Some(sample((w.until? + slowest).ceil()))
     }
 
     /// Ends the take under way, if any: its writer closes the files once the callback stops tapping.
@@ -531,27 +576,23 @@ impl Control {
         let _ = w.finish.send(Finish {
             seq,
             latency,
+            moved: w.moved,
             cycle: self.cycle,
         });
     }
 
-    /// Records or ends the take; `until`, a punch-out: the callback ends it once the slowest armed strip's frames
-    /// reach it.
-    fn record(&mut self, on: bool, until: Option<f64>) {
+    /// Records (from the record point `from` on, up to the punch-out `until`) or ends the take.
+    fn record(&mut self, on: bool, until: Option<f64>, from: Option<f64>) {
         self.seq += 1;
         let out = self.output();
-        if on
-            && self.ends.is_some()
-            && let Some(w) = &mut self.writer
-        {
-            w.out.get_or_insert(out);
+        let mut stop = None;
+        if on && let Some(w) = &mut self.writer {
+            (w.from, w.until) = (from, until);
+            if self.ends.is_some() {
+                w.out.get_or_insert(out);
+            }
+            stop = self.stop();
         }
-        let stop = until.filter(|_| on).and_then(|u| {
-            let w = self.writer.as_ref()?;
-            let late = |&(s, a): &(usize, Option<f64>)| self.latency_of(s, a, w.out.unwrap_or(out));
-            let slowest = w.strips.iter().map(late).fold(0.0, f64::max);
-            Some(sample((u + slowest).ceil()))
-        });
         self.recording = (on, stop);
         self.send(Msg::Record(on, self.seq, stop));
         if !on {
@@ -580,9 +621,9 @@ impl Control {
             Request::JamStop => {
                 self.playing = false;
                 self.send(Msg::Stop);
-                self.record(false, None);
+                self.record(false, None, None);
             }
-            Request::JamRecord { on, until } => self.record(on, until),
+            Request::JamRecord { on, until, from } => self.record(on, until, from),
             Request::JamClick { on, bpm, beats, level } => {
                 self.click = (bpm.is_finite() && bpm > 0.0).then(|| Click {
                     on,
@@ -648,9 +689,10 @@ impl Control {
             self.send(Msg::Taps(taps));
         }
         let out = self.output();
-        if let (Some(w), (true, stop)) = (&mut self.writer, self.recording) {
+        if let (Some(w), true) = (&mut self.writer, self.recording.0) {
             w.out = Some(out);
-            self.send(Msg::Record(true, self.seq, stop));
+            self.recording.1 = self.stop(); // by this device's latency, not the closed one's
+            self.send(Msg::Record(true, self.seq, self.recording.1));
         }
     }
 
@@ -884,6 +926,7 @@ pub(crate) fn recover(path: &Path) {
             latency: 0.0,
             cycle: None,
             dropped: 0,
+            moved: 0.0,
             error: (!path.exists()).then(|| "the audio engine wasn't running".into()),
         },
         |d| JamTakeDone {
@@ -928,6 +971,7 @@ fn write_takes(
                     latency: guess.latency.get(i).copied().unwrap_or(0.0),
                     cycle: guess.cycle,
                     dropped: 0,
+                    moved: 0.0,
                     error: None,
                 }));
             }
@@ -942,6 +986,7 @@ fn write_takes(
                 asked.get_or_insert(Finish {
                     seq: None,
                     latency: Vec::new(),
+                    moved: 0.0,
                     cycle: None,
                 });
             }
@@ -951,6 +996,7 @@ fn write_takes(
     let f = asked.unwrap_or(Finish {
         seq: None,
         latency: Vec::new(),
+        moved: 0.0,
         cycle: None,
     });
     let (at, head, frames) = if tapped() {
@@ -966,6 +1012,7 @@ fn write_takes(
             latency: f.latency.get(i).copied().unwrap_or(0.0),
             cycle: f.cycle,
             dropped: frames.saturating_sub(out.written),
+            moved: f.moved,
             error: None,
         };
         out.close(done);
@@ -2035,6 +2082,7 @@ mod tests {
         c.request(Request::JamRecord {
             on: true,
             until: Some(1_000.0),
+            from: None,
         });
         c.request(Request::JamPlay { from: 0.0, lead: 0.0 });
         p.begin();
@@ -2086,6 +2134,7 @@ mod tests {
         c.request(Request::JamRecord {
             on: true,
             until: Some(1_000.0),
+            from: None,
         });
         c.request(Request::JamPlay { from: 0.0, lead: 0.0 });
         p.begin();
@@ -2131,6 +2180,7 @@ mod tests {
         c.request(Request::JamRecord {
             on: true,
             until: Some(1_000.0),
+            from: None,
         });
         c.request(Request::JamPlay { from: 0.0, lead: 0.0 });
         while p.begin().1 {
@@ -2177,18 +2227,75 @@ mod tests {
             if name == "one.flac" {
                 c.monitor_late(Some(9_600.0)); // Bluetooth, 200 ms
             }
-            c.request(Request::JamRecord { on: true, until: None });
+            c.request(Request::JamRecord {
+                on: true,
+                until: None,
+                from: None,
+            });
             c.request(Request::JamPlay { from: 0.0, lead: 0.0 });
             p.begin();
             p.render(None, None, None, 128);
             c.monitor_late(Some(during));
             c.request(Request::JamStop);
             p.begin();
-            late.push(done_of(&dir.join(name)).latency);
+            let done = done_of(&dir.join(name));
+            late.push((done.latency, done.moved));
         }
         let _ = std::fs::remove_dir_all(&dir);
-        // the device's input (100 − 40), and the output each started on
-        assert_eq!(late, [9_660.0, 1_020.0]);
+        // the device's input (100 − 40) and the output each started on, and how far it moved from there
+        assert_eq!(late, [(9_660.0, 8_640.0), (1_020.0, 460.0)]);
+    }
+
+    /// #1396: headphones that drop out during the count-in, or the pre-roll before the record point, left the whole
+    /// take placed by them.
+    #[test]
+    fn a_take_is_placed_by_the_output_it_begins_on_not_its_count_ins() {
+        let dir = std::env::temp_dir().join(format!("pf-jam-countin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = Control::start().unwrap();
+        let (e, mut p) = c.player();
+        let latency = super::Latency {
+            take: 100.0,
+            output: 40,
+            measured: 0.0,
+        };
+        c.opened(e, latency);
+        for (name, lead, from) in [("click.flac", 256.0, None), ("roll.flac", 0.0, Some(256.0))] {
+            c.monitor_late(Some(9_600.0)); // Bluetooth, 200 ms
+            c.arm(
+                vec![JamArmTake {
+                    strip: 0,
+                    path: dir.join(name),
+                    dry: false,
+                }],
+                0.0,
+                |_| true,
+                |_| None,
+            );
+            c.request(Request::JamRecord {
+                on: true,
+                until: Some(1_000.0),
+                from,
+            });
+            c.request(Request::JamPlay { from: 0.0, lead });
+            assert!(p.begin().1);
+            p.render(None, None, None, 128);
+            c.monitor_late(None); // before what is kept begins
+            let mut blocks = 1;
+            while p.begin().1 {
+                p.render(None, None, None, 128);
+                blocks += 1;
+                assert!(blocks < 100, "the punch-out waits for the headphones that are gone");
+            }
+            // up to 1 000, and the 100 a note played there takes to come in
+            assert_eq!(blocks, (lead as u64 + 1_100).div_ceil(128), "{name}");
+            c.tick();
+            let done = done_of(&dir.join(name));
+            assert_eq!((done.latency, done.moved), (100.0, 0.0), "{name}");
+            c.request(Request::JamStop);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #1396: a play for everyone sent while the device is closed joins the others where they are once it opens, not
@@ -2265,7 +2372,11 @@ mod tests {
             |_| true,
             |_| None,
         );
-        c.request(Request::JamRecord { on: true, until: None });
+        c.request(Request::JamRecord {
+            on: true,
+            until: None,
+            from: None,
+        });
         let (e, mut p) = c.player();
         c.opened(e, super::Latency::default());
         let (taps, on) = assert_no_alloc(|| p.begin());
@@ -2316,6 +2427,7 @@ mod tests {
             latency: 130.0,
             cycle: Some((0.0, 96_000.0)),
             dropped: 0,
+            moved: 0.0,
             error: None,
         };
         out.keep_place(Some(&place));
@@ -2365,6 +2477,7 @@ mod tests {
             c.request(Request::JamRecord {
                 on: true,
                 until: Some(1_000.0),
+                from: None,
             });
         };
         let mut c = Control::start().unwrap();
@@ -2425,6 +2538,7 @@ mod tests {
             latency: 0.0,
             cycle: None,
             dropped: 0,
+            moved: 0.0,
             error: None,
         };
         let mut left = Vec::new();
@@ -2465,6 +2579,7 @@ mod tests {
             latency: 0.0,
             cycle: None,
             dropped: 0,
+            moved: 0.0,
             error: None,
         });
         let d = done_of(&path);

@@ -112,12 +112,17 @@ impl Shell {
             .map_err(|e| e.to_string())
             .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
             .unwrap_or_else(|e| failed(&format!("{}: {e}", file.display())));
+        // the whole script, before any of it runs: a misspelt step must not pass as one that did nothing
+        if let Some((n, st)) = steps.iter().enumerate().find(|(_, st)| !is_input(st) && !is_room(st)) {
+            failed(&format!("step {} {st} failed: unknown step", n + 1));
+        }
         cx.spawn(async move |this, cx| {
             let mut joined_at = steps
                 .first()
                 .filter(|st| is_input(st))
                 .map(|_| std::time::Instant::now());
             let mut next = 0;
+            let mut waiting = None; // since when a room step has had no room
             while next < steps.len() {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
                 let st = &steps[next];
@@ -127,6 +132,17 @@ impl Shell {
                         take_input(next, st, cx).await;
                     }
                     continue;
+                }
+                let Ok(phase) = this.read_with(cx, |s, _| s.room.phase.clone()) else {
+                    break;
+                };
+                if phase == Phase::Joined {
+                    waiting = None;
+                } else {
+                    let limit = Duration::from_millis(st["for"].as_u64().unwrap_or(JOIN_PATIENCE));
+                    if waiting.get_or_insert_with(std::time::Instant::now).elapsed() >= limit {
+                        failed(&format!("step {} {st} failed: not in the room ({phase:?})", next + 1));
+                    }
                 }
                 let done = this.update(cx, |s, cx| {
                     if s.room.phase != Phase::Joined {
@@ -249,11 +265,24 @@ impl Shell {
     }
 }
 
+/// How long a room step waits for the room, unless it says (`for`, ms).
+const JOIN_PATIENCE: u64 = 30_000;
+
 fn is_input(st: &serde_json::Value) -> bool {
     matches!(
         st["do"].as_str(),
         Some("tap" | "drag" | "scroll" | "type" | "key" | "wait" | "shot" | "quit")
     )
+}
+
+/// The steps the loop above runs once the room is joined.
+fn is_room(st: &serde_json::Value) -> bool {
+    const STEPS: &str = "chat file react voice mixer settings join click stopclick playall stopplay deafen chatpane \
+        select probe quality max-all buffer jam-open plays-for play notes note jam-at jam-loop jam-punch jam-count \
+        jam-arm jam-rec jam-undo jam-dump";
+    st["do"]
+        .as_str()
+        .is_some_and(|d| STEPS.split_whitespace().any(|s| s == d))
 }
 
 #[cfg(feature = "smoke")]

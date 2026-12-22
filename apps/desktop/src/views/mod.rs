@@ -826,6 +826,10 @@ impl Shell {
     fn set_people(&mut self, v: PeopleVm, cx: &mut Context<Self>) {
         self.keep_my_name(&v, cx);
         self.voice_roster(&v);
+        let was = call_model::my_channel(&self.people);
+        if was.is_some() && was != call_model::my_channel(&v) {
+            let _ = self.mixer.commands.send(pf_core::MixerCommand::LeftChannel);
+        }
         if in_voice(&self.people) && !in_voice(&v) {
             self.left_voice();
         }
