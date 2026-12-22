@@ -25,8 +25,8 @@ use tokio_stream::StreamExt;
 
 use super::peer::Peer;
 use super::{Output, Task, TrackKind, source};
+use crate::Source;
 use crate::video::{Frame, Picture, Pixels, VideoKind, VideoSend};
-use crate::{Error, Source};
 
 /// Shared computer sound's rate, as today.
 const SHARE_SOUND_BPS: u64 = 256_000;
@@ -328,22 +328,13 @@ impl Task {
         }
         let vp8 = self.vp8_first();
         let Some(peer) = self.peers.get_mut(id) else { return };
-        let added = peer
-            .pc
-            .add_track(MediaStreamTrack::Video(track), &[stream.as_str()])
-            .map_err(|e| Error::WebRtc(e.to_string()));
-        match added {
-            Ok(sender) => {
+        match peer.add_own(MediaStreamTrack::Video(track), &stream) {
+            Ok(slot) => {
                 // keep VP8 (today's rule): H.264 stalled VideoToolbox for seconds
-                if let Some(t) = peer
-                    .pc
-                    .transceivers()
-                    .into_iter()
-                    .find(|t| t.sender().track().map(|x| x.id()) == sender.track().map(|x| x.id()))
-                    && let Err(e) = t.set_codec_preferences(vp8)
-                {
+                if let Err(e) = slot.set_codec_preferences(vp8) {
                     tracing::debug!("codec preferences: {e}");
                 }
+                let sender = slot.sender();
                 match kind {
                     VideoKind::Screen => peer.video.screen = Some(sender),
                     VideoKind::Camera => peer.video.camera = Some(sender),
@@ -359,8 +350,8 @@ impl Task {
         };
         let (track, stream) = (track.clone(), screen.stream.clone());
         let Some(peer) = self.peers.get_mut(id) else { return };
-        match peer.pc.add_track(MediaStreamTrack::Audio(track), &[stream.as_str()]) {
-            Ok(sender) => peer.video.sound = Some(sender),
+        match peer.add_own(MediaStreamTrack::Audio(track), &stream) {
+            Ok(slot) => peer.video.sound = Some(slot.sender()),
             Err(e) => tracing::warn!("share sound track: {e}"),
         }
     }

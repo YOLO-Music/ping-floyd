@@ -509,7 +509,8 @@ impl Task {
             self.label(&id, &sent);
             if let Some(peer) = self.peers.get_mut(&id) {
                 peer.instrument = peer
-                    .add(&sent)
+                    .add_own(MediaStreamTrack::Audio(sent.track.clone()), &sent.stream)
+                    .map(|t| t.sender())
                     .inspect_err(|e| tracing::warn!("instrument track: {e}"))
                     .ok();
             }
@@ -542,7 +543,8 @@ impl Task {
             let sent = sent.clone();
             self.label(id, &sent);
             peer.instrument = peer
-                .add(&sent)
+                .add_own(MediaStreamTrack::Audio(sent.track.clone()), &sent.stream)
+                .map(|t| t.sender())
                 .inspect_err(|e| tracing::warn!("instrument track: {e}"))
                 .ok();
         }

@@ -5,7 +5,8 @@ use libwebrtc::media_stream_track::MediaStreamTrack;
 use libwebrtc::peer_connection::TrackEvent;
 use libwebrtc::prelude::{
     AnswerOptions, IceCandidate, OfferOptions, PeerConnection, PeerConnectionFactory, PeerConnectionState,
-    RtcAudioTrack, RtcConfiguration, RtpSender, RtpTransceiverDirection, SdpType, SessionDescription, SignalingState,
+    RtcAudioTrack, RtcConfiguration, RtpSender, RtpTransceiver, RtpTransceiverDirection, RtpTransceiverInit, SdpType,
+    SessionDescription, SignalingState,
 };
 use pf_proto::{MemberId, Signal};
 use tokio::sync::mpsc::UnboundedSender;
@@ -109,9 +110,23 @@ impl Peer {
         })
     }
 
+    /// Our voice: `add_track`, so the answering side's goes in the slot the starter's offer made for it.
     pub(crate) fn add(&self, sent: &Sent) -> Result<RtpSender, Error> {
         self.pc
             .add_track(MediaStreamTrack::Audio(sent.track.clone()), &[sent.stream.as_str()])
+            .map_err(|e| Error::WebRtc(e.to_string()))
+    }
+
+    /// Any other track of ours, in a slot of its own. `add_track` would take the one a friend's track made: it has a
+    /// mid already, so `offer` saw nothing new, and stopping a share or camera would end the friend's track with it.
+    pub(crate) fn add_own(&self, track: MediaStreamTrack, stream: &str) -> Result<RtpTransceiver, Error> {
+        let init = RtpTransceiverInit {
+            direction: RtpTransceiverDirection::SendRecv,
+            stream_ids: vec![stream.to_owned()],
+            send_encodings: Vec::new(),
+        };
+        self.pc
+            .add_transceiver(track, init)
             .map_err(|e| Error::WebRtc(e.to_string()))
     }
 
