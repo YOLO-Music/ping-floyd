@@ -34,9 +34,7 @@ pub(crate) struct PeopleUi {
     pub card: Option<MemberId>,
     pub card_focus: FocusRule,
     /// The open conversation, shown in place of the channel; its scroll, and how many messages it had.
-    pub dm: Option<MemberId>,
     pub dm_scroll: gpui::ScrollHandle,
-    pub dm_len: usize,
     /// The rename box is open; its blur saves (dropped with it).
     renaming: Option<gpui::Subscription>,
     pub rename: Entity<TextInput>,
@@ -285,7 +283,17 @@ impl PeopleUi {
             })
         };
         let rename = field("Your name", "your name", |s, _, cx| s.end_rename(true, cx), cx);
-        let dm_box = field("Message", "Message", |s, _, cx| s.submit_dm(cx), cx);
+        let t = cx.weak_entity();
+        let dm_box = cx.new(|cx| {
+            TextInput::new("Message", "Message", cx)
+                .tall()
+                .on_submit(move |_, _, cx| {
+                    let t = t.clone(); // deferred, as above
+                    cx.defer(move |cx| {
+                        t.update(cx, Shell::submit_dm).ok();
+                    });
+                })
+        });
         let about = field("About me", "a line or two about you", Shell::about_typed, cx);
         let status_text = field("Custom status", "What's up?", |s, _, cx| s.save_custom(cx), cx);
         let (t1, t2) = (cx.weak_entity(), cx.weak_entity());
@@ -320,9 +328,7 @@ impl PeopleUi {
             folded: [false; 3],
             card: None,
             card_focus: FocusRule::new(cx),
-            dm: None,
             dm_scroll: gpui::ScrollHandle::new(),
-            dm_len: 0,
             renaming: None,
             rename,
             dm_box,
@@ -767,6 +773,7 @@ mod shell_tests {
                         guest: false,
                         ears: pf_core::Ears::default(),
                         devices: Vec::new(),
+                        who: None,
                     }],
                     ..PeopleVm::default()
                 });

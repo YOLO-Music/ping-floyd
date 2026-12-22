@@ -8,7 +8,7 @@ use crate::MessageVm;
 /// Messages a join brings per channel (shared/rules.ts `SEND`): fewer means the whole channel is here.
 pub const SEND: usize = 200;
 /// A message within this long of the one above it, by the same person, has no byline of its own.
-const GROUP_MS: u64 = 5 * 60_000;
+pub const GROUP_MS: u64 = 5 * 60_000;
 const DAY_MS: i64 = 86_400_000;
 
 /// One row of a channel's list, top to bottom.
