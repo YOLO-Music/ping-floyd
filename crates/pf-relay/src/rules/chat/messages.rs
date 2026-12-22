@@ -13,7 +13,7 @@ pub struct Baby {
 /// `replyOf`.
 fn reply_of(r: Option<&Value>, o: &mut Obj) {
     if let Some(r) = r.and_then(Value::as_object)
-        && let Some(id) = ok_id(r.get("id"))
+        && let Some(id) = ok_id(r.get("id")).and_then(|i| u32::try_from(i).ok())
     {
         o.insert(
             "reply".into(),
