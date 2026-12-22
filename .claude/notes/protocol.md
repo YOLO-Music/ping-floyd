@@ -25,7 +25,7 @@ Conventions:
 
 ### Frames
 - Text frames of JSON objects, one message each, `{t: <type>, ...fields}`.
-- At most `MESSAGE_MAX` (256 KiB). **Worker:** a longer frame, or a binary one, closes the socket (1009 "too big"). **Host:** `ws`'s `maxPayload` closes it; binary frames are parsed as text.
+- At most `MESSAGE_MAX` (384 KiB: a room sticker is the biggest, #623). **Worker:** a longer frame, or a binary one, closes the socket (1009 "too big"). **Host:** `ws`'s `maxPayload` closes it; binary frames are parsed as text.
 - Not JSON, or not an object: dropped silently.
 - Keepalive: the client sends the bare text `ping` every 30 s; the server answers `pong` (not JSON). **Worker:** answered by Cloudflare without waking the room (`setWebSocketAutoResponse`). **Host:** a socket silent 75 s (`IDLE_MS` in host.ts) is terminated.
 - **Host only:** the upgrade must carry no `Origin` header or `Origin: file://` (the desktop page). A website in the host's browser could otherwise reach `ws://127.0.0.1`, where loopback is admin. A native client must send no `Origin`.
@@ -235,7 +235,7 @@ Every message below needs a joined socket. "Ration" names the rules.ts `LIMITS` 
 | `gifs` | `q` (plain, 50), `pos?` (plain, 200), `stickers?` (true: KLIPY stickers; the answer says `stickers: true`) | **worker:** `{t:'gifs', q, pos, results ...}` or `{t:'gifs', q, pos, error}` (KLIPY, server/previews.js `searchGifs`; `LIMITS.gifs` per address and `LIMITS.roomSearch`). **Host:** `{t:'gifs', q, error}` "GIF search works in rooms on the room server. ..." |
 | `preview` | `url` (at most 500) | **worker:** `{t:'preview', url, ...}` (server/previews.js `fetchPreview`; `PREVIEW_PER_MINUTE` per address, `GIF_PAGES_ROOM` per room) or `{t:'preview', url, error}`. **Host:** `{t:'preview', url, error: 'Link previews work in rooms on the room server.'}` |
 | `grant` | `who` (`a:<id>` or `g:<16 hex>`) | **worker:** an admin, or (while `invites` is `members`) a member with a grant, gives that `who` access (#544); `GRANTS` (20) a day per giver; notice. **Host:** notice "A hosted room uses its password: share it to invite someone." |
-| `drive` | `do: 'status'` (anyone), `'link' \| 'unlink'` (admins) | **worker:** `{t:'drive', linked, email?, error?}`, or for link `{t:'drive', url}` (Google's consent page: open it only after the user asked). **Host:** no answer |
+| `drive` | `do: 'status'` (anyone), `'link' \| 'unlink'` (admins) | **worker:** `{t:'drive', linked, email?, error?, used, max, driveUsed?, driveMax?, unset?}` (#644: bytes of the room's own storage, and of a linked Drive's budget; `unset`: no Drive can be linked. Also sent to admins when the room passes 80% or drops back), or for link `{t:'drive', url}` (Google's consent page: open it only after the user asked). **Host:** no answer |
 
 ### Admin commands: `{t:'admin', do, ...}`
 Unknown `do`: notice "Unknown command." Not an admin: "Only room admins can do that." (`adminError`). Kick, ban, admin and unadmin need `id` of a member here; not yourself (but unadmin); kick and ban not an admin, and ban not your own address.

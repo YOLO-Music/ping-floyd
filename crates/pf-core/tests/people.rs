@@ -3,8 +3,11 @@
 
 use std::time::Duration;
 
-use pf_core::testing::{FakeNet, FakeSocket, ServerEnd, TestClock};
-use pf_core::{Command, Core, Event, JoinRequest, PeopleVm, RoomUrl, spawn};
+use pf_core::testing::{FakeNet, FakeSocket, MemStorage, ServerEnd, TestClock};
+use pf_core::{
+    Command, Core, Ears, Event, JoinRequest, KeepPeople, NoIdentity, PeopleVm, RoomUrl, Storage, spawn,
+    spawn_with_reads,
+};
 use pf_proto::{MemberId, Profile};
 use serde_json::{Value, json};
 
@@ -272,6 +275,87 @@ async fn our_profile_shows_at_once_and_goes_out_at_most_once_per_2_1_s() {
     while let Ok(t) = s.from_client.try_recv() {
         assert_eq!(t, "ping");
     }
+}
+
+/// Each launch reads what the last one kept, in today's `people` shape; a renamed friend keeps theirs, in the main room
+/// only; the others' and what today's app wrote stay.
+#[tokio::test(start_paused = true)]
+async fn a_friends_volumes_and_mutes_are_kept_across_launches() {
+    let st = MemStorage::default();
+    let kept = || serde_json::from_str::<Value>(&st.get("people").unwrap()).unwrap();
+    st.set(
+        "people",
+        r#"{"Sam":{"volume":0.25,"muted":true,"guitarVolume":7,"shareVolume":"loud"},"Old":5}"#,
+    );
+    let launch = async |lite: bool| {
+        let (socket, mut net) = FakeSocket::new();
+        let (core, task) = spawn_with_reads(socket, TestClock::default(), NoIdentity, KeepPeople(st.clone()));
+        tokio::spawn(task);
+        let req = JoinRequest {
+            url: RoomUrl("ws://x/room/jam".into()),
+            lite: lite.then(Default::default),
+            ..JoinRequest::default()
+        };
+        core.commands.send(Command::Join(Box::new(req))).unwrap();
+        let mut s = net.accept().await.unwrap();
+        next_json(&mut s).await;
+        s.to_client.send(welcome(false, &json!({}))).unwrap();
+        (core, net, s)
+    };
+    let roster = |s: &ServerEnd, name: &str| {
+        let list = [
+            member(5, "alice", "g:x"),
+            member(6, "sam", "g:z"),
+            member(7, name, "g:y"),
+        ];
+        s.to_client.send(members(&list)).unwrap();
+    };
+    let ears = |p: &PeopleVm, name: &str| p.members.iter().find(|m| m.name == name).unwrap().ears;
+
+    let (mut core, _net, s) = launch(false).await;
+    roster(&s, "Robert");
+    let p = people(&mut core, |p| p.members.len() == 3).await;
+    let sam = Ears {
+        volume: 0.25,
+        muted: true,
+        ..Ears::default()
+    };
+    assert_eq!(ears(&p, "sam"), sam, "today's, whatever the case, bad levels at 100%");
+    let mix = Ears {
+        volume: 0.7,
+        instrument_volume: 0.5,
+        instrument_muted: true,
+        share_volume: 0.1,
+        share_muted: true,
+        muted: false,
+    };
+    let set = Command::SetEars {
+        name: "Robert".into(),
+        ears: mix,
+    };
+    core.commands.send(set).unwrap();
+    people(&mut core, |p| p.members.iter().any(|m| m.ears == mix)).await;
+    let robert =
+        json!({"volume":0.7,"muted":false,"shareVolume":0.1,"shareMuted":true,"guitarVolume":0.5,"guitarMuted":true});
+    assert_eq!(kept()["Robert"], robert);
+    assert_eq!(kept()["Sam"]["volume"], 0.25);
+
+    // a room in the background: someone else of that name
+    let (mut lite, _net2, l) = launch(true).await;
+    roster(&l, "Robert");
+    people(&mut lite, |p| p.members.len() == 3).await;
+    roster(&l, "Zed");
+    people(&mut lite, |p| p.members.iter().any(|m| m.name == "Zed")).await;
+    assert_eq!(kept()["Robert"], robert);
+
+    let (mut core, _net, s) = launch(false).await;
+    roster(&s, "robert");
+    let p = people(&mut core, |p| p.members.len() == 3).await;
+    assert_eq!((ears(&p, "robert"), ears(&p, "sam")), (mix, sam), "after a restart");
+    roster(&s, "Bobby");
+    let p = people(&mut core, |p| p.members.iter().any(|m| m.name == "Bobby")).await;
+    assert_eq!(ears(&p, "Bobby"), mix);
+    assert_eq!((&kept()["Bobby"], kept().get("Robert")), (&robert, None));
 }
 
 #[tokio::test(start_paused = true)]

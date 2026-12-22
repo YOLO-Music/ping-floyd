@@ -384,7 +384,8 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     b.send({ t: 'drive', do: 'link' });
     assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
     b.send({ t: 'drive', do: 'status' });
-    assert.deepEqual(await b.next('drive'), { t: 'drive', linked: false });
+    const rideAlong = await b.next('drive');
+    assert.deepEqual([rideAlong.linked, rideAlong.max > 0, rideAlong.used >= 0, rideAlong.driveUsed], [false, true, true, undefined]); // #644: the room's storage rides along
 
     a.send({ t: 'drive', do: 'link' });
     const url = new URL((await a.next('drive')).url);
@@ -398,7 +399,7 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     assert.equal(res.status, 200);
     assert.match(res.headers.get('Content-Security-Policy'), /default-src 'none'/);
     assert.match(await res.text(), /linked to the room drv/);
-    assert.deepEqual(await b.next('drive'), { t: 'drive', linked: true, email: 'admin@example.com' });
+    assert.deepEqual(await b.next('drive'), { t: 'drive', linked: true, email: 'admin@example.com', used: 0, max: 1000, driveUsed: 0, driveMax: 10 * 2 ** 30 });
     assert.match((await b.next('notice')).text, /^alice linked Google Drive/);
     assert.equal((await back({ state, code: 'good' })).status, 400, 'one use');
 
@@ -619,9 +620,10 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     b.send({ t: 'drive', do: 'unlink' });
     assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
     a.send({ t: 'drive', do: 'unlink' });
-    assert.deepEqual(await b.next('drive'), { t: 'drive', linked: false });
+    const unlinked = await b.next('drive');
+    assert.deepEqual([unlinked.linked, unlinked.max > 0, unlinked.used >= 0, unlinked.driveUsed], [false, true, true, undefined]); // #644: the room's storage rides along
     a.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: bytes.length, start: 0, length: 48000, req: 6 }); // the room's own storage again
-    assert.match((await a.next('jamTicket')).error, /room is full .*link a Google Drive/);
+    assert.match((await a.next('jamTicket')).error, /room is full .*link Google Drive for more space/);
     a.ws.close();
     b.ws.close();
   } finally {
@@ -725,7 +727,7 @@ test('moving stored takes to the Drive: the clip swaps to the file (place kept),
     assert.match((await move(b, 3)).error, /Link a Google Drive first/, 'no Drive: refused');
     // link the Drive
     a.send({ t: 'drive', do: 'link' });
-    const url = new URL((await a.next('drive')).url);
+    const url = new URL((await a.next('drive', (m) => m.url)).url);
     g.challenge = url.searchParams.get('code_challenge');
     assert.equal((await fetch(`${base}/oauth/google?${new URLSearchParams({ state: url.searchParams.get('state'), code: 'good' })}`)).status, 200);
     await b.next('drive', (m) => m.linked);
@@ -880,5 +882,55 @@ test('moving stored takes to the Drive: the clip swaps to the file (place kept),
   } finally {
     await worker.stop();
     g.redirect = REDIRECT;
+  }
+});
+
+test('#644: past 80% of the room\'s storage the admins are told, and a "full" refusal says an admin can link Google Drive', async () => {
+  const worker = await unstable_dev('worker.ts', {
+    config: 'wrangler.toml',
+    ip: '127.0.0.1',
+    persist: false,
+    logLevel: 'error',
+    experimental: { disableExperimentalWarning: true },
+    vars: { ...env, JAM_ROOM_MAX: '2400' }
+  });
+  try {
+    const client = async (name) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${worker.port}/room/low`);
+      const inbox = [];
+      let wake;
+      ws.onmessage = ({ data }) => (inbox.push(JSON.parse(data)), wake?.());
+      const next = async (t) => {
+        for (;;) {
+          const i = inbox.findIndex((m) => m.t === t);
+          if (i >= 0) return inbox.splice(i, 1)[0];
+          await new Promise((r) => (wake = r));
+        }
+      };
+      await new Promise((r) => (ws.onopen = r));
+      ws.send(JSON.stringify({ t: 'join', name, password: 'pw' }));
+      await next('welcome');
+      return { ws, inbox, next, send: (m) => ws.send(JSON.stringify(m)) };
+    };
+    const a = await client('alice'); // made the room: admin
+    const b = await client('bob');
+    b.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const { song } = await b.next('jamSong');
+    const take = { t: 'jam', do: 'upload', song: song.id, ext: 'flac', size: 2000, start: 0, length: 48000, req: 1 };
+    b.send(take);
+    const { ticket } = await b.next('jamTicket');
+    const bytes = Buffer.alloc(2000);
+    bytes.write('fLaC');
+    assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/low/jam/${ticket}`, { method: 'POST', body: bytes })).status, 200);
+    assert.deepEqual(await a.next('drive'), { t: 'drive', linked: false, used: 2000, max: 2400 });
+    b.send(take);
+    assert.match((await b.next('jamTicket')).error, /^The room is full .* An admin can link Google Drive for more space\.$/);
+    b.send({ t: 'jam', do: 'riff', channel: 'general', size: 2000, length: 2.5, peaks: [0.5], req: 2 });
+    assert.match((await b.next('jamTicket')).error, /An admin can link Google Drive/);
+    assert.ok(!b.inbox.some((m) => m.t === 'drive'), 'told to admins only');
+    a.ws.close();
+    b.ws.close();
+  } finally {
+    await worker.stop();
   }
 });

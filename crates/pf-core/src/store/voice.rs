@@ -26,7 +26,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             Command::Signal { to, data } => self.send(&ClientMsg::Signal { to, data }),
             Command::Ring { to } => self.send(&ClientMsg::Ring { to }),
             Command::SetEars { name, ears } => {
-                self.ears.insert(name.to_lowercase(), ears);
+                self.ears_set(&name, ears);
                 self.paint_people();
             }
             Command::SetInstrumentsOff(off) => self.room.call.instruments_off = off,
