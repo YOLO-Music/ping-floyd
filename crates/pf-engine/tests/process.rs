@@ -2246,7 +2246,7 @@ fn a_mute_while_a_strip_loads_is_heard_at_once() {
     let mut in_place = || client.strip_level(1).is_some_and(|l| l.input_peak > 0.0);
     assert!(!in_place(), "the load ended first: {after:?}");
     assert!(after.is_some(), "still heard 1.5 s after Mute");
-    assert!(until(10, &mut in_place), "the new layout runs");
+    assert!(until(1, &mut in_place), "the new layout runs");
     assert_eq!(call_peak(&mut reader, Duration::from_millis(300)), 0.0, "and after it");
 }
 
@@ -2270,7 +2270,7 @@ fn a_strip_removed_while_another_loads_is_off_at_once() {
     let mut in_place = || client.strip_level(0).is_some_and(|l| l.input_peak > 0.0);
     assert!(!in_place(), "the load ended first: {after:?}");
     assert!(after.is_some(), "still heard 1.5 s after it was removed");
-    assert!(until(10, &mut in_place), "the new layout runs");
+    assert!(until(1, &mut in_place), "the new layout runs");
 }
 
 /// "In sync (+N ms)": the app hears how late the song goes into the call, on opening and again once measured.
