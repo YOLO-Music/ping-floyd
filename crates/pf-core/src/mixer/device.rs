@@ -39,6 +39,10 @@ pub struct DeviceChoiceVm {
     pub picked: bool,
     /// For screen readers.
     pub label: String,
+    pub inputs: u16,
+    pub outputs: u16,
+    /// The system's default for what's picked here (an input, or an output).
+    pub default: bool,
 }
 
 /// One of a strip's input choices on the device: In 1 + 2 (`None`), or one input.
@@ -345,6 +349,9 @@ impl Mixer {
                         format!("{} out", d.outputs)
                     },
                     picked,
+                    inputs: d.inputs,
+                    outputs: d.outputs,
+                    default: d.default_output,
                 }
             })
             .collect()
@@ -401,7 +408,7 @@ impl Mixer {
     /// strip asks ([`Self::pick_mic`]).
     fn find_input(&self, id: &str, label: &str) -> Option<&AudioDevice> {
         if is_driver(id) {
-            return self.drivers_here().find(|d| d.id == id);
+            return (self.drivers_here().chain(self.listed())).find(|d| d.id == id);
         }
         let by_id = (self.listed().iter()).find(|d| d.inputs > 0 && !id.is_empty() && d.id == id);
         by_id.or_else(|| {
@@ -460,6 +467,16 @@ impl Mixer {
         self.listed().is_empty() && s.aux().is_none() && named(s).is_some_and(|l| lead.is_some_and(|lead| lead != l))
     }
 
+    /// The other strips that go where strip `i` goes: the lead takes those with no device named with it.
+    pub(super) fn moves_with(&self, i: usize) -> usize {
+        if self.lead() != Some(i) {
+            return 0;
+        }
+        (self.strips.iter().enumerate())
+            .filter(|(k, s)| *k != i && s.aux().is_none() && fresh(s))
+            .count()
+    }
+
     /// What a strip plays through an aux slot: its app or cable, or a device beside the one the strips run on.
     pub(super) fn aux_of(&self, s: &super::Strip) -> Option<AuxSource> {
         s.aux().or_else(|| {
@@ -496,10 +513,6 @@ impl Mixer {
     fn pick_channel(&mut self, strip: StripId, channel: Option<u16>, st: &impl Storage) -> Vec<EngineChange> {
         let Some(i) = self.at(strip).filter(|&i| self.strips[i].input.app.is_none()) else {
             return vec![];
-        };
-        let fresh = |s: &super::Strip| {
-            let i = &s.input;
-            s.aux().is_none() && i.id.is_empty() && i.label.as_ref().is_none_or(String::is_empty)
         };
         let last = channel.map_or(1, |c| c + u16::from(pair(&self.strips[i].input)));
         let closed = self.device.asked.as_ref().is_some_and(|o| last >= o.inputs);
@@ -617,6 +630,9 @@ impl Mixer {
                     name: d.name.clone(),
                     detail,
                     picked: on.as_ref() == Some(&d.id),
+                    inputs: d.inputs,
+                    outputs: d.outputs,
+                    default: d.default_input,
                 }
             })
             .collect();
@@ -719,6 +735,12 @@ pub(super) fn names(label: &str, name: &str) -> bool {
         .or_else(|| label.strip_prefix("Communications - "))
         .unwrap_or(label);
     (label.strip_prefix(name)).is_some_and(|rest| rest.is_empty() || rest.starts_with(" ("))
+}
+
+/// No device named: it plays on whatever the engine runs.
+fn fresh(s: &super::Strip) -> bool {
+    let i = &s.input;
+    s.aux().is_none() && i.id.is_empty() && i.label.as_ref().is_none_or(String::is_empty)
 }
 
 /// A DAW (music) strip holds a pair from its channel, as today's.
