@@ -15,7 +15,7 @@
 .saved { list-style: none; margin: 0; padding: 0; }
 .saved li { padding: 4px 0; border-bottom: 1px solid var(--bg-3); }
 .saved .hit:disabled { opacity: 0.6; }
-.toasts { position: fixed; z-index: 31; top: calc(8px + env(safe-area-inset-top)); left: 8px; right: 8px; display: grid; gap: 8px; justify-items: center; pointer-events: none; }
+.toasts { position: fixed; z-index: 31; top: calc(56px + env(safe-area-inset-top)); left: 8px; right: 8px; display: grid; gap: 8px; justify-items: center; pointer-events: none; }
 .toast-card { pointer-events: auto; display: grid; text-align: left; gap: 2px; max-width: min(420px, 100%); background: var(--bg-3); border: 1px solid var(--accent); padding: 10px 14px; border-radius: 10px; }
 .toast-card span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chan.muted, .title.muted { color: #f0b232; } /* an amber muted channel (#998) */

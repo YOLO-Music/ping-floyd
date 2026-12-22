@@ -115,14 +115,14 @@ fn the_button_opens_and_closes_it_and_every_close_lets_go(cx: &mut TestAppContex
     let mut o = open("mixer-close", cx);
     let mixer = o.window(cx);
     assert!(o.sent().contains(&C::Shown));
-    // meters at 30 a second, no more
+    // nothing sounds, nothing moves: no redraws (a level that does change is the Friends test below)
     let frames = Rc::new(Cell::new(0));
     let counted = frames.clone();
     let entity = mixer.entity(cx).unwrap();
     let watching = cx.update(|cx| cx.observe(&entity, move |_, _| counted.set(counted.get() + 1)));
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
-    assert!((25..=31).contains(&frames.get()), "{} frames", frames.get());
+    assert!(frames.get() <= 1, "{} frames", frames.get());
     drop((watching, entity));
 
     o.h.window.update(cx, |s, _, cx| s.toggle_mixer(cx)).unwrap();
@@ -358,4 +358,27 @@ fn friends_is_the_same_console_with_an_instrument_channel_only_while_one_is_sent
     v.executor().advance_clock(Duration::from_millis(100));
     v.run_until_parked();
     assert!(v.debug_bounds("Mute bob's instrument").is_some());
+}
+
+#[gpui::test]
+fn a_lone_inputs_own_mute_shows_and_is_cleared_out_of_voice(cx: &mut TestAppContext) {
+    let h = shell("mixer-lone-mute", false, cx);
+    let (commands, mut sent) = mpsc::unbounded_channel();
+    let mut vm = Mixer::load(&MemStorage::default()).vm();
+    vm.strips[0].mute = true;
+    let id = vm.strips[0].id;
+    let (_tx, rx) = watch::channel(vm);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.mixer.commands = commands;
+            s.mixer.vm = rx;
+            s.toggle_mixer(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    click(&mut v, "Input 1 mute");
+    let sent: Vec<C> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+    assert!(sent.contains(&C::Mute { strip: id, on: false }), "{sent:?}");
 }

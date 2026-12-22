@@ -593,7 +593,7 @@ impl JamView {
         for (n, r) in self.mix.racks.iter().enumerate() {
             row = row.child(self.console_strip(n, r, window, cx));
         }
-        Some(row)
+        Some(crate::widgets::scroll("jam-console-bar", row))
     }
 
     fn console_strip(&self, n: usize, r: &JamStripVm, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -693,7 +693,7 @@ impl JamView {
             .p_1()
             .rounded(px(6.))
             .bg(rgb(pal().row))
-            .child(col)
+            .child(crate::widgets::scroll(("jam-strip-bar", n), col))
             .child(level)
     }
 

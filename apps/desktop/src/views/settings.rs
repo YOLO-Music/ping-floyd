@@ -1,6 +1,5 @@
 //! User settings and Room settings: one window filling the app, a grouped section list with a search, one section at a time
 //! (today's settings-nav.ts). A setting is a row; on/off is a switch, a few choices are segments.
-use accesskit::Toggled;
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
@@ -14,6 +13,8 @@ use crate::palette::{self, ACCENTS, Palette, Theme};
 use crate::prefs::{Prefs, ZOOMS};
 use crate::settings_nav::{self, Section};
 use crate::update::update_box;
+use crate::widgets::segmented::segment as choice;
+pub(super) use crate::widgets::switch::{info, switch, titled};
 use crate::widgets::{TextInput, list_picking};
 
 // the room's custom magic words: (key the room keeps, label)
@@ -81,43 +82,6 @@ fn click(this: &WeakEntity<Shell>, f: impl Fn(&mut Shell, &mut Context<Shell>) +
     })
 }
 
-pub(super) fn switch(id: &'static str, label: &str, help: &str, on: bool, h: Handler) -> impl IntoElement {
-    let p = pal();
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .id(id)
-                .role(Role::Switch)
-                .aria_label(SharedString::from(label.to_string()))
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .focusable()
-                .tab_stop(true)
-                .flex()
-                .gap_2()
-                .items_center()
-                .on_click(h)
-                .child(
-                    div()
-                        .w(gpui::rems(36. / 16.))
-                        .h(gpui::rems(18. / 16.))
-                        .rounded_full()
-                        .bg(rgb(if on { p.accent } else { p.row }))
-                        .child(
-                            div()
-                                .size(gpui::rems(14. / 16.))
-                                .mt(gpui::rems(2. / 16.))
-                                .rounded_full()
-                                .bg(rgb(p.text))
-                                .ml(px(if on { 20. } else { 2. })),
-                        ),
-                )
-                .child(label.to_string()),
-        )
-        .child(div().text_size(gpui::rems(12. / 16.)).child(help.to_string()))
-}
-
 fn card(title: &str) -> gpui::Div {
     div()
         .flex()
@@ -133,15 +97,6 @@ fn card(title: &str) -> gpui::Div {
                 .text_color(rgb(pal().muted))
                 .child(title.to_uppercase()),
         )
-}
-
-fn choice(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool, h: Handler) -> impl IntoElement {
-    let p = pal();
-    quiet(id, label)
-        .aria_selected(on)
-        .bg(rgb(if on { p.accent } else { p.row }))
-        .text_color(rgb(if on { p.on_accent } else { p.text }))
-        .on_click(h)
 }
 
 impl Shell {
@@ -291,7 +246,12 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().text_size(gpui::rems(20. / 16.)).child(section.label()))
+            .child(
+                div()
+                    .debug_selector(|| "settings-title".into())
+                    .text_size(gpui::rems(20. / 16.))
+                    .child(section.label()),
+            )
             .child(body);
         if let Some(n) = &self.info {
             col = col.child(div().id("settings-info").role(Role::Status).child(n.clone()));
@@ -312,6 +272,7 @@ impl Shell {
             .overflow_y_scroll()
             .flex()
             .justify_center()
+            .items_start() // stretched, the page was as tall as the window and its end was out of reach
             .p_4()
             .child(col);
         let close = crate::widgets::a11y::focus_ring(div().id("close-settings"))
@@ -366,7 +327,7 @@ impl Shell {
                 }
             })
             .child(nav)
-            .child(main)
+            .child(crate::widgets::scroll("settings-bar", main))
             .child(close)
             .into_any_element()
     }
@@ -577,8 +538,11 @@ impl Shell {
             ));
         }
         let mut voice = card("Voice and audio")
-            .child("Audio quality")
-            .child("What you send friends. Max by default; High or Data saver for a weak or mobile upload.")
+            .child(titled(
+                "quality-help",
+                "Audio quality",
+                "What you send friends. Max by default; High or Data saver for a weak or mobile upload.",
+            ))
             .child(quality);
         if let Some(hint) = self.loss_hint() {
             voice = voice.child(hint);
@@ -588,19 +552,18 @@ impl Shell {
             .child(switch(
                 "max-all",
                 "Max everything",
-                "Speech at the music rate too (510 kbps on Max). Off by default: speech already sounds like the original.",
+                "Speech at the music rate too (510 kbps on Max).",
                 max_all,
                 click(this, move |s, cx| {
                     s.send_command(Command::SetMaxEverything(!max_all));
                     s.set_prefs(|p| p.max_all = !max_all, cx);
                 }),
             ))
-            .child("Voice buffer")
-            .child(
-                "How long friends' audio waits to smooth out a bumpy line. Lowest latency holds nothing extra: best \
-                 with an interface and wired headphones. Smoothest holds at least 60 ms, so a busy line crackles less \
-                 but you hear friends later.",
-            )
+            .child(titled(
+                "buffer-help",
+                "Voice buffer",
+                "How long friends' audio waits to smooth out a bumpy line. Lowest latency holds nothing extra: best with an interface and wired headphones. Smoothest holds at least 60 ms, so a busy line crackles less but you hear friends later.",
+            ))
             .child(buffer)
             .child(switch(
                 "instruments-off",
@@ -612,7 +575,7 @@ impl Shell {
             .child(switch(
                 "overlay",
                 "In-game overlay",
-                "A small window over your game while you are in voice: who is talking, and Mute and Deafen.",
+                "Over your game while in voice: who is talking, Mute and Deafen.",
                 pr.overlay,
                 click(this, |s, cx| s.set_prefs(|p| p.overlay = !p.overlay, cx)),
             ));
@@ -1059,9 +1022,10 @@ impl Shell {
             "This room's host has no Google Drive: only a room on the room server can link one.".into()
         };
         let mut c = card("Google Drive")
-            .child(div().text_color(rgb(p.muted)).child(
-                "Jam takes, imports and kept chat files go to a Google Drive you link, up to 1 GB a file. Ping Floyd only sees the files it makes there.",
-            ))
+            .child(div().flex().gap_2().items_center().child("Takes and files go to a Google Drive you link.").child(info(
+                "drive-help",
+                "Jam takes, imports and kept chat files, up to 1 GB a file. Ping Floyd only sees the files it makes there.",
+            )))
             .child(state);
         if let Some(e) = &d.error {
             c = c.child(div().text_color(rgb(p.error)).child(e.clone()));
@@ -1106,8 +1070,10 @@ impl Shell {
         let all_on = m.off.is_empty() && m.custom.iter().all(|c| c.on);
         let all_off = m.off.len() == MAGIC_DEFS.len() && m.custom.iter().all(|c| !c.on);
         let tools = card("Magic words")
-            .child(div().text_color(rgb(p.muted)).child(
-                "A word in a chat message sets off its animation for everyone (and its sound, for those with message sounds on). Only admins see this list: finding them is the fun.",
+            .child(titled(
+                "magic-help",
+                "A word in chat sets off an animation for everyone.",
+                "Those with message sounds on hear its sound too. Only admins see this list: finding them is the fun.",
             ))
             .child(
                 div()
@@ -1118,7 +1084,10 @@ impl Shell {
                         "All on",
                         all_on,
                         click(this, move |s, _| {
-                            s.admin(AdminReq::Magic(MagicChange { on: Some(true), ..magic(MagicOp::All) }));
+                            s.admin(AdminReq::Magic(MagicChange {
+                                on: Some(true),
+                                ..magic(MagicOp::All)
+                            }));
                         }),
                     ))
                     .child(choice(
@@ -1126,7 +1095,10 @@ impl Shell {
                         "All off",
                         all_off,
                         click(this, move |s, _| {
-                            s.admin(AdminReq::Magic(MagicChange { on: Some(false), ..magic(MagicOp::All) }));
+                            s.admin(AdminReq::Magic(MagicChange {
+                                on: Some(false),
+                                ..magic(MagicOp::All)
+                            }));
                         }),
                     )),
             );
@@ -1139,16 +1111,19 @@ impl Shell {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(
-                        crate::widgets::a11y::toggle(("magic-mine", i), format!("{word} {}", c.emoji.join("")), on)
-                            .on_click(click(this, move |s, _| {
-                                s.admin(AdminReq::Magic(MagicChange {
-                                    word: Some(w1.clone()),
-                                    on: Some(!on),
-                                    ..magic(MagicOp::Toggle)
-                                }));
-                            })),
-                    )
+                    .child(switch(
+                        ("magic-mine", i),
+                        &format!("{word} {}", c.emoji.join("")),
+                        "",
+                        on,
+                        click(this, move |s, _| {
+                            s.admin(AdminReq::Magic(MagicChange {
+                                word: Some(w1.clone()),
+                                on: Some(!on),
+                                ..magic(MagicOp::Toggle)
+                            }));
+                        }),
+                    ))
                     .child(div().text_color(rgb(p.muted)).child(format!(
                         "{} · {}",
                         c.style,
@@ -1297,18 +1272,19 @@ impl Shell {
                 .filter(|w| w.chars().any(char::is_alphabetic))
                 .collect();
             let id = (*id).to_owned();
-            built = built.child(
-                crate::widgets::a11y::toggle(("magic-built", i), shown.join(", "), on).on_click(click(
-                    this,
-                    move |s, _| {
-                        s.admin(AdminReq::Magic(MagicChange {
-                            id: Some(id.clone()),
-                            on: Some(!on),
-                            ..magic(MagicOp::Toggle)
-                        }));
-                    },
-                )),
-            );
+            built = built.child(switch(
+                ("magic-built", i),
+                &shown.join(", "),
+                "",
+                on,
+                click(this, move |s, _| {
+                    s.admin(AdminReq::Magic(MagicChange {
+                        id: Some(id.clone()),
+                        on: Some(!on),
+                        ..magic(MagicOp::Toggle)
+                    }));
+                }),
+            ));
         }
         div()
             .flex()
@@ -1345,5 +1321,37 @@ impl Shell {
                     ),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use gpui::{ScrollDelta, ScrollEvent, TestAppContext, point, px};
+
+    use super::super::harness::shell;
+    use crate::settings_nav::Section;
+
+    #[gpui::test]
+    fn a_settings_page_taller_than_the_window_scrolls(cx: &mut TestAppContext) {
+        let h = shell("settings-scroll", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.entered = true;
+                s.open_settings(Section::App, cx);
+            })
+            .unwrap();
+        let mut window = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        window.simulate_resize(gpui::size(px(1000.), px(400.)));
+        window.run_until_parked();
+        let before = window.debug_bounds("settings-title").unwrap();
+        window.simulate_event(ScrollEvent {
+            position: point(px(600.), px(200.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-150.))),
+            ..Default::default()
+        });
+        window.run_until_parked();
+        let after = window.debug_bounds("settings-title").unwrap();
+        assert!(after.origin.y < before.origin.y, "{before:?} {after:?}");
     }
 }

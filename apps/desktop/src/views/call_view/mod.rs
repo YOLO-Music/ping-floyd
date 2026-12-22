@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext, ClipboardItem, Context, Entity, Focusable, InteractiveElement, IntoElement,
-    MouseButton, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, Role, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img, px, rgb, rgba, transparent_black,
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    MouseButton, ObjectFit, ParentElement, Pixels, Point, RenderImage, Role, SharedString, StatefulInteractiveElement,
+    Styled, StyledImage, Window, canvas, div, img, px, rgb, rgba, transparent_black,
 };
 
 use pf_core::jam::state::JamCmd;
@@ -43,29 +43,10 @@ const RED: u32 = crate::palette::RED;
 const ASPECT: f32 = 16.0 / 9.0;
 const GAP: f32 = 8.0;
 
+pub(super) use crate::widgets::tooltip::tip;
+
 /// The space the tiles have, as last laid out (the grid fits itself to it).
 pub type Measured = Rc<Cell<(f32, f32)>>;
-
-/// A styled tooltip (the dock's, the bars'), not the OS's.
-struct Tip(SharedString);
-
-impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .bg(rgb(pal().panel))
-            .text_color(rgb(pal().text))
-            .text_xs()
-            .child(self.0.clone())
-    }
-}
-
-pub(super) fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let text = text.into();
-    move |_, cx| cx.new(|_| Tip(text.clone())).into()
-}
 
 /// `color` at 12% over the tile's own background: a camera-less tile tinted by its person's colour.
 fn tint(color: u32) -> u32 {
@@ -406,7 +387,7 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, on: &OnActi
         }
         return area
             .child(div().w_full().flex_1().min_h(px(0.)).flex().child(stage))
-            .child(strip)
+            .child(crate::widgets::scroll("call-strip-bar", strip))
             .child(dock);
     }
     let (width, height) = measured.get();

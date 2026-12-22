@@ -180,6 +180,8 @@ async function page(phone) {
   };
   const shot = async (name) => {
     if (!process.env.SHOTS) return;
+    // a notice goes by itself after a few seconds: the picture is of the screen under it
+    await send('Runtime.evaluate', { awaitPromise: true, expression: 'new Promise((r) => { const t = Date.now(); const w = () => (!document.querySelector(".toast, .toast-card") || Date.now() - t > 6000 ? r() : setTimeout(w, 200)); w(); })' });
     const { result } = await send('Page.captureScreenshot', { format: 'png' });
     fs.mkdirSync(process.env.SHOTS, { recursive: true });
     fs.writeFileSync(path.join(process.env.SHOTS, `${name}.png`), Buffer.from(result.data, 'base64'));
@@ -345,11 +347,12 @@ try {
   // a computer in a call: the call view (no chat, no member list), the controls docked under 16:9 tiles that all fit
   check('computer in a call: the call view has no chat and no member list, the dock under the tiles', await b.evaluate(`return !$('.composer') && !$('.members') && !!$('.voice-bar.dock') && $('.voice-bar').getBoundingClientRect().top >= $('.call .grid').getBoundingClientRect().bottom - 1`));
   check('call grid: 16:9 tiles, all in view, as big as fit', await b.until(`const g = $('.call .grid').getBoundingClientRect(); const t = $$('.tile').map((x) => x.getBoundingClientRect()); return t.every((r) => Math.abs(r.width / r.height - 16 / 9) < 0.05 && r.width > 200 && r.right <= g.right + 1 && r.bottom <= g.bottom + 1)`), await b.evaluate(`return $$('.tile').map((x) => x.getBoundingClientRect().width + 'x' + x.getBoundingClientRect().height).join()`));
+  check('computer: the call view is titled with the voice channel and Voice connected; Voice channels sit above Jams; your row has your name and Settings', await b.evaluate(`const h = $$('.sidebar h3').map((x) => x.textContent); return $('.top .title').textContent.trim() === 'lounge' && $('.top .connected')?.textContent === 'Voice connected' && h.indexOf('Voice channels') < h.indexOf('Jams') && !!$('.me-row [aria-label=Settings]') && $('.me-row .me-name').textContent === 'bob'`), await b.evaluate(`return $('.top').textContent + ' | ' + $('.sidebar').textContent`));
   await b.shot('look-computer-call');
   const chatView = () => b.evaluate(`$('.sidebar .chan').click()`).then(() => b.until(`return !!$('.members')`));
   const callView = () => b.evaluate(`$$('.sidebar .chan').find((c) => c.matches('.voice-chan')).click()`).then(() => b.until(`return !!$('.call')`));
   await chatView();
-  check('computer chat view: chat and members, the controls in the sidebar with your name, no dock', await b.until(`return !!$('.composer') && !!$('.sidebar .voice-bar.side .me-name') && !$('.voice-bar.dock') && !$('.call')`));
+  check('computer chat view: chat and members, the controls in the sidebar with your name, no dock', await b.until(`return !!$('.composer') && !!$('.sidebar .voice-bar.side') && !!$('.sidebar .me-row .me-name') && !$('.voice-bar.dock') && !$('.call')`));
   const draft = (v) => b.evaluate(`const t = $('.composer textarea'); t.value = ${JSON.stringify(v)}; t.dispatchEvent(new Event('input', { bubbles: true }))`);
   await draft('half a thought');
   await callView();
@@ -506,6 +509,8 @@ try {
   check('Mixer: with Auto level on, the voice still flows to the friend', (await flow(b)).recv > 50);
   await a.evaluate(`$('.mixer .toggle').click()`);
   check('Mixer: Auto level off brings the manual Trim back (+12.0 dB)', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB' && !$('.mixer #trim').disabled && localStorage.autoLevel === 'off'`));
+  await a.shot('web-phone-mixer');
+  check('Mixer: a title and a close button', await a.evaluate(`return $('.mixer .sheet-title')?.textContent === 'Mixer' && !!$('.mixer [aria-label=Close]')`));
   await mxMore('Scenes');
   check('Mixer: Scenes starts empty, with a name box and Save current', await a.until(`return $('.mixer .chips .empty')?.textContent.includes('No scenes') && !!$('.mixer input[aria-label="Scene name"]')`));
   await a.evaluate(`const i = $('.mixer input[aria-label="Scene name"]'); i.value = 'Loud'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.mixer form').requestSubmit()`);
@@ -537,6 +542,12 @@ try {
   const swapsSend = await a.evaluate(`return __swaps`);
   await mxPress('Send');
   check('Send: off keeps the mic from friends (the sent track swaps to the silent graph), kept, and says Hear still plays it', (await a.until(`return localStorage.send === 'off' && __swaps > ${swapsSend} && $('.mixer .card[aria-label=Voice] .hint:last-child')?.textContent.startsWith('Send is off')`)) && (await mxPressed('Send')) === 'false');
+  await a.evaluate(`window.__out = []; const rt2 = RTCRtpSender.prototype.replaceTrack; window.__rt2 = rt2; RTCRtpSender.prototype.replaceTrack = function (t) { __out.push(t ? t.label : null); return rt2.call(this, t); }`);
+  await mxPress('Noise suppression');
+  await mxPress('Noise suppression');
+  await sleep(2500);
+  check('Send off: changing the mic (twice, fast) never puts the mic itself on the call', await a.evaluate(`const bare = (l) => !l || /MediaStreamAudioDestinationNode/.test(l); const s = __pcs.find((p) => p.connectionState === 'connected').getSenders()[0]; return __out.length > 0 && __out.every(bare) && bare(s.track?.label)`), await a.evaluate(`return JSON.stringify([__out, __pcs.find((p) => p.connectionState === 'connected').getSenders()[0].track?.label])`));
+  await a.evaluate(`RTCRtpSender.prototype.replaceTrack = __rt2`);
   await mxPress('Send');
   check('Send: on again sends the mic direct (one more swap), kept', (await a.until(`return localStorage.send === 'on' && __swaps > ${swapsSend + 1}`)) && (await mxPressed('Send')) === 'true' && (await flow(b)).recv > 50);
   await mxPress('Mute');
@@ -547,7 +558,7 @@ try {
   check('The ⋯ holds To call and Scenes, each 44 px tall', await a.until(`const m = $$('.mixer [role=menuitem]'); return m.map((x) => x.textContent.trim()).join() === 'To call,Scenes' && m.every((x) => x.getBoundingClientRect().height >= 44) && $('.mixer .more').getAttribute('aria-expanded') === 'true'`));
   await a.evaluate(`$('.mixer .more').click()`);
   await mxMore('To call');
-  check('Protect: a lamp on To call, on by default, enabled (it loaded)', await a.evaluate(`const p = $('.mixer .card[aria-label="To call"] .toggle'); return p.textContent.trim() === 'Protect' && p.getAttribute('aria-pressed') === 'true' && !p.disabled && !!p.querySelector('svg')`));
+  check('Protect: a lamp on To call, on by default, enabled (it loaded)', await a.evaluate(`const p = $$('.mixer .card[aria-label="To call"] .toggle').find((x) => x.textContent.trim() === 'Protect'); return p.textContent.trim() === 'Protect' && p.getAttribute('aria-pressed') === 'true' && !p.disabled && !!p.querySelector('svg')`));
   await mxPress('Protect');
   check('Protect: the lamp turns it off, saved', await a.until(`return localStorage.protect === 'off' && $('.mixer .card[aria-label="To call"] .toggle').getAttribute('aria-pressed') === 'false'`));
   await mxPress('Protect');
@@ -598,6 +609,7 @@ try {
   await mxSlide('pan', 0);
   check('Gate off and centred: the mic is sent direct again (one more swap), both kept', (await a.until(`return localStorage.gate === 'off' && localStorage.pan === '0'`)) && (await a.until(`return __swaps > ${swapsMid}`)) && (await flow(b)).recv > 50);
   await a.evaluate(`$$('.mixer .seg button').find((x) => x.textContent === 'Friends').click()`);
+  await a.shot('web-phone-mixer-friends');
   check('Output: where you hear friends is a row of chips (Default pressed) on Friends', await a.until(`const g = $('.mixer [role=group][aria-label="Output: where you hear friends"]'); return !!g && g.querySelector('.chip[aria-pressed=true]')?.textContent.trim() === 'Default'`));
   await a.key('Escape');
   await a.evaluate(`window.__sink = HTMLMediaElement.prototype.setSinkId; HTMLMediaElement.prototype.setSinkId = undefined`);
@@ -606,7 +618,9 @@ try {
   check("Output: a browser that can't move its output (no setSinkId) shows no picker", await a.until(`return !!$('.mixer .card') && !$('.mixer [role=group][aria-label^=Output]')`));
   await a.evaluate(`HTMLMediaElement.prototype.setSinkId = __sink; $$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   await mxMore('Scenes');
-  await a.evaluate(`$$('.mixer .chip.play').find((x) => x.textContent === 'Louder').click(); $$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
+  await a.evaluate(`$$('.mixer .chip.play').find((x) => x.textContent === 'Louder').click()`);
+  check('Mixer: a scene load asks first while the mix is in no scene, naming it', await a.until(`return /Load Louder\\?/.test($('.mixer [role=alertdialog]')?.textContent ?? '')`), await a.evaluate(`return $('.mixer')?.textContent.slice(0, 200)`));
+  await a.evaluate(`$$('.mixer [role=alertdialog] button').find((x) => x.textContent.trim() === 'Load').click(); $$('.mixer .seg button').find((x) => x.textContent === 'Inputs').click()`);
   check('Mixer: loading the scene brings the trim back', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB'`));
   await a.evaluate(`$('.mixer [aria-label="Reset trim"]').click()`);
   await mxMore('Scenes');
@@ -757,13 +771,16 @@ try {
   await a.until(`return !$('.sheet')`);
 
   await more('Notifications');
-  check('⋯ → Notifications: bell as segments, mutes as chips, switches (no dropdown)', await a.until(`return $('.sheet .sheet-title')?.textContent === 'Notifications' && $$('.segment').length === 2 && $$('.segment button').length === 6 && $$('.chips-row .chip').length >= 5 && !!$('.switch-row[role=switch]') && !$('.sheet select')`));
+  check('⋯ → Notifications: bell as segments, mutes as chips, switches (no dropdown)', await a.until(`return $('.sheet .sheet-title')?.textContent === 'Notifications' && $$('.segment').length === 3 && $$('.segment button').length === 9 && $$('.chips-row .chip').length >= 5 && !!$('.switch-row[role=switch]') && !$('.sheet select')`));
   check('permission is asked only on its own tap: not yet', (await a.evaluate(`return __asked`)) === 0 && /Allow in this browser/.test(await a.evaluate(`return $('.sheet').textContent`)));
   await a.evaluate(`$$('.switch-row').find((x) => /Do Not Disturb/.test(x.textContent)).click()`);
   check('Do Not Disturb is a switch in the sheet (presence dnd, kept)', await a.until(`return localStorage.presence === 'dnd' && $$('.switch-row').find((x) => /Do Not Disturb/.test(x.textContent)).getAttribute('aria-checked') === 'true'`));
   await a.evaluate(`$$('.switch-row').find((x) => /Do Not Disturb/.test(x.textContent)).click()`);
   check('...and off again', await a.until(`return localStorage.presence !== 'dnd'`));
   await a.evaluate(`$$('.segment')[1].querySelectorAll('button')[0].click()`);
+  await a.evaluate(`[...$$('.segment')[2].querySelectorAll('button')].find((x) => x.textContent.trim() === 'Nothing').click()`);
+  check('Song chats has its own default (songLevel), kept', await a.until(`return localStorage.songLevel === 'none' && $$('.segment')[2].querySelector('button[aria-pressed=true]').textContent.trim() === 'Nothing'`), await a.evaluate(`return localStorage.songLevel + ' ' + $$('.segment').length`));
+  await a.evaluate(`[...$$('.segment')[2].querySelectorAll('button')][0].click()`);
   check('the room level All is kept (notifyRoom:<url>)', await a.until(`return Object.keys(localStorage).some((k) => k.startsWith('notifyRoom:') && localStorage[k] === 'all')`));
   await a.key('Escape');
   await a.until(`return !$('.sheet')`);
@@ -917,6 +934,17 @@ try {
   await click(a, '[aria-label="Solo Bass"]');
   await click(a, '[aria-label=Loop]');
   check('timeline: Loop turns on, its brace on the ruler, kept for this song', await a.until(`return !!$('.brace.on') && Object.keys(localStorage).some((k) => k.startsWith('jamLoop:'))`));
+  // a hidden tab has no frames; a frozen one has nothing at all
+  await a.evaluate(`window.__starts = []; const st = AudioBufferSourceNode.prototype.start; AudioBufferSourceNode.prototype.start = function (w, ...x) { __starts.push([w, this.context.currentTime]); return st.call(this, w, ...x); }; window.__raf = requestAnimationFrame`);
+  await a.tap('.transport button.primary');
+  await a.until(`return __starts.length > 0`, 15000);
+  await a.evaluate(`window.requestAnimationFrame = () => 0`);
+  const laid = await a.evaluate(`return __starts.length`);
+  check('timeline: the loop goes on while the tab draws no frames', await a.until(`return __starts.length > ${laid} + 1`, 30000), await a.evaluate(`return JSON.stringify([__starts.length, localStorage[Object.keys(localStorage).find((k) => k.startsWith('jamLoop:'))]])`));
+  await a.evaluate(`__starts = []; const until = performance.now() + 12000; while (performance.now() < until); window.requestAnimationFrame = __raf`);
+  await sleep(1500);
+  check('timeline: after a freeze the loop starts over, not every missed pass at once', await a.evaluate(`return __starts.every(([w, now]) => w >= now - 0.3) && __starts.length <= 3`), await a.evaluate(`return JSON.stringify(__starts.slice(0, 8))`));
+  await a.tap('.transport button.primary');
   await click(a, '[aria-label=Click]');
   await a.evaluate(home);
   const beeps = await a.evaluate(`return __oscn`);
@@ -1006,7 +1034,7 @@ try {
   await fill(a, '.event-form input[aria-label=Title]', 'Friday jam');
   await a.evaluate(`$('.event-form .chips-row button:nth-child(2)').click(); $('.event-form button[type=submit]').click()`);
   check('Schedule a jam: it shows with its time, place and who made it', await a.until(`const e = $('.event'); return e && /Friday jam/.test(e.textContent) && /by ann/.test(e.textContent)`, 10000), await a.evaluate(`return $('.schedule')?.textContent ?? ''`));
-  await clickText(b, '.sidebar .chan', 'Songs and scheduled');
+  await clickText(b, '.sidebar .chan', 'Jam room');
   check('a computer opens Jams in a sheet and sees the jam; answering Going lists them', await b.until(`return /Friday jam/.test($('dialog .event')?.textContent ?? '')`, 10000));
   await clickText(b, 'dialog .event .segment button', 'Going');
   check('RSVP: Going shows for everyone', await a.until(`return /Going: ann, bob/.test($('.event').textContent)`, 10000), await a.evaluate(`return $('.event')?.textContent`));
@@ -1675,6 +1703,10 @@ try {
   await e.evaluate(`$('.acct-form').requestSubmit()`);
   check('sign-up: the recovery code is shown once (monospace) with Copy and I saved it', await e.until(`return /^\\S{20,}$/.test($('[data-recovery]')?.textContent.trim() ?? '')`, 20000), await e.evaluate(`return $('.sheet')?.textContent.slice(0, 120)`));
   await e.shot('web-account-recovery');
+  await e.key('Escape');
+  await e.key('Escape');
+  await sleep(500);
+  check('the recovery code has nothing over it and Escape does not close it', await e.evaluate(`const open = $$('dialog[open]'); return open.length === 1 && !!open[0].querySelector('[data-recovery]')`), await e.evaluate(`return $$('dialog[open]').map((d) => d.getAttribute('aria-label')).join()`));
   const code = await e.evaluate(`return $('[data-recovery]').textContent.trim()`);
   await clickText(e, '.sheet .chip', 'Copy');
   check('Copy puts the code on the clipboard', await e.until(`return __clip === ${JSON.stringify(code)} && $('.toast')?.textContent === 'Recovery code copied.'`));
@@ -1684,6 +1716,12 @@ try {
   await e.key('Escape');
   await e.until(`return !$('.sheet')`);
   check('the join card says Signed in as the account, with Manage and Sign out', await e.evaluate(`return $('.acct-line strong')?.textContent === ${JSON.stringify(user)} && $$('.acct-line .text-link').map((x) => x.textContent).join() === 'Manage,Sign out' && !!localStorage.account`));
+  await e.evaluate(`window.__acct = 0; const f = window.fetch; window.fetch = (u, ...x) => (String(u.url ?? u).includes('/account/') && __acct++, f.call(window, u, ...x))`);
+  await clickText(e, '.acct-line .text-link', 'Manage');
+  await sleep(3000);
+  check('Manage asks for the device list once, not over and over', await e.evaluate(`return __acct >= 1 && __acct <= 2`), await e.evaluate(`return String(__acct)`));
+  await e.key('Escape');
+  await e.until(`return !$('.sheet')`);
   await join(e, `${room}acct`, user);
   check('the signed-in guest joins a room', await e.until(`return !!$('.sidebar')`, 20000));
   await sleep(6000); // a scan every 2 s, the send 1.5 s later

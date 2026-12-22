@@ -423,6 +423,12 @@ impl App {
         self.calls.mic_lost()
     }
 
+    /// The mixer's Send is off: the mic itself is never sent.
+    #[wasm_bindgen(js_name = holdMic)]
+    pub fn hold_mic(&self, on: bool) {
+        self.calls.set_hold(on);
+    }
+
     /// Sends this track (the mixer graph's output) as our voice in place of the mic, or the mic itself on `undefined`.
     #[wasm_bindgen(js_name = setSentTrack)]
     pub fn set_sent_track(&self, track: Option<web_sys::MediaStreamTrack>) {

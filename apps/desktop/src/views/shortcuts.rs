@@ -523,7 +523,7 @@ impl Shell {
         let Some((muted, deafened)) = my_mic(&self.people, &self.voice_ui.feed) else {
             return;
         };
-        if self.hot.ptt.down(by, muted, deafened, false) {
+        if self.hot.ptt.down(by, muted, deafened, self.jam_vm.borrow().rec_muted) {
             self.send_command(pf_core::Command::SetMic { muted: false, deafened });
         }
     }
@@ -970,6 +970,62 @@ impl Shell {
                     .child(status),
             );
         }
-        Some(body.into_any_element())
+        Some(crate::widgets::scroll("shortcuts-bar", body).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use gpui::TestAppContext;
+    use pf_core::jam::vm::JamVm;
+    use pf_core::{Command, PeopleVm, PersonVm};
+    use pf_proto::{MemberId, Voice};
+
+    use super::*;
+
+    #[gpui::test]
+    fn push_to_talk_stays_shut_during_a_take(cx: &mut TestAppContext) {
+        let mut h = super::super::harness::shell("ptt-take", false, cx);
+        let me = PersonVm {
+            id: MemberId(1),
+            name: "alice".into(),
+            is_me: true,
+            admin: false,
+            voice: Voice::In("lounge".into()),
+            muted: true,
+            deafened: false,
+            status: None,
+            emoji: None,
+            presence: None,
+            activity: None,
+            ghost: false,
+            pic: None,
+            profile: None,
+            guest: false,
+            ears: pf_core::Ears::default(),
+            devices: Vec::new(),
+        };
+        let take = JamVm {
+            rec_muted: true,
+            ..JamVm::default()
+        };
+        let sent = |h: &mut super::super::harness::Harness, cx: &mut TestAppContext, jam: JamVm| {
+            let me = me.clone();
+            h.window
+                .update(cx, |s, _, _| {
+                    s.people = Rc::new(PeopleVm {
+                        members: vec![me],
+                        ..PeopleVm::default()
+                    });
+                    s.jam_vm = tokio::sync::watch::channel(jam).1;
+                    s.talk(Talker::Key);
+                })
+                .unwrap();
+            std::iter::from_fn(|| h.commands.try_recv().ok()).any(|c| matches!(c, Command::SetMic { muted: false, .. }))
+        };
+        assert!(!sent(&mut h, cx, take), "a take's mute holds");
+        assert!(sent(&mut h, cx, JamVm::default()));
     }
 }

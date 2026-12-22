@@ -9,37 +9,8 @@ use pf_core::Command;
 use super::{Shell, pal};
 use crate::palette::{AMBER, GREEN, RED};
 use crate::settings_nav::Section;
+pub(super) use crate::widgets::button::icon_btn;
 use crate::widgets::icon;
-
-/// A small square icon button (a Lucide icon; its label is the name a screen reader reads). Pressed (Mute, Deafen) draws
-/// it red, as today's `.call-btn[aria-pressed]`.
-pub(super) fn icon_btn(
-    id: &'static str,
-    name: &'static str,
-    label: &'static str,
-    pressed: Option<bool>,
-) -> gpui::Stateful<gpui::Div> {
-    let p = pal();
-    let color = if pressed == Some(true) { RED } else { p.muted };
-    let mut b = crate::widgets::a11y::focus_ring(div().id(id))
-        .role(Role::Button)
-        .aria_label(label)
-        .focusable()
-        .tab_stop(true)
-        .cursor_pointer()
-        .size(gpui::rems(32. / 16.))
-        .flex_none()
-        .rounded(gpui::rems(6. / 16.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .hover(move |s| s.bg(rgb(p.row)))
-        .child(icon(name, 20., rgb(color)));
-    if let Some(on) = pressed {
-        b = b.aria_toggled(on.into());
-    }
-    b
-}
 
 /// A sidebar section's caps heading (today's `h2`: 12 px, bold, muted).
 fn heading(text: &'static str) -> gpui::Div {
@@ -332,7 +303,7 @@ impl Shell {
             .flex_col()
             .bg(rgb(p.panel))
             .child(header)
-            .child(scroll)
+            .child(crate::widgets::scroll("sidebar-bar", scroll))
             .children(update_wanted.then(|| div().px_2().child(update)))
             .child(me_panel)
     }

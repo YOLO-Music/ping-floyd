@@ -1,5 +1,6 @@
 //! Draws `ears`: the quick popover beside a clicked tile or voice row, and the voice part of a person card (the delay
 //! graph, Volume and Mute for me), which #998's card embeds.
+use crate::widgets::popover::popover;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -213,64 +214,45 @@ fn ears_popover(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
-    let (close, esc, profile) = (on.clone(), on.clone(), on.clone());
+    let (close, profile) = (on.clone(), on.clone());
     let id = vm.id.clone();
-    let mut body = div()
-        .id("ears-pop")
-        .role(Role::Dialog)
-        .aria_label(format!("{}: volume, mute", vm.name))
-        .occlude()
-        .w(gpui::rems(240. / 16.))
-        .rounded_lg()
-        .overflow_hidden()
-        .bg(rgb(pal().panel))
-        .text_color(rgb(pal().text))
-        .text_sm()
-        // stopped here, so a click on the tile that opened it closes it rather than opening it again
-        .on_mouse_down_out(move |_, w, cx| {
-            close(CallAction::CloseEars, w, cx);
-            cx.stop_propagation();
-        })
-        .on_key_down(move |e, w, cx| {
-            if e.keystroke.key == "escape" {
-                esc(CallAction::CloseEars, w, cx);
-                cx.stop_propagation();
-            }
-        })
-        .child(div().h(gpui::rems(6. / 16.)).bg(rgb(vm.color)))
-        .child(
-            div()
-                .p_2()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .size(gpui::rems(28. / 16.))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(rgb(vm.color))
-                        .text_color(rgb(ink_on(vm.color)))
-                        .child(vm.initial.clone()),
+    let mut body = popover("ears-pop", format!("{}: volume, mute", vm.name), move |w, cx| {
+        close(CallAction::CloseEars, w, cx);
+    })
+    .child(div().h(gpui::rems(6. / 16.)).bg(rgb(vm.color)))
+    .child(
+        div()
+            .p_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .size(gpui::rems(28. / 16.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(vm.color))
+                    .text_color(rgb(ink_on(vm.color)))
+                    .child(vm.initial.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(vm.name.clone()),
+            )
+            .child(
+                pressed(
+                    lamp("ears-profile", "Profile", format!("{}'s profile", vm.name), None),
+                    move |w, cx| profile(CallAction::OpenProfile(id.clone()), w, cx),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(vm.name.clone()),
-                )
-                .child(
-                    pressed(
-                        lamp("ears-profile", "Profile", format!("{}'s profile", vm.name), None),
-                        move |w, cx| profile(CallAction::OpenProfile(id.clone()), w, cx),
-                    )
-                    .track_focus(first),
-                ),
-        );
+                .track_focus(first),
+            ),
+    );
     let mut rows = div().px_2().pb_2().flex().flex_col().gap_2();
     for f in &vm.faders {
         rows = rows.child(fader_row(

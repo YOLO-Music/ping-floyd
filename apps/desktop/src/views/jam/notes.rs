@@ -496,7 +496,7 @@ impl JamView {
                     })),
             )
             .child(self.lyrics_block(&s.text, cx))
-            .child(list)
+            .child(crate::widgets::scroll("jam-notes-bar", list))
             .children(what.map(|w| {
                 div()
                     .flex()
@@ -567,7 +567,8 @@ impl JamView {
                     }),
             )
             .when(!shown.is_empty(), |d| {
-                d.child(
+                d.child(crate::widgets::scroll(
+                    "jam-lyrics-bar",
                     div()
                         .id("jam-lyrics-text")
                         .px_2()
@@ -575,7 +576,7 @@ impl JamView {
                         .max_h(u(120.))
                         .overflow_y_scroll()
                         .child(shown),
-                )
+                ))
             })
     }
 

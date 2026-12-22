@@ -1,5 +1,6 @@
 //! The mixer in its own window (#957): strips side by side in a lane that scrolls sideways, To call (the master)
 //! on the right, meters at 30 Hz. It draws `pf-core`'s `MixerVm` and sends `MixerCommand`s; it decides nothing.
+pub(crate) use crate::widgets::lamp::lamp;
 mod daw;
 pub mod engine;
 mod friends;
@@ -30,7 +31,7 @@ use pf_proto::MemberId;
 use tokio::sync::{mpsc, watch};
 
 use self::engine::Engine;
-use self::meter::{Meter, Readout};
+use self::meter::Meter;
 pub use self::saved::FileStorage;
 use crate::palette::pal;
 use crate::views::ears::Track;
@@ -39,6 +40,7 @@ use crate::views::{
     UnreadPrev, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::widgets::a11y::{Announcer, FocusRule, disclosure, focus_ring};
+use crate::widgets::strip::readout_color;
 use crate::widgets::{TextInput, fader};
 
 const LIT: u32 = 0x00a6_e3a1;
@@ -74,6 +76,17 @@ pub struct MixerWiring {
 }
 
 pub use friends::{FriendsLink, carry_mute};
+
+/// What the last redraw showed ([`MixerWindow::drawn`]).
+#[derive(Default, PartialEq)]
+pub(crate) struct Drawn {
+    levels: Vec<i32>,
+    warned: (usize, Vec<u32>),
+    friends: usize,
+    drops: u64,
+    loss: Option<String>,
+    backing: pf_engine::Backing,
+}
 
 /// What's open under a strip or a slot (one at a time, like a popover).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +151,7 @@ pub struct MixerWindow {
     pub(crate) master: Meter,
     /// Protect's gain reduction this frame, dB (≤ 0).
     reduction: f32,
+    drawn: Drawn,
     pub(crate) open: Option<Open>,
     pub(crate) adding: bool,
     /// Add app's chooser, while open: the running apps (empty while looking), or why there are none.
@@ -383,6 +397,7 @@ impl MixerWindow {
             auto_db: vec![0.0; n],
             master: Meter::default(),
             reduction: 0.0,
+            drawn: Drawn::default(),
             open: None,
             adding: false,
             apps: None,
@@ -653,7 +668,45 @@ impl MixerWindow {
             self.lane
                 .set_offset(gpui::point((at.x + px(self.edge)).clamp(-max.x, px(0.)), at.y));
         }
-        cx.notify();
+        let drawn = self.drawn(now);
+        if self.drawn != drawn || self.edge != 0.0 {
+            self.drawn = drawn;
+            cx.notify();
+        }
+    }
+
+    /// What the meters and warnings show now, in steps a pixel or a readout can tell apart: the window redraws only
+    /// when it changes (friends leave it open while they play, and plug-ins want the CPU).
+    #[allow(clippy::cast_possible_truncation)] // dB, clamped at the bottom
+    fn drawn(&self, now: Instant) -> Drawn {
+        let step = |db: f64, per: f64| (db.max(-60.0) * per).round() as i32;
+        let mut levels = Vec::new();
+        for m in (self.meters.iter())
+            .chain([&self.master, &self.song.meter])
+            .chain(self.friend_meters.values())
+        {
+            let clip = i32::from(m.clipping(now));
+            levels.extend([step(m.now_db, 4.0), step(m.held_db, 4.0), step(m.max_db, 10.0), clip]);
+        }
+        // the gate's live level shows only in a strip's settings
+        if matches!(self.open, Some(Open::Settings(_))) {
+            levels.extend(self.inputs.iter().map(|d| step(*d, 4.0)));
+        }
+        levels.extend(self.auto_db.iter().map(|d| step(f64::from(*d), 10.0)));
+        levels.push(step(f64::from(self.reduction), 4.0));
+        let mut warned: Vec<_> = self.clips.keys().chain(self.hot.keys()).map(|id| id.0).collect();
+        warned.sort_unstable();
+        Drawn {
+            levels,
+            warned: (self.clips.len(), warned),
+            friends: self.friend_meters.len(),
+            drops: self.drops.0,
+            loss: self.loss.clone(),
+            backing: pf_engine::Backing {
+                peak: 0.0,
+                ..self.song.now
+            },
+        }
     }
 
     pub(crate) fn send(&self, c: MixerCommand) {
@@ -773,69 +826,6 @@ pub(crate) fn sends(
     }
 }
 
-/// A lamp: a switch a screen reader reads as on or off, lit in `color` when on.
-pub(crate) fn lamp(
-    id: impl Into<gpui::ElementId>,
-    label: String,
-    text: &'static str,
-    on: bool,
-    color: u32,
-) -> gpui::Stateful<gpui::Div> {
-    let named = label.clone();
-    div()
-        .id(id)
-        .debug_selector(move || named)
-        .role(Role::Switch)
-        .aria_label(label)
-        .aria_toggled(if on {
-            accesskit::Toggled::True
-        } else {
-            accesskit::Toggled::False
-        })
-        .focusable()
-        .tab_stop(true)
-        .flex_1()
-        .h(px(look::LAMP_H))
-        .rounded(px(6.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(gpui::rems(11. / 16.))
-        .font_weight(gpui::FontWeight::BOLD)
-        .border_1()
-        .map(|d| {
-            if on {
-                // lit: the colour over the strip, a ring and a glow
-                d.bg(gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(look::tint(color, 0.34), 0.),
-                    gpui::linear_color_stop(look::tint(color, 0.20), 1.),
-                ))
-                .border_color(look::tint(color, 0.6))
-                .shadow(vec![look::glow(color, 12., 0.4)])
-                .text_color(rgb(look::lamp_text(color)))
-            } else {
-                let (top, bottom) = if look::light() {
-                    (0xfb_fbfc, 0xe9_eaed)
-                } else {
-                    (0x3a_3c42, 0x2f_3136)
-                };
-                d.bg(gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(rgb(top), 0.),
-                    gpui::linear_color_stop(rgb(bottom), 1.),
-                ))
-                .border_color(rgb(look::line()))
-                .text_color(rgb(pal().muted))
-            }
-        })
-        // hover and press (instant: GPUI has no timed transitions), and the focus ring on a layer outside the lamp
-        .hover(move |s| s.border_color(look::tint(color, 0.8)))
-        .active(|s| s.opacity(0.85))
-        .focus_visible(|s| s.shadow(vec![look::ring()]))
-        .child(text)
-}
-
 /// A small labelled button.
 pub(crate) fn chip(id: impl Into<gpui::ElementId>, label: String, text: String) -> gpui::Stateful<gpui::Div> {
     chip_of(id, label).child(text)
@@ -862,14 +852,6 @@ fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui
         .text_size(gpui::rems(11. / 16.))
         .bg(rgb(pal().row));
     focus_ring(chip)
-}
-
-pub(crate) fn readout_color(r: Readout) -> u32 {
-    match r {
-        Readout::Plain => pal().muted,
-        Readout::Amber => look::ink(AMBER),
-        Readout::Red => look::ink(RED),
-    }
 }
 
 /// `#rrggbb` as a colour; anything else is the console's gray.
@@ -1049,7 +1031,7 @@ impl Render for MixerWindow {
             mixer.child(console(
                 self.open.is_some(),
                 compact,
-                lane,
+                crate::widgets::scroll_tracked("lane-bar", &self.lane, lane),
                 self.render_master(compact, cx),
             ))
         };
@@ -1449,10 +1431,10 @@ fn lane(compact: bool) -> gpui::Stateful<gpui::Div> {
 fn console(
     open: bool,
     compact: bool,
-    lane: gpui::Stateful<gpui::Div>,
+    lane: crate::widgets::Scrollbar,
     pinned: gpui::Stateful<gpui::Div>,
-) -> gpui::Stateful<gpui::Div> {
-    div()
+) -> crate::widgets::Scrollbar {
+    let rows = div()
         .id("rows")
         .flex_1()
         .min_h(px(0.))
@@ -1467,7 +1449,8 @@ fn console(
                 .flex()
                 .child(lane)
                 .child(pinned),
-        )
+        );
+    crate::widgets::scroll("rows-bar", rows)
 }
 
 fn track_chip(name: &'static str, strips: usize) -> impl IntoElement {

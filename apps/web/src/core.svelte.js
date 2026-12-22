@@ -120,6 +120,7 @@ function onAccount({ t, c }) {
   } else if (t === 'settingsChanged') {
     // read them again (today's reload), into the room the sign-in started from; a sign-in still to finish keeps it
     reloading = true;
+    if (signin.card) sessionStorage.card = JSON.stringify(signin.card);
     if (resume) return;
     if (sessionStorage.discordRejoin) sessionStorage.retry = sessionStorage.discordRejoin;
     delete sessionStorage.discordRejoin;
@@ -178,12 +179,8 @@ export async function start() {
   refreshLater();
   app.setNoise(mixer.noise);
   app.setInputDevice(localStorage.micId ?? '');
-  // an unplugged mic mid-call: take the one the browser falls back to, and say so (its track ends a moment after)
-  navigator.mediaDevices?.addEventListener('devicechange', () =>
-    setTimeout(async () => {
-      if (app.micLost() && (await setInputDevice(localStorage.micId ?? ''))) notice("Your microphone isn't plugged in: using the default one.");
-    }, 300)
-  );
+  // a mic unplugged (or plugged back in) mid-call: its track ends a moment after the event, or without one
+  navigator.mediaDevices?.addEventListener('devicechange', () => setTimeout(checkMic, 300));
   app.setOutputDevice(localStorage.outId ?? '');
   // browsers keep sound started outside a tap silent: the speaker path starts in every tap (a touch's pointerdown isn't one)
   addEventListener('pointerup', () => app.resumeAudio(), { capture: true });
@@ -234,12 +231,35 @@ export function setSpeaker(on) {
   app.setSpeaker(iphone && on);
 }
 /** Settings: the microphone the next join opens, and where friends are heard (a device id; '' is the default). */
-export const setInputDevice = (id) => app.setInputDevice(id).then(() => (chain.sync(), true), (e) => (notice(`Microphone: ${e?.message || e}`), false)); // in a call it switches now
+export const setInputDevice = (id) => app.setInputDevice(id).then(() => (watchMic(), chain.sync(), true), (e) => (notice(`Microphone: ${e?.message || e}`), false)); // in a call it switches now
+const watchMic = () => {
+  const track = app.micStream()?.getAudioTracks()[0];
+  if (track) track.onended = checkMic; // our own stop() doesn't fire it
+};
+let checkingMic = false;
+/** A dead mic gives way to the one the browser falls back to; the chosen one takes over again once it's listed. */
+async function checkMic() {
+  if (checkingMic) return;
+  checkingMic = true;
+  try {
+    const saved = localStorage.micId;
+    if (app.micLost()) {
+      if (await setInputDevice(saved ?? '')) notice("Your microphone isn't plugged in: using the default one.");
+      return;
+    }
+    const using = app.micStream()?.getAudioTracks()[0]?.getSettings().deviceId;
+    if (!saved || !using || using === saved) return;
+    const listed = (await navigator.mediaDevices.enumerateDevices().catch(() => [])).some((d) => d.kind === 'audioinput' && d.deviceId === saved);
+    if (listed) await setInputDevice(saved);
+  } finally {
+    checkingMic = false;
+  }
+}
 /** The output devices the browser lists (named once the mic was allowed). */
 export const outputDevices = async () => ((await navigator.mediaDevices?.enumerateDevices().catch(() => [])) ?? []).filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default');
 export const setOutputDevice = (id) => (app.setOutputDevice(id), chain.setSink(id));
 /** Opens the mic, in the tap that joins voice; rejects in the browser's words. */
-export const openMic = async () => (await app.openMic(), applyTrim());
+export const openMic = async () => (await app.openMic(), watchMic(), applyTrim());
 /** The To call strip's Trim in dB (±24, kept per device): the mixer's input gain; 0 sends the mic direct. With Auto level
  * on (kept per device) the gain is the rider's, -12 to +24, and Trim is left as it was for when Auto goes off. */
 const num = (k, d, lo, hi) => Math.max(lo, Math.min(hi, Number(localStorage[k] ?? d) || (localStorage[k] === '0' ? 0 : d)));
@@ -309,16 +329,26 @@ const keepScenes = (list) => {
   put('scenes', JSON.stringify(kept));
   return true;
 };
+const inputNow = () => ({ label: 'To call', trim: mixer.trim, muted: !!me()?.muted, send: mixer.send, ...(mixer.pan && { pan: mixer.pan }), ...(mixer.gate && { gate: true }), threshold: mixer.threshold });
+const toCall = (scene) => scene?.inputs?.find((x) => x.label === 'To call') ?? scene?.inputs?.find((x) => x.send);
+/** Whether loading a scene would lose something: the mix as it is now is in no saved scene. */
+export const mixUnsaved = () => {
+  const n = inputNow();
+  const same = (s) => {
+    const i = toCall(s);
+    return !!i && (i.trim ?? 0) === n.trim && !!i.muted === n.muted && (i.send !== false) === n.send && (i.pan ?? 0) === (n.pan ?? 0) && !!i.gate === !!n.gate && (i.threshold ?? -50) === n.threshold && (s.protect ?? mixer.protect) === mixer.protect;
+  };
+  return !scenes.list.some(same);
+};
 export const saveScene = (name) => {
-  const input = { label: 'To call', trim: mixer.trim, muted: !!me()?.muted, send: mixer.send, ...(mixer.pan && { pan: mixer.pan }), ...(mixer.gate && { gate: true }), threshold: mixer.threshold };
+  const input = inputNow();
   return keepScenes([...scenes.list, { id: uuid(), name: name.trim() || `Scene ${scenes.list.length + 1}`, at: Date.now(), inputs: [input], protect: mixer.protect }]);
 };
 export const renameScene = (id, name) => !!name.trim() && keepScenes(scenes.list.map((s) => (s.id === id ? { ...s, name: name.trim() } : s)));
 export const deleteScene = (id) => keepScenes(scenes.list.filter((s) => s.id !== id));
 export function loadScene(id) {
   const scene = scenes.list.find((s) => s.id === id);
-  const inputs = scene?.inputs ?? [];
-  const i = inputs.find((x) => x.label === 'To call') ?? inputs.find((x) => x.send);
+  const i = toCall(scene);
   if (!i) return;
   setTrim(i.trim ?? 0);
   setMix({ send: i.send !== false, pan: i.pan ?? 0, gate: !!i.gate, threshold: i.threshold ?? -50, ...(typeof scene.protect === 'boolean' && { protect: scene.protect }) });

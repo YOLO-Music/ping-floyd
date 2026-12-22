@@ -72,6 +72,12 @@ pub(super) fn board_sound_plays(me: Option<&MemberId>, from: &MemberId, friends_
     me == Some(from) || friends_on
 }
 
+/// `played / whole`. The whole is rounded as the room's "Riff (m:ss)" text is, and reached at the end.
+fn times(at: f64, length: f64) -> String {
+    let whole = length.round();
+    format!("{} / {}", clock(if at >= length { whole } else { at }), clock(whole))
+}
+
 /// `m:ss`.
 fn clock(secs: f64) -> String {
     let s = secs.max(0.) as u64;
@@ -591,7 +597,7 @@ fn time_text(failed: bool, busy: bool, at: f64, length: f64) -> String {
     } else if busy {
         "Loading…".to_owned()
     } else {
-        format!("{} / {}", clock(at), clock(length))
+        times(at, length)
     }
 }
 
@@ -872,6 +878,8 @@ mod tests {
     fn names_and_times() {
         assert_eq!(file_name("https://www.myinstants.com/media/sounds/a b-1.mp3"), "ab-1");
         assert_eq!(clock(65.4), "1:05");
+        assert_eq!(times(0., 7.6), "0:00 / 0:08");
+        assert_eq!(times(7.6, 7.6), "0:08 / 0:08");
     }
 
     #[test]

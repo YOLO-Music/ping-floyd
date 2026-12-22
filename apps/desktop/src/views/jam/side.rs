@@ -476,7 +476,9 @@ impl JamView {
                             ),
                         ),
                 )
-                .child(
+                .child(crate::widgets::scroll_tracked(
+                    "jam-chat-bar",
+                    &self.sc.scroll,
                     div()
                         .id("jam-chat-list")
                         .role(Role::List)
@@ -494,7 +496,7 @@ impl JamView {
                                     .child("Nothing here yet. Say something about the song."),
                             )
                         }),
-                )
+                ))
                 .children(bar)
                 .child(div().p_2().child(self.sc.input.clone())),
         )

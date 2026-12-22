@@ -267,24 +267,7 @@ pub(crate) fn byline(
     })
 }
 
-/// A tooltip's text.
-struct Tip(SharedString);
-
-impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .bg(rgb(pal().bg))
-            .text_color(rgb(pal().text))
-            .child(self.0.clone())
-    }
-}
-
-pub(crate) fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
-    let text = text.into();
-    move |_, cx| cx.new(|_| Tip(text.clone())).into()
-}
+pub(crate) use crate::widgets::tooltip::tip;
 
 impl PeopleUi {
     pub fn new(settings: &std::path::Path, cx: &mut Context<Shell>) -> Self {
@@ -596,7 +579,7 @@ impl Shell {
                 }));
             }
         }
-        out
+        crate::widgets::scroll("members-bar", out)
     }
 
     /// Your own row: picture (the status menu), name (click to rename) and status line.

@@ -3039,7 +3039,7 @@ impl JamView {
 
     /// The selection's tools on one row (Logic's region inspector): gain, fades, split, join, delete.
     #[allow(clippy::too_many_lines)] // the selection's tools on one row
-    fn render_region_bar(&self, s: &Song, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+    fn render_region_bar(&self, s: &Song, cx: &mut Context<Self>) -> Option<crate::widgets::Scrollbar> {
         if self.read_only() {
             return None;
         }
@@ -3161,7 +3161,8 @@ impl JamView {
                     .text_color(rgb(pal().error))
                     .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
             );
-        Some(
+        Some(crate::widgets::scroll(
+            "jam-region-scroll",
             div()
                 .id("jam-region-bar")
                 .flex()
@@ -3169,7 +3170,7 @@ impl JamView {
                 .overflow_x_scroll()
                 .bg(rgb(pal().panel))
                 .child(tools),
-        )
+        ))
     }
 
     /// A track's header: its colour, name and maker, REC while someone records on it; M (the song's), S (yours), R

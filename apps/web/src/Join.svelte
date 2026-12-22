@@ -7,9 +7,12 @@
   import { version } from './whats-new.js';
   import { untrack } from 'svelte';
 
-  let address = $state(localStorage.address ?? '');
+  // what was typed before an account sign-in reloaded the page
+  const card = JSON.parse(sessionStorage.card ?? 'null');
+  delete sessionStorage.card;
+  let address = $state(card?.address ?? localStorage.address ?? '');
   let name = $state(localStorage.name ?? '');
-  let password = $state(saved.rooms.find((r) => r.address === localStorage.address)?.password ?? '');
+  let password = $state(card?.password ?? saved.rooms.find((r) => r.address === localStorage.address)?.password ?? '');
   let error = $state('');
   let guest = $state(!!localStorage.guest); // "Join a room another way", remembered per device
 

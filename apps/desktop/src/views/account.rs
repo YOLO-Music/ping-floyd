@@ -245,9 +245,14 @@ impl Shell {
         if s.keyless && s.pass.is_some() {
             let t = this.clone();
             let note = if s.pass == Some(true) {
-                "You signed in with Discord, so this device keeps your saved room passwords, admin keys and jam key to itself. Type your account password to sync them, encrypted."
+                "Type your account password to sync them, encrypted."
             } else {
-                "Your saved room passwords, admin keys and jam key stay on this device only. Choose a passphrase to sync them, encrypted, and type the same one on your other devices."
+                "Choose a passphrase to sync them, encrypted."
+            };
+            let why = if s.pass == Some(true) {
+                "You signed in with Discord, so this device keeps your saved room passwords, admin keys and jam key to itself until you sync them."
+            } else {
+                "Your saved room passwords, admin keys and jam key stay on this device only. Type the same passphrase on your other devices."
             };
             col = col
                 .child(
@@ -255,7 +260,15 @@ impl Shell {
                         .font_weight(FontWeight::BOLD)
                         .child("Protect saved room passwords"),
                 )
-                .child(div().text_color(rgb(p.muted)).child(note))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .text_color(rgb(p.muted))
+                        .child(note)
+                        .child(super::settings::info("sync-help", why)),
+                )
                 .child(field("Account password or passphrase", &u.phrase))
                 .child(quiet("account-unlock", "Sync them").on_click(move |_, _, cx| {
                     t.update(cx, |sh, cx| {
