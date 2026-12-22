@@ -177,7 +177,8 @@ impl JamView {
         let (id, name) = (t.id.clone(), t.name.clone());
         div()
             .id(SharedString::from(format!("jam-name-{}", t.id)))
-            .flex_shrink_0()
+            .min_w(u(0.))
+            .truncate()
             .text_size(u(13.))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .child(name.clone())
