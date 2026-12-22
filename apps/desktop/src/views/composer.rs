@@ -26,6 +26,21 @@ mod pop;
 
 /// "Typing" goes to the room at most this often (chat-send.ts).
 const TYPING_EVERY: Duration = Duration::from_secs(3);
+/// When "typing" last went to the room, for a message box (a channel's, and the song chat's).
+#[derive(Debug, Default)]
+pub(in crate::views) struct TypingNote(Option<Instant>);
+
+impl TypingNote {
+    /// The note to send `channel` now that its box reads `text`, if one is due: not for an empty box or a command.
+    pub(in crate::views) fn typed(&mut self, channel: String, text: &str) -> Option<Command> {
+        if text.trim().is_empty() || text.starts_with('/') || self.0.is_some_and(|t| t.elapsed() < TYPING_EVERY) {
+            return None;
+        }
+        self.0 = Some(Instant::now());
+        Some(Command::Typing { channel })
+    }
+}
+
 /// What a pick in the emoji picker does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PickFor {
@@ -49,8 +64,7 @@ pub(super) struct Compose {
     bar: bool,
     /// The suggestion list, while open.
     pop: Option<pop::Pop>,
-    /// When "typing" last went to the room.
-    typing_sent: Option<Instant>,
+    typing_sent: TypingNote,
     /// Every room's drafts, and their file.
     drafts: Drafts,
     file: PathBuf,
@@ -78,7 +92,7 @@ impl Compose {
         Self {
             bar: false,
             pop: None,
-            typing_sent: None,
+            typing_sent: TypingNote::default(),
             drafts,
             file,
             recall: None,
@@ -206,16 +220,11 @@ impl Shell {
             self.keep_draft(&text);
         }
         self.suggest(cx);
-        if text.trim().is_empty()
-            || text.starts_with('/')
-            || self.room.phase != Phase::Joined
-            || self.compose.typing_sent.is_some_and(|t| t.elapsed() < TYPING_EVERY)
-        {
+        if self.room.phase != Phase::Joined {
             return;
         }
-        if let Some(channel) = self.open_name() {
-            self.compose.typing_sent = Some(Instant::now());
-            self.send_command(Command::Typing { channel });
+        if let Some(c) = self.open_name().and_then(|n| self.compose.typing_sent.typed(n, &text)) {
+            self.send_command(c);
         }
     }
 

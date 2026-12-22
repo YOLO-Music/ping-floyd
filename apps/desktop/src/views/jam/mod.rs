@@ -8,6 +8,8 @@
 #![allow(clippy::many_single_char_names, clippy::float_cmp)]
 mod add_track;
 mod bounce;
+#[cfg(test)]
+mod chat_tests;
 mod ids;
 mod inspector;
 mod instrument;

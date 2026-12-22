@@ -8,7 +8,10 @@
   import { ui } from './page.svelte.js';
   import { draftOf, keepDraft } from './drafts.svelte.js';
   import { longpress } from './longpress.js';
-  import Sheet from './ui/Sheet.svelte';
+  import MessageMenu from './MessageMenu.svelte';
+  import PollCard from './PollCard.svelte';
+  import TypingLine from './TypingLine.svelte';
+  import { typer, reader } from './chatting.js';
   import Gifs from './Gifs.svelte';
   import Sticker from './Sticker.svelte';
   import { stickerOf } from './stickers.js';
@@ -19,8 +22,6 @@
   import { uploads, store, mine, urls } from './upload.svelte.js';
   import { streamDirect } from './direct.js';
 
-  const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🎉'];
-  const MORE = '😀 😁 🤣 😊 😍 🤩 😘 😎 🤔 🙄 😴 🥳 😭 😡 🤯 🥺 🙏 👏 🙌 💪 👀 🔥 ✨ 💯 ✅ ❌ 🎸 🥁 🎹 🎤 🎧 🎶 🍕 🍺 ☕ 💜'.split(' ');
 
   // an inbox conversation: it stays whichever room we're in, and `member` is set while they're in this one
   const dm = $derived(ui.view.kind === 'dm' && core.inbox.thread?.key === ui.view.with ? core.inbox.thread : null);
@@ -36,17 +37,17 @@
   let editing = $state(draft?.editing ?? null); // the message being edited
   $effect(() => keepDraft(conv, { text, reply, editing }));
   let actions = $state(null); // the message whose action sheet is open
-  let more = $state(false);
   let picking = $state(false); // the GIF picker
   let list = $state();
   let box = $state();
   let extras = $state(false); // a narrow phone: Aa, emoji and GIF are behind one button
 
   // read while we look at it (and the tab is visible): the dot on ☰ and the Chat tab clears
+  const reading = reader();
   $effect(() => {
-    if (ui.phone && ui.tab !== 'chat') return;
+    if (ui.phone && ui.tab !== 'chat') return reading.leave();
     if (!ui.visible) return;
-    if (channel?.unread) send('markRead', { channel: channel.name }); // a conversation: Inbox.svelte
+    if (channel) reading.see(channel); // a conversation: Inbox.svelte
   });
 
   // opens at the newest message and follows new ones, unless we've scrolled up to read (measured before the update,
@@ -61,12 +62,8 @@
     if (stick && list) list.scrollTop = list.scrollHeight;
   });
 
-  let typingAt = 0;
-  function oninput() {
-    if (!channel || box?.value.startsWith('/') || Date.now() - typingAt < 3000) return; // a command is no message
-    typingAt = Date.now();
-    send('typing', { channel: channel.name });
-  }
+  const typed = typer();
+  const oninput = () => channel && typed(channel.name, box?.value ?? '');
 
   const limit = $derived(dm ? 2000 : 4000); // a direct message's is the room's
   function submit(e) {
@@ -189,15 +186,6 @@
   function open(m, el) {
     el?.focus({ preventScroll: true }); // the sheet gives the focus back to the message
     actions = m;
-    more = false;
-  }
-  function close() {
-    actions = null;
-  }
-  function act(f) {
-    const m = actions;
-    close();
-    f(m);
   }
   const target = () => (dm ? null : channel?.name);
   const react = (m, emoji) => target() && m.id != null && send('react', { channel: target(), id: m.id, emoji });
@@ -447,11 +435,12 @@
           <Sticker {sticker} />
         {:else if g}
           <img class="pic gif" src={g.src} width={g.w} height={g.h} alt={g.q ? `GIF: ${g.q}` : 'GIF'} loading="lazy" referrerpolicy="no-referrer" />
-        {:else if m.text && !m.file && (!m.riff || m.edited)}<div class="text"><Rich text={m.text} />{#if m.edited}<span class="edited"> (edited)</span>{/if}</div>{/if}
+        {:else if m.text && !m.poll && !m.file && (!m.riff || m.edited)}<div class="text"><Rich text={m.text} />{#if m.edited}<span class="edited"> (edited)</span>{/if}</div>{/if}
         {#if m.image && /^data:image\/(jpeg|gif);/.test(m.image.src)}
           <img class="pic" src={m.image.src} width={m.image.w} height={m.image.h} alt="" />
         {/if}
         {#if m.pictured && !m.image}<p class="hint">Picture (not kept)</p>{/if}
+        {#if m.poll}<PollCard {m} channel={channel.name} />{/if}
         {#if m.riff}
           <Player src={m.riff.url} peaks={m.riff.peaks} length={m.riff.length} label="riff" />
         {/if}
@@ -507,9 +496,7 @@
   {#each Object.entries(uploads) as [id, u] (id)}
     <p class="file-status" role="status">Uploading {u.name}{u.pct == null ? '…' : ` ${u.pct}%`}</p>
   {/each}
-  <p class="typing" aria-live="polite">
-    {#if channel?.typing.length}{channel.typing.join(', ')} {channel.typing.length > 1 ? 'are' : 'is'} typing…{/if}
-  </p>
+  <TypingLine names={channel?.typing} />
   <form class="composer" bind:this={form} onsubmit={submit}>
     {#if sugg.length}
       <ul class="suggest" id="suggest" role="listbox" aria-label="Suggestions">
@@ -594,32 +581,19 @@
 {/if}
 
 {#if actions}
-  <Sheet label="Message actions" onclose={close}>
-    {#if !dm && actions.id != null}
-      <div class="msg-reacts" role="group" aria-label="React">
-        {#each QUICK as e (e)}<button class="react" onclick={() => act((m) => react(m, e))}>{e}</button>{/each}
-        <button class="react" aria-label="More reactions" aria-expanded={more} onclick={() => (more = !more)}><Icon name="plus" /></button>
-      </div>
-      {#if more}
-        <div class="msg-reacts more" role="group" aria-label="More reactions">
-          {#each MORE as e (e)}<button class="react" onclick={() => act((m) => react(m, e))}>{e}</button>{/each}
-        </div>
-      {/if}
-    {/if}
-    <div class="rows">
-      {#if !dm && actions.id != null}<button onclick={() => act(startReply)}>Reply</button>{/if}
-      <button onclick={() => act((m) => navigator.clipboard?.writeText(m.text))}>Copy text</button>
-      {#if !dm && actions.id != null}
-        <button onclick={() => act((m) => send('pin', { channel: channel.name, id: m.id, pinned: !m.pinned }))}>{actions.pinned ? 'Unpin' : 'Pin'}</button>
-        <button onclick={() => act((m) => send('markUnread', { channel: channel.name, id: m.id }))}>Mark unread</button>
-        <button onclick={() => act((m) => toggleSaved(channel.name, m))}>{isSaved(channel.name, actions.id) ? 'Remove from Saved' : 'Save for later'}</button>
-        {#if actions.mine && !actions.file}<button onclick={() => act(startEdit)}>Edit</button>{/if}
-        {#if actions.mine || admin}
-          <button class="danger" onclick={() => act((m) => (deleting = { channel: channel.name, id: m.id }))}>Delete</button>
-        {/if}
-      {/if}
-    </div>
-  </Sheet>
+  <MessageMenu
+    m={actions}
+    channel={target()}
+    saved={!dm && isSaved(channel.name, actions.id)}
+    onclose={() => (actions = null)}
+    onunread={reading.hold}
+    onreact={dm ? null : react}
+    onreply={dm ? null : startReply}
+    onpin={dm ? null : (m) => send('pin', { channel: channel.name, id: m.id, pinned: !m.pinned })}
+    onsave={dm ? null : (m) => toggleSaved(channel.name, m)}
+    onedit={!dm && actions.mine && !actions.file ? startEdit : null}
+    ondelete={!dm && (actions.mine || admin) ? (m) => (deleting = { channel: channel.name, id: m.id }) : null}
+  />
 {/if}
 
 {#if deleting}

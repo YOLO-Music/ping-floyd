@@ -3090,6 +3090,26 @@ try {
   await fill(a, '.song-chat input', 'nice bass');
   await a.evaluate(`$('.song-chat button[type=submit]').click()`);
   check('song chat: a message about the song shows in the song', await a.until(`return /nice bass/.test($('.song-chat').textContent)`, 10000));
+  // #1603: the typing line, polls and Mark unread, as in a channel's chat
+  const songChat = `jam:${fixture.id}`;
+  let typed;
+  do typed = await kim.next('typing', 5000);
+  while (typed && typed.channel !== songChat);
+  check('song chat: typing in it tells the room', !!typed);
+  await kim.send({ t: 'typing', channel: songChat });
+  check('song chat: who is typing', await a.until(`return /kim is typing…/.test($('.song-chat .typing')?.textContent)`, 5000));
+  // past the numbers of the messages deleted above: the room reuses them, and the app still counts those as ann's
+  for (const n of [1, 2, 3]) await kim.send({ t: 'chat', channel: songChat, text: `take ${n}` });
+  await kim.send({ t: 'chat', channel: songChat, text: 'Which ending?', poll: { question: 'Which ending?', options: ['Big', 'Fade'] } });
+  await a.until(`return !!$('.song-chat .poll')`, 10000);
+  await a.evaluate(`$$('.song-chat .poll button')[1]?.click()`);
+  check('song chat: a poll is a card and takes your vote', await a.until(`return /1 vote/.test($('.song-chat .poll')?.textContent) && $$('.song-chat .poll button')[1].getAttribute('aria-pressed') === 'true'`, 10000), await a.evaluate(`return $('.song-chat')?.textContent`));
+  const unread = `$('[data-row="song:${fixture.id}"]')?.classList.contains('unread')`;
+  await a.evaluate(`$$('.song-chat [aria-label="Message actions"]').at(-1)?.click()`);
+  await a.until(`return !!$('dialog .rows button')`, 5000);
+  await clickText(a, 'dialog .rows button', 'Mark unread');
+  await sleep(1000); // long enough for the open chat to read itself again, which it must not
+  check('song chat: Mark unread stays unread while you look', await a.evaluate(`return !!${unread}`), await a.evaluate(`return $('[data-row="song:${fixture.id}"]')?.outerHTML ?? 'no row'`));
   // a tablet (the computer's layout, under a finger): everything in the open song is 44 px, its fields 16 px
   const songOnTablet = async () => {
     const t = await page('tablet');
@@ -3120,7 +3140,7 @@ try {
     const sideTab = (name) => clickText(t, '.side-tabs button', name);
     await t.shot('web-tablet-song');
     check('tablet: an open song takes the main column (no sheet, no member list), wider than a sheet', await t.evaluate(`return !$('dialog[open]') && !$('.members') && !!$('.sidebar') && $('.main .song').getBoundingClientRect().width > 450 && $('.main .song').getBoundingClientRect().right <= innerWidth && !$('.top .title') && $('.main .song h2').textContent === 'Fixture'`), await t.evaluate(`return String($('.main .song')?.getBoundingClientRect().width)`));
-    const small = `const seen = $$('.main .song :is(button, input, textarea, select, [role=slider], a[href])').filter((e) => e.getClientRects().length);
+    const small = `const seen = $$('.main .song :is(button, input, textarea, select, [role=slider], a[href])').filter((e) => e.getClientRects().length && !e.matches('.tools-toggle:not(:focus-visible)')); // hidden under a finger, as the channel's
       return seen.map((e) => { const r = e.getBoundingClientRect(), f = parseFloat(getComputedStyle(e).fontSize), field = e.matches('input, textarea, select');
         return r.width < 43.5 || r.height < 43.5 || (field && f < 16) ? (e.getAttribute('aria-label') ?? e.textContent.trim().slice(0, 20)) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + (field ? ' ' + f + 'px' : '') : ''; }).filter(Boolean)`;
     const read = await t.evaluate(small);
