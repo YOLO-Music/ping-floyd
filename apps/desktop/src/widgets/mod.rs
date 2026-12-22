@@ -27,7 +27,7 @@ pub use icons::icon;
 pub use list::{list, list_picking, list_picking_with, virtual_list};
 pub use menu::{Menu, MenuItem, Tooltip};
 pub use scroll::{Scrollbar, scroll, scroll_list, scroll_tracked};
-pub use slider::{Slider, slider, slider_tinted};
+pub use slider::{Slider, slider, slider_capped, slider_tinted};
 pub use text_field::{TextInput, bind_keys as bind_text_field_keys};
 pub mod editor;
 pub use editor::{Editor, bind_keys as bind_editor_keys};

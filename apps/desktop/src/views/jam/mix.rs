@@ -9,17 +9,20 @@ use gpui::{
     AppContext as _, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*, px, rgb,
 };
 use pf_core::MAX_STRIPS;
-use pf_core::{JamRack, JamStripVm, MixerCommand, MixerVm, Plugin, SlotAt, StripId};
+use pf_core::{JamRack, JamStripVm, MixerCommand, MixerVm, Plugin, SlotAt};
 use serde_json::Value;
 
 use super::model::{volume_db, volume_op};
-use super::{INK, JamView, LIT, bar_well, btn, ibtn, lamp};
-use crate::mixer::look::{self, glow};
-use crate::mixer::meter::Meter;
+use super::{JamView, bar_well, btn, color_of, pan_op, pan_text, u};
+use crate::mixer::look;
+use crate::mixer::meter::{Meter, SILENT_DB};
 use crate::mixer::{DragSlot, Ghost};
 use crate::palette::pal;
-use crate::widgets::MenuItem;
+use crate::widgets::button::tool_btn;
 use crate::widgets::fader::{FADER_H, fader, scale};
+use crate::widgets::lamp::lamp;
+use crate::widgets::strip::{fader_value, fader_zone, foot, frame, head_name, pan_row, peak_readout, plate};
+use crate::widgets::{MenuItem, icon};
 
 const LOOKING: &str = "Looking for plug-ins: they show here once found.";
 
@@ -42,7 +45,6 @@ pub(super) struct Mix {
     pub(super) adding: Option<(String, String)>,
     plugins: Vec<Plugin>,
     /// The slot whose plug-in picker is open.
-    picking: Option<(StripId, usize)>,
     /// The engine's place of rack 0: right after the mixer's own strips.
     pub(super) first: usize,
     /// A meter per rack, fed at 30 Hz while Mix is on.
@@ -337,22 +339,33 @@ impl JamView {
         Some(
             bar_well()
                 .child(
-                    lamp("jam-wet", "Wet", "Wet: the take as everyone hears it", !dry, LIT).on_click(cx.listener(
-                        move |s, _, _, cx| {
-                            if s.mix.dry.contains(&a) {
-                                s.flip(&a, cx);
-                            }
-                        },
-                    )),
+                    lamp(
+                        "jam-wet",
+                        "Wet: the take as everyone hears it".to_owned(),
+                        "Wet",
+                        !dry,
+                        pal().accent,
+                    )
+                    .flex_none()
+                    .h(u(22.))
+                    .px(u(8.))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if s.mix.dry.contains(&a) {
+                            s.flip(&a, cx);
+                        }
+                    })),
                 )
                 .child(
                     lamp(
                         "jam-dry",
+                        "Dry: its dry copy, before the rack, through this track's rack (only you)".to_owned(),
                         "Dry",
-                        "Dry: its dry copy, before the rack, through this track's rack (only you)",
                         dry,
-                        LIT,
+                        pal().accent,
                     )
+                    .flex_none()
+                    .h(u(22.))
+                    .px(u(8.))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if !s.mix.dry.contains(&b) {
                             s.flip(&b, cx);
@@ -367,7 +380,6 @@ impl JamView {
         self.player.private(on);
         self.dry_sync();
         self.mix.meters.fill_with(Meter::default); // no stale peak from the last time it showed
-        self.mix.picking = None;
         self.mix_sync();
         cx.notify();
     }
@@ -440,12 +452,24 @@ impl JamView {
             })
         };
         let on = self.slot_bypassed(at);
-        let items = vec![
+        let slots = (self.mix.racks.iter().find(|r| r.id == at.strip)).map_or(0, |r| r.slots.len());
+        let to = |slot| MixerCommand::MoveInsert {
+            from: at,
+            to: SlotAt { slot, ..at },
+            copy: false,
+        };
+        let mut items = vec![
             act("Open the plug-in", MixerCommand::OpenEditor(at)),
             act("Bypass", MixerCommand::Bypass { at, on: !on }).checked(on),
             MenuItem::sub("Replace with", self.plugin_items("", Some(at), cx)),
             act("Remove", MixerCommand::Place { at, uid: None }).danger(),
         ];
+        if at.slot > 0 {
+            items.push(act("Move up", to(at.slot - 1)));
+        }
+        if at.slot + 1 < slots {
+            items.push(act("Move down", to(at.slot + 1)));
+        }
         self.open_menu("Insert", p, items, w, cx);
     }
 
@@ -493,24 +517,22 @@ impl JamView {
 
     /// The installed plug-ins as menu rows: into slot `at`, else onto `track`'s first free one.
     fn plugin_items(&self, track: &str, at: Option<SlotAt>, cx: &mut Context<Self>) -> Vec<MenuItem> {
-        if self.mix.plugins.is_empty() {
-            let me = cx.weak_entity();
-            return vec![
-                MenuItem::new("No plug-ins found", |_, _| {}),
-                MenuItem::new("Rescan plug-ins", move |_, cx| {
-                    me.update(cx, Self::rescan).ok();
-                }),
-            ];
-        }
         let me = cx.weak_entity();
-        (self.mix.plugins.iter())
+        let mut items: Vec<MenuItem> = (self.mix.plugins.iter())
             .map(|p| {
                 let (me, uid, track) = (me.clone(), p.uid.clone(), track.to_owned());
                 MenuItem::new(p.name.clone(), move |_, cx| {
                     me.update(cx, |s, cx| s.put_insert(&track, at, uid.clone(), cx)).ok();
                 })
             })
-            .collect()
+            .collect();
+        if items.is_empty() {
+            items.push(MenuItem::new("No plug-ins found", |_, _| {}));
+        }
+        items.push(MenuItem::new("Rescan plug-ins", move |_, cx| {
+            me.update(cx, Self::rescan).ok();
+        }));
+        items
     }
 
     fn put_insert(&mut self, track: &str, at: Option<SlotAt>, uid: String, cx: &mut Context<Self>) {
@@ -545,22 +567,22 @@ impl JamView {
         let on = self.mix.on;
         bar_well()
             .child(
-                ibtn(
+                tool_btn(
                     "jam-mode-jam",
-                    "audio-lines",
+                    "tracks",
                     "Jam: the song, with your own inserts",
                     !on,
-                    LIT,
+                    pal().accent,
                 )
                 .on_click(cx.listener(|s, _, _, cx| s.set_mix(false, cx))),
             )
             .child(
-                ibtn(
+                tool_btn(
                     "jam-mode-mix",
                     "sliders-vertical",
                     "Mix: every track through its own rack (only you)",
                     on,
-                    LIT,
+                    pal().accent,
                 )
                 .on_click(cx.listener(|s, _, _, cx| s.set_mix(true, cx))),
             )
@@ -571,17 +593,19 @@ impl JamView {
         if !self.mix.on {
             return None;
         }
+        // tall enough for a rack and a fader, never more than half the window and a bit
+        let tall = (f32::from(window.viewport_size().height) * 0.55).clamp(300., 470.);
         let mut row = div()
             .id("jam-console")
             .flex()
-            .gap(px(8.))
+            .gap(px(6.))
             .p_2()
-            .h(px(FADER_H + 60.))
+            .h(px(tall))
             .flex_none()
             .overflow_x_scroll()
-            .bg(rgb(pal().panel))
+            .bg(rgb(look::mix(pal().panel, 0x00_0000, 0.12)))
             .border_t_1()
-            .border_color(rgb(pal().row));
+            .border_color(rgb(look::line()));
         if self.mix.racks.is_empty() {
             let text = if self.mix.sent.as_ref().is_some_and(|(_, t)| !t.is_empty()) {
                 "Every strip is taken: the mixer runs 16 in all"
@@ -596,181 +620,203 @@ impl JamView {
         Some(crate::widgets::scroll("jam-console-bar", row))
     }
 
+    /// A track's strip, made of the mixer's parts: its name, inserts, pan, peak, fader and meter, M and S.
+    #[allow(clippy::too_many_lines)] // one strip, top to bottom
     fn console_strip(&self, n: usize, r: &JamStripVm, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (level, text) = self.console_level(n, r, window, cx);
-        let mut col = div()
-            .id(("jam-strip", n))
-            .overflow_y_scroll()
+        let id: Value = serde_json::from_str(&r.track).unwrap_or_default();
+        let found = (self.song.as_ref()).and_then(|s| {
+            let i = s.tracks.iter().position(|t| t.id == id)?;
+            Some((i, s.tracks[i].clone()))
+        });
+        let color = found.as_ref().map_or(pal().accent, |(i, t)| color_of(t, *i));
+        let mut rack = look::well()
+            .p(px(2.))
+            .id(("jam-rack", n))
             .flex()
             .flex_col()
-            .gap(px(4.))
             .flex_1()
-            .min_w(px(0.))
-            .child(div().text_size(px(12.)).truncate().child(r.name.clone()))
-            .child(div().text_size(px(11.)).text_color(rgb(pal().muted)).child(text))
-            .children(self.reamp_lamp(n, &serde_json::from_str(&r.track).unwrap_or_default(), cx));
+            .min_h(px(44.))
+            .overflow_y_scroll()
+            .gap(px(2.));
         for slot in r.slots.iter().take(r.slots_shown) {
-            let at = SlotAt {
-                strip: r.id,
-                slot: slot.index,
-            };
-            let id = n * 100 + slot.index;
-            // the mixer's drag (Alt copies) and its move up and down (#1187), on the same `MoveInsert`
-            let mut line = div()
-                .id(("jam-ins-row", id))
-                .flex()
-                .gap(px(2.))
-                .items_center()
-                .drag_over::<DragSlot>(|st, _, _, _| st.bg(look::tint(LIT, 0.25)))
-                .on_drop(cx.listener(move |s, d: &DragSlot, w, _| {
-                    s.player.mixer(MixerCommand::MoveInsert {
-                        from: d.0,
-                        to: at,
-                        copy: w.modifiers().alt,
-                    });
-                }));
-            match &slot.name {
-                Some(name) => {
-                    line = line
-                        .child(
-                            lamp(("jam-ins", id), "", &slot.label, !slot.bypass, LIT)
-                                .w(px(10.))
-                                .h(px(10.))
-                                .p_0()
-                                .on_click(cx.listener(move |s, _, _, _| {
-                                    let on = s.slot_bypassed(at);
-                                    s.player.mixer(MixerCommand::Bypass { at, on: !on });
-                                })),
-                        )
-                        .child(
-                            btn(("jam-ins-open", id), SharedString::from(name.clone()), &slot.label)
-                                .flex_1()
-                                .truncate()
-                                .text_size(px(11.))
-                                .when(slot.problem.is_some(), |d| d.text_color(rgb(0x00ff_6b6b)))
-                                .on_drag(DragSlot(at, SharedString::from(name.clone())), |d, _, _, cx| {
-                                    cx.new(|_| Ghost(d.1.clone(), LIT))
-                                })
-                                .on_click(cx.listener(move |s, _, _, _| s.player.mixer(MixerCommand::OpenEditor(at)))),
-                        )
-                        .when(slot.index > 0, |d| d.child(Self::move_insert(id, at, true, cx)))
-                        .when(slot.index + 1 < r.slots.len(), |d| {
-                            d.child(Self::move_insert(id, at, false, cx))
-                        })
-                        .child(
-                            ibtn(("jam-ins-swap", id), "chevron-down", "Swap the plug-in", false, LIT)
-                                .w(px(22.))
-                                .on_click(cx.listener(move |s, _, _, cx| s.pick(at, cx))),
-                        )
-                        .child(
-                            ibtn(("jam-ins-x", id), "x", "Remove the plug-in", false, LIT)
-                                .w(px(22.))
-                                .on_click(cx.listener(move |s, _, _, _| {
-                                    s.player.mixer(MixerCommand::Place { at, uid: None });
-                                })),
-                        );
-                }
-                None => {
-                    line = line.child(
-                        btn(("jam-ins-add", id), "+ Insert", &slot.label)
-                            .flex_1()
-                            .text_size(px(11.))
-                            .text_color(rgb(pal().muted))
-                            .on_click(cx.listener(move |s, _, _, cx| s.pick(at, cx))),
-                    );
-                }
-            }
-            col = col.child(line);
-            if self.mix.picking == Some((r.id, slot.index)) {
-                col = col.child(self.picker(at, cx));
-            }
+            rack = rack.child(Self::console_slot(n, r, slot.index, cx));
         }
-        div()
-            .flex()
-            .gap(px(4.))
-            .w(px(230.))
-            .flex_none()
-            .p_1()
-            .rounded(px(6.))
-            .bg(rgb(pal().row))
-            .child(crate::widgets::scroll(("jam-strip-bar", n), col))
-            .child(level)
-    }
-
-    /// A Console insert's ↑ or ↓: the mixer's `MoveInsert` to the slot above or below.
-    fn move_insert(id: usize, at: SlotAt, up: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let to = SlotAt {
-            slot: if up { at.slot.saturating_sub(1) } else { at.slot + 1 },
-            ..at
-        };
-        let (icon, tip) = if up {
-            ("chevron-up", "Move the plug-in up")
-        } else {
-            ("chevron-down", "Move the plug-in down")
-        };
-        ibtn(("jam-ins-move", id * 2 + usize::from(up)), icon, tip, false, LIT)
-            .w(px(18.))
-            .on_click(cx.listener(move |s, _, _, _| {
-                s.player.mixer(MixerCommand::MoveInsert {
-                    from: at,
-                    to,
-                    copy: false,
-                });
-            }))
-    }
-
-    /// A Console strip's fader (the track's volume for everyone), the dB scale and its meter; and the volume's text.
-    fn console_level(
-        &self,
-        n: usize,
-        r: &JamStripVm,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> (gpui::Div, String) {
-        let id: Value = serde_json::from_str(&r.track).unwrap_or_default();
-        let track = (self.song.as_ref()).and_then(|s| s.tracks.iter().find(|t| t.id == id).cloned());
-        let vol = track.as_ref().map_or(0.0, volume_db).max(-60.0);
+        let mut col = frame(("jam-strip", n), color)
+            .w(px(124.))
+            .h_full()
+            .child(div().flex().child(head_name(div()).child(r.name.clone())))
+            .children(self.reamp_lamp(n, &id, cx))
+            .child(rack);
+        let vol = found.as_ref().map_or(0.0, |(_, t)| volume_db(t)).max(-60.0);
         let text = crate::views::ears::db_text(vol as f32);
-        let me = cx.weak_entity();
-        let fader = fader(
-            ("jam-fader", n),
-            &format!("{} volume for everyone", r.name),
-            vol,
-            TOP_DB,
-            &text,
-            None,
-            LIT,
-            move |v, _, cx| {
-                me.update(cx, |s, _| {
-                    if let Some(t) = track.as_ref().filter(|_| !s.read_only()) {
-                        s.send(pf_core::jam::state::JamCmd::Op(volume_op(t, v)));
-                    }
-                })
-                .ok();
-            },
-            window,
-            cx,
-        );
-        let m = self.mix.meters.get(n).cloned().unwrap_or_default();
+        let meter = self.mix.meters.get(n).cloned().unwrap_or_default();
+        let Some((i, track)) = found else { return col };
+        let (mute, solo) = self.track_lamps(&track, ("jam-mix-mute", "jam-mix-solo"), ("Mute", "Solo"), i, cx);
+        let pan = {
+            let (me, t) = (cx.weak_entity(), track.clone());
+            crate::mixer::knob::knob(
+                ("jam-mix-pan", n),
+                &format!("{} pan for everyone (centre is 0)", r.name),
+                t.pan,
+                move |v, _, cx| {
+                    me.update(cx, |s, _| {
+                        if !s.read_only() {
+                            s.send(pf_core::jam::state::JamCmd::Op(pan_op(&t, v)));
+                        }
+                    })
+                    .ok();
+                },
+                window,
+                cx,
+            )
+        };
+        let level = {
+            let (me, t) = (cx.weak_entity(), track.clone());
+            fader(
+                ("jam-fader", n),
+                &format!("{} volume for everyone", r.name),
+                vol,
+                TOP_DB,
+                &text,
+                None,
+                color,
+                move |v, _, cx| {
+                    me.update(cx, |s, _| {
+                        if !s.read_only() {
+                            s.send(pf_core::jam::state::JamCmd::Op(volume_op(&t, v)));
+                        }
+                    })
+                    .ok();
+                },
+                window,
+                cx,
+            )
+        };
         let bar = look::meter(
             ("jam-meter", n),
             format!("{} level", r.name),
-            m.now_db,
-            m.held_db,
-            m.clipping(Instant::now()),
+            meter.now_db,
+            meter.held_db,
+            meter.clipping(Instant::now()),
             TOP_DB,
             look::METER_W,
             FADER_H,
         );
-        let level = div()
+        col = col
+            .child(
+                pan_row().justify_center().child(pan).child(
+                    div()
+                        .w(px(40.))
+                        .text_size(u(11.))
+                        .text_color(rgb(pal().muted))
+                        .child(pan_text(track.pan)),
+                ),
+            )
+            .child(
+                peak_readout(("jam-peak", n), &r.name, &meter).on_click(cx.listener(move |s, _, _, cx| {
+                    if let Some(m) = s.mix.meters.get_mut(n) {
+                        m.max_db = SILENT_DB;
+                    }
+                    cx.notify();
+                })),
+            )
+            .child(
+                fader_zone(look::FADER_YIELDS)
+                    .child(level)
+                    .child(scale(TOP_DB))
+                    .child(bar),
+            )
+            .child(
+                foot(true)
+                    .h_auto()
+                    .child(div().flex().child(fader_value(text)))
+                    .child(div().flex().gap_1().child(mute).child(solo))
+                    .child(plate(r.name.clone(), color)),
+            );
+        col
+    }
+
+    /// One insert slot of a Mix strip: a filled one has its bypass lamp, its name (click: the editor; drag to move)
+    /// and its menu; an empty one adds.
+    fn console_slot(n: usize, r: &JamStripVm, index: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(slot) = r.slots.iter().find(|s| s.index == index) else {
+            return div().into_any_element();
+        };
+        let at = SlotAt {
+            strip: r.id,
+            slot: index,
+        };
+        let id = n * 100 + index;
+        // the mixer's drag (Alt copies), on the same `MoveInsert`
+        let line = div()
+            .id(("jam-ins-row", id))
             .flex()
             .flex_none()
-            .h(px(FADER_H))
+            .h(u(22.))
             .gap(px(2.))
-            .child(fader)
-            .child(scale(TOP_DB))
-            .child(bar);
-        (level, text)
+            .items_center()
+            .drag_over::<DragSlot>(|st, _, _, _| st.bg(look::tint(pal().accent, 0.25)))
+            .on_drop(cx.listener(move |s, d: &DragSlot, w, _| {
+                s.player.mixer(MixerCommand::MoveInsert {
+                    from: d.0,
+                    to: at,
+                    copy: w.modifiers().alt,
+                });
+            }));
+        let Some(name) = &slot.name else {
+            return line
+                .child(
+                    btn(("jam-ins-add", id), "", &slot.label)
+                        .flex_1()
+                        .justify_center()
+                        .bg(gpui::transparent_black())
+                        .border_1()
+                        .border_color(look::tint(pal().muted, 0.35))
+                        .child(icon("plus", 12., rgb(pal().muted)))
+                        .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
+                            let items = s.plugin_items("", Some(at), cx);
+                            s.open_menu("Add an insert", e.position(), items, w, cx);
+                        })),
+                )
+                .into_any_element();
+        };
+        line.child(
+            lamp(("jam-ins", id), slot.label.clone(), "", !slot.bypass, look::LED_GREEN)
+                .flex_none()
+                .w(px(12.))
+                .h(px(12.))
+                .on_click(cx.listener(move |s, _, _, _| {
+                    let on = s.slot_bypassed(at);
+                    s.player.mixer(MixerCommand::Bypass { at, on: !on });
+                })),
+        )
+        .child(
+            btn(("jam-ins-open", id), SharedString::from(name.clone()), &slot.label)
+                .flex_1()
+                .min_w(px(0.))
+                .px_1()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .when(slot.problem.is_some(), |d| {
+                    d.text_color(rgb(look::ink(crate::palette::RED)))
+                })
+                .on_drag(DragSlot(at, SharedString::from(name.clone())), |d, _, _, cx| {
+                    cx.new(|_| Ghost(d.1.clone(), pal().accent))
+                })
+                .on_click(cx.listener(move |s, _, _, _| s.player.mixer(MixerCommand::OpenEditor(at)))),
+        )
+        .child(
+            btn(
+                ("jam-ins-menu", id),
+                "",
+                &format!("{}: move, swap or remove", slot.label),
+            )
+            .flex_none()
+            .px(px(2.))
+            .child(icon("chevron-down", 12., rgb(pal().muted)))
+            .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| s.insert_menu(at, e.position(), w, cx))),
+        )
+        .into_any_element()
     }
 
     /// Rebounce (today's #514): the region through its track's rack, offline, into a new take of its folder. It
@@ -896,12 +942,12 @@ impl JamView {
             NOT_DRY
         };
         Some(
-            ibtn(
+            tool_btn(
                 "jam-rebounce",
                 "refresh-cw",
                 tip,
                 self.mix.rebouncing.as_ref() == Some(&c),
-                LIT,
+                pal().accent,
             )
             .when(!dry, |d| d.opacity(0.45))
             .on_click(cx.listener(move |s, _, _, cx| s.rebounce(&t, &c, cx))),
@@ -918,12 +964,13 @@ impl JamView {
         Some(
             lamp(
                 ("jam-reamp", n),
+                "Re-amp this track: its takes play their dry copies through this rack (only you)".to_owned(),
                 "Re-amp",
-                "Re-amp this track: its takes play their dry copies through this rack (only you)",
                 self.reamped(&track),
-                LIT,
+                pal().accent,
             )
-            .text_size(px(11.))
+            .flex_none()
+            .h(u(22.))
             .on_click(cx.listener(move |s, _, _, cx| s.reamp(&track, cx))),
         )
     }
@@ -933,53 +980,6 @@ impl JamView {
             .find(|r| r.id == at.strip)
             .and_then(|r| r.slots.get(at.slot))
             .is_some_and(|s| s.bypass)
-    }
-
-    fn pick(&mut self, at: SlotAt, cx: &mut Context<Self>) {
-        let k = (at.strip, at.slot);
-        self.mix.picking = (self.mix.picking != Some(k)).then_some(k);
-        cx.notify();
-    }
-
-    /// The installed plug-ins as chips: one click puts it in the slot.
-    fn picker(&self, at: SlotAt, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut chips = div().flex().flex_wrap().gap(px(3.)).max_h(px(90.)).overflow_hidden();
-        if self.mix.plugins.is_empty() {
-            chips = chips
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(pal().muted))
-                        .child("No plug-ins found"),
-                )
-                .child(
-                    btn("jam-rescan", "Rescan", "Rescan plug-ins")
-                        .py_0()
-                        .text_size(px(11.))
-                        .on_click(cx.listener(|s, _, _, cx| s.rescan(cx))),
-                );
-        }
-        for (i, p) in self.mix.plugins.iter().enumerate() {
-            let uid = p.uid.clone();
-            chips = chips.child(
-                btn(
-                    ("jam-pick", i),
-                    SharedString::from(p.name.clone()),
-                    &format!("Put {} here", p.name),
-                )
-                .text_size(px(11.))
-                .hover(|d| d.bg(rgb(LIT)).text_color(rgb(INK)).shadow(vec![glow(LIT, 6., 0.3)]))
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.player.mixer(MixerCommand::Place {
-                        at,
-                        uid: Some(uid.clone()),
-                    });
-                    s.mix.picking = None;
-                    cx.notify();
-                })),
-            );
-        }
-        chips
     }
 }
 
