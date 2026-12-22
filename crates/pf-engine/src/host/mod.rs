@@ -47,7 +47,7 @@ use strips::same_rack;
 
 /// How often the main thread drops garbage, copies meters and pumps editor windows when no request comes.
 pub(crate) const TICK: Duration = Duration::from_millis(5);
-/// The timer that runs light requests and the heartbeat inside modal loops (Windows).
+/// The timer that runs light requests and the heartbeat inside modal loops.
 const TIMER_MS: u32 = 10;
 /// How often plug-in states are read for the app.
 /// shortcut: every plug-in's whole state every 2 s, compared byte for byte; fine for a rack's handful, upgrade
@@ -151,8 +151,6 @@ struct Host {
     jam: jam::Control,
     /// The backing track (the Song strip).
     backing: crate::backing::Control,
-    /// Rebounces under way.
-    renders: Vec<crate::render::Running>,
     /// What plays into each aux slot, and what runs for it while a device does.
     aux: [Option<AuxSource>; AUX],
     sides: [Option<Side>; AUX],
@@ -270,7 +268,6 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         polled: Instant::now(),
         jam: jam::Control::start()?,
         backing: crate::backing::Control::start()?,
-        renders: Vec::new(),
         aux: [const { None }; AUX],
         sides: [const { None }; AUX],
         reopened: [None; AUX],
@@ -290,7 +287,7 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         );
     }
     // AppKit's launch (Mac) takes ~300 ms, seconds under load: here, before the first beat, it has the start-up's
-    // watchdog time, and no request waits through it with a device open (#1267: a hang kill lost a rebounce)
+    // watchdog time, and no request waits through it with a device open (#1267)
     os::pump_windows();
     host.borrow_mut().emit(&EngineEvent::Ready);
     loop {

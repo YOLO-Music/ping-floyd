@@ -549,7 +549,7 @@ fn slots_take_any_plug_in_bypass_reorder_move_copy_and_are_saved() {
         let uid = "VST3-fuzz".into();
         m.apply(
             C::SlotState {
-                strip: 1,
+                id: 1,
                 slot,
                 uid,
                 state: state.into(),
@@ -3407,7 +3407,7 @@ fn racks_saved_to_the_account_start_another_computer_and_keep_what_it_lacks() {
         );
         m.apply(
             C::SlotState {
-                strip: 0,
+                id: 0,
                 slot,
                 uid: uid.into(),
                 state: "x".repeat(size),
@@ -4147,8 +4147,9 @@ fn a_jam_tracks_instrument_sits_first_keeps_its_state_and_goes_with_the_tracks_s
     }
     assert_eq!(uids(&m), [some("VST3-a"), some("VST3-fuzz"), None]);
     // its state is saved with the track, and a song opened again has it
+    let jam_id = strips(&out)[1].id;
     let state = |t: &str| C::SlotState {
-        strip: 1,
+        id: jam_id,
         slot: 0,
         uid: "VST3-a".into(),
         state: t.into(),
