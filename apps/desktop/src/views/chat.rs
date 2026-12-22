@@ -759,7 +759,10 @@ fn message_row(
                 .aria_label("Show the message this replies to")
                 .text_size(gpui::rems(12. / 16.))
                 .text_color(rgb(pal().muted))
-                .child(format!("↪ {}: {}", r.name, r.text))
+                .flex()
+                .gap_1()
+                .child(crate::widgets::icon("reply", 12., rgb(pal().muted)))
+                .child(div().min_w(px(0.)).child(format!("{}: {}", r.name, r.text)))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     t.update(cx, |s, cx| s.jump_to(&id, cx)).ok();

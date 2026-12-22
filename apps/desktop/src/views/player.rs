@@ -17,10 +17,10 @@ use pf_engine::{Kind, Sound};
 use pf_proto::{BoardReq, MemberId};
 
 use super::{Shell, pal};
+use crate::widgets::button::icon_btn;
 use crate::widgets::{
     TextInput,
     a11y::{focus_ring, reduced_motion},
-    icon,
 };
 
 const RATE: usize = 48_000;
@@ -471,26 +471,6 @@ fn fetch_decode(url: &str, dir: &std::path::Path, name: &str, ext: &str, cut: us
 
 // ---------- the views
 
-fn round(id: impl Into<gpui::ElementId>, label: &'static str, glyph: &'static str) -> gpui::Stateful<gpui::Div> {
-    focus_ring(
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label)
-            .focusable()
-            .tab_stop(true)
-            .cursor_pointer()
-            .size(rems(32. / 16.))
-            .flex_none()
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(pal().accent)),
-    )
-    .child(icon(glyph, 16., rgb(pal().on_accent)))
-}
-
 /// A riff's card in chat: play or pause, its peaks as the bar (click one to seek there) and the time.
 pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<Shell>) -> AnyElement {
     let mine = now.blob.as_deref() == Some(r.blob.as_str());
@@ -509,7 +489,7 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
     };
     let (t, rr) = (this.clone(), r.clone());
     let (keys, rk) = (this.clone(), r.clone());
-    let button = round(SharedString::from(format!("riff-play-{key}")), label, glyph)
+    let button = icon_btn(SharedString::from(format!("riff-play-{key}")), glyph, label, None)
         .on_click(move |_, _, cx| {
             let rr = rr.clone();
             t.update(cx, |s, cx| s.riff_press(&rr, cx)).ok();
@@ -663,23 +643,22 @@ fn board_body(s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) -> AnyElem
         let on = s.player.edit;
         let t = t.clone();
         head = head.child(
-            round("board-edit", "Edit", "pencil")
-                .aria_toggled(on.into())
-                .bg(rgb(if on { pal().accent } else { pal().row }))
-                .on_click(move |_, _, cx| {
-                    t.update(cx, |s, cx| {
-                        s.player.edit = !s.player.edit;
-                        cx.notify();
-                    })
-                    .ok();
-                }),
+            icon_btn("board-edit", "pencil", "Edit", Some(on)).on_click(move |_, _, cx| {
+                t.update(cx, |s, cx| {
+                    s.player.edit = !s.player.edit;
+                    cx.notify();
+                })
+                .ok();
+            }),
         );
     }
     if playing {
         let t = t.clone();
-        head = head.child(round("board-stop", "Stop", "square").on_click(move |_, _, cx| {
-            t.update(cx, Shell::stop_board).ok();
-        }));
+        head = head.child(
+            icon_btn("board-stop", "square", "Stop", None).on_click(move |_, _, cx| {
+                t.update(cx, Shell::stop_board).ok();
+            }),
+        );
     }
     let mut col = div().flex().flex_col().gap_2().child(head);
     if !in_voice {
@@ -743,7 +722,7 @@ fn tiles(s: &Shell, this: &WeakEntity<Shell>, in_voice: bool) -> AnyElement {
         if s.player.edit {
             let (t, name, url) = (this.clone(), snd.name.clone(), snd.url.clone());
             tile = tile.child(
-                round(("sound-x", i), "Remove", "trash-2")
+                icon_btn(("sound-x", i), "trash-2", "Remove", None)
                     .size(rems(24. / 16.))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
@@ -786,20 +765,22 @@ fn add_sounds(s: &Shell, this: &WeakEntity<Shell>) -> AnyElement {
         let previewing = s.player.preview.as_ref().is_some_and(|(u, _)| *u == snd.url);
         let added = s.room.board.iter().any(|b| b.url == snd.url);
         let (t, url) = (this.clone(), snd.url.clone());
-        let preview = round(
+        let preview = icon_btn(
             ("preview", i),
-            if previewing { "Stop preview" } else { "Preview" },
             if previewing { "square" } else { "play" },
+            if previewing { "Stop preview" } else { "Preview" },
+            None,
         )
         .on_click(move |_, _, cx| {
             let url = url.clone();
             t.update(cx, |s, cx| s.board_preview(url, cx)).ok();
         });
         let (t, name, url) = (this.clone(), snd.name.clone(), snd.url.clone());
-        let add = round(
+        let add = icon_btn(
             ("add", i),
-            if added { "On the board" } else { "Add to the board" },
             "plus",
+            if added { "On the board" } else { "Add to the board" },
+            None,
         )
         .opacity(if added { 0.4 } else { 1. })
         .on_click(move |_, _, cx| {

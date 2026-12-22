@@ -14,9 +14,10 @@ use gpui::{
 };
 use pf_engine::{Kind, Sound};
 
-use super::{PLAY_SECS, card_btn, length};
+use super::{PLAY_SECS, length};
 use crate::platform::clip::{ClipDecoder, Frame, clip_sound, open_clip};
 use crate::views::{Shell, pal};
+use crate::widgets::button::icon_btn;
 use crate::widgets::{Slider, slider};
 
 /// Pictures are decoded to fit this on their long side (the card is at most 440 px wide, at 2× on Retina... less).
@@ -528,7 +529,7 @@ pub(super) fn clip_view(
     } else {
         ("volume-2", format!("Mute {name}"))
     };
-    let mute = card_btn(&format!("clip-mute-{}", c.id), icon, &label)
+    let mute = icon_btn(SharedString::from(format!("clip-mute-{}", c.id)), icon, label, None)
         .aria_toggled(if c.muted {
             gpui::Toggled::True
         } else {

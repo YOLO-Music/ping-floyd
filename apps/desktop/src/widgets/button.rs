@@ -109,23 +109,16 @@ pub fn tool_btn(
         .child(icon(name, 16., rgb(color)))
 }
 
-/// A small square icon button (a Lucide icon; its label is the name a screen reader reads). Pressed, Mute and Deafen are
-/// amber, as their lamps are; red is for leaving and recording.
-pub fn icon_btn(
-    id: &'static str,
-    name: &'static str,
-    label: &'static str,
-    pressed: Option<bool>,
+/// The icon buttons' face: bare until hovered, filled while `on`. Add what it shows as a child.
+pub fn face_btn(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    on: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let p = pal();
-    let color = match (pressed, id) {
-        (Some(true), "leave-voice") => RED,
-        (Some(true), _) => ink(LED_AMBER),
-        _ => p.muted,
-    };
-    let mut b = focus_ring(div().id(id))
+    let b = focus_ring(div().id(id))
         .role(Role::Button)
-        .aria_label(label)
+        .aria_label(label.into())
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
@@ -135,8 +128,28 @@ pub fn icon_btn(
         .flex()
         .items_center()
         .justify_center()
-        .hover(move |s| s.bg(rgb(p.row)))
-        .child(icon(name, 20., rgb(color)));
+        .text_color(rgb(if on { p.text } else { p.muted }))
+        .hover(move |s| s.bg(rgb(p.row)));
+    if on { b.bg(rgb(p.row)) } else { b }
+}
+
+/// A small square icon button (a Lucide icon; its label is the name a screen reader reads). Pressed, Mute and Deafen are
+/// amber, as their lamps are; red is for leaving and recording.
+pub fn icon_btn(
+    id: impl Into<gpui::ElementId>,
+    name: &'static str,
+    label: impl Into<gpui::SharedString>,
+    pressed: Option<bool>,
+) -> gpui::Stateful<gpui::Div> {
+    let p = pal();
+    let warn = match (pressed, name) {
+        (Some(true), "phone-off") => Some(RED),
+        (Some(true), "mic-off" | "headphone-off") => Some(ink(LED_AMBER)),
+        _ => None,
+    };
+    let lit = pressed == Some(true) && warn.is_none();
+    let color = warn.unwrap_or(if lit { p.text } else { p.muted });
+    let mut b = face_btn(id, label, lit).child(icon(name, 20., rgb(color)));
     if let Some(on) = pressed {
         b = b.aria_toggled(on.into());
     }

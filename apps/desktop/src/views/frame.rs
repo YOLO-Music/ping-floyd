@@ -7,7 +7,7 @@ use gpui::{
 use pf_core::Command;
 
 use super::{Shell, pal};
-use crate::palette::{AMBER, GREEN, RED};
+use crate::palette::{AMBER, RED};
 use crate::settings_nav::Section;
 pub(super) use crate::widgets::button::icon_btn;
 use crate::widgets::icon;
@@ -234,7 +234,7 @@ impl Shell {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(icon("signal", 18., rgb(GREEN)))
+                            .child(icon("signal", 18., rgb(p.positive)))
                             .child(
                                 div()
                                     .flex_1()
@@ -245,7 +245,7 @@ impl Shell {
                                         div()
                                             .id("voice-state")
                                             .role(Role::Status)
-                                            .text_color(rgb(GREEN))
+                                            .text_color(rgb(p.positive))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .truncate()
                                             .child("Voice connected"),

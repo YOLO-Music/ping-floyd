@@ -95,8 +95,8 @@ fn avatar(t: &TileVm, size: f32) -> gpui::Div {
 }
 
 /// 1–3 bars in green, amber or red, with the connection in their tooltip.
-fn bars(id: SharedString, level: u8, text: &str) -> gpui::Stateful<gpui::Div> {
-    let color = [RED, AMBER, GREEN][usize::from(level.clamp(1, 3) - 1)];
+fn bars(id: SharedString, level: u8, text: &str, colors: [u32; 3]) -> gpui::Stateful<gpui::Div> {
+    let color = colors[usize::from(level.clamp(1, 3) - 1)];
     let mut b = div()
         .id(id)
         .role(Role::Image)
@@ -147,9 +147,15 @@ fn chip(text: &'static str) -> gpui::Div {
 
 /// The marks after a name: you, their mic, Mute for me, Connecting…, their delay and bars.
 fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
+    // tiles are dark in every theme; the sidebar's rows are the theme's
+    let (colors, muted) = if key == "tile" {
+        ([RED, AMBER, GREEN], ON_TILE_MUTED)
+    } else {
+        ([pal().error, pal().caution, pal().positive], pal().muted)
+    };
     let mut out = Vec::new();
     if t.you {
-        out.push(div().text_color(rgb(ON_TILE_MUTED)).child("you").into_any_element());
+        out.push(div().text_color(rgb(muted)).child("you").into_any_element());
     }
     if let Some(m) = t.mic.label() {
         out.push(
@@ -170,18 +176,18 @@ fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
         );
     }
     if t.connecting {
-        out.push(div().text_color(rgb(AMBER)).child("Connecting…").into_any_element());
+        out.push(div().text_color(rgb(colors[1])).child("Connecting…").into_any_element());
     }
     if let (Some(d), Some(level), Some(text)) = (&t.delay, t.bars, &t.tip) {
         out.push(
             div()
                 .id(SharedString::from(format!("{key}-ms-{}", t.id.0)))
                 .tooltip(tip(text.clone()))
-                .text_color(rgb(pal().muted))
+                .text_color(rgb(muted))
                 .child(d.clone())
                 .into_any_element(),
         );
-        out.push(bars(format!("{key}-bars-{}", t.id.0).into(), level, text).into_any_element());
+        out.push(bars(format!("{key}-bars-{}", t.id.0).into(), level, text, colors).into_any_element());
     }
     out
 }
@@ -979,13 +985,13 @@ impl Shell {
             .child(self.ring_pop(ring, on, cx))
     }
 
-    /// The call view, while we are in voice and haven't picked a text channel.
     /// The middle column is the call, with its dock.
     pub(super) fn call_shown(&self) -> bool {
         !(self.voice_ui.show_chat || self.pane == super::Pane::Jam && self.jam_window.is_none())
             && call_screen(&self.people, &self.voice_ui.feed).is_some()
     }
 
+    /// The call view, while we are in voice and haven't picked a text channel.
     pub(super) fn render_call(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if self.voice_ui.show_chat {
             return None;

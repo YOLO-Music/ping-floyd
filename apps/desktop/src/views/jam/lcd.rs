@@ -79,7 +79,7 @@ impl Field {
 }
 
 /// A scrub in progress.
-struct Scrub {
+pub(super) struct Scrub {
     field: Field,
     y0: f32,
     v0: f64,
@@ -90,10 +90,12 @@ struct Scrub {
 /// The LCD's editing state in the view.
 pub(super) struct Lcd {
     input: Entity<TextInput>,
-    scrub: Option<Scrub>,
+    pub(super) scrub: Option<Scrub>,
     typing: Option<Field>,
     /// The regions selected when the box opened: a region's value is typed for them only.
     typing_for: BTreeSet<String>,
+    /// The song it opened on: nothing typed goes to another.
+    typing_song: Option<String>,
 }
 
 impl Lcd {
@@ -114,6 +116,7 @@ impl Lcd {
             scrub: None,
             typing: None,
             typing_for: BTreeSet::new(),
+            typing_song: None,
         }
     }
 }
@@ -138,7 +141,8 @@ impl JamView {
     /// Another selection drops a gain or fade being typed: it was for the region that was picked.
     pub(super) fn lcd_follow_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let region = matches!(self.lcd.typing, Some(Field::Gain | Field::FadeIn | Field::FadeOut));
-        if region && self.lcd.typing_for != self.sel {
+        let elsewhere = self.lcd.typing.is_some() && self.lcd.typing_song != self.song_id;
+        if elsewhere || region && self.lcd.typing_for != self.sel {
             self.lcd_cancel(window, cx);
         }
     }
@@ -247,6 +251,7 @@ impl JamView {
         } else {
             self.lcd.typing = Some(sc.field);
             self.lcd.typing_for.clone_from(&self.sel);
+            self.lcd.typing_song.clone_from(&self.song_id);
             self.lcd.input.update(cx, |t, cx| t.set_text(&format!("{}", sc.v0), cx));
             let h = gpui::Focusable::focus_handle(self.lcd.input.read(cx), cx);
             window.focus(&h, cx);

@@ -22,7 +22,7 @@ use pf_rtc::{Data, Dest, FileInput, Shared};
 
 use super::{Shell, pal};
 use crate::files::{FilesView, Status, safe_name};
-use crate::widgets::a11y::focus_ring;
+use crate::widgets::button::icon_btn;
 
 #[path = "clip.rs"]
 mod clip;
@@ -1016,10 +1016,11 @@ pub(super) fn file_card(
         let (t, from, file) = (this.clone(), m.from.clone(), f.clone());
         let busy = matches!(cards.status.get(&f.id), Some(Status::Connecting | Status::Progress(_)));
         card = card.child(
-            card_btn(
-                &format!("file-get-{}", f.id),
+            icon_btn(
+                SharedString::from(format!("file-get-{}", f.id)),
                 "download",
-                &format!("Download {}", f.name),
+                format!("Download {}", f.name),
+                None,
             )
             .when(busy, |b| b.opacity(0.5))
             .on_click(move |_, _, cx| {
@@ -1033,10 +1034,11 @@ pub(super) fn file_card(
     if m.mine && f.stored.is_none() && f.drive.is_none() && cards.drive_linked && cards.keepable.contains(&f.id) {
         let (t, file) = (this.clone(), f.clone());
         card = card.child(
-            card_btn(
-                &format!("file-keep-{}", f.id),
+            icon_btn(
+                SharedString::from(format!("file-keep-{}", f.id)),
                 "upload",
-                &format!("Keep {} in the room's Drive", f.name),
+                format!("Keep {} in the room's Drive", f.name),
+                None,
             )
             .on_click(move |_, _, cx| {
                 t.update(cx, |s, cx| s.keep(&file, cx)).ok();
@@ -1060,20 +1062,25 @@ fn play_button(m: &MessageVm, f: &FileVm, on: bool, this: &WeakEntity<Shell>) ->
     let (t, from, file) = (this.clone(), m.from.clone(), f.clone());
     let (icon, label) = if on { ("pause", "Pause") } else { ("play", "Play") };
     let (keys, id) = (this.clone(), f.id.clone());
-    card_btn(&format!("file-play-{}", f.id), icon, &format!("{label} {}", f.name))
-        .aria_keyshortcuts("ArrowLeft ArrowRight")
-        .on_click(move |_, _, cx| {
-            t.update(cx, |s, cx| s.play(from.clone(), &file, cx)).ok();
-        })
-        .on_key_down(move |e: &gpui::KeyDownEvent, _, cx| {
-            let secs = match e.keystroke.key.as_str() {
-                "left" => -5.,
-                "right" => 5.,
-                _ => return,
-            };
-            keys.update(cx, |s, cx| s.player_seek(&id, secs, cx)).ok();
-            cx.stop_propagation();
-        })
+    icon_btn(
+        SharedString::from(format!("file-play-{}", f.id)),
+        icon,
+        format!("{label} {}", f.name),
+        None,
+    )
+    .aria_keyshortcuts("ArrowLeft ArrowRight")
+    .on_click(move |_, _, cx| {
+        t.update(cx, |s, cx| s.play(from.clone(), &file, cx)).ok();
+    })
+    .on_key_down(move |e: &gpui::KeyDownEvent, _, cx| {
+        let secs = match e.keystroke.key.as_str() {
+            "left" => -5.,
+            "right" => 5.,
+            _ => return,
+        };
+        keys.update(cx, |s, cx| s.player_seek(&id, secs, cx)).ok();
+        cx.stop_propagation();
+    })
 }
 
 /// A download's status line (files.ts' words).
@@ -1085,22 +1092,6 @@ fn status_text(s: &Status) -> String {
         Status::Fetched => String::new(), // the player's: it says the rest
         Status::Failed(why) => format!("{}. Try again", why.text()),
     }
-}
-
-/// A ghost icon button on a card.
-fn card_btn(id: &str, icon: &'static str, label: &str) -> gpui::Stateful<gpui::Div> {
-    let p = pal();
-    focus_ring(div().id(SharedString::from(id.to_owned())))
-        .role(Role::Button)
-        .aria_label(SharedString::from(label.to_owned()))
-        .focusable()
-        .tab_stop(true)
-        .cursor_pointer()
-        .flex_none()
-        .p_1()
-        .rounded(gpui::rems(6. / 16.))
-        .hover(move |s| s.bg(rgb(p.row)))
-        .child(crate::widgets::icon(icon, 20., rgb(p.muted)))
 }
 
 #[cfg(test)]

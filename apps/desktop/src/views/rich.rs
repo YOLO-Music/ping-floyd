@@ -608,7 +608,7 @@ fn off(host: &str, grid: bool, id: ElementId) -> AnyElement {
         .text_color(rgb(pal().muted))
         .role(Role::Image)
         .aria_label("The picture didn't load")
-        .child("⊘")
+        .child(crate::widgets::icon("ban", 20., rgb(pal().muted)))
         .child(div().text_size(gpui::rems(12. / 16.)).child(site))
         .into_any_element()
 }
