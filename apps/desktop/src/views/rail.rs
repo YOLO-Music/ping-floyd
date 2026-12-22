@@ -14,7 +14,7 @@ use crate::widgets::MenuItem;
 use crate::widgets::modal::{card, scrim};
 
 /// The red @mention count on a rail icon's corner (99+ past 99).
-fn mention_badge(n: u32) -> gpui::Div {
+pub(super) fn mention_badge(n: u32) -> gpui::Div {
     div()
         .absolute()
         .right(px(-4.))
@@ -341,7 +341,8 @@ impl Shell {
             .items_center()
             .gap_2()
             .py_3()
-            .bg(rgb(p.deep));
+            .bg(rgb(p.deep))
+            .child(self.render_inbox_button(cx));
         for (i, ((addr, title), icon)) in rooms.iter().zip(titles).zip(icons).enumerate() {
             let pic = self.saved.pic(addr);
             let current = here.as_deref() == Some(room_id(addr).as_str());

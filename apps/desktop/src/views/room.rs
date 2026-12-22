@@ -68,15 +68,9 @@ impl Shell {
                 .pb(gpui::rems(20. / 16.))
                 .child(self.render_composer(window, cx)),
         );
-        let dm = self
-            .people_ui
-            .dm
-            .as_ref()
-            .and_then(|w| self.chat.dms.iter().find(|d| &d.with == w))
-            .cloned();
         self.read_dm_if_seen(window);
         self.events_if_wanted(window, cx);
-        let main = self.main_column(chat, dm, window, cx);
+        let main = self.main_column(chat, window, cx);
         let narrow = window.viewport_size().width < window.rem_size() * 64.;
         let sidebar = self.render_sidebar(window, cx);
         let sidebar = if narrow { sidebar.w(gpui::rems(11.)) } else { sidebar };
@@ -100,17 +94,12 @@ impl Shell {
 
     /// What the middle column shows: the chat, a DM, the call or the jam room. The message box draws the riff bar;
     /// every other view gets it at the bottom, so a recording is never unseen.
-    fn main_column(
-        &mut self,
-        chat: gpui::Div,
-        dm: Option<pf_core::DmVm>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let mut in_chat = dm.is_none();
-        let chat = match dm {
-            Some(d) => self.render_dm(&d, cx).into_any_element(),
-            None => chat.into_any_element(),
+    fn main_column(&mut self, chat: gpui::Div, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let mut in_chat = !self.inbox.shown;
+        let chat = if in_chat {
+            chat.into_any_element()
+        } else {
+            self.render_inbox(cx).into_any_element()
         };
         // the call or the chat, as in Discord; the jam room takes the column when it is open
         // one view in one window: while the song is in its own, the room shows the chat

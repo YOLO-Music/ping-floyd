@@ -457,3 +457,26 @@ fn a_strip_saved_on_an_asio_driver_opens_that_one_or_nothing() {
     // gone: another driver of its brand isn't it, nor is its brand's mic
     assert_eq!(pick("Focusrite Red ASIO").0, "none");
 }
+
+#[test]
+fn a_chosen_windows_endpoint_is_never_swapped_for_its_asio_driver() {
+    let asio = devices(&ASIO);
+    let pair = "Analogue 3 + 4 (Focusrite USB Audio)";
+    let id = "{0.0.1.00000000}.{made-up}";
+    let mut mics = devices(&[pair]);
+    mics[0].id = DeviceId(id.into());
+    let open = |label, id, mics| picked(device_for(label, id, drivers_for(label, id, &asio), mics, &[]));
+    assert_eq!(open(pair, id, &mics), ("Windows audio", pair.to_owned()));
+    // unplugged: said to be missing, not opened on the driver
+    assert_eq!(open(pair, id, &[]).0, "none");
+    // saved under another id (another port or computer): the same name, still not the driver
+    let other = "{0.0.1.00000000}.{another}";
+    assert_eq!(open(pair, other, &mics), ("Windows audio", pair.to_owned()));
+    // the system's default, and a name saved by today's app (no Windows id), still take the driver
+    let driver = ("ASIO", "Focusrite USB ASIO".to_owned());
+    assert_eq!(
+        open("Default - Analogue 3 + 4 (Focusrite USB Audio)", id, &mics),
+        driver
+    );
+    assert_eq!(open(pair, "3f9a0c-browser-id", &mics), driver);
+}
