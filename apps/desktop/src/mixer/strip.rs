@@ -733,7 +733,7 @@ impl MixerWindow {
         p = p.child(
             div()
                 .flex()
-                .flex_wrap() // a strip is narrow: Move right goes under Move left
+                .flex_wrap() // a strip is narrow: Move right goes under Move left, each as wide as its line
                 .gap_1()
                 .child(
                     icon_chip(
@@ -742,6 +742,8 @@ impl MixerWindow {
                         "chevron-left",
                         "Move left",
                     )
+                    .flex_auto()
+                    .justify_center()
                     .aria_disabled(i == 0 || self.vm.taking)
                     .when(self.vm.taking, |d| d.opacity(0.4))
                     .on_click({
@@ -760,6 +762,8 @@ impl MixerWindow {
                         "Move right".into(),
                     )
                     .gap_1()
+                    .flex_auto()
+                    .justify_center()
                     .child(icon("chevron-right", 12., rgb(pal().text)))
                     .aria_disabled(i + 1 >= count || self.vm.taking)
                     .when(self.vm.taking, |d| d.opacity(0.4))
@@ -770,7 +774,8 @@ impl MixerWindow {
                     }),
                 ),
         );
-        let mut colors = div().flex().flex_wrap().gap(gpui::rems(2. / 16.));
+        // all eight share one row, however narrow the strip
+        let mut colors = div().flex().gap(gpui::rems(2. / 16.));
         for (name, c) in COLORS {
             let picked = s.color_name.as_deref() == Some(*name);
             colors = colors.child(
@@ -786,7 +791,8 @@ impl MixerWindow {
                     .focusable()
                     .tab_stop(true)
                     .map(focus_ring)
-                    .size(gpui::rems(14. / 16.))
+                    .flex_1()
+                    .h(gpui::rems(14. / 16.))
                     .bg(rgb(hex(c)))
                     .when(picked, |d| d.border_2().border_color(rgb(pal().text)))
                     .on_click(sends(
