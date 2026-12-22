@@ -516,6 +516,7 @@ mod tests {
             ears: crate::Ears::default(),
             devices: Vec::new(),
             who: None,
+            lite: false,
         }
     }
 
