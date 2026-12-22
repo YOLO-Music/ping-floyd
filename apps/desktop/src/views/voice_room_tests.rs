@@ -7,6 +7,7 @@ use pf_proto::{MemberId, Ms, Voice};
 use tokio::sync::mpsc;
 
 use super::super::harness::{Harness, shell};
+use super::super::inviting::Slashed;
 use super::*;
 
 const SERVER: &str = "ws://127.0.0.1:1";
@@ -329,7 +330,12 @@ fn an_invite_to_the_calls_room_is_that_rooms_whatever_is_on_screen(cx: &mut Test
             s.saved.set_look("room-b", Some("Studio B"), None).unwrap();
             s.back_to_voice(cx);
             s.room_event(Some(&url("room-b")), Event::InviteLink(link.into()), cx);
-            assert!(s.info.as_deref().unwrap().starts_with("Invite link to Studio B copied"));
+            assert!(
+                s.notice
+                    .as_deref()
+                    .unwrap()
+                    .starts_with("Invite link to Studio B copied")
+            );
         })
         .unwrap();
 }
@@ -424,4 +430,192 @@ fn the_rail_marks_the_room_the_call_is_in(cx: &mut TestAppContext) {
         "Room, this room, your call is here"
     );
     drop(a);
+}
+
+/// room-b on screen with cat signed in, and we may invite to room-a.
+fn with_cat(h: &mut Harness, a: &mut A, cx: &mut TestAppContext) {
+    let mut v = room("room-a", 1, Phase::Joined);
+    v.may_invite = true;
+    a.room.send_replace(v);
+    let mut b = people_b();
+    b.members[1].who = Some("a:cat".into());
+    h.window
+        .update(cx, |s, _, cx| {
+            s.set_room(room("room-b", 2, Phase::Joined), cx);
+            s.set_people(b, cx);
+        })
+        .unwrap();
+    sent(h);
+}
+
+#[gpui::test]
+fn an_invite_asks_the_room_first_then_tells_them_where_you_see_them(cx: &mut TestAppContext) {
+    let (mut h, mut a) = apart("vr-invite-who", cx);
+    with_cat(&mut h, &mut a, cx);
+    let answer = |error: Option<&str>| Event::InviteAnswer {
+        who: "a:cat".into(),
+        error: error.map(str::to_owned),
+    };
+    h.window
+        .update(cx, |s, _, cx| {
+            assert_eq!(s.run_slash("/nope", Some("general"), cx), Slashed::Refused);
+            assert_eq!(s.notice.as_deref(), Some("Unknown command: /nope"));
+            assert_eq!(s.run_slash("/r/music", Some("general"), cx), Slashed::Message);
+            assert_eq!(s.run_slash("/invite cat room-a", None, cx), Slashed::Done);
+        })
+        .unwrap();
+    let give = Command::GiveAccess {
+        who: "a:cat".into(),
+        later: false,
+    };
+    assert_eq!(
+        a.commands.try_recv().unwrap(),
+        give,
+        "the room they get into, on its own connection"
+    );
+    assert_eq!(sent(&mut h), [], "nobody is told before that room says yes");
+    h.window
+        .update(cx, |s, _, cx| s.room_event(Some(&url("room-a")), answer(None), cx))
+        .unwrap();
+    let invite = Command::Invite {
+        who: "a:cat".into(),
+        room: "room-a".into(),
+    };
+    assert_eq!(sent(&mut h), [invite]);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.room_event(Some(&url("room-b")), answer(None), cx);
+            assert_eq!(s.notice.as_deref(), Some("cat is invited to room-a."));
+            // refused: the reason, and no invite
+            s.run_slash("/invite cat room-a", None, cx);
+            s.room_event(
+                Some(&url("room-a")),
+                answer(Some("Only room admins can give access here.")),
+                cx,
+            );
+            assert_eq!(s.notice.as_deref(), Some("Only room admins can give access here."));
+        })
+        .unwrap();
+    assert_eq!(sent(&mut h), []);
+}
+
+/// What waits for someone who left goes to them only: not to whoever joins with no key (so no `who`) under a name made to
+/// look like theirs, nor to someone who took the same name.
+#[gpui::test]
+fn a_waiting_message_never_goes_to_someone_who_only_took_the_name(cx: &mut TestAppContext) {
+    const BO: &str = "g:0123456789abcdef";
+    let (mut h, _a) = apart("vr-spoof", cx);
+    let bob = |id: u32, name: &str, who: Option<&str>| PersonVm {
+        who: who.map(Into::into),
+        ..person(id, name, false, Voice::Out)
+    };
+    let with = |p: Option<PersonVm>| {
+        let me = person(2, "ann", true, Voice::Out);
+        roster("room-b", std::iter::once(me).chain(p).collect())
+    };
+    let dms = |h: &mut Harness| -> Vec<u32> {
+        (sent(h).iter())
+            .filter_map(|c| match c {
+                Command::SendDm { to, .. } => Some(to.0),
+                _ => None,
+            })
+            .collect()
+    };
+    h.window
+        .update(cx, |s, _, cx| {
+            s.set_room(room("room-b", 2, Phase::Joined), cx);
+            for p in [bob(5, "bo", Some(BO)), bob(6, "old app", None)] {
+                let key = s.inbox_key("room-b", &p);
+                s.inbox.core.open(&key, &p.name);
+                assert!(s.inbox.core.queue(&key, "for you only", 1));
+            }
+        })
+        .unwrap();
+    let mut arrives = |p: PersonVm, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |s, _, cx| {
+                s.set_people(with(Some(p)), cx);
+                s.inbox_flush(cx);
+                s.set_people(with(None), cx);
+                s.inbox_flush(cx);
+            })
+            .unwrap();
+        dms(&mut h)
+    };
+    assert_eq!(
+        arrives(bob(7, BO, None), cx),
+        [0u32; 0],
+        "a name that is their public id"
+    );
+    assert_eq!(
+        arrives(bob(8, "old app", None), cx),
+        [0u32; 0],
+        "the same name, someone else"
+    );
+    assert_eq!(arrives(bob(9, "bo", Some(BO)), cx), [9], "them, back");
+}
+
+#[gpui::test]
+fn invites_that_waited_show_once_and_never_from_someone_blocked_or_to_a_room_we_are_in(cx: &mut TestAppContext) {
+    let (h, _a) = apart("vr-waited", cx);
+    let one = |room: &str, by: &str| pf_core::WaitingInvite {
+        room: room.into(),
+        by: by.into(),
+        name: "Dot".into(),
+    };
+    h.window
+        .update(cx, |s, _, cx| {
+            let shown = |s: &Shell, cx: &mut Context<Shell>| s.invite_cards(cx).len();
+            s.inbox.core.block("a:eve", "Eve");
+            s.invites_waited(vec![one("den", "a:eve"), one("room-b", "a:dot")]);
+            assert_eq!(shown(s, cx), 0, "blocked, or a room we're in");
+            for _ in 0..2 {
+                s.invites_waited(vec![one("den", "a:dot"), one("attic", "a:dot")]); // each look finds them again
+            }
+            assert_eq!(shown(s, cx), 2);
+            assert!(s.render_invited(cx).is_some());
+            s.inbox.shown = true;
+            assert!(s.render_invited(cx).is_none(), "in the list there, not twice");
+            s.inbox.core.block("a:dot", "Dot");
+            assert_eq!(shown(s, cx), 0, "blocked after they came");
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn an_invite_opens_the_room_on_our_own_server_and_only_our_own_rooms_can_send_one(cx: &mut TestAppContext) {
+    let (mut h, mut a) = apart("vr-invited", cx);
+    with_cat(&mut h, &mut a, cx);
+    let invited = |room: &str| Event::Invited {
+        from: MemberId(1),
+        room: room.into(),
+    };
+    let card = |s: &Shell, cx: &mut Context<Shell>| s.render_invited(cx).is_some();
+    h.window
+        .update(cx, |s, _, cx| {
+            s.room_event(Some(&url("room-b")), invited("room-a"), cx);
+            assert!(!card(s, cx), "we're in it");
+            // blocked in direct messages: their invites too
+            s.toggle_block(&MemberId(1), cx);
+            s.room_event(Some(&url("room-b")), invited("den"), cx);
+            assert!(!card(s, cx));
+            s.toggle_block(&MemberId(1), cx);
+            // a hosted room on screen can say anyone sent it
+            let server = std::mem::replace(&mut s.server, "wss://elsewhere.example".into());
+            s.current = Some("127.0.0.1:1".into());
+            s.room_event(None, invited("den"), cx);
+            assert!(!card(s, cx));
+            (s.server, s.current) = (server, Some("room-b".into()));
+            s.room_event(Some(&url("room-b")), invited("den"), cx);
+            assert!(card(s, cx));
+        })
+        .unwrap();
+    assert_eq!(joins(&sent(&mut h)), [], "only once you accept");
+    h.window
+        .update(cx, |s, _, cx| {
+            s.accept_invite("den", cx);
+            assert!(!card(s, cx));
+        })
+        .unwrap();
+    assert_eq!(joins(&sent(&mut h)), [url("den")]);
 }

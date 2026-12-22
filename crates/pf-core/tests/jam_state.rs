@@ -717,6 +717,56 @@ fn a_copy_shares_the_file_and_undoes_as_a_delete_and_redoes_as_a_copy() {
     );
 }
 
+/// #1387: an empty region drawn on is two steps, each back and again, though a friend's region took the guessed id.
+#[test]
+fn an_empty_midi_region_undoes_as_a_delete_and_redoes_with_its_notes() {
+    let (mut r, _) = Room::new();
+    let track = json!({ "id": 4, "name": "Keys", "by": "ann", "gain": 1, "pan": 0, "stereo": true, "mute": false,
+        "sound": { "kind": "keys" }, "clips": [] });
+    r.song["tracks"].as_array_mut().unwrap().push(track);
+    r.jam_song(None, None);
+    let make = json!({ "do": "midi", "track": 4, "start": 96_000, "length": 96_000, "notes": [] });
+    let s = r.cmd(JamCmd::Op(make));
+    let region = |id: u32, by: &str| json!({ "id": id, "by": by, "ts": 1, "start": 96_000, "in": 0, "length": 96_000, "notes": [], "v": 1, "stale": true });
+    // bob's landed first
+    r.song["tracks"][1]["clips"] = json!([region(10, "bob")]);
+    r.song["next"] = json!(11);
+    r.jam_song(Some(2), None);
+    r.song["tracks"][1]["clips"] = json!([region(10, "bob"), region(11, "ann")]);
+    r.song["next"] = json!(12);
+    r.song["mine"] = json!(["s1", 1, 2, 11]);
+    r.jam_song(Some(ME), Some(req_of(&s)));
+    let draw = json!({ "do": "clip", "track": 4, "clip": 11, "notes": [0, 480, 60, 100], "ifv": 1 });
+    let mut last = r.cmd(JamCmd::Op(draw));
+    let mut acked = |r: &mut Room, c: JamCmd| {
+        r.song = r.shown();
+        r.jam_song(Some(ME), Some(req_of(&last)));
+        last = r.cmd(c);
+        last.send[0].clone()
+    };
+    let u = acked(&mut r, JamCmd::Undo);
+    assert_eq!(
+        (&u["do"], &u["clip"], &u["notes"]),
+        (&json!("clip"), &json!(11), &json!([]))
+    );
+    let u = acked(&mut r, JamCmd::Undo);
+    assert_eq!((&u["do"], &u["clip"]), (&json!("delclip"), &json!(11)));
+    assert_eq!(on_track(&r.shown(), 1), [json!(10)], "bob's stays");
+    let d = acked(&mut r, JamCmd::Redo);
+    assert_eq!(
+        (&d["do"], &d["track"], &d["start"]),
+        (&json!("midi"), &json!(4), &json!(96_000))
+    );
+    r.song = r.shown();
+    r.song["mine"] = json!(["s1", 1, 2, 12]);
+    r.jam_song(Some(ME), Some(d["req"].as_u64().unwrap()));
+    let d = r.cmd(JamCmd::Redo).send[0].clone();
+    assert_eq!(
+        (&d["do"], &d["clip"], &d["notes"]),
+        (&json!("clip"), &json!(12), &json!([0, 480, 60, 100]))
+    );
+}
+
 #[test]
 fn a_take_that_ends_offline_leaves_no_lock_behind() {
     let (mut r, _) = Room::new();

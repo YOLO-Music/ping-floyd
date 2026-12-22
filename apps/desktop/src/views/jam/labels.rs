@@ -7,6 +7,7 @@ use super::status::pct;
 use super::{Ask, INK, JamView, model, u, un};
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     ClickEvent, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, div, rgb,
@@ -74,18 +75,31 @@ impl JamView {
         for gh in &self.xfer.ghosts {
             let (ti, s0) = (gh.ti, gh.start);
             let top = RULER_H + ghost_row(rows, ti).0 - self.y0;
-            if top > view_h {
+            // the ghost's own box, as painted
+            let (x0, x1) = (g.x(s0), g.x(s0 + gh.len).max(g.x(s0) + 24.));
+            if top > view_h || top < RULER_H - 3. || x1 < 0.0 || x0 > g.width {
                 continue;
             }
+            let w = (x1.min(g.width) - x0.max(0.0) - 8.).max(0.0) as f32;
+            // a short take's box has room for the word that matters
+            let narrow = w < 140.;
             out.push(
                 div()
                     .absolute()
-                    .left(u(g.x(s0).max(0.0) as f32 + 6.))
+                    .left(u(x0.max(0.0) as f32 + 6.))
+                    .w(u(w))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
                     .top(u(top + 2.))
                     .text_size(u(11.))
                     .text_color(rgb(pal().text))
-                    .child(if gh.held {
+                    .child(if gh.held && narrow {
+                        "Only you".to_owned()
+                    } else if gh.held {
                         "Not uploaded · only you".to_owned()
+                    } else if gh.wait && narrow {
+                        "Waiting".to_owned()
                     } else if gh.wait {
                         "Your take · Waiting".to_owned()
                     } else {
@@ -131,7 +145,9 @@ impl JamView {
                     };
                 }
                 let left = x0.max(0.0) as f32;
-                let wide = end_shows && !self.read_only();
+                // scrolled under the ruler: the title and its buttons go, like a note's pin
+                let head = top >= RULER_H - 3.;
+                let wide = head && end_shows && !self.read_only();
                 if wide {
                     let key = c.key.clone();
                     out.push(
@@ -164,7 +180,7 @@ impl JamView {
                             .into_any_element(),
                     );
                 }
-                if end_shows && self.saved.iter().any(|(key, _)| *key == c.key) {
+                if head && end_shows && self.saved.iter().any(|(key, _)| *key == c.key) {
                     out.push(
                         div()
                             .absolute()
@@ -192,6 +208,7 @@ impl JamView {
                         .text_ellipsis()
                         .text_size(u(11.))
                         .text_color(rgb(INK))
+                        .when(!head, gpui::Styled::invisible)
                         .id(SharedString::from(format!("jam-take-{}", c.key)))
                         .role(Role::ListItem)
                         .aria_label(SharedString::from(format!(
@@ -207,6 +224,7 @@ impl JamView {
                     for (row, k) in (0..c.lanes.len()).rev().enumerate() {
                         // the lane's header: a Tab stop, so Enter, Space and Shift + ← → work without the mouse
                         let at = (ti, ci, k);
+                        let under = top + r.base + (row as f32) * LANE_H < RULER_H - 3.;
                         out.push(
                             focus_ring(div().id(SharedString::from(format!("jam-lane-head-{}-{k}", c.key))))
                                 .role(Role::Button)
@@ -217,6 +235,7 @@ impl JamView {
                                 .left(u(left + 3.))
                                 .top(u(top + r.base + row as f32 * LANE_H + 1.))
                                 .text_size(u(11.))
+                                .when(under, gpui::Styled::invisible)
                                 // Enter and Space (a mouse swipes the lane itself)
                                 .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
                                     if e.is_keyboard() {
@@ -253,6 +272,7 @@ impl JamView {
                                     .rounded_sm()
                                     .cursor(CursorStyle::PointingHand)
                                     .text_color(rgb(pal().muted))
+                                    .when(under, gpui::Styled::invisible)
                                     .hover(|d| d.text_color(rgb(pal().error)))
                                     .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
                                     .on_click(cx.listener(move |s, _, _, cx| {

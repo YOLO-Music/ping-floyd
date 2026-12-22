@@ -154,6 +154,20 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             .collect();
         let known: Vec<&Member> = self.raw.iter().chain(&self.ghosts).collect();
         self.people.members = crate::account::one_per_person(rows, &known);
+        // our merged row borrows any device's voice: say when it isn't this one's (by the roster, as the row is)
+        let mine = self.raw.iter().find(|m| Some(&m.id) == me.as_ref());
+        self.people.elsewhere = mine
+            .filter(|m| m.voice == Voice::Out)
+            .and_then(|m| m.who.as_ref().filter(|w| w.starts_with("a:")))
+            .and_then(|who| {
+                self.raw
+                    .iter()
+                    .filter(|m| m.who.as_ref() == Some(who))
+                    .find_map(|m| match &m.voice {
+                        Voice::In(c) => Some(c.clone()),
+                        Voice::Out => None,
+                    })
+            });
         // a reconnecting friend still shown (a ghost) is never Offline too
         let here: BTreeSet<&String> = self
             .raw

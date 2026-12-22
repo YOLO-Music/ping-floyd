@@ -21,6 +21,7 @@ mod members;
 mod midi;
 pub(super) mod mix;
 mod model;
+mod new_region;
 mod notes;
 mod others;
 pub mod play;
@@ -55,7 +56,7 @@ mod status;
 mod transport;
 mod waiting;
 mod zoom;
-use bar::{bar_well, btn, chip};
+use bar::{bar_well, btn, chip, fx_chip};
 use files::note_uploads;
 
 // what the tests below and in `window_tests` reach through `super`
@@ -181,6 +182,7 @@ mod keys {
             ToggleClick,
             OpenKeys,
             EditNotes,
+            NewRegion,
             NoteUp,
             NoteDown,
             OctaveUp,
@@ -272,7 +274,8 @@ pub struct JamView {
     head_was: Option<f64>,
     ask: Option<Ask>,
     /// The box asking about takes held for an answer (#1515).
-    waits: waiting::Waits,
+    /// The waiting takes' list is asked for; else they are one line.
+    waits_open: bool,
     /// What is moving now, as last drawn (#643): regions still loading, your takes going up, tracks with either.
     xfer: Xfer,
     /// The transfers under way: a download's blob or an upload's path → how far its thread is (ADR-026).
@@ -295,6 +298,8 @@ pub struct JamView {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     player: play::Player,
     mix: mix::Mix,
+    /// An empty MIDI region asked for: the roll opens on it.
+    making: Option<new_region::Making>,
     bounces: bounce::Bounces,
     keyboard: keyboard::Keyboard,
     roll: roll::Roll,
@@ -447,7 +452,7 @@ impl JamView {
             snap: true,
             head_was: None,
             ask: None,
-            waits: waiting::Waits::default(),
+            waits_open: false,
             xfer: Xfer::default(),
             moving: HashMap::new(),
             saved: Vec::new(),
@@ -464,6 +469,7 @@ impl JamView {
             bounds: Rc::new(Cell::new(Bounds::default())),
             player,
             mix: mix::Mix::default(),
+            making: None,
             bounces: bounce::Bounces::default(),
             keyboard: keyboard::Keyboard::new(cx),
             roll: roll::Roll::new(cx.focus_handle()),

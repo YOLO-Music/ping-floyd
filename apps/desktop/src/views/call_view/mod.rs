@@ -179,7 +179,13 @@ fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
         );
     }
     if t.connecting {
-        out.push(div().text_color(rgb(colors[1])).child("Connecting…").into_any_element());
+        // a narrow row cuts it with dots, not mid-letter
+        let word = div()
+            .min_w(gpui::px(0.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis();
+        out.push(word.text_color(rgb(colors[1])).child("Connecting…").into_any_element());
     }
     if let (Some(d), Some(level), Some(text)) = (&t.delay, t.bars, &t.tip) {
         out.push(
@@ -511,6 +517,12 @@ pub(super) fn voice_people(c: &VoiceChannelVm, on: &OnAction) -> Vec<gpui::State
         .collect()
 }
 
+/// What the row of a channel another device of ours is in offers.
+fn join_here() -> gpui::Div {
+    let words = div().ml_auto().whitespace_nowrap().text_sm();
+    words.text_color(rgb(pal().text)).child("Join here")
+}
+
 /// The sidebar's voice channels: each joins on click, ours highlighted, with who is in each under it. Right-click or
 /// Shift+F10 opens a channel's menu; `can_add` shows the admins' "+"; `renaming` is a channel's name and the field in
 /// its place.
@@ -574,6 +586,8 @@ pub fn voice_list(
         let key_name = menu_name.clone();
         let label = if c.here {
             format!("{}, you're here", c.name)
+        } else if c.elsewhere {
+            format!("Join here: {}, you're in voice on another device", c.name)
         } else {
             format!("Join voice: {}", c.name)
         };
@@ -608,7 +622,8 @@ pub fn voice_list(
                     18.,
                     rgb(if c.here { pal().positive } else { pal().muted }),
                 ))
-                .child(c.name.clone()),
+                .child(c.name.clone())
+                .children(c.elsewhere.then(join_here)),
         );
         out = out.children(voice_people(c, on));
     }

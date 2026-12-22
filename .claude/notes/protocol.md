@@ -84,7 +84,7 @@ On the `*.workers.dev` host only `/busy`, `/update/*` and `/room/ci-health-*` an
 ### The server's checks, in order
 **Worker** (`Room.join`):
 1. A private server (`isPrivate`: the `ALLOWED_DISCORD` secret is set) refuses a join without an allowed signed identity: `{t:'error', msg: PRIVATE, code:'privateServer'}`.
-2. A banned address: "You are banned from this room."
+2. A banned address or a banned `who` (#495; the server's own, never one the app sends), whatever else would let them in: "You are banned from this room." pf-relay does the same; today's host only by address.
 3. The join ration, `LIMITS.join` (10 a minute per address and room, in memory; never for a valid `resume`).
 4. The address's daily write budget (`ADDR_WRITES`, see section 6): "Slow down: your connection has saved a lot in this room today. ..."
 5. A room nobody made: a lite join gets "No such room."; an empty password gets "Set a room password: the first person into a new room picks it."; past `ROOMS_MADE` (5) rooms per address in a room lifetime (90 days): "Too many new rooms from your address lately. ..." (loopback never).
@@ -235,7 +235,8 @@ Every message below needs a joined socket. "Ration" names the rules.ts `LIMITS` 
 |---|---|---|
 | `gifs` | `q` (plain, 50), `pos?` (plain, 200), `stickers?` (true: KLIPY stickers; the answer says `stickers: true`) | **worker:** `{t:'gifs', q, pos, results ...}` or `{t:'gifs', q, pos, error}` (KLIPY, server/previews.js `searchGifs`; `LIMITS.gifs` per address and `LIMITS.roomSearch`). **Host:** `{t:'gifs', q, error}` "GIF search works in rooms on the room server. ..." |
 | `preview` | `url` (at most 500) | **worker:** `{t:'preview', url, ...}` (server/previews.js `fetchPreview`; `PREVIEW_PER_MINUTE` per address, `GIF_PAGES_ROOM` per room) or `{t:'preview', url, error}`. **Host:** `{t:'preview', url, error: 'Link previews work in rooms on the room server.'}` |
-| `grant` | `who` (`a:<id>` or `g:<16 hex>`) | **worker:** an admin, or (while `invites` is `members`) a member with a grant, gives that `who` access (#544); `GRANTS` (20) a day per giver; notice. **Host:** notice "A hosted room uses its password: share it to invite someone." |
+| `grant` | `who` (`a:<id>` or `g:<16 hex>`), `later?` | **worker:** an admin, or (while `invites` is `members`) a member with a grant, gives that `who` access (#544); `GRANTS` (20) a day per giver; the giver alone gets `{t:'grant', who, error?}` (someone who has access already is no error and writes nothing). `later: true` (#548, accounts on both sides): the account isn't here to be told, so an invite also waits for it on the account server; counts toward `INVITES`; the answer never says whether that account exists or what became of the invite, only that it couldn't be left (an older account server). **Host:** notice "A hosted room uses its password: share it to invite someone." |
+| `invite` | `who` (`a:<id>`), `room` (a room name, `[a-z0-9-]{1,40}`) | **worker (#547):** tells each of that account's devices here `{t:'invite', from: <member id>, room}`; the sender alone gets `{t:'invited', who, error?}`. Never stored, never in chat. The sender's app sends it over a room both are in, after `grant` in the room it names; it gives nothing by itself. `INVITES` (20) a day per sender. No address: the room opens on the invited app's own server. **Host:** unknown message, ignored |
 | `link` | | **worker:** whoever may `grant` gets `{t:'link', code}`, anyone else `{t:'link', error}`; to the asker only, never to other members (#545). `GRANTS` (20) links a day per maker. **Host:** unknown message, ignored (its welcome has no `links`) |
 | `drive` | `do: 'status'` (anyone), `'link' \| 'unlink'` (admins) | **worker:** `{t:'drive', linked, email?, error?, used, max, driveUsed?, driveMax?, unset?}` (#644: bytes of the room's own storage, and of a linked Drive's budget; `unset`: no Drive can be linked. Also sent to admins when the room passes 80% or drops back), or for link `{t:'drive', url}` (Google's consent page: open it only after the user asked). **Host:** no answer |
 
@@ -243,7 +244,7 @@ Every message below needs a joined socket. "Ration" names the rules.ts `LIMITS` 
 Unknown `do`: notice "Unknown command." Not an admin: "Only room admins can do that." (`adminError`). Kick, ban, admin and unadmin need `id` of a member here; not yourself (but unadmin); kick and ban not an admin, and ban not your own address.
 | `do` | Fields | Effect |
 |---|---|---|
-| `kick`, `ban` | `id` | the member gets `{t:'error', msg: '<admin> removed you from the room.'}` and is closed, its resume forgotten; roster with `gone`; notice to everyone. A ban keeps the address out until `unban` (worker: also ends its grant). **Worker:** a new peek key for everyone else |
+| `kick`, `ban` | `id` | the member gets `{t:'error', msg: '<admin> removed you from the room.'}` and is closed, its resume forgotten; roster with `gone`; notice to everyone. A ban keeps the address and the person (their `who`, where they have one) out until `unban` (worker: also ends their grant). **Worker:** a new peek key for everyone else |
 | `unban` | | everyone banned can join again |
 | `admin`, `unadmin` | `id` | roster and notice to everyone. **Worker:** admin follows the account and its keys (#749); a promoted member gets `{t:'key'}`. **Host:** only while connected |
 | `newchannel`, `deletechannel` | `name` (`channelName`: `[a-z0-9][a-z0-9_-]{0,23}`, `#` and spaces taken) | `{t:'channels', channels, topics}` and a notice; deleting drops the channel's messages, audio and topic; at least one channel |
@@ -309,6 +310,7 @@ Caps (rules.ts `jamRoom`): `JAM.ROOM_MAX` (200 MiB a room; worker: 1 GiB while t
 | `ADDR_WRITES` | 1000 writes a UTC day | address, per room | **worker:** each message in its `WRITES` list costs one (not `jam` open, kick or ban); a join costs one, a wrong password `WRONG_COST` (10), a chat file one per MiB, a `read` one per channel. Over it: the `WRITES_FULL` notice (a `jamTicket` error for uploads; nothing for `read`); voice still works |
 | `ROOMS_MADE` | 5 new rooms in 90 days | address | **worker** |
 | `GRANTS` | 20 grants a day, and 20 invite links a day (counted from `links`) | giver, per room | **worker** |
+| `INVITES` | 20 a day, `invite` and `grant` with `later` together | sender (a guest: their address), per room it is sent through | **worker** |
 | `LIMITS.roomSearch` | 60 an hour | room, per kind (gifs, sounds, chat) | **worker** (chat search); sounds on both |
 | idle | 75 s silent, or not joined in 10 s | socket | **host** (`IDLE_MS`, `JOIN_WAIT_MS`) |
 | accounts | see section 8 | address, account | **worker** |
@@ -358,6 +360,7 @@ Peer-to-peer files (renderer/files.ts; used whenever the room has no `fileMax`, 
 | `unlock` | `token, password` | `{ok}` |
 | `discord/start`, `discord/finish`, `discord/unlink` | see accounts.ts | Sign in with Discord (`{url, flow}`, then a code or the callback's cookie) |
 | `identity` | `token, aud` (a room's `ws:` or `wss:` origin) | `{identity, exp, relink?}` |
+| `invites` | `token, answered?` (`{room, by?}[]`, removed first: everyone's to that room, or one sender's) | `{invites: {room, by, name}[]}`, oldest first: the ones waiting for this account (#548), of this site only (the Worker says which it is, never the app). Asking writes nothing |
 | `access` | `token, add? \| remove?` | a private server's allowed Discord names |
 
 Rations: 60 calls a minute per address (`discord/finish` 90, `identity` 60 of its own); `LIMITS.signup` (5 a day per address, 200 in all); 10 sign-ins an hour per address; 5 wrong passwords lock an address a minute, 10 lock a username 15 minutes.
@@ -369,7 +372,7 @@ Rations: 60 calls a minute per address (`discord/finish` 90, `identity` 60 of it
 `server/parity.test.js` runs every protocol case against both and lists the intended differences in its `DIFFERENT` table; any other drift fails it. `test/shared.test.js` checks both handle the same message types, but for the declared differences. The differences:
 - **Admins:** host: the host's own loopback socket is admin, and anyone it promotes while connected; no keys. Room server: admin keys per room (`key` in the welcome or `{t:'key'}`) and admin accounts (#749); `claim` for a room with no admin.
 - **Password:** host: set in the host's app only; required to host. Room server: the first join sets it; admins change or remove it (invite-only).
-- **Access by who (#544):** room server only (grants, invites, revoke, and invite links #545: `welcome.links`). The host keeps its password, since it listens on every network.
+- **Access by who (#544):** room server only (grants, invites, revoke, invite links #545: `welcome.links`, and invites by who #547: `welcome.mayInvite`, true for someone who could `grant` as they joined; the room checks again each time). The host keeps its password, since it listens on every network.
 - **Identities, accounts, Offline, private server:** room server only. On a host a signed-in user is a guest (`who` is always `g:`), no `offline`, no `device`.
 - **TURN:** room server only (`iceServers`).
 - **Chat files stored in the room** (`fileMax`, `jam` do `file`, `/jam/file/`): room server only.

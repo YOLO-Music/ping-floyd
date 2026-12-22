@@ -14,6 +14,7 @@ mod command;
 mod error;
 pub mod inbox;
 pub mod invite;
+pub mod inviting;
 pub mod jam;
 mod js;
 pub(crate) mod jsre;
@@ -39,7 +40,7 @@ mod vm;
 
 pub use account::{
     AccessVm, AccountCommand, AccountCore, AccountEvent, AccountIdentity, AccountVm, DeviceVm, ROOMS_GONE_MAX,
-    ROOMS_MAX, SignedInVm, http_url, is_ours, rooms_cut, spawn_account,
+    ROOMS_MAX, SignedInVm, WaitingInvite, http_url, is_ours, rooms_cut, spawn_account,
 };
 pub use alerts::{Alert, AlertIn, Badge, Level, alert_of, badge_of, mentions, mute_on};
 pub use call::{AudioQuality, CallEvent, CallVm, Ears, Gains, VoiceBuffer};
@@ -50,9 +51,9 @@ pub use loss::{UpLoss, loss_hint};
 pub use mixer::{
     AddGuess, AudioDevice, AudioDeviceVm, AuxSource, BUFFERS, COLORS, DeviceChoiceVm, DeviceGroup, DeviceRow,
     EngineChange, EngineInput, EngineMix, EngineOpen, EngineSlot, EngineStrip, FLOOR_DB, GATE_DB, GateVm,
-    InputChoiceVm, JamRack, JamStripVm, MAX_STRIPS, MasterVm, Mixer, MixerCommand, MixerCore, MixerVm, NoiseMode,
-    PlaysFor, Plugin, RacksVm, SLOTS, SONG_MAX_DB, SavedVm, SceneCommand, SlotAt, SlotVm, StripId, StripVm, Track,
-    device_groups, spawn_mixer,
+    InputChoiceVm, JamRack, JamRoute, JamStripVm, MAX_STRIPS, MasterVm, Mixer, MixerCommand, MixerCore, MixerVm,
+    NoiseMode, PlaysFor, Plugin, RacksVm, SLOTS, SONG_MAX_DB, SavedVm, SceneCommand, SlotAt, SlotVm, StripId, StripVm,
+    Track, device_groups, spawn_mixer,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{TokioClock, UreqHttp, WsSocket};

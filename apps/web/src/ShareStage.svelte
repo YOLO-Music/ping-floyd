@@ -2,11 +2,11 @@
   // Someone shares their screen in your voice channel: a card with Watch until you do, then the share itself (never
   // cropped), with Full screen and picture-in-picture where the browser has it. `compact` is the phone's Chat tab: one
   // line over the chat until Watch, then the share above it.
-  import { core, me, watching, watch, shareOf } from './core.svelte.js';
+  import { core, myVoice, watching, watch, shareOf } from './core.svelte.js';
   import Icon from './Icon.svelte';
 
   let { compact = false } = $props();
-  const here = $derived(me()?.voice);
+  const here = $derived(myVoice());
   const sharers = $derived(here ? core.people.members.filter((m) => !m.isMe && m.voice === here && core.room.call.shares.includes(m.id)) : []);
   const pip = typeof document.pictureInPictureEnabled === 'boolean' && document.pictureInPictureEnabled;
   // one viewer at a time (a phone's bandwidth): picking a friend stops watching the last

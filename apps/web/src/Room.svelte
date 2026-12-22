@@ -31,6 +31,7 @@
   import WhatsNew from './WhatsNew.svelte';
   import { lite, dropLite, markRead } from './lite.svelte.js';
   import Ring from './Ring.svelte';
+  import Invited from './Invited.svelte';
   import SongTree from './SongTree.svelte';
   import RoomFace from './RoomFace.svelte';
   import VoiceList from './VoiceList.svelte';
@@ -436,6 +437,7 @@
 <AutoLevel />
 <LiteRooms />
 <Ring />
+<Invited onaccept={(room) => switchRoom(saved.rooms.find((r) => r.address === room) ?? { address: room })} />
 
 {#if sharing}
   <ShareSheet onclose={() => (sharing = false)} />
@@ -480,7 +482,7 @@
       {#if here === voiceMenu}
         <button onclick={() => (send('setVoice', null), (voiceMenu = null))}>Leave voice</button>
       {:else}
-        <button onclick={() => (joinVoice(voiceMenu), (ui.tab = 'voice'), (voiceMenu = null), closeDrawer())}>Join {voiceMenu}</button>
+        <button onclick={() => (joinVoice(voiceMenu), (ui.tab = 'voice'), (voiceMenu = null), closeDrawer())}>{core.people.elsewhere === voiceMenu ? 'Join here' : `Join ${voiceMenu}`}</button>
       {/if}
       <button onclick={() => copyLink(voiceMenu)}><Icon name="link" /> Copy link</button>
       {#if self?.admin}<button onclick={() => rename(true, voiceMenu)}><Icon name="pencil" /> Rename channel</button>{/if}

@@ -22,7 +22,7 @@
 
   const self = $derived(me());
   const call = $derived(core.room.call);
-  const friends = $derived(core.people.members.filter((m) => !m.isMe && self?.voice && m.voice === self.voice));
+  const friends = $derived(core.people.members.filter((m) => !m.isMe && self?.voice && m.voice === self.voice && !core.people.elsewhere));
   const ears = (m, change) => send('setEars', { name: m.name, ears: { ...m.ears, ...change } });
 
   // the meter: peak since the card opened, a tap on the readout resets it. 30 frames a second is plenty for a meter; hidden,

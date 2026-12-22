@@ -3,7 +3,6 @@ use gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role, StatefulInteractiveElement, Styled,
     div, point, prelude::FluentBuilder as _, px, rgb,
 };
-use pf_proto::Voice;
 
 use super::{Confirm, Shell, Then, pal};
 use crate::rooms::{is_room, room_id};
@@ -69,10 +68,7 @@ impl Shell {
 
     /// In a call: leaving or switching asks first (an unsent riff or a take joins this with the jam room).
     fn in_call(&self) -> bool {
-        self.people
-            .members
-            .iter()
-            .any(|p| p.is_me && matches!(p.voice, Voice::In(_)))
+        super::in_voice(&self.people)
     }
 
     /// Opens the "are you sure?" over everything.
@@ -157,6 +153,10 @@ impl Shell {
     pub(super) fn switch_to(&mut self, address: &str, cx: &mut Context<Self>) {
         if self.current.as_deref().is_some_and(|c| room_id(c) == room_id(address)) {
             self.adding = false;
+            // back to the room from whatever covers it (a conversation, the jam room, the call), in the channel you were in
+            if !self.channel_shown() {
+                self.show_channel(self.channel, cx);
+            }
             cx.notify();
             return;
         }
@@ -487,6 +487,27 @@ fn leave_question(call: Option<String>, unsent_riff: bool, uploading: &[String])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn the_rooms_own_icon_brings_the_room_back(cx: &mut gpui::TestAppContext) {
+        use super::super::Pane;
+        let h = super::super::harness::shell("rail-back", false, cx);
+        h.window
+            .update(cx, |s, _, cx| {
+                (s.entered, s.current) = (true, Some("band".into()));
+                // a conversation, the jam room and the call
+                for (dm, pane, chat) in [
+                    (true, Pane::Chat, true),
+                    (false, Pane::Jam, true),
+                    (false, Pane::Chat, false),
+                ] {
+                    (s.inbox.shown, s.pane, s.voice_ui.show_chat) = (dm, pane, chat);
+                    s.switch_to("band", cx);
+                    assert!(s.channel_shown(), "from {dm} {chat}");
+                }
+            })
+            .unwrap();
+    }
 
     #[test]
     fn icons_are_letters_and_the_second_w_is_w2() {

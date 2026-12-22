@@ -13,6 +13,7 @@ use gpui::{Context, Modifiers, Window};
 use pf_core::jam::state::JamCmd;
 use serde_json::{Value, json};
 
+use super::mix::rack_key;
 use super::model::{Row, Song, Track, mute_op, rows, volume_db, volume_op};
 use super::track::{COLOR_NAMES, Naming};
 use super::{COLORS, JamView};
@@ -390,6 +391,31 @@ impl JamView {
         };
         let items = vec![rename, MenuItem::sub("Color", colors), ungroup];
         self.open_menu(format!("Group {}", g.name), at, items, w, cx);
+    }
+
+    /// Group `id`'s effects (its rack, yours alone): each insert's own menu, and adding one.
+    pub(super) fn group_fx(
+        &mut self,
+        id: &Value,
+        at: gpui::Point<gpui::Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = self.song.clone() else { return };
+        let Some(g) = s.groups.iter().find(|g| g.id == *id) else {
+            return;
+        };
+        let key = rack_key(&g.id);
+        let regions = s.members(g).iter().any(|t| !t.clips.is_empty());
+        let note = if self.mix.over.contains(&key) {
+            "No free strip for the group's rack (16 in use)"
+        } else if regions {
+            "Volume and mute act before these effects"
+        } else {
+            "Effects go on once a track of the group has a region"
+        };
+        let title = format!("Effects on group {}", g.name);
+        self.fx_menu(&key, title, regions, Some(note), at, w, cx);
     }
 
     /// The group entries of track `i`'s menu.

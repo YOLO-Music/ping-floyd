@@ -41,7 +41,13 @@ impl JamView {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(div().id("jam-moving").role(Role::Status).child(line))
+                    .child(
+                        div()
+                            .id("jam-moving")
+                            .role(Role::Status)
+                            .aria_label(line.clone())
+                            .child(line),
+                    )
                     .when(!m.cancel, |d| {
                         d.child(
                             btn("jam-move-cancel", "Cancel", "Cancel moving takes to Google Drive")
@@ -208,12 +214,15 @@ impl JamView {
             }
         }
         (!lines.is_empty()).then(|| {
+            let line = lines.join("  ·  ");
             div()
                 .id("jam-status")
                 .role(Role::Status)
+                .aria_label(line.clone())
                 .px_2()
+                .text_size(u(11.))
                 .text_color(rgb(pal().muted))
-                .child(lines.join("  ·  "))
+                .child(line)
         })
     }
 
@@ -300,6 +309,7 @@ impl JamView {
                 div()
                     .id("jam-together-status")
                     .role(Role::Status)
+                    .aria_label(line.clone())
                     .w_full()
                     .truncate()
                     .child(line),

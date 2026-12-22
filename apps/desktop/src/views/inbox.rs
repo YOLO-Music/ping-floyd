@@ -7,12 +7,14 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, prelude::*, px, rgb,
 };
 use pf_core::chat::look::GROUP_MS;
+use pf_core::chat::slash::literal;
 use pf_core::inbox::{Inbox, Line, Target, key_of};
 use pf_core::people::presence_of;
 use pf_core::{Command, Delivery, DmVm, MessageVm, PeopleVm, PersonVm, Phase};
 use pf_proto::{MemberId, Ms};
 
 use super::Shell;
+use super::inviting::Slashed;
 use super::people::{avatar, now_ms, styled_name};
 use super::time;
 use crate::mixer::FileStorage;
@@ -53,9 +55,9 @@ impl Shell {
         self.current.as_deref().map_or_default(room_id)
     }
 
-    fn inbox_key(&self, session: &str, p: &PersonVm) -> String {
+    pub(super) fn inbox_key(&self, session: &str, p: &PersonVm) -> String {
         let ours = pf_core::is_ours(&room_url(&self.server, session).0, &self.server);
-        key_of(session, ours, p.who.as_deref(), &p.name)
+        key_of(session, ours, p.who.as_deref(), &p.id, &p.name)
     }
 
     /// The inbox is the signed-in user's. Someone else's now: what was on screen goes, and the background rooms join
@@ -220,7 +222,11 @@ impl Shell {
     pub(super) fn submit_dm(&mut self, cx: &mut Context<Self>) {
         let Some(open) = self.inbox.open.clone() else { return };
         let text = self.people_ui.dm_box.read(cx).text().to_string();
-        if self.send_dm(&open, &text, cx) {
+        let sent = match self.run_slash(text.trim(), None, cx) {
+            Slashed::Message => self.send_dm(&open, literal(&text), cx),
+            did => did == Slashed::Done,
+        };
+        if sent {
             self.people_ui.dm_box.update(cx, |t, cx| t.set_text("", cx));
         }
     }
@@ -310,7 +316,8 @@ impl Shell {
             .px_2()
             .border_r_1()
             .border_color(rgb(p.deep))
-            .child(super::frame::heading("Direct messages"));
+            .child(super::frame::heading("Direct messages"))
+            .children(self.invite_cards(cx));
         let convs = self.inbox.core.list();
         if convs.is_empty() {
             let none = if self.inbox.core.off() {

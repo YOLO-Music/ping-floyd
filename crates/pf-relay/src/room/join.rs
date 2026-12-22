@@ -32,7 +32,13 @@ impl Room {
         let now = (self.clock)();
         let fail = self.fails.get(&ip).copied().unwrap_or((0, 0));
         let error = |s: &str| json!({"t": "error", "msg": s});
-        if self.bans.contains(&ip) {
+        let owner = jam::owner_key_of(msg.get("ownerKey"));
+        let who = owner
+            .as_deref()
+            .map(|k| format!("g:{}", &hex(&format!("who:{}:{k}", self.host_header(conn)))[..16]));
+        // a ban is of the address and the person (#495)
+        // shortcut: someone with a new key, or who dials another address of this host, is a new person
+        if self.bans.contains(&ip) || who.as_ref().is_some_and(|w| self.bans.contains(w)) {
             return self.close_out(conn, &error("You are banned from this room."));
         }
         if !self.open && now < fail.1 {
@@ -72,15 +78,11 @@ impl Room {
         }
         self.fails.remove(&ip);
         self.last_join = now;
-        let owner = jam::owner_key_of(msg.get("ownerKey"));
         let by_key = owner.as_deref().map(hex);
         let by_keys: Vec<String> = jam::owner_keys_of(msg.get("ownerKeysOld"))
             .iter()
             .map(|k| hex(k))
             .collect();
-        let who = owner
-            .as_deref()
-            .map(|k| format!("g:{}", &hex(&format!("who:{}:{k}", self.host_header(conn)))[..16]));
         let name = {
             let n = name_from(msg.get("name"));
             if n.is_empty() { "anon".to_string() } else { n }

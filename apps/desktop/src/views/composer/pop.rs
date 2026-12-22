@@ -39,12 +39,15 @@ impl Shell {
             .map(|p| (p.id.clone(), p.name.clone()))
             .collect();
         let channel = self.chat.channels.get(self.channel).map(|c| c.name.clone());
+        let (near, room) = (self.near(), self.current.as_deref().map(crate::rooms::room_id));
         let here = slash::Here {
             am_admin: self.am_admin(),
             room_has_admin: self.people.members.iter().any(|p| p.admin),
             channel: channel.as_deref(),
             members: &members,
             babytalk: false,
+            near: &near,
+            room: room.as_deref(),
         };
         let chans: Vec<String> = self.chat.channels.iter().map(|c| c.name.clone()).collect();
         slash::suggestions(text, &here, &chans, &self.room.voice_channels)

@@ -47,6 +47,7 @@ impl JamView {
             self.sel.clear();
             self.roll.open = None;
             self.roll.touched.clear();
+            self.making = None;
             self.track = None;
             self.bars = None; // the menu's boxes were the last song's
             self.lcd.scrub = None; // the typing box goes in `lcd_follow_selection`, which has the window
@@ -108,7 +109,13 @@ impl JamView {
         }
         let src = v.open.as_ref().and_then(|o| o.song.clone());
         if src.as_ref().map(Arc::as_ptr) != self.src.as_ref().map(Arc::as_ptr) {
+            let was = self.song.take();
             self.song = src.as_deref().map(|s| self.parsed(s));
+            // a group's tracks or name change its racks, with nothing new for the engine to play
+            let groups = |s: &Option<std::rc::Rc<super::model::Song>>| s.as_ref().map(|s| s.groups.clone());
+            if groups(&was) != groups(&self.song) {
+                self.mix_sync();
+            }
             if let (Some(p), Some(s)) = (&self.export, &src) {
                 let s = s.clone();
                 p.update(cx, |p, cx| p.set_song(s, cx));
@@ -129,7 +136,9 @@ impl JamView {
             self.mix_sync(); // a track's sound may have changed
         }
         self.arm_new(&v);
-        self.waits.note(&v.waiting);
+        self.region_made(&v);
+        // answered: the next one is a line again
+        self.waits_open &= !v.waiting.is_empty();
         self.player.held(held::held(&v.waiting));
         self.mix_sync(); // a held take is something for its track's rack to play
         if let (Some(Ask::Track(op, seen)), Some(id)) = (&mut self.ask, &self.song_id) {

@@ -15,10 +15,24 @@ pub struct JamRack {
     pub pan: f32,
     /// Load its rack even with no saved insert (Mix shows every track; an insert being added).
     pub keep: bool,
+    /// Where it sits among the track groups' racks (#672).
+    pub route: JamRoute,
     /// The uid of the instrument it plays its notes with, in slot 0.
     pub instrument: Option<String>,
     /// The track has an instrument whose plug-in isn't known here (yet): the one saved stays.
     pub unplaced: bool,
+}
+
+/// How a jam rack and the track groups' racks connect.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum JamRoute {
+    /// Heard as it is.
+    #[default]
+    Own,
+    /// A group's rack: `track` names the group, and its members without a rack play into its stem.
+    Bus,
+    /// A track into the rack of this group (the other entry's `track`), while that one has a strip.
+    Into(String),
 }
 
 /// A strip's mix as the engine takes it.
@@ -45,6 +59,10 @@ pub enum EngineInput {
     Aux(u16),
     /// Jam stem `n`: a Mix mode track, through this strip's rack.
     Jam(u16),
+    /// [`EngineInput::Jam`] into the group rack on the second stem.
+    JamInto(u16, u16),
+    /// A track group's rack: stem `n` and what goes into it.
+    Bus(u16),
 }
 
 /// One slot's insert as the engine loads it.

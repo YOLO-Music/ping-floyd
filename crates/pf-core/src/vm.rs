@@ -107,6 +107,8 @@ pub struct RoomVm {
     pub file_max: Option<u32>,
     /// The room makes invite links that work once (`Command::InviteLink`); else an invite carries the password.
     pub links: bool,
+    /// We may invite people here (`Command::GiveAccess`), as the room said when we joined; it checks again each time.
+    pub may_invite: bool,
     /// The room's Google Drive is linked (a room server only).
     pub drive_linked: bool,
     /// The room's linked Google Drive in full: who linked it, and why it broke.
@@ -401,8 +403,22 @@ pub struct PeopleVm {
     pub members: Vec<PersonVm>,
     /// Accounts seen before and not here now, last seen first, at most 100.
     pub offline: Vec<OfflineVm>,
+    /// The voice another device of our account is in while this one is out (#1545). Our own row, one per account,
+    /// shows that voice as anyone's does, so ask [`Self::my_voice`] whether *this* device is in a call.
+    pub elsewhere: Option<String>,
 }
 revised!(PeopleVm);
+
+impl PeopleVm {
+    /// The voice this device is in, by the roster.
+    #[must_use]
+    pub fn my_voice(&self) -> Option<&str> {
+        match &self.members.iter().find(|m| m.is_me)?.voice {
+            pf_proto::Voice::In(c) if self.elsewhere.is_none() => Some(c),
+            _ => None,
+        }
+    }
+}
 
 /// One-off things for the UI (a toast, a reset), not state.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -426,6 +442,11 @@ pub enum Event {
     InviteLink(String),
     /// No invite link, and why.
     InviteRefused(String),
+    /// What this room says to our `Command::GiveAccess` or `Command::Invite` about `who`: done, or why not.
+    InviteAnswer { who: String, error: Option<String> },
+    /// Someone here gave us access to another room on this server (its name). The app must drop it from a room that isn't
+    /// on our own room server: a hosted one can say anything.
+    Invited { from: MemberId, room: String },
     /// Google's sign-in page for linking the room's Drive: open it in the system browser (Google refuses embedded ones).
     DriveSignIn(String),
     /// A friend rings us into their voice channel.

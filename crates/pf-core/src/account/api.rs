@@ -122,6 +122,12 @@ pub(crate) struct DiscordOn {
     pub private: bool,
 }
 
+/// `invites`: what waits for this account (#548).
+#[derive(Deserialize)]
+pub(crate) struct Waiting {
+    pub invites: Vec<super::WaitingInvite>,
+}
+
 /// `refresh`
 #[derive(Deserialize)]
 pub(crate) struct Refresh {

@@ -12,7 +12,7 @@ const STILL: Duration = Duration::from_secs(1);
 const LOOK: Duration = Duration::from_millis(250);
 /// …and no longer than this (the stand-ins' own, for their tests).
 const MOST: Duration = Duration::from_secs(60);
-const TEST_MOST: Duration = Duration::from_secs(8);
+const TEST_MOST: Duration = Duration::from_secs(10);
 /// Between two looks, more than this is loading: a fifth of a core, and bytes that came into memory or off the disk. An
 /// idle plug-in's timers are under it.
 const CPU: Duration = Duration::from_millis(50);

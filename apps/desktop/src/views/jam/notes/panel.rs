@@ -191,13 +191,7 @@ impl JamView {
                     })),
             );
         }
-        let mut list = div()
-            .id("jam-notes-list")
-            .role(Role::List)
-            .aria_label("Notes")
-            .flex_1()
-            .min_h(u(0.))
-            .overflow_y_scroll();
+        let mut list = div().id("jam-notes-list").role(Role::List).aria_label("Notes");
         for (i, m) in s.marks.iter().enumerate() {
             list = list.child(self.marker_row(m, i, cx));
         }
@@ -292,8 +286,17 @@ impl JamView {
                         }))
                     })),
             )
-            .child(self.lyrics_block(&s.text, cx))
-            .child(crate::widgets::scroll("jam-notes-bar", list))
+            // lyrics and notes scroll as one
+            .child(crate::widgets::scroll(
+                "jam-notes-bar",
+                div()
+                    .id("jam-notes-scroll")
+                    .flex_1()
+                    .min_h(u(0.))
+                    .overflow_y_scroll()
+                    .child(self.lyrics_block(&s.text, cx))
+                    .child(list),
+            ))
             .children(what.map(|w| {
                 div()
                     .flex()
@@ -370,16 +373,7 @@ impl JamView {
                     }),
             )
             .when(!shown.is_empty(), |d| {
-                d.child(crate::widgets::scroll(
-                    "jam-lyrics-bar",
-                    div()
-                        .id("jam-lyrics-text")
-                        .px_2()
-                        .pb_1()
-                        .max_h(u(120.))
-                        .overflow_y_scroll()
-                        .child(shown),
-                ))
+                d.child(div().id("jam-lyrics-text").px_2().pb_1().child(shown))
             })
     }
 

@@ -185,7 +185,7 @@ async function page(phone, { port, browser, ctx } = chromes[0]) {
   await send('Page.addScriptToEvaluateOnNewDocument', {
     source: `window.__oscn = 0; const O = OscillatorNode; window.OscillatorNode = class extends O { constructor(...a) { super(...a); __oscn++; } }; window.__refuse = 0; const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); navigator.mediaDevices.getUserMedia = (c) => (c?.video && __refuse > 0 && __refuse-- ? Promise.reject(new DOMException('Permission denied', 'NotAllowedError')) : gum(c)); window.__ctx = []; const AC = AudioContext; window.AudioContext = class extends AC { constructor(...a) { super(...a); __ctx.push(this); } }; window.__amber = false; new MutationObserver(() => { if (document.querySelector('.voice-bar.connecting')) __amber = true; }).observe(document, { subtree: true, attributes: true, childList: true });`
   });
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__pcs = []; window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); __pcs.push(this); } };` });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `const sp = RTCRtpSender.prototype.setParameters; RTCRtpSender.prototype.setParameters = async function (p) { if (this.__busy) throw new DOMException('a setParameters is pending', 'InvalidStateError'); this.__busy = true; try { const r = await sp.call(this, p); if (window.__slow) await new Promise((f) => setTimeout(f, __slow)); return r; } finally { this.__busy = false; } }; window.__pcs = []; window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); __pcs.push(this); } };` });
   if (phone === 'tablet') {
     await send('Emulation.setDeviceMetricsOverride', { width: 834, height: 1112, deviceScaleFactor: 1, mobile: true });
     await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
@@ -352,6 +352,120 @@ async function accessPage() {
   await back();
   check('Access: …and stay out', await bea.until(`return $('.join-card')?.textContent.includes('invite-only')`, 15000));
   for (const p of [ann, bea, cal]) await p.close();
+}
+async function inviteByWho() {
+  const at = await accountsSite();
+  const id = Date.now().toString(36);
+  const [shared, den, attic] = [`shr${id}`, `den${id}`, `att${id}`];
+  const fresh = async () => ({ ...chromes[2], ctx: (await chromes[2].browser('Target.createBrowserContext', {})).result.browserContextId });
+  const beas = await fresh();
+  const [ann, bea] = [await page(false, await fresh()), await page(true, beas)];
+  const inRoom = (p, room) => p.until(`return !!$('.composer textarea') && localStorage.address === '${room}'`, 20000);
+  const signUp = async (p, user) => {
+    await p.go(at);
+    await p.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
+    await click(p, '#account-open');
+    await p.until(`return $$('.acct-form').length === 1`);
+    await clickText(p, '.sheet .segment button', 'Create account');
+    await fill(p, '[aria-label=Username]', user);
+    await fill(p, '[aria-label=Password]', 'a long enough pw 1');
+    await p.evaluate(`$('.acct-form').requestSubmit()`);
+    await p.until(`return !!$('[data-recovery]')`, 20000);
+    await clickText(p, '.sheet button', 'I saved it');
+    await p.until(`return /this one/.test($('.sheet')?.textContent ?? '')`, 10000);
+    await p.key('Escape');
+    await p.until(`return !$('.sheet')`);
+  };
+  await signUp(ann, `ann${id}`);
+  for (const room of [den, attic, shared]) {
+    await ann.go(`${at}/?${room}`);
+    await ann.until(`return !!$('.join-card')`, 15000);
+    await join(ann, room, 'ann');
+    await inRoom(ann, room);
+  }
+  await bea.send('Page.addScriptToEvaluateOnNewDocument', { source: `Notification.permission = 'granted'` });
+  await signUp(bea, `bea${id}`);
+  await join(bea, shared, 'bea');
+  await inRoom(bea, shared);
+  const gus = client(shared, { port: AWR });
+  await gus.join('gus', 'pf-web-test-pw');
+  await gus.next('welcome');
+
+  const type = (t) =>
+    ann.evaluate(`const b = $('.composer textarea'); b.focus(); b.value = ${JSON.stringify(t)}; b.setSelectionRange(b.value.length, b.value.length); b.dispatchEvent(new Event('input', { bubbles: true })); b.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }))`);
+  const go = () => ann.evaluate(`$('.composer textarea').closest('form').requestSubmit()`);
+  const says = (t) => ann.until(`return ($('.toast')?.textContent ?? '').includes(${JSON.stringify(t)})`, 10000);
+  const list = `($('#suggest')?.textContent ?? '')`;
+  await type('/nope');
+  await go();
+  check('commands: an unknown one says so and stays in the box, never sent', (await says('Unknown command: /nope')) && (await ann.evaluate(`return $('.composer textarea').value === '/nope' && !$('.messages').textContent.includes('/nope')`)));
+  await type('/invite b');
+  check('commands: /invite suggests who is signed in', await ann.until(`return ${list}.trim() === 'bea'`, 10000), await ann.evaluate(`return ${list}`));
+  await type('/invite bea ');
+  check('commands: …then the rooms you may invite to', await ann.until(`return ${list}.includes('${den}') && ${list}.includes('${attic}')`, 10000), await ann.evaluate(`return ${list}`));
+  await ann.shot('web-invite-command');
+  await type('/invite zed');
+  await go();
+  check('invite: a name nobody here has says nothing about it', await says('Nobody by that name is in a room with you.'));
+  await type(`/invite gus ${den}`);
+  await go();
+  check('invite: a guest gets a link instead, asked first', await ann.until(`return ($('.question')?.textContent ?? '').includes('gus is a guest')`));
+  await clickText(ann, '.question button', 'Cancel');
+  await type(`/invite bea ${den}`);
+  await go();
+  check('invite: it says they are invited', await says(`bea is invited to ${den}.`), await ann.evaluate(`return $('.toast')?.textContent`));
+  check('invite: the invited person sees who and where, and nothing takes the focus', await bea.until(`const c = $('.invited'); return c?.textContent.includes('ann invites you to ${den}') && !c.contains(document.activeElement)`, 10000), await bea.evaluate(`return $('.invited')?.textContent`));
+  check("invite: the command is in nobody's chat", await bea.evaluate(`return !$('.messages').textContent.includes('/invite')`));
+  await bea.shot('web-invited-phone');
+  const size = (w, h, mobile) => bea.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: mobile ? 2 : 1, mobile });
+  await size(940, 600, false);
+  await bea.shot('web-invited-dark-940');
+  const covers = `const c = $('.invited').getBoundingClientRect(), b = $('.composer').getBoundingClientRect(); return c.bottom <= b.top || c.top >= b.bottom`;
+  check('invite: the card leaves the message box clear, wide and on a phone', (await bea.evaluate(covers)) && (await size(390, 844, true), await sleep(300), await bea.evaluate(covers)));
+  await clickText(bea, '.invited button', 'Accept');
+  check('invite: Accept joins with no password, on this same server', (await inRoom(bea, den)) && (await bea.evaluate(`return location.origin === '${at}' && !$('.invited') && !JSON.parse(localStorage.rooms).find((r) => r.address === '${den}').password`)));
+  // the person card; bea's app only watches the shared room now
+  await ann.evaluate(`$$('.people .person').find((x) => x.textContent.includes('bea')).click()`);
+  const offered = `$$('[aria-label="Invite to"] button').map((b) => b.textContent.trim()).join()`;
+  check('invite: their card offers the rooms they are not in', await ann.until(`return ${offered} === '${attic}'`, 10000), await ann.evaluate(`return ${offered}`));
+  await ann.shot('web-invite-card');
+  await bea.evaluate(`__notes.length = 0; document.hasFocus = () => false; dispatchEvent(new Event('blur'))`);
+  await clickText(ann, '[aria-label="Invite to"] button', attic);
+  check('invite: it reaches them in a room their app is only watching', await bea.until(`return $('.invited')?.textContent.includes('ann invites you to ${attic}')`, 15000));
+  check('invite: with the tab in the background, a system notification too', await bea.until(`return __notes.some((n) => n.title === 'ann invites you to ${attic}') && !$('.toast-card')`), await bea.evaluate(`return JSON.stringify(__notes)`));
+  await bea.evaluate(`document.hasFocus = () => true; dispatchEvent(new Event('focus'))`);
+  await clickText(bea, '.invited button', 'Block invites from ann');
+  await bea.until(`return !$('.invited')`);
+  await type(`/invite bea ${attic}`);
+  await go();
+  await sleep(2500);
+  check('invite: blocked, their invites show nothing', await bea.evaluate(`return !$('.invited')`));
+  // one sent while they're away waits on the account server (#548)
+  await bea.close();
+  await ann.until(`return !$$('.people .person').some((x) => x.textContent.includes('bea')) && $('.people').textContent.includes('bea')`, 20000);
+  await type(`/invite bea ${attic}`);
+  await go();
+  check('invite: someone away gets one that waits', await says(`bea is invited to ${attic}. They'll see it when they're back.`), await ann.evaluate(`return $('.toast')?.textContent`));
+  const back = await page(true, beas);
+  const settled = async () => {
+    await back.go(at);
+    await back.until(`return !!$('.join-card') && !$('.join-card button.primary')?.disabled`, 15000);
+  };
+  await settled();
+  await sleep(2500);
+  check('invite: it never shows from someone blocked', await back.evaluate(`return !$('.invited')`));
+  await back.evaluate(`localStorage.inviteBlocks = '{}'`);
+  await settled();
+  check('invite: back again, it is there on the join screen', await back.until(`return $('.invited')?.textContent.includes('ann invites you to ${attic}')`, 10000));
+  await back.shot('web-invite-waited-phone');
+  await clickText(back, '.invited button', 'Accept');
+  check('invite: accepting the one that waited joins with no password', await inRoom(back, attic));
+  await sleep(1000);
+  await settled();
+  await sleep(2500);
+  check('invite: answered, it is gone', await back.evaluate(`return !$('.invited')`));
+  gus.ws.close();
+  for (const p of [ann, back]) await p.close();
 }
 async function recording() {
   const room = `rec${Date.now().toString(36)}`;
@@ -737,6 +851,11 @@ async function songsAndNotes() {
   check('notes: a region’s note follows the region', moved, JSON.stringify(await marks()));
   await click(r, '.pin[aria-label*="late on the two"]');
   check('notes: a tap on a pin opens its note with its actions', await r.until(`const d = $('dialog'); return !!d && /late on the two/.test(d.textContent) && ['Jump', 'Reply', 'Resolve', 'Share', 'Edit', 'Delete'].every((w) => [...d.querySelectorAll('.chip')].some((b) => b.textContent.trim() === w))`), await r.evaluate(`return $('dialog')?.textContent ?? 'no sheet'`));
+  check('with a mouse a note card\'s actions fit one row, its targets 32 px', await r.evaluate(`const b = [...$('dialog .chips-row').children].map((x) => x.getBoundingClientRect()); return new Set(b.map((q) => Math.round(q.top))).size === 1 && b.every((q) => q.height >= 31.5 && q.height < 44)`), await r.evaluate(`return [...$('dialog .chips-row').children].map((x) => Math.round(x.getBoundingClientRect().width) + 'x' + Math.round(x.getBoundingClientRect().height) + '@' + Math.round(x.getBoundingClientRect().top)).join()`));
+  await r.shot('web-mouse-note');
+  await r.send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 800, deviceScaleFactor: 1, mobile: false });
+  check('...and in a narrower window\'s side panel, all inside it', await r.until(`const d = $('dialog .chips-row'); const b = [...d.children].map((x) => x.getBoundingClientRect()); return new Set(b.map((q) => Math.round(q.top))).size === 1 && b.at(-1).right <= d.getBoundingClientRect().right + 0.5`));
+  await r.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await clickText(r, 'dialog .chip', 'Reply');
   check('notes: Reply from a pin goes to the note box', await r.until(`return !$('dialog') && document.activeElement === $('.notes form input') && $('.notes form input').placeholder === 'Reply to the note'`), await r.evaluate(`return document.activeElement.outerHTML.slice(0, 120)`));
   await fill(r, '.notes form input', 'on it');
@@ -1382,6 +1501,17 @@ async function accountAndDiscord(room) {
   );
 }
 
+// A server of its own: a room believes a signed-in account only when it sees the address the app dialled, and wrangler dev
+// hands it wrangler.toml's route unless told otherwise (the other checks here expect that, so guests)
+let accountsUp;
+const accountsSite = () =>
+  (accountsUp ??= (async () => {
+    const at = `http://127.0.0.1:${AWR}`;
+    wrangler(AWR, AINSP, 'accounts', ['--local-upstream', `127.0.0.1:${AWR}`]);
+    if (!(await up(at))) throw new Error('the second wrangler dev did not start');
+    return at;
+  })());
+
 // --- "Also in" on the person card, and someone only there in the background listed as Offline (#550) ---
 async function alsoIn() {
   const { browser } = chromes[2];
@@ -1392,11 +1522,7 @@ async function alsoIn() {
     await join(p, room, name);
     await inRoom(p, room);
   };
-  // A server of its own: a room believes a signed-in account only when it sees the address the app dialled, and wrangler
-  // dev hands it wrangler.toml's route unless told otherwise (the other checks here expect that, so guests)
-  const at = `http://127.0.0.1:${AWR}`;
-  wrangler(AWR, AINSP, 'accounts', ['--local-upstream', `127.0.0.1:${AWR}`]);
-  if (!(await up(at))) throw new Error('the second wrangler dev did not start');
+  const at = await accountsSite();
   // juno: signed in, one tab in each of two rooms (the attic's tab also watches the garage in the background)
   const theirs = await fresh();
   const j1 = await page(false, theirs);
@@ -1504,7 +1630,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(alsoIn).then(inviteByWho); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 
@@ -1591,8 +1717,24 @@ try {
     await a.evaluate(`const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.localDescription.sdp.split('\\r\\n').filter((l) => /fmtp|ptime/.test(l)).join(' | ')`)
   );
   check('web call: one call each (no glare)', (await a.evaluate(`return __pcs.length`)) === 1 && (await b.evaluate(`return __pcs.length`)) === 1);
+  // printed when the ring check fails: what the meter reads (the newest packet's level, polled), what the stats say
+  const HEARD = `return (async () => {
+    const o = { tiles: $$('.tile .avatar').map((x) => x.className), contexts: (globalThis.__ctx ?? []).map((c) => c.state), audio: $$('audio').map((x) => (x.paused ? 'paused' : 'playing') + ' ' + x.volume), receivers: [] };
+    for (const pc of __pcs.filter((p) => p.connectionState === 'connected')) for (const r of pc.getReceivers().filter((x) => x.track.kind === 'audio')) {
+      const seen = [];
+      for (let n = 0; n < 60; n++) {
+        const s = r.getSynchronizationSources()[0];
+        seen.push(s ? Math.round((s.audioLevel ?? -1) * 1000) / 1000 : null);
+        await new Promise((f) => setTimeout(f, 50));
+      }
+      const s = r.getSynchronizationSources()[0];
+      const stats = [...(await r.getStats()).values()].find((x) => x.type === 'inbound-rtp');
+      o.receivers.push({ track: r.track.readyState + (r.track.muted ? ' muted' : ''), over: seen.filter((x) => x > 0.02).length + '/' + seen.length, max: Math.max(...seen), levels: seen.slice(0, 30).join(' '), age: s && [Math.round(performance.now() - s.timestamp), Math.round(Date.now() - s.timestamp)], packets: stats?.packetsReceived, energy: stats?.totalAudioEnergy, seconds: stats?.totalSamplesDuration });
+    }
+    return JSON.stringify(o);
+  })()`;
   // the fake mic beeps, so the friend's ring lights (CallVm.speaking) and no tile still says Connecting…
-  check("a friend's tile lights the speaking ring (the fake mic's beep)", await b.until(`return $$('.tile .avatar.speaking').length === 1`, 8000));
+  check("a friend's tile lights the speaking ring (the fake mic's beep)", await b.until(`return $$('.tile .avatar.speaking').length === 1`, 8000), await b.evaluate(HEARD));
   check('a connected friend no longer says Connecting…', await b.evaluate(`return !$$('.tile').some((t) => t.textContent.includes('Connecting'))`));
   // the packet-loss hint (pf-core's rule on pf-wasm's getStats feed): a fake report says every friend's receiver lost 20%
   // of our audio; five polls (10 s) later the quiet chip suggests High, and one good poll clears it
@@ -1754,6 +1896,18 @@ try {
   await sleep(2000);
   const sent1 = await a.evaluate(received);
   check('Screen share: nothing is sent to a friend who has not pressed Watch', sent1 === sent0, `${sent0} then ${sent1} frames`);
+  // Watch, then Stop watching while the sharer is still setting the first: the second must not be lost (#1464: the
+  // browser refused it, nothing asked again, and the share kept coming)
+  await b.evaluate(`window.__slow = 500`);
+  await a.evaluate(`$('.stage-card .primary').click()`);
+  await sleep(150);
+  await a.evaluate(`$$('.stage-share button').find((x) => x.textContent === 'Stop watching').click()`);
+  await sleep(2500);
+  await b.evaluate(`window.__slow = 0`);
+  const stopped0 = await a.evaluate(received);
+  await sleep(1500);
+  const stopped1 = await a.evaluate(received);
+  check('Screen share: Stop watching lands even while the sharer is still busy with Watch', stopped1 === stopped0, `${stopped0} then ${stopped1} frames`);
   await a.tap('.stage-card .primary');
   check('Share fills the call area: the share (frames, contained, never cropped) above, the tiles a strip under it', await a.until(`const v = $('.stage-share video'); const g = $('.call .grid'); return !!v && v.videoWidth > 0 && getComputedStyle(v).objectFit === 'contain' && $('.call').classList.contains('sharing') && getComputedStyle(g).display === 'flex' && v.getBoundingClientRect().bottom <= g.getBoundingClientRect().top + 1`, 15000), await a.evaluate(WATCHER));
   // a moment of lost connection (a busy machine, a bad network) must not throw away what you watch

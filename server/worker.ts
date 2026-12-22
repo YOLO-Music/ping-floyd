@@ -27,7 +27,7 @@ import { plain, str, SEARCH_MAX, searchMatch, searchHit } from '../shared/rules.
 import { LITE_SEND, liteOf } from '../shared/rules.ts'; // lite joins (#542)
 import { readsOf, mentionOf } from '../shared/rules.ts'; // read state (#744)
 import { renameChange } from '../shared/rules.ts';
-import { accountHttp, discordCallback, discordDonePage, accounts, isPrivate, PRIVATE } from './accounts.js'; // optional accounts: sign-in and settings sync
+import { accountHttp, discordCallback, discordDonePage, accounts, siteOf, isPrivate, PRIVATE } from './accounts.js'; // optional accounts: sign-in and settings sync
 import { identityOf } from './identity.js'; // signed identities (#541)
 export { Accounts } from './accounts.js';
 import {
@@ -71,6 +71,9 @@ const PEEK_SCAN = 100; // a peek's summary reads at most this many unread messag
 const GRANTS = 20; // access given a day per giver in a room (#544); invite links made a day, too (#545)
 const LINK_MS = 7 * DAY; // an invite link works once, this long (#545; LINK_MS var: tests)
 const DEAD_LINK = "That invite link doesn't work: it was used, it's over a week old, or it was taken back. Ask for a new one.";
+const INVITES = 20; // invites sent a day per person through a room (#547)
+const INVITED_ENOUGH = "You've sent a lot of invites today: try again tomorrow.";
+const ROOM = /^[a-z0-9-]{1,40}$/; // a room's name, in its address
 const WHO = /^(a:[\w-]{1,64}|g:[0-9a-f]{16})$/; // who (#551): an account's or a guest's
 const WRONG_COST = 10;
 const RENAME_ROWS = 10000; // rows all renames of text channels may rewrite in a room a UTC day, ~3 full channels (RENAME_ROWS var: tests)
@@ -453,7 +456,7 @@ export class Room extends DurableObject {
           this.sql('INSERT OR IGNORE INTO bans VALUES (?)', m.ip);
           if (!m.who) return;
           this.sql('DELETE FROM grants WHERE who = ?', m.who); // a ban ends their access too; a kick doesn't
-          this.sql('INSERT OR IGNORE INTO bans VALUES (?)', m.who); // no invite link lets them back in from another address (redeem)
+          this.sql('INSERT OR IGNORE INTO bans VALUES (?)', m.who); // nor from another address
         },
         unban: () => this.sql('DELETE FROM bans')
       },
@@ -572,6 +575,8 @@ export class Room extends DurableObject {
       await this.admin(ws, me, msg);
     } else if (msg.t === 'grant') {
       await this.grant(ws, me, msg);
+    } else if (msg.t === 'invite') {
+      this.invite(ws, me, msg);
     } else if (msg.t === 'link') {
       await this.link(ws);
     } else if (msg.t === 'drive') {
@@ -738,7 +743,11 @@ export class Room extends DurableObject {
     // a private server (accounts.ts isPrivate): an allowed account's signed identity or nothing, before anything is stored
     const signed = await this.signedIn(msg.identity, me.aud);
     if (isPrivate(this.env) && !signed?.ok) return this.reject(ws, PRIVATE, 'privateServer');
-    if (this.sql('SELECT 1 FROM bans WHERE ip = ?', me.ip).length) return this.reject(ws, 'You are banned from this room.');
+    const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
+    // who this is (#551): a signed-in person's account (a signed identity, #541), else per room, so rooms can't link a guest
+    const who = signed ? `a:${signed.sub}` : owner && 'g:' + (await sha(`who:${me.room}:${owner}`)).slice(0, 16);
+    // a ban is of the address and the person (#495). shortcut: someone with a new key, or who signs in or out, is a new person
+    if (this.sql('SELECT 1 FROM bans WHERE ip IN (?, ?)', me.ip, who || me.ip).length) return this.reject(ws, 'You are banned from this room.');
     // open (#483): an admin let anyone join without the password; the password stays stored for when it's turned off
     const open = (await this.ctx.storage.get('open')) === true;
     const fail = this.sql('SELECT n, until FROM fails WHERE ip = ?', me.ip)[0] ?? { n: 0, until: 0 };
@@ -772,13 +781,10 @@ export class Room extends DurableObject {
         key = await this.newAdmin(); // whoever makes the room is its admin
       }
     }
-    const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
     const byKey = owner && (await sha(owner));
     const byKeys = await Promise.all(ownerKeysOf(msg.ownerKeysOld).map(sha)); // this install's keys from before an account's replaced it (account.js): still its own
     const inv = msg.inv === undefined ? undefined : await sha(str(msg.inv)); // an invite link's code (#545), only ever as its hash
-    // who this is (#551): a signed-in person's account (a signed identity, #541), else per room, so rooms can't link a guest
     const { aud, ...was } = me;
-    const who = signed ? `a:${signed.sub}` : owner && 'g:' + (await sha(`who:${me.room}:${owner}`)).slice(0, 16);
     // an admin's app keeps its key per room (localStorage) and sends it with every join
     const keyHash = key ? await sha(key) : typeof msg.key === 'string' ? await sha(msg.key) : null;
     const keyOk = !!keyHash && this.sql('SELECT 1 FROM admins WHERE hash = ?', keyHash).length > 0;
@@ -866,7 +872,7 @@ export class Room extends DurableObject {
     const idle = Number(this.env.ROOM_IDLE_MS) || IDLE_MS,
       alarm = await this.ctx.storage.getAlarm();
     if (!alarm || alarm < now + idle - idle / 90) await this.ctx.storage.setAlarm(now + idle);
-    if (lite) return this.core().welcome({ ws, ...self }, { lite }, { links: true, ...(key && { key }) });
+    if (lite) return this.core().welcome({ ws, ...self }, { lite }, { links: true, ...(this.mayInvite(self) && { mayInvite: true }), ...(key && { key }) });
     this.expireFiles(); // before the history it sends; the ledger heals below (jamReport)
     // pictures of members who left without a close (e.g. a deploy) go now
     const here = JSON.stringify(this.members().map((m) => m.id));
@@ -894,6 +900,7 @@ export class Room extends DurableObject {
       {
         iceServers,
         offline: this.offline(),
+        ...(this.mayInvite(self) && { mayInvite: true }), // #547
         links: true, // it makes invite links (#545): its apps copy one instead of the password
         stickers: await stickerNames(this), // room stickers (#623): names only
         fileMax: CHAT_FILE.MAX, // chat files are stored here (#642); host.ts sends none: peer to peer
@@ -1388,25 +1395,78 @@ export class Room extends DurableObject {
   granted(who) {
     return !!who && this.sql('SELECT 1 FROM grants WHERE who = ?', who).length > 0;
   }
-  // { t: 'grant', who }: access for that who, from an admin, or when invites is members from a member who has access now
+  // { t: 'grant', who, later? }: access for that who, from an admin, or when invites is members from a member who has access now
   // (a grant: never someone only in through open, nor one revoked while still here). Rationed GRANTS a day per giver in this room (kept in fails: it survives sleep) and by the
-  // address's daily writes. One write (two with the ration's row).
+  // address's daily writes. One write (two with the ration's row). Its answer, to the giver only: { t: 'grant', who, error? }.
+  // later (#548): the account isn't here to be told, so the invite waits on the account server until its app looks; rationed
+  // with the invites. Only from an account (it must be someone the other can block), and the answer never says whether
+  // there is such an account, nor what became of the invite.
   async grant(ws, me, msg: Untrusted) {
-    const tell = (text) => this.send(ws, { t: 'notice', text });
-    if (typeof msg.who !== 'string' || !WHO.test(msg.who)) return tell("That isn't someone who can be given access.");
-    if (!me.admin && (!this.granted(me.who) || this.invites() !== 'members')) return tell('Only room admins can give access here.');
+    const who = typeof msg.who === 'string' && WHO.test(msg.who) ? msg.who : '';
+    const tell = (error?: string) => this.send(ws, { t: 'grant', who, ...(error && { error }) });
+    if (!who) return tell("That isn't someone who can be given access.");
+    if (!this.mayInvite(me)) return tell('Only room admins can give access here.');
+    const later = msg.later === true && who !== me.who,
+      has = this.granted(who);
+    if (has && !later) return tell();
+    if (later && !who.startsWith('a:')) return tell("They're a guest: send them an invite link.");
+    if (later && !me.who?.startsWith('a:')) return tell("Sign in to invite someone who isn't online.");
     const by = me.who ?? `admin:${me.id}`,
-      key = `grant:${by}`,
-      now = Date.now();
-    const row = this.sql('SELECT n, until FROM fails WHERE ip = ?', key)[0];
-    const live = row && row.until > now;
-    if (live && row.n >= GRANTS) return tell("Slow down: you've given access to a lot of people today.");
+      gives = `grant:${by}`,
+      invites = `invite:${by}`;
+    if (!has && this.used(gives) >= GRANTS) return tell("Slow down: you've given access to a lot of people today.");
+    if (later && this.used(invites) >= INVITES) return tell(INVITED_ENOUGH);
     const full = this.spend(ws, me);
     if (full) return tell(full);
-    if (!this.sql('INSERT OR IGNORE INTO grants VALUES (?, ?, ?) RETURNING who', msg.who, by, now).length) return tell('They have access already.');
+    if (!has) {
+      this.sql('INSERT INTO grants VALUES (?, ?, ?)', who, by, Date.now());
+      this.use(gives);
+    }
+    if (later) {
+      this.use(invites);
+      try {
+        await accounts(this.env).leaveInvite(who.slice(2), { site: siteOf(this.env), room: me.room, by, name: me.name });
+      } catch (e) {
+        console.error('invite left', e?.message); // no names
+        return tell("They have access now, but your invite couldn't be left for them. Try again later, or tell them yourself.");
+      }
+    }
+    tell();
+  }
+  // a day's ration kept in fails (it survives sleep): how much is used, and one more (a write)
+  used(key) {
+    const row = this.sql('SELECT n, until FROM fails WHERE ip = ?', key)[0];
+    return row && row.until > Date.now() ? row.n : 0;
+  }
+  use(key) {
+    const now = Date.now(),
+      row = this.sql('SELECT n, until FROM fails WHERE ip = ?', key)[0],
+      live = row && row.until > now;
     this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', key, live ? row.n + 1 : 1, live ? row.until : now + DAY);
     sweepFails(this);
-    tell('Access given.');
+  }
+  mayInvite(me) {
+    return !!me.admin || (this.invites() === 'members' && this.granted(me.who));
+  }
+  // { t: 'invite', who, room } (#547): tells an account in this room, on every device it is here with, that it has access to
+  // another room on this server: { t: 'invite', from, room }, never stored. Only a room's name goes through, never an
+  // address, so it can't point an app at another server. Rationed INVITES a day per person (a guest: per address, they
+  // can be someone new at will), kept in fails: one write. Its answer, to the sender only: { t: 'invited', who, error? }.
+  invite(ws, me, msg: Untrusted) {
+    const who = typeof msg.who === 'string' && WHO.test(msg.who) ? msg.who : '';
+    const tell = (error?: string) => this.send(ws, { t: 'invited', who, ...(error && { error }) });
+    const room = typeof msg.room === 'string' ? msg.room.toLowerCase() : '';
+    if (!ROOM.test(room)) return tell("That isn't a room you can invite someone to.");
+    const to = this.members().filter((m) => who && m.who === who && m.who !== me.who);
+    if (!to.length) return tell("They aren't in the room anymore.");
+    if (!who.startsWith('a:')) return tell("They're a guest: send them an invite link.");
+    const key = `invite:${me.who?.startsWith('a:') ? me.who : me.ip}`;
+    if (this.used(key) >= INVITES) return tell(INVITED_ENOUGH);
+    const full = this.spend(ws, me);
+    if (full) return tell(full);
+    this.use(key);
+    for (const m of to) this.send(m.ws, { t: 'invite', from: me.id, room });
+    tell();
   }
   // { t: 'link' } (#545): { t: 'link', code } to its maker only, or { t: 'link', error }: whoever may give access, GRANTS a day (counted in links
   // itself). One write. The code is never stored, logged or sent again: only its SHA-256 is kept.

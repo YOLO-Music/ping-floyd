@@ -235,6 +235,11 @@ impl AudioCallback for Callback {
             tapping = on;
         }
         self.engine.set_tapping(tapping);
+        // a new layout first: the song is mixed for the strips that play it
+        let owners = self.engine.begin_block();
+        if let Some(jam) = &mut self.jam {
+            jam.route(owners);
+        }
         let block = output.frames();
         // The song first, its stems laid after the inputs for their strips (Mix mode); a longer block plays it on
         // the pair below, as before.
