@@ -3522,7 +3522,10 @@ impl JamView {
                     .border_b_1()
                     .border_color(rgb(pal().row))
                     .bg(rgb(if up { pal().row } else { pal().panel }))
-                    .when(picked && !up, |d| d.bg(tint(pal().accent, 0.16)))
+                    // opaque: a tint would let the column under it through
+                    .when(picked && !up, |d| {
+                        d.bg(rgb(crate::mixer::look::mix(pal().panel, pal().accent, 0.16)))
+                    })
                     .capture_any_mouse_down({
                         let tid = tid.clone();
                         cx.listener(move |s, _, _, cx| {

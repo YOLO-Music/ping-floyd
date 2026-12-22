@@ -15,8 +15,8 @@ use crate::widgets::strip::{frame, head_name, plate};
 
 /// The pane: two of the Mix view's strips and the gaps around them.
 pub(super) const WIDTH: f32 = 268.;
-/// Until you say otherwise, it shows in a window at least this wide.
-pub(super) const OPEN_FROM: f32 = 1440.;
+/// Until you say otherwise, it shows in a window at least this wide (a 1440 one, less its frame).
+pub(super) const OPEN_FROM: f32 = 1400.;
 /// The strips never squash below a rack of a few inserts and a fader; a shorter window scrolls the pane.
 const STRIPS_MIN: f32 = 420.;
 
