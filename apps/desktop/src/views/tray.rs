@@ -150,7 +150,9 @@ impl Shell {
     pub fn attach_window(shell: &Entity<Self>, window: &mut Window, cx: &mut App) {
         let (picks, mut rx) = mpsc::unbounded_channel();
         let (closing, picking) = (shell.downgrade(), shell.downgrade());
-        window.on_window_should_close(cx, move |_, cx| closing.update(cx, Self::close_main).unwrap_or(true));
+        crate::widgets::title_bar::on_should_close(window, cx, move |_, cx| {
+            closing.update(cx, Self::close_main).unwrap_or(true)
+        });
         cx.spawn(async move |cx| {
             while let Some(tag) = rx.recv().await {
                 let Some(&pick) = usize::try_from(tag).ok().and_then(|i| PICKS.get(i)) else {
