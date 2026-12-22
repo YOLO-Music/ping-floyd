@@ -389,7 +389,7 @@ mod tests {
         assert_eq!(texts(6.0, 0.0, 133.)[0], "0", "a friend's volume stops at 0");
         for top in [6.0, 12.0, 18.0] {
             #[allow(clippy::cast_precision_loss)] // small heights
-            for h in (60..=240).map(|h| h as f32) {
+            for h in (60..=480).map(|h| h as f32) {
                 let kept = marks(top, top, h);
                 for two in kept.windows(2) {
                     let gap = label_y(two[1].0, top, h) - label_y(two[0].0, top, h);
