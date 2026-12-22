@@ -1732,6 +1732,17 @@ try {
   // the fake mic beeps, so the friend's ring lights (CallVm.speaking) and no tile still says Connecting…
   check("a friend's tile lights the speaking ring (the fake mic's beep)", await b.until(`return $$('.tile .avatar.speaking').length === 1`, 8000), await b.evaluate(HEARD));
   check('a connected friend no longer says Connecting…', await b.evaluate(`return !$$('.tile').some((t) => t.textContent.includes('Connecting'))`));
+  // a short sound (a clap, the fake mic's 100 ms beep every 600) must not slip between two looks at the level
+  await b.evaluate(`window.__sources = RTCRtpReceiver.prototype.getSynchronizationSources; window.__burst = 0; RTCRtpReceiver.prototype.getSynchronizationSources = () => [{ timestamp: performance.timeOrigin + performance.now(), audioLevel: performance.now() >= __burst && performance.now() < __burst + 90 ? 0.5 : 0 }]`);
+  const ring = `$$('.tile').some((t) => !t.querySelector('.you') && !!t.querySelector('.avatar.speaking'))`;
+  let lit = 0;
+  for (let n = 0; n < 6; n++) {
+    await b.until(`return !(${ring})`, 5000);
+    await b.evaluate(`window.__burst = performance.now() + ${100 + n * 37}`);
+    if (await b.until(`return ${ring}`, 1500)) lit++;
+  }
+  await b.evaluate(`RTCRtpReceiver.prototype.getSynchronizationSources = window.__sources`);
+  check('web call: a 90 ms sound lights the speaking ring every time', lit === 6, `${lit} of 6`);
   // the packet-loss hint (pf-core's rule on pf-wasm's getStats feed): a fake report says every friend's receiver lost 20%
   // of our audio; five polls (10 s) later the quiet chip suggests High, and one good poll clears it
   check('web call: getStats is polled calmly and no hint shows on a clean call', await b.evaluate(`let n = 0; const o = RTCPeerConnection.prototype.getStats; RTCPeerConnection.prototype.getStats = function (...x) { n++; return o.apply(this, x); }; await new Promise((r) => setTimeout(r, 4500)); RTCPeerConnection.prototype.getStats = o; return n >= 1 && n <= 4 && !$('.loss-hint')`));
