@@ -911,10 +911,12 @@ impl Shell {
 
     /// A `jam:<song>@<bar>` link (Share this spot): the jam room opens that song at the bar.
     pub(super) fn open_song_link(&mut self, id: &str, bar: u32, window: &mut Window, cx: &mut Context<Self>) {
-        self.pane = super::Pane::Jam;
         let id = id.to_owned();
         self.jam.update(cx, |j, cx| j.open_at(&id, bar, cx));
-        window.focus(&gpui::Focusable::focus_handle(&self.jam, cx), cx);
+        if !self.front_jam_window(cx) {
+            self.pane = super::Pane::Jam;
+            window.focus(&gpui::Focusable::focus_handle(&self.jam, cx), cx);
+        }
         cx.notify();
     }
 

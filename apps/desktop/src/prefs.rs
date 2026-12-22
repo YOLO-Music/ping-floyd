@@ -39,6 +39,8 @@ pub struct Prefs {
     pub signin_hint_off: bool,
     /// A private server's join card: "Join a room another way" was left open.
     pub join_another_way: bool,
+    /// A song opens in its own window, so chat and voice stay beside it (#867); off: inside the main window.
+    pub jam_own_window: bool,
     /// Audio quality, per device (uplinks differ): Max by default.
     pub audio_quality: pf_core::AudioQuality,
     /// Max everything: speech at the music rate too (off by default).
@@ -62,6 +64,7 @@ impl Default for Prefs {
             overlay_corner: crate::ingame::Corner::default().key().into(),
             signin_hint_off: false,
             join_another_way: false,
+            jam_own_window: true,
             audio_quality: pf_core::AudioQuality::Max,
             max_all: false,
             voice_buffer: pf_core::VoiceBuffer::Lowest,

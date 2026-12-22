@@ -117,6 +117,8 @@ pub(super) fn shell(name: &str, engine: bool, cx: &mut TestAppContext) -> Harnes
     };
     drop(entered);
     let window = cx.add_window(|_, cx| Shell::new(wiring, cx));
+    // tests draw the jam room in the main window; the song's own window has its own tests
+    window.update(cx, |s, _, _| s.prefs.jam_own_window = false).unwrap();
     Harness {
         window,
         room,

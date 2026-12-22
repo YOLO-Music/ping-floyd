@@ -498,6 +498,12 @@ impl Shell {
         let jam = cx.new(|cx| jam::JamView::new(jam_tx, jam_vms, Some(jam_dir), player, jam_chat, cx));
         cx.subscribe(&jam, |s, jam, _: &jam::popout::PopOut, cx| s.pop_out_jam(jam, cx))
             .detach();
+        cx.subscribe(&jam, |s, jam, _: &jam::popout::Opened, cx| {
+            if !s.front_jam_window(cx) && s.prefs.jam_own_window {
+                s.pop_out_jam(jam, cx);
+            }
+        })
+        .detach();
         cx.subscribe(&jam, |s, _, _: &jam::side::SongBell, cx| s.song_bell(cx))
             .detach();
         cx.subscribe(&jam, |s, _, _: &jam::mix::Rescan, _| {
@@ -1051,6 +1057,11 @@ impl Shell {
             .ok();
         })
         .detach();
+    }
+
+    /// Brings the song's own window to the front, if it is out.
+    pub(super) fn front_jam_window(&self, cx: &mut Context<Self>) -> bool {
+        (self.jam_window).is_some_and(|h| h.update(cx, |_, w, _| w.activate_window()).is_ok())
     }
 
     /// The open question belongs to the song's own window (see [`Confirm::in_song`]).
