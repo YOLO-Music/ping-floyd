@@ -2,7 +2,7 @@
   import Segments from './ui/Segments.svelte';
   import { untrack } from 'svelte';
   // The account (accounts.md): the sign-in dialog (username and password, Create account, Forgot your password?), Manage
-  // (Discord, password, recovery code, devices, sign out, Server access), the core's two questions and the recovery code.
+  // (Discord, password, recovery code, devices, sign out, Server access), the core's questions and the recovery code.
   // pf-core does every call and encrypts room passwords, admin keys and the jam key on this device before they go up: the
   // key comes from the password in the browser and is never sent, so the page only hands the core what was typed.
   import { core, signin, account, discordSignIn, removeSecrets, settled, notice } from './core.svelte.js';
@@ -188,6 +188,16 @@
     <p class="confirm pad">Also remove your rooms, admin keys{signin.dms ? ', direct messages and' : ' and'} jam key from this device?{signin.someStay ? " Rooms and admin keys only on this device stay, so you don't lose admin." : ''}{signin.dms ? dmsGone(signin.dmsLost) : ''}</p>
     <Segments label="Remove them?" options={[[true, 'Remove them'], [false, 'Keep them']]} pick={(v) => (v ? removeThem() : remove(false))} />
   </Sheet>
+{/if}
+
+{#if signin.ask === 'passwordDms'}
+  <Question
+    title="Change the password anyway?"
+    text="Not all direct messages on your account could be copied to this device. Changing the password deletes them from your account, so any that aren't on one of your devices are gone for good."
+    action="Change it anyway"
+    onaction={() => answer('passwordAnyway', true)}
+    oncancel={() => answer('passwordAnyway', false)}
+  />
 {/if}
 
 {#if unsentTakes}

@@ -105,7 +105,7 @@ function onEvent({ t, c }) {
 // Sign in with Discord (accounts.md): the join card's error line and "not on this server's list" card, and a sign-in
 // on its way to Discord's page (the button stays busy while the page goes)
 // `dialog` is the account dialog ('in' | 'manage' | null), `ask` the core's yes/no question ('addRooms' | 'removeSecrets',
-// with `someStay`), `recovery` the code to show once.
+// with `someStay` | 'passwordDms'), `recovery` the code to show once.
 export const signin = $state({ error: '', notListed: '', going: false, dialog: null, ask: null, someStay: false, dms: false, dmsLost: 0, recovery: null, card: null });
 // the account's settings came down: the page reloads once the account is idle (after its toast, which waits for the reload)
 let reloading = false;
@@ -153,6 +153,8 @@ function onAccount({ t, c }) {
   else if (t === 'roomsCut') reloading ? (sessionStorage.notice = c) : notice(c);
   else if (t === 'askAddRooms') signin.ask = 'addRooms';
   else if (t === 'askRemoveSecrets') (signin.ask = 'removeSecrets'), (signin.someStay = !!c?.someStay), (signin.dms = !!c?.dms), (signin.dmsLost = c?.dmsLost ?? 0);
+  else if (t === 'askPasswordDms') signin.ask = 'passwordDms';
+  else if (t === 'dmsUnreadable') notice("Some direct messages on your account can't be read by this app. They were left as they are. Updating the app may help.");
   else if (t === 'recovery') signin.recovery = c.code; // the reload waits for I saved it
   else if (t === 'invites') waited(c);
   else if (t === 'signedOut') (signin.dialog = null), (inviting.cards = []), unsent && emptyPage(unsent);

@@ -1932,6 +1932,28 @@ async function inboxAcross() {
   check('inbox: "Remove them" takes the history with it, and nothing writes it back', await z.until(`return !!$('.join-card') && !localStorage['inbox:zoe_w'] && !Object.keys(localStorage).some((k) => k.startsWith('inboxSent:'))`, 15000), await z.evaluate(`return Object.keys(localStorage).join() + ' ' + localStorage['inbox:zoe_w']`));
   await z.close();
   await ivy.close();
+
+  // otto's other computer: his conversation with another account comes through his own (#625, #1589). One with a
+  // guest, as ivy's, stays on its device
+  await o.go(at); // a reload: its account sends what it has at once, not at the next five minutes
+  await o.until(`return !!$('.room-icon.dms')`, 20000);
+  const second = await page(false, await fresh());
+  await second.go(at);
+  await second.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
+  await click(second, '#account-open');
+  await second.until(`return !!$('.acct-form')`);
+  await fill(second, '[aria-label=Username]', 'otto_w');
+  await fill(second, '[aria-label=Password]', 'a long enough pw 1');
+  await second.evaluate(`$('.acct-form').requestSubmit()`);
+  await second.until(`return !$('.acct-form')`, 30000);
+  await sleep(3000); // the account's settings came: the page reloads
+  if (!(await second.until(`return !!$('.room-icon.dms')`, 5000))) await enter(second, 'depot', 'otto');
+  await second.until(`return !!$('.room-icon.dms')`, 20000);
+  await click(second, '.room-icon.dms');
+  const came = await second.until(`const b = $$('.inbox .chan').find((x) => x.textContent.includes('ann')); b?.click(); return !!b`, 30000);
+  check('inbox: the history follows you to your other devices', !!came && (await has(second, 'still for ann')) && (await lines(second)).includes('for ann|still for ann'), await second.evaluate(`return $('.inbox')?.textContent ?? $('body').textContent.slice(0, 200)`));
+  check('inbox: …and says where it is kept', await second.until(`return $('.inbox .kept')?.textContent === "Kept on your devices, encrypted on your account. Pictures aren't kept."`, 10000), await second.evaluate(`return $('.inbox .kept')?.textContent`));
+  await second.close();
   await o.close();
 }
 
