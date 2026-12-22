@@ -6,6 +6,7 @@ import { onFileEvent } from './upload.svelte.js';
 import { onTicket } from './record.svelte.js';
 import { onEffects } from './effects.svelte.js';
 import * as chain from './mic-chain.js';
+import { dropTake } from './take-store.js';
 import { readInvite, codeFor, inviteAnswer } from './invite.svelte.js';
 import { inviting, inviteStep, invited, waited } from './inviting.svelte.js';
 export { fileLine, fileKind, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind }; // pf-core's chat format and message box (pf-wasm chat.rs)
@@ -105,7 +106,7 @@ function onEvent({ t, c }) {
 // on its way to Discord's page (the button stays busy while the page goes)
 // `dialog` is the account dialog ('in' | 'manage' | null), `ask` the core's yes/no question ('addRooms' | 'removeSecrets',
 // with `someStay`), `recovery` the code to show once.
-export const signin = $state({ error: '', notListed: '', going: false, dialog: null, ask: null, someStay: false, recovery: null, card: null });
+export const signin = $state({ error: '', notListed: '', going: false, dialog: null, ask: null, someStay: false, dms: false, dmsLost: 0, recovery: null, card: null });
 // the account's settings came down: the page reloads once the account is idle (after its toast, which waits for the reload)
 let reloading = false;
 // back from Discord: the flow to finish once the account's launch is done (a launch that reloads carries it over)
@@ -151,14 +152,36 @@ function onAccount({ t, c }) {
   else if (t === 'listsChanged') readScenes(), (saved.rooms = stored()); // a sync brought or removed some
   else if (t === 'roomsCut') reloading ? (sessionStorage.notice = c) : notice(c);
   else if (t === 'askAddRooms') signin.ask = 'addRooms';
-  else if (t === 'askRemoveSecrets') (signin.ask = 'removeSecrets'), (signin.someStay = !!c?.someStay);
+  else if (t === 'askRemoveSecrets') (signin.ask = 'removeSecrets'), (signin.someStay = !!c?.someStay), (signin.dms = !!c?.dms), (signin.dmsLost = c?.dmsLost ?? 0);
   else if (t === 'recovery') {
     signin.recovery = c.code; // the reload waits for I saved it
     if (c.reload) settingsCame();
   }
   else if (t === 'invites') waited(c);
-  else if (t === 'signedOut') (signin.dialog = null), (inviting.cards = []);
+  else if (t === 'signedOut') (signin.dialog = null), (inviting.cards = []), unsent && emptyPage(unsent);
 }
+
+// "Remove them" was answered at this sign-out: the unsent takes the person agreed to delete
+let unsent = null;
+export function removeSecrets(yes, takes = []) {
+  unsent = yes ? takes : null;
+  account('removeSecrets', yes);
+}
+
+/** Nothing of the last person stays on a shared computer: what the core leaves on this device goes too (looks, drafts, the
+ *  join card's fields, `takes`), and the reload drops all the page holds in memory. */
+async function emptyPage(takes = []) {
+  for (const k of ['roomLooks', 'drafts', 'name']) delete localStorage[k];
+  // the history went with the core's answer; these are the inbox's marks of what it just sent
+  for (const k of Object.keys(localStorage)) if (k.startsWith('inboxSent:')) delete localStorage[k];
+  if (!stored().some((r) => r.address === localStorage.address)) delete localStorage.address; // a room kept on this device only
+  delete sessionStorage.card;
+  delete sessionStorage.retry;
+  for (const id of takes) await dropTake(id).catch(() => {});
+  location.reload();
+}
+// another tab's "Remove them": this one would otherwise write its copy back
+addEventListener('storage', (e) => e.key === 'rooms' && e.newValue === null && emptyPage());
 
 const deviceLabel = () => {
   const ua = navigator.userAgent;
@@ -212,7 +235,9 @@ export async function start() {
   navigator.mediaDevices?.addEventListener('devicechange', () => setTimeout(checkMic, 300));
   app.setOutputDevice(localStorage.outId ?? '');
   // browsers keep sound started outside a tap silent: the speaker path starts in every tap (a touch's pointerdown isn't one)
-  addEventListener('pointerup', () => app.resumeAudio(), { capture: true });
+  // the mixer's graph, suspended by the browser (a phone call), starts in that tap too, and when the tab comes back
+  addEventListener('pointerup', () => (app.resumeAudio(), chain.wake()), { capture: true });
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && chain.wake());
   if (maxAll.on) send('setMaxEverything', true); // per device, kept by the core across rooms
   readInvite();
   addEventListener('storage', (e) => e.key?.startsWith('inbox:') && inbox('reload')); // another tab wrote the history

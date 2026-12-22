@@ -214,12 +214,11 @@ impl Mixer {
                 let moved = self.adopt(st);
                 return if changed || moved { vec![self.layout()] } else { vec![] };
             }
-            C::SlotState {
-                strip,
-                slot,
-                uid,
-                state,
-            } => {
+            C::SlotState { id, slot, uid, state } => {
+                let places = self.strips.len() + self.jam_shown().len();
+                let Some(strip) = (0..places).find(|&i| self.place(i).is_some_and(|s| s.id.0 == id)) else {
+                    return vec![]; // its strip is gone
+                };
                 if let Some(Some(s)) = self.place_mut(strip).and_then(|s| s.slots.get_mut(slot))
                     && s.saved.uid == uid
                 {

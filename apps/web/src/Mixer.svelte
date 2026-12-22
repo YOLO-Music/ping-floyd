@@ -2,7 +2,7 @@
   import Slider from './ui/Slider.svelte';
   import Rename from './ui/Rename.svelte';
   import Question from './ui/Question.svelte';
-  import { colorOf } from './tint.js';
+  import { colorOf } from './pkg/pf_wasm.js';
   // The phone's mixer (mixer.md): a card per strip in a sheet, dB everywhere. Inputs: To call (your mic: its meter, peak
   // readout, Mute). Friends: your own mix of each friend, kept by their name (My ears), and Deafen.
   // The web has one input (the mic), so its card is the strip, as the computer's phone card (#650): Trim's fader and level, then
@@ -202,7 +202,7 @@
       </div>
       {#if iphone && !speaker.on}<p class="ears-hint">Turn Speaker on to change volume.</p>{/if}
       {#each friends as m (m.id)}
-        <section class="card" aria-label={m.name} style:--strip={colorOf(m)}>
+        <section class="card" aria-label={m.name} style:--strip={colorOf(m.name, m.profile?.color)}>
           <h3>{m.name}</h3>
           <div class="row">
             <Slider def={0} disabled={iphone && !speaker.on} min={FLOOR} max="0" step="1" aria-label={`${m.name}'s voice`} value={toDb(m.ears.volume)} oninput={(e) => ears(m, { volume: toVol(+e.currentTarget.value), muted: false })} />

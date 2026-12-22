@@ -1,6 +1,6 @@
-//! A rack run over a file for an Export (#1346): in an engine process of its own, so a plug-in that crashes or hangs
-//! costs that Export and never the call, and Cancel can end it whatever a plug-in does. The files are raw interleaved
-//! stereo f32 at 48 kHz: nothing clips on the way.
+//! A rack run over a file for an Export (#1346) or a Rebounce (#1134): in an engine process of its own, so a plug-in
+//! that crashes or hangs costs that render and never the call, and Cancel can end it whatever a plug-in does. The files
+//! are raw interleaved stereo f32 at 48 kHz: nothing clips on the way.
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -17,11 +17,12 @@ use crate::Error;
 use crate::insert::{BLOCK, Instance};
 use crate::jam::{Lanes, NoteEvent, Notes, Seat, events};
 use crate::os::{self, Job};
-use crate::render::{MAX_FRAMES, err_path, refuse};
 use crate::wire::{JamNote, SlotSpec};
 
 mod quiet;
 
+/// The longest render: an hour at 48 kHz, as a jam region.
+const MAX_FRAMES: u64 = 48_000 * 3_600;
 /// The longest tail a rack rings on past its file: 10 s.
 pub const MAX_TAIL: u64 = 480_000;
 /// Silence this long after the file ends the tail (2 s: an echo's repeats are closer)…
@@ -241,6 +242,22 @@ fn why(said: Option<String>, code: Option<i32>) -> String {
         }
         .into()
     })
+}
+
+/// Says why `out` won't come: written beside it and renamed, so the app never reads it half-written.
+fn refuse(out: &Path, why: &str) {
+    let mut part = err_path(out).into_os_string();
+    part.push(".part");
+    if std::fs::write(&part, why).is_ok() {
+        let _ = std::fs::rename(&part, err_path(out));
+    }
+}
+
+/// Where a render's failure is told.
+fn err_path(out: &Path) -> PathBuf {
+    let mut p = out.as_os_str().to_owned();
+    p.push(".err");
+    p.into()
 }
 
 /// `<out>.late`, there with it when an instrument never finished loading.

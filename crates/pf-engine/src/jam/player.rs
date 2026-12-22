@@ -4,12 +4,12 @@
 use super::Piece;
 use super::{
     BUS, CLICK_LEN, Click, Ends, GARBAGE, Lanes, MESSAGES, Msg, Notes, Player, Recording, STEM_FRAMES, STEMS, Song,
-    Track, sample,
+    Taps, Track, sample,
 };
 use crate::stream::CHUNK;
 #[cfg(test)]
 use crate::stream::Source;
-use pf_audio::{Tags, Tap};
+use pf_audio::Tags;
 use rtrb::RingBuffer;
 use std::sync::Arc;
 use std::sync::atomic::{Ordering::Relaxed, Ordering::Release};
@@ -83,6 +83,7 @@ pub(super) fn player_with(rec: Arc<Recording>, lanes: Arc<Lanes>) -> (Ends, Play
         stop: None,
         tapping: false,
         rec,
+        take: Arc::default(),
         ahead: [0; STEMS],
         owners: Tags::default(),
         notes: Notes::new(lanes),
@@ -124,37 +125,37 @@ impl Player {
 
     /// A block's start: the messages, then whether the armed strips are tapped this block (a take records while
     /// the song plays, its count-in too), and taps new since the last block for the engine.
-    pub(crate) fn begin(&mut self) -> (Option<Vec<Tap>>, bool) {
+    pub(crate) fn begin(&mut self) -> (Option<Taps>, bool) {
         self.take_messages();
         // the punch-out: frames tapped after the count-in, counted from where the take began (a cycle's wrap
         // can't hide it), have reached the stop; the main thread closes the files
         if self.tapping
             && let Some(stop) = self.stop
         {
-            let rec = &self.rec;
-            let past = rec.frames.load(Relaxed).saturating_sub(rec.head.load(Relaxed));
-            if rec.at.load(Relaxed) + past >= stop {
+            let take = &self.take;
+            let past = take.frames.load(Relaxed).saturating_sub(take.head.load(Relaxed));
+            if take.at.load(Relaxed) + past >= stop {
                 self.record = false;
                 self.stop = None;
-                rec.ended.store(rec.acked.load(Relaxed), Release);
+                self.rec.ended.store(self.rec.acked.load(Relaxed), Release);
             }
         }
         let want = self.record && self.playing;
         if want != self.tapping {
             if want {
-                self.rec.at.store(self.pos, Relaxed);
-                self.rec.head.store(self.lead, Relaxed);
-                self.rec.frames.store(0, Relaxed);
-                self.rec.begun.fetch_add(1, Release);
+                self.take.at.store(self.pos, Relaxed);
+                self.take.head.store(self.lead, Relaxed);
+                self.take.frames.store(0, Relaxed);
+                self.take.begun.store(true, Release);
             }
             self.tapping = want;
-            self.rec.on.store(want, Release);
+            self.take.on.store(want, Release);
         }
         (self.taps.take(), self.tapping)
     }
 
     /// The engine's old taps, to be dropped on the main thread.
-    pub(crate) fn give_back(&mut self, taps: Vec<Tap>) {
+    pub(crate) fn give_back(&mut self, taps: Taps) {
         if let Err(rtrb::PushError::Full(taps)) = self.taps_back.push(taps) {
             std::mem::forget(taps); // only past 16 arms between two main-thread rounds; never free it here
         }
@@ -252,7 +253,7 @@ impl Player {
             }
         }
         if self.tapping {
-            self.rec.frames.fetch_add(frames as u64, Relaxed);
+            self.take.frames.fetch_add(frames as u64, Relaxed);
         }
         if let Some(g) = self.group {
             let c = Click {
@@ -442,7 +443,12 @@ impl Player {
                 Msg::Loop(span) => self.cycle = span.map(|(a, b)| (sample(a), sample(b))),
                 Msg::Click(c) => self.click = c,
                 Msg::Late(frames) => self.late = frames,
-                Msg::Taps(t) => {
+                Msg::Taps(mut t) => {
+                    // a take under way ends here: what's tapped from this block on is the new one's
+                    if std::mem::take(&mut self.tapping) {
+                        self.take.on.store(false, Release);
+                    }
+                    std::mem::swap(&mut self.take, &mut t.take);
                     if let Some(old) = self.taps.replace(t) {
                         self.give_back(old); // two arms in one block: the first never reached the engine
                     }

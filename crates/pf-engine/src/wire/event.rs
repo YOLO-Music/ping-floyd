@@ -63,6 +63,8 @@ pub enum EngineEvent {
     /// A plug-in's state changed (a knob in its editor): the app keeps it, so a restart and the saved rack bring
     /// it back. Polled every few seconds; only sent when it differs.
     State {
+        /// The strip's own id ([`crate::StripSpec::id`]): the strips may have moved while this was on its way.
+        id: u32,
         /// The strip.
         strip: usize,
         /// The slot.
@@ -78,8 +80,8 @@ pub enum EngineEvent {
     },
     /// Something asked couldn't be done; `reason` is the underlying error.
     Failed {
-        /// What was asked: "open", "devices", "insert", "editor", "strips", "request", "measure", "state", "aux"
-        /// or "output".
+        /// What was asked: "open", "devices", "insert", "editor", "strips", "request", "measure", "state", "aux",
+        /// "output" or "song" (a file of the jam song that can't be read, once for each song it's new to).
         what: String,
         /// The strip and slot it was about, if any; for "aux", the aux slot and 0.
         at: Option<(usize, usize)>,
@@ -87,7 +89,8 @@ pub enum EngineEvent {
         reason: String,
         /// For "insert": the uid of the plug-in that failed, so it marks the slot only if that plug-in still sits
         /// there (a failure can land after a move or a replace). For "open": the device asked for
-        /// (`InputPick::id`, or its label where that's empty), as another open can replace it meanwhile.
+        /// (`InputPick::id`, or its label where that's empty), as another open can replace it meanwhile. For "song":
+        /// the file's path.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         uid: Option<String>,
     },

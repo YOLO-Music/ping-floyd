@@ -215,13 +215,14 @@ pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>, backen
 fn to_command(n: Notice) -> Option<MixerCommand> {
     match n {
         Notice::Engine(EngineEvent::State {
-            strip,
+            id,
             slot,
             uid,
             component,
             controller,
+            ..
         }) => Some(MixerCommand::SlotState {
-            strip,
+            id,
             slot,
             uid,
             state: state_text(&component, &controller),
