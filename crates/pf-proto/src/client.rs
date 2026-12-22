@@ -485,6 +485,11 @@ pub enum ClientMsg {
     Grant {
         who: String,
     },
+    /// Worker only: tell the account `who`, in this room too, that it has access to `room` (#547).
+    Invite {
+        who: String,
+        room: String,
+    },
     /// Worker only: make an invite link (#545); the answer is `ServerMsg::Link`.
     Link,
     Drive(DriveReq),

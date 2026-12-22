@@ -236,7 +236,11 @@ pub(crate) fn make(dir: &Path, base: &Path, r: &Region) -> anyhow::Result<(PathB
         let to = folder.join(format!("{}.wav", file_name(&name)));
         let ask = Ask {
             song: r.song.clone(),
-            jobs: vec![Job { only, name }],
+            jobs: vec![Job {
+                only,
+                name,
+                group: false,
+            }],
             from: 0,
             to: length,
             heard: Heard {

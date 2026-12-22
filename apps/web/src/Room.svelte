@@ -32,6 +32,7 @@
   import WhatsNew from './WhatsNew.svelte';
   import { lite, dropLite, markRead } from './lite.svelte.js';
   import Ring from './Ring.svelte';
+  import Invited from './Invited.svelte';
   import SongTree from './SongTree.svelte';
   import RoomFace from './RoomFace.svelte';
   import VoiceList from './VoiceList.svelte';
@@ -425,6 +426,7 @@
 <AutoLevel />
 <LiteRooms />
 <Ring />
+<Invited onaccept={(room) => switchRoom(saved.rooms.find((r) => r.address === room) ?? { address: room })} />
 
 {#if sharing}
   <ShareSheet onclose={() => (sharing = false)} />

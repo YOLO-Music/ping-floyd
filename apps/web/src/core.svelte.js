@@ -7,6 +7,7 @@ import { onTicket } from './record.svelte.js';
 import { onEffects } from './effects.svelte.js';
 import * as chain from './mic-chain.js';
 import { readInvite, codeFor, inviteAnswer } from './invite.svelte.js';
+import { inviteStep, invited } from './inviting.svelte.js';
 export { fileLine, fileKind, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind }; // pf-core's chat format and message box (pf-wasm chat.rs)
 
 export const core = $state({
@@ -89,6 +90,11 @@ function onEvent({ t, c }) {
     put(`adminKey:${session.url}`, c); // the room's admin key: join with it next time
   else if (t === 'inviteLink') inviteAnswer(c);
   else if (t === 'inviteRefused') inviteAnswer(null, c);
+  else if (t === 'inviteAnswer') inviteStep(session.address, c);
+  else if (t === 'invited') {
+    const by = core.people.members.find((p) => p.id === c.from && !p.isMe);
+    if (by) invited({ who: by.who, name: by.name, room: c.room });
+  }
   else if (t === 'jam' && c.Opened) send('jam', { Open: c.Opened }); // a song we made opens
   else if (t === 'moved') notice('Your voice moved to your other device.', true);
   else if (t === 'ring') ringed.call = c; // Ring.svelte shows it

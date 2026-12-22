@@ -36,7 +36,9 @@ pub(crate) struct InboxStore {
 impl pf_core::Storage for InboxStore {
     fn get(&self, key: &str) -> Option<String> {
         let v = LocalStore.get(key);
-        self.last.borrow_mut().clone_from(&v);
+        if key.starts_with("inbox:") {
+            self.last.borrow_mut().clone_from(&v);
+        }
         v
     }
     fn set(&self, key: &str, value: &str) {
@@ -273,10 +275,30 @@ impl Host {
     }
 
     /// A background room's chat changed.
-    pub(crate) fn lite_chat(&self, people: &PeopleVm, chat: &mut ChatVm, commands: &mpsc::UnboundedSender<Command>) {
-        self.set_owner();
-        self.take(people, chat, commands);
-        self.flush();
+    /// A background room joins in: what was waiting goes to someone who turns up there, and its DMs are taken in by
+    /// the returned call, which strips the blocked ones from the chat.
+    pub(crate) fn add_lite(
+        &self,
+        url: &str,
+        people: &watch::Receiver<PeopleVm>,
+        commands: &mpsc::UnboundedSender<Command>,
+    ) -> impl Fn(&mut ChatVm) + use<> {
+        let entry = (people.clone(), commands.clone());
+        self.lites.borrow_mut().insert(url.to_owned(), entry);
+        let (h, mut changes) = (self.clone(), people.clone());
+        spawn_local(async move {
+            while changes.changed().await.is_ok() {
+                changes.borrow_and_update();
+                h.flush();
+            }
+        });
+        let (h, roster, commands) = (self.clone(), people.clone(), commands.clone());
+        move |chat| {
+            let people = roster.borrow().clone();
+            h.set_owner();
+            h.take(&people, chat, &commands);
+            h.flush();
+        }
     }
 
     /// Every connected room, the open one first.

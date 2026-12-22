@@ -164,6 +164,43 @@ fn bad_controls(sources: &[(String, String)], own: &[(&str, usize)]) -> Vec<Stri
     bad
 }
 
+/// GPUI leaves a child's text out of the accessibility tree: a status or an alert with no label is silent (#1399).
+/// shortcut: reads rustfmt's builder chain, not the syntax tree; `chip` and `problem_line` are the helpers that label.
+fn silent_lines(sources: &[(String, String)]) -> Vec<String> {
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let mut bad = Vec::new();
+    for (path, source) in sources
+        .iter()
+        .filter(|(p, s)| p.starts_with("apps/desktop/src/") && limited(p, s))
+    {
+        let lines = beside_tests(source);
+        for (i, line) in lines.iter().enumerate() {
+            if !line.contains(".role(Role::Status)") && !line.contains(".role(Role::Alert)") {
+                continue;
+            }
+            let inside = |l: &&&str| {
+                indent(l) > indent(line) || indent(l) == indent(line) && l.trim_start().starts_with(['.', ')', '/'])
+            };
+            // the chain: the calls and their arguments around the line, and the line that opens it
+            let before = lines.iter().take(i).rev().take_while(inside).count();
+            let after = lines.iter().skip(i + 1).take_while(inside).count();
+            let from = (i - before).saturating_sub(1);
+            let labelled = lines
+                .iter()
+                .skip(from)
+                .take(i + after + 1 - from)
+                .any(|l| ["aria_label(", "chip(", "problem_line("].iter().any(|w| l.contains(w)));
+            if !labelled {
+                bad.push(format!(
+                    "{path}: `{}` has no aria_label, so it says nothing to a screen reader",
+                    line.trim()
+                ));
+            }
+        }
+    }
+    bad
+}
+
 /// What `source` has beside its `#[cfg(test)]` modules (rustfmt's layout: a module ends at its own indent's `}`).
 fn lines_beside_tests(source: &str) -> usize {
     beside_tests(source).len()
@@ -384,6 +421,7 @@ fn main() -> Result<()> {
     let sources = sources()?;
     bad.extend(bad_sizes(&sources, LONG_FILES));
     bad.extend(bad_controls(&sources, OWN_CONTROLS));
+    bad.extend(silent_lines(&sources));
     if !bad.is_empty() {
         bail!("architecture rule broken:\n{}", bad.join("\n"));
     }
@@ -446,6 +484,20 @@ mod tests {
         assert_eq!(bad_controls(&file(two), &[(path, 2)]), Vec::<String>::new());
         assert_eq!(bad_controls(&file(two), &[(path, 1)]).len(), 1);
         assert_eq!(bad_controls(&file("fn f() {}\n"), &[(path, 1)]).len(), 1);
+    }
+
+    #[test]
+    fn a_status_with_no_label_is_said() {
+        let file = |t: &str| vec![("apps/desktop/src/views/x.rs".to_string(), t.to_string())];
+        let said = "div()\n    .role(Role::Status)\n    .aria_label(t)\n    .child(t)\n";
+        assert_eq!(silent_lines(&file(said)), Vec::<String>::new());
+        let helper = "    problem_line(a, b, c)\n        .role(Role::Alert),\n";
+        assert_eq!(silent_lines(&file(helper)), Vec::<String>::new());
+        let arm = "    A => div().role(Role::Status).child(t),\n    B => div()\n        .aria_label(t),\n";
+        assert_eq!(silent_lines(&file(arm)).len(), 1);
+        // the label on the next element over is not its own
+        let silent = "div()\n    .role(Role::Status)\n    .child(t)\ndiv()\n    .aria_label(t)\n";
+        assert_eq!(silent_lines(&file(silent)).len(), 1);
     }
 
     #[test]

@@ -90,6 +90,13 @@ impl JamView {
                 self.track = Some(t.id.to_string());
                 let on = Some((t.id.clone(), None));
                 items.insert(0, note("Add note here", notes::Mode::At(here, 0.0, on)));
+                if t.instrument {
+                    let (me, id) = (me.clone(), t.id.clone());
+                    let new = MenuItem::new("New MIDI region here", move |w, cx| {
+                        me.update(cx, |s, cx| s.new_region(&id, here, w, cx)).ok();
+                    });
+                    items.insert(0, new);
+                }
             }
             items
         };

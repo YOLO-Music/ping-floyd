@@ -253,6 +253,13 @@ impl Shell {
         let e = match e {
             Event::InviteLink(link) => return self.invite_made(&self.event_address(room), Ok(link), cx),
             Event::InviteRefused(why) => return self.invite_made(&self.event_address(room), Err(why), cx),
+            Event::InviteAnswer { who, error } => {
+                let session = room_id(&self.event_address(room));
+                return self.invite_answered(&session, &who, error.as_deref(), cx);
+            }
+            Event::Invited { from, room: to } => {
+                return self.invited(&room_id(&self.event_address(room)), &from, &to, cx);
+            }
             e => e,
         };
         // a transfer's answer names its transfer, and the click is the call's: whichever room says it

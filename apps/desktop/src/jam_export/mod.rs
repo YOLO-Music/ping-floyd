@@ -301,11 +301,18 @@ impl ExportPopover {
     fn status_line(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         match &self.status {
             Status::Idle => None,
-            Status::Busy(t) => Some(div().id("export-status").role(Role::Status).child(t.clone())),
+            Status::Busy(t) => Some(
+                div()
+                    .id("export-status")
+                    .role(Role::Status)
+                    .aria_label(t.clone())
+                    .child(t.clone()),
+            ),
             Status::Failed(t) => Some(
                 div()
                     .id("export-status")
                     .role(Role::Alert)
+                    .aria_label(t.clone())
                     .text_color(rgb(pal().error))
                     .child(t.clone()),
             ),

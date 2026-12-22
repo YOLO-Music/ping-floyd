@@ -347,7 +347,9 @@ pub(super) fn wave(
         let (low, high) = key_span(&heard);
         let row = hh / f32::from(high - low + 1);
         let old = c.raw.get("stale").and_then(Value::as_bool) == Some(true);
-        if old || c.raw.get("blob").is_none_or(Value::is_null) {
+        let none = c.raw.get("blob").is_none_or(Value::is_null);
+        // an empty region has nothing to bounce
+        if (old || none) && !(none && heard.is_empty()) {
             // not bounced yet, or out of date: striped (today's)
             let mut x = l;
             while x < r {

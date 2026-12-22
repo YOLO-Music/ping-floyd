@@ -1730,6 +1730,7 @@ fn jam_racks_follow_the_mixers_strips_keep_their_slots_and_are_saved_per_song_tr
         gain_db: -6.0,
         pan: 0.5,
         keep: true,
+        route: pf_core::JamRoute::Own,
         instrument: None,
         unplaced: false,
     };
@@ -1807,6 +1808,7 @@ fn jam_dry_flips_are_kept_in_the_racks_file_across_a_song_close() {
                 gain_db: 0.0,
                 pan: 0.0,
                 keep: true,
+                route: pf_core::JamRoute::Own,
                 instrument: None,
                 unplaced: false,
             }]
@@ -1857,6 +1859,7 @@ fn jam_racks_past_sixteen_strips_neither_run_nor_take_slots_and_a_volume_is_a_mi
             gain_db: 0.0,
             pan: 0.0,
             keep: true,
+            route: pf_core::JamRoute::Own,
             instrument: None,
             unplaced: false,
         })
@@ -2236,6 +2239,7 @@ fn a_jam_rack_not_kept_loads_only_when_it_has_saved_inserts() {
         gain_db: 0.0,
         pan: 0.0,
         keep,
+        route: pf_core::JamRoute::Own,
         instrument: None,
         unplaced: false,
     };
@@ -4011,6 +4015,79 @@ fn a_saved_choice_is_asked_for_by_its_id_before_the_devices_are_listed() {
 }
 
 #[test]
+fn a_track_groups_rack_takes_its_members_and_its_strip_first_and_comes_back_after_an_undo() {
+    use pf_core::JamRoute::{Bus, Into, Own};
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Plugins(vec![fx("VST3-fuzz", "Fuzz", "Acme")]), &st);
+    let rack = |track: &str, keep, route| pf_core::JamRack {
+        track: track.into(),
+        name: String::new(),
+        gain_db: 0.0,
+        pan: 0.0,
+        keep,
+        route,
+        instrument: None,
+        unplaced: false,
+    };
+    let jam = |tracks| C::JamRacks {
+        song: "s1".into(),
+        tracks,
+    };
+    let inputs = |out: &[EngineChange]| strips(out).iter().skip(1).map(|s| s.input).collect::<Vec<_>>();
+    let member = || rack("1", true, Into("group9".into()));
+    let other = || rack("2", true, Own);
+    // a group with no saved insert has no strip: its members are as any track
+    let plain = m.apply(jam(vec![member(), other(), rack("group9", false, Bus)]), &st);
+    assert_eq!(inputs(&plain), [EngineInput::Jam(0), EngineInput::Jam(1)]);
+    // an insert being added to it: its strip goes first, and the member goes into it
+    let adding = vec![member(), other(), rack("group9", true, Bus)];
+    let out = m.apply(jam(adding), &st);
+    let grouped = [EngineInput::Bus(0), EngineInput::JamInto(1, 0), EngineInput::Jam(2)];
+    assert_eq!(inputs(&out), grouped);
+    let bus = m.vm().jam[0].id;
+    m.apply(
+        C::Place {
+            at: SlotAt { strip: bus, slot: 0 },
+            uid: Some("VST3-fuzz".into()),
+        },
+        &st,
+    );
+    assert!(st.get("rack:jam-s1-group9").is_some_and(|t| t.contains("VST3-fuzz")));
+    // a member's instrument, dragged onto the group's rack, stays on its track: it would replace the group's sound
+    let synth = Plugin {
+        instrument: true,
+        ..fx("VST3-synth", "Glass", "Acme")
+    };
+    m.apply(C::Plugins(vec![fx("VST3-fuzz", "Fuzz", "Acme"), synth]), &st);
+    let mut keys = member();
+    keys.instrument = Some("VST3-synth".into());
+    m.apply(jam(vec![keys, other(), rack("group9", true, Bus)]), &st);
+    let from = SlotAt {
+        strip: m.vm().jam[1].id,
+        slot: 0,
+    };
+    let to = SlotAt { strip: bus, slot: 1 };
+    for copy in [false, true] {
+        assert_eq!(m.apply(C::MoveInsert { from, to, copy }, &st), []);
+    }
+    m.apply(jam(vec![member(), other(), rack("group9", true, Bus)]), &st);
+    // the group is deleted: its rack stops running, as a deleted track's does
+    let gone = m.apply(jam(vec![rack("1", true, Own), other()]), &st);
+    assert_eq!(inputs(&gone), [EngineInput::Jam(0), EngineInput::Jam(1)]);
+    // an undo brings the group back under its number, and the rack with it
+    let back = m.apply(jam(vec![member(), other(), rack("group9", false, Bus)]), &st);
+    assert_eq!(inputs(&back), grouped);
+    assert_eq!(strips(&back)[1].slots[0].as_ref().unwrap().uid, "VST3-fuzz");
+    // a full mixer: the group's rack stays, the last track's is left out and named
+    let mut many: Vec<_> = (10..25).map(|i| rack(&i.to_string(), true, Own)).collect();
+    many.push(rack("group9", false, Bus));
+    m.apply(jam(many), &st);
+    assert_eq!(m.vm().jam[0].track, "group9");
+    assert_eq!(m.vm().jam_over, ["24"]);
+}
+
+#[test]
 fn a_jam_tracks_instrument_sits_first_keeps_its_state_and_goes_with_the_tracks_sound() {
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);
@@ -4030,6 +4107,7 @@ fn a_jam_tracks_instrument_sits_first_keeps_its_state_and_goes_with_the_tracks_s
             gain_db: 0.0,
             pan: 0.0,
             keep,
+            route: pf_core::JamRoute::Own,
             instrument: uid.map(Into::into),
             unplaced: false,
         }],
