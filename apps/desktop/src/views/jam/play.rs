@@ -195,7 +195,7 @@ impl Player {
         let vm = self.strips.as_ref()?.borrow();
         (vm.strips.iter().find(|s| s.low_latency))
             .or(vm.strips.first())
-            .map(|s| s.arm.clone()) // the arms' key, not the id: an id arms nothing and the take is lost
+            .map(|s| s.arm.clone())
     }
 
     /// The device the strips run on (its name), if one is picked.
@@ -364,22 +364,26 @@ mod tests {
             .clone();
         let strip = |id, low_latency| StripVm {
             id: pf_core::StripId(id),
-            arm: format!("arm-{id}"),
+            arm: format!("arm{id}"),
             low_latency,
             ..one.clone()
         };
+        // the answer is a strip's arm, as `strips()` lists it (#1380 review: an id armed nothing, and lost the take)
         let picks = |strips| {
             let vm = MixerVm {
                 strips,
                 ..MixerVm::default()
             };
-            Player::new(None, None, Some(watch::channel(vm).1)).default_strip()
+            let p = Player::new(None, None, Some(watch::channel(vm).1));
+            let key = p.default_strip();
+            assert!(key.as_ref().is_none_or(|k| p.strips().iter().any(|s| &s.0 == k)));
+            key
         };
         assert_eq!(
             picks(vec![strip(1, false), strip(2, true), strip(3, true)]).as_deref(),
-            Some("arm-2")
+            Some("arm2")
         );
-        assert_eq!(picks(vec![strip(1, false), strip(2, false)]).as_deref(), Some("arm-1"));
+        assert_eq!(picks(vec![strip(1, false), strip(2, false)]).as_deref(), Some("arm1"));
         assert_eq!(picks(vec![]), None);
     }
 

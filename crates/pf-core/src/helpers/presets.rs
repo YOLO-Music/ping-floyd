@@ -571,3 +571,15 @@ pub fn preset_onto(input: &Json, preset: &Json, mut new_key: impl FnMut() -> Str
     }
     Some(Onto { input: Obj(out), racks })
 }
+
+#[cfg(test)]
+mod arm_tests {
+    use super::*;
+
+    /// #1372 review 6: a mix equal to a scene but for which strip is which asked before loading.
+    #[test]
+    fn a_strips_arm_is_no_part_of_how_a_mix_sounds() {
+        let strip = |arm: &str| Obj(vec![("arm".into(), Str(arm.into())), ("gain".into(), Num(1.0))]);
+        assert_eq!(mix_sig(&[strip("a")], None), mix_sig(&[strip("b")], None));
+    }
+}

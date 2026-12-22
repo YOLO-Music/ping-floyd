@@ -260,6 +260,16 @@ fn a_lock_always_carries_its_tracks_and_offline_edits_wait() {
 }
 
 #[test]
+fn no_takes_ask_for_no_lock() {
+    let (mut r, _) = Room::new();
+    let l = r.cmd(JamCmd::Lock {
+        tracks: vec![],
+        takes: 0,
+    });
+    assert!(l.send.is_empty(), "{:?}", l.send);
+}
+
+#[test]
 fn a_reconnect_asks_for_our_record_lock_again() {
     let (mut r, _) = Room::new();
     r.cmd(JamCmd::Lock {

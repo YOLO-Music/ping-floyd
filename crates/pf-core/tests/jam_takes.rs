@@ -347,38 +347,44 @@ fn a_piece_after_a_reopen_lands_on_the_new_track_the_take_before_it_made() {
 
 #[test]
 fn a_take_recorded_over_a_take_goes_into_its_folder() {
-    let d = dir("over");
-    let (mut a, _) = launch(&d, 1_000);
-    a.command(JamCmd::Open("s1".into()), 1_000);
-    let mut s = song();
-    s["tracks"][0]["clips"] = json!([
-        { "id": 8, "blob": "b1", "ext": "wav", "start": 0, "in": 0, "length": 96_000 },
-        { "id": 9, "blob": "b2", "ext": "wav", "start": 500_000, "in": 0, "length": 96_000 }
-    ]);
-    let track = s["tracks"][0]["id"].clone();
-    a.frame(&json!({ "t": "jamSong", "song": s }).to_string(), 1_000);
-    a.command(
-        JamCmd::TakeArmed(Sidecar {
-            track,
-            ..sidecar("p1", false)
-        }),
-        1_000,
-    );
-    wav(&take_file(&d, "p1", "wav").unwrap(), 48_000);
-    let passes = vec![Pass {
-        start: 48_000.0,
-        at: 0.0,
-        length: 48_000.0,
-    }];
-    let fx = a.command(
-        JamCmd::TakeDone {
-            id: "p1".into(),
-            passes,
-        },
-        2_000,
-    );
-    assert_eq!(uploads(&fx)[0]["into"], json!(8), "{fx:?}");
-    let _ = std::fs::remove_dir_all(&d);
+    // also with its song left (← mid-take) before the take is written: this computer's copy has the folder
+    for closed in [false, true] {
+        let d = dir(if closed { "over-closed" } else { "over" });
+        let (mut a, _) = launch(&d, 1_000);
+        a.command(JamCmd::Open("s1".into()), 1_000);
+        let mut s = song();
+        s["tracks"][0]["clips"] = json!([
+            { "id": 8, "blob": "b1", "ext": "wav", "start": 0, "in": 0, "length": 96_000 },
+            { "id": 9, "blob": "b2", "ext": "wav", "start": 500_000, "in": 0, "length": 96_000 }
+        ]);
+        let track = s["tracks"][0]["id"].clone();
+        a.frame(&json!({ "t": "jamSong", "song": s }).to_string(), 1_000);
+        a.command(
+            JamCmd::TakeArmed(Sidecar {
+                track,
+                ..sidecar("p1", false)
+            }),
+            1_000,
+        );
+        wav(&take_file(&d, "p1", "wav").unwrap(), 48_000);
+        let passes = vec![Pass {
+            start: 48_000.0,
+            at: 0.0,
+            length: 48_000.0,
+        }];
+        if closed {
+            a.command(JamCmd::Close, 1_500);
+        }
+        let fx = a.command(
+            JamCmd::TakeDone {
+                id: "p1".into(),
+                passes,
+            },
+            2_000,
+        );
+        assert_eq!(uploads(&fx)[0]["into"], json!(8), "{fx:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
 
 /// A FLAC of `frames` frames as the engine leaves it cut off: STREAMINFO's length at byte 18, whole frames after.
