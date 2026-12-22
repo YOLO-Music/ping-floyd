@@ -67,6 +67,7 @@ impl JamView {
                     .px_1()
                     .text_size(u(10.))
                     .line_height(u(14.))
+                    .whitespace_nowrap() // cut at the edge, not stacked letter by letter
                     .rounded_r_sm()
                     .bg(rgb(pal().accent))
                     .text_color(rgb(pal().on_accent))

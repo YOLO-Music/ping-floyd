@@ -39,6 +39,20 @@ pub(in crate::views) fn chip(
         .gap(u(4.))
 }
 
+/// The way into a rack from the song (a track's, a group's, an armed input's): lit when it holds something, it
+/// opens the rack's menu.
+pub(in crate::views) fn fx_chip(
+    id: impl Into<gpui::ElementId>,
+    tip: String,
+    text: &'static str,
+    on: bool,
+) -> gpui::Stateful<gpui::Div> {
+    chip(id, tip, on, pal().accent, 18.)
+        .text_size(u(10.))
+        .text_color(rgb(if on { pal().accent } else { pal().muted }))
+        .child(text)
+}
+
 /// "1 track", "2 tracks".
 pub(super) fn tracks_label(n: usize) -> String {
     format!("{n} track{}", if n == 1 { "" } else { "s" })
@@ -499,7 +513,7 @@ impl JamView {
     /// One row that never wraps: what has no place goes to ⋯ (#1194).
     pub(super) fn room(&self) -> (bool, bool) {
         let w = self.room_width();
-        (w >= 1100., w < 760.)
+        (w >= 1100., w < 920.)
     }
 
     pub(super) fn room_width(&self) -> f32 {

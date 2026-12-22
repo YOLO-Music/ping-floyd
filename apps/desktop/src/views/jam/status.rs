@@ -212,6 +212,7 @@ impl JamView {
                 .id("jam-status")
                 .role(Role::Status)
                 .px_2()
+                .text_size(u(11.))
                 .text_color(rgb(pal().muted))
                 .child(lines.join("  ·  "))
         })

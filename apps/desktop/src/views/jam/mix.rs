@@ -528,22 +528,53 @@ impl JamView {
                     ),
             )
         });
-        let room = rack.is_none_or(|r| r.slots.iter().any(|s| s.name.is_none()));
         let track = key.clone();
-        Some(row.children(chips).children(room.then(|| {
-            btn(
-                SharedString::from(format!("jam-fx-add-{key}")),
-                "+ FX",
-                &format!("Add an insert to {}", t.name),
-            )
-            .flex_none()
-            .py_0()
-            .text_size(px(11.))
-            .text_color(rgb(pal().muted))
-            .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
-                s.pick_plugin(&track, None, e.position(), w, cx);
-            }))
-        })))
+        let on = rack.is_some_and(|r| r.slots.iter().any(|s| s.name.is_some()));
+        let title = format!("Effects on track {}", t.name);
+        Some(row.children(chips).child(
+            super::fx_chip(SharedString::from(format!("jam-fx-add-{key}")), title.clone(), "FX", on).on_click(
+                cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
+                    s.fx_menu(&track, title.clone(), true, None, e.position(), w, cx);
+                }),
+            ),
+        ))
+    }
+
+    /// The menu behind a track's or a group's FX: each effect with its own menu, and one more while a slot is free
+    /// (`plays`: there is something for the rack to play).
+    #[allow(clippy::too_many_arguments)] // one menu, two callers
+    pub(super) fn fx_menu(
+        &mut self,
+        key: &str,
+        title: String,
+        plays: bool,
+        note: Option<&'static str>,
+        at: gpui::Point<gpui::Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rack = self.mix.racks.iter().find(|r| r.track == key);
+        let slots = (rack.into_iter()).flat_map(|r| r.slots.iter().map(move |s| (r.id, s)));
+        let mut items: Vec<MenuItem> = slots
+            .filter_map(|(strip, slot)| {
+                let name = slot.name.clone()?;
+                let at = SlotAt {
+                    strip,
+                    slot: slot.index,
+                };
+                Some(MenuItem::sub(name, self.slot_items(at, cx)))
+            })
+            .collect();
+        if plays && rack.is_none_or(|r| r.slots.iter().any(|s| s.name.is_none())) {
+            let (me, key) = (cx.weak_entity(), key.to_owned());
+            items.push(MenuItem::new("Add a plug-in\u{2026}", move |w, cx| {
+                me.update(cx, |s, cx| s.pick_plugin(&key, None, at, w, cx)).ok();
+            }));
+        }
+        self.open_menu(title, at, items, w, cx);
+        if let (Some(m), Some(note)) = (&self.menu, note) {
+            m.menu.update(cx, |m, _| m.notes = vec![note.into()]);
+        }
     }
 
     /// An insert chip's menu (the mixer's slot menu).
@@ -673,10 +704,22 @@ impl JamView {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{Modifiers, TestAppContext};
     use serde_json::{Value, json};
 
     use super::{JamRoute, db, dry_take, racks};
     use crate::views::jam::groups::groups_of;
+    use crate::views::jam::window_tests::{draw, jam, jam_window};
+
+    #[gpui::test]
+    fn a_track_heads_fx_opens_a_menu_like_a_group_heads(cx: &mut TestAppContext) {
+        let clip = json!({ "id": 2, "blob": "b", "start": 0, "length": 48_000, "offset": 0 });
+        let (h, mut v) = jam_window("fx-menu", &json!([{ "id": 1, "name": "Gtr", "clips": [clip] }]), cx);
+        let at = v.debug_bounds("Effects on track Gtr").unwrap().center();
+        v.simulate_click(at, Modifiers::none());
+        draw(&mut v);
+        assert!(jam(&h, &mut v, |j, _, _| j.menu.is_some()));
+    }
 
     #[test]
     fn only_a_dry_copy_names_a_dry_take() {

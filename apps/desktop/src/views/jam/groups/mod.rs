@@ -10,7 +10,6 @@ mod window_tests;
 use std::collections::BTreeSet;
 
 use gpui::{Context, Modifiers, Window};
-use pf_core::SlotAt;
 use pf_core::jam::state::JamCmd;
 use serde_json::{Value, json};
 
@@ -408,35 +407,16 @@ impl JamView {
         };
         let key = rack_key(&g.id);
         let rack = self.mix.racks.iter().find(|r| r.track == key);
-        let slots = (rack.into_iter()).flat_map(|r| r.slots.iter().map(move |s| (r.id, s)));
-        let mut items: Vec<MenuItem> = slots
-            .filter_map(|(strip, slot)| {
-                let name = slot.name.clone()?;
-                let at = SlotAt {
-                    strip,
-                    slot: slot.index,
-                };
-                Some(MenuItem::sub(name, self.slot_items(at, cx)))
-            })
-            .collect();
         let regions = s.members(g).iter().any(|t| !t.clips.is_empty());
-        if regions && rack.is_none_or(|r| r.slots.iter().any(|s| s.name.is_none())) {
-            let (me, key) = (cx.weak_entity(), key.clone());
-            items.push(MenuItem::new("Add effect…", move |w, cx| {
-                me.update(cx, |s, cx| s.pick_plugin(&key, None, at, w, cx)).ok();
-            }));
-        }
-        let note = if self.mix.over.contains(&key) {
+        let note = if regions && rack.is_none() && self.mix.over.contains(&key) {
             "No free strip for the group's rack (16 in use)"
         } else if regions {
             "Volume and mute act before these effects"
         } else {
             "Effects go on once a track of the group has a region"
         };
-        self.open_menu(format!("Effects on group {}", g.name), at, items, w, cx);
-        if let Some(m) = &self.menu {
-            m.menu.update(cx, |m, _| m.notes = vec![note.into()]);
-        }
+        let title = format!("Effects on group {}", g.name);
+        self.fx_menu(&key, title, regions, Some(note), at, w, cx);
     }
 
     /// The group entries of track `i`'s menu.
