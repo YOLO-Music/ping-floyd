@@ -42,13 +42,20 @@ impl From<f64> for Travel {
     }
 }
 
-/// Where `db` sits from the bottom, 0 to 1, on a fader topping out at `max`: the meter uses the same scale.
+/// Where 0 dB sits from the bottom, whatever the top is, so it lines up on every strip and pinned fader.
+const ZERO: f64 = 0.75;
+
+/// Where `db` sits from the bottom, 0 to 1, on a fader topping out at `max`: the meter uses the same scale. Curved under
+/// 0 dB as Logic's is, so the levels in use have the most travel.
 #[must_use]
 pub fn fraction(db: f64, max: f64) -> f64 {
     if db.is_nan() || max <= FLOOR_DB {
-        return 0.0;
+        0.0
+    } else if db > 0.0 && max > 0.0 {
+        ZERO + (1.0 - ZERO) * (db / max).min(1.0)
+    } else {
+        ZERO * (1.0 - db / FLOOR_DB).clamp(0.0, 1.0).powi(2)
     }
-    ((db - FLOOR_DB) / (max - FLOOR_DB)).clamp(0.0, 1.0)
 }
 
 /// The value `y` pixels from the top of a track `h` pixels tall, in half-dB steps.
@@ -58,7 +65,12 @@ pub fn at(y: f32, h: f32, max: f64) -> f64 {
         return FLOOR_DB;
     }
     let up = 1.0 - f64::from((y / h).clamp(0.0, 1.0));
-    ((FLOOR_DB + up * (max - FLOOR_DB)) / STEP).round() * STEP
+    let db = if up > ZERO {
+        max * (up - ZERO) / (1.0 - ZERO)
+    } else {
+        FLOOR_DB * (1.0 - (up / ZERO).sqrt())
+    };
+    (db / STEP).round() * STEP
 }
 
 /// `value` moved by `steps`, kept between −∞ and `max`.
@@ -287,13 +299,22 @@ fn cap(frac: f32, held: bool) -> impl IntoElement {
 /// The room between two labels of the scale: about an empty line.
 const MARK_GAP: f32 = 20.0;
 
+/// How far under the scale's top its first number is written: [`MARK_GAP`] from the peak readout, whose middle is 8 px
+/// above. The tick stays at the top.
+const TOP_CLEAR: f32 = 12.0;
+
+/// Where a mark's number is written, px from the scale's top.
+fn label_y(db: f64, max: f64, h: f32) -> f32 {
+    ((1.0 - fraction(db, max) as f32) * h).max(TOP_CLEAR)
+}
+
 /// The labels of a scale `h` px tall, top to bottom, each [`MARK_GAP`] from the next: 0, −∞ and an even run between
-/// them (−12 to −48, or what of it has the room), then +6 and −6 where they have it too. −∞, −24 and 0 always fit.
+/// them (−12 to −48, or what of it has the room), then the top's own number, +6, +12 and −6 where they have it too.
 fn marks(max: f64, limit: f64, h: f32) -> Vec<(f64, &'static str)> {
-    let y = |db: f64| (1.0 - fraction(db, max) as f32) * h;
+    let y = |db: f64| label_y(db, max, h);
     let clear = |kept: &[(f64, &str)]| kept.windows(2).all(|w| y(w[1].0) - y(w[0].0) >= MARK_GAP);
     let (m12, m24, m36, m48) = ((-12.0, "−12"), (-24.0, "−24"), (-36.0, "−36"), (-48.0, "−48"));
-    let runs: [&[(f64, &str)]; 4] = [&[m12, m24, m36, m48], &[m12, m24, m36], &[m24, m48], &[m24]];
+    let runs: [&[(f64, &str)]; 5] = [&[m12, m24, m36, m48], &[m12, m24, m36], &[m12, m24], &[m24], &[]];
     let with = |run: &[(f64, &'static str)]| {
         let mut all = vec![(0.0, "0")];
         all.extend_from_slice(run);
@@ -302,8 +323,10 @@ fn marks(max: f64, limit: f64, h: f32) -> Vec<(f64, &'static str)> {
     };
     let mut kept = (runs.iter().map(|r| with(r)))
         .find(|k| clear(k))
-        .unwrap_or_else(|| with(&[m24]));
-    for (db, text) in [(6.0, "+6"), (-6.0, "−6")] {
+        .unwrap_or_else(|| with(&[]));
+    let mut above = vec![(18.0, "+18"), (6.0, "+6"), (12.0, "+12"), (-6.0, "−6")];
+    above.sort_by_key(|&(db, _)| db < max); // the top's own first
+    for (db, text) in above {
         if db <= limit && kept.iter().all(|&(k, _)| (y(k) - y(db)).abs() >= MARK_GAP) {
             kept.push((db, text));
         }
@@ -335,7 +358,10 @@ pub fn scale(travel: impl Into<Travel>) -> impl IntoElement {
                     strikethrough: None,
                 };
                 let line = window.text_system().shape_line(label.into(), px(10.), &[run], None);
-                let at = point(b.right() - px(if zero { 11. } else { 8. }) - line.width, y - px(6.));
+                let at = point(
+                    b.right() - px(if zero { 11. } else { 8. }) - line.width,
+                    b.top() + px(label_y(db, max, h) - 6.),
+                );
                 // a label that can't be painted is left out: the tick still marks the place
                 let _ = line.paint(at, px(12.), TextAlign::Left, None, window, cx);
                 let w = px(if zero { 9. } else { 5. });
@@ -354,29 +380,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_scales_numbers_have_a_line_between_them_and_run_evenly() {
-        let texts = |top, h| marks(top, top, h).into_iter().map(|m| m.1).collect::<Vec<_>>();
-        assert_eq!(texts(18.0, 165.), ["0", "−12", "−24", "−36", "−48", "−∞"]);
-        assert_eq!(texts(6.0, 80.), ["0", "−24", "−∞"]);
-        assert_eq!(texts(6.0, FADER_H)[..3], ["+6", "0", "−6"]);
+    fn a_scales_numbers_have_a_line_between_them_and_show_the_top() {
+        let texts = |top, limit, h| marks(top, limit, h).into_iter().map(|m| m.1).collect::<Vec<_>>();
+        assert_eq!(texts(6.0, 6.0, 133.), ["+6", "0", "−12", "−24", "−∞"]);
+        assert_eq!(texts(6.0, 6.0, FADER_H)[..3], ["+6", "0", "−6"]);
+        assert_eq!(texts(12.0, 12.0, 133.)[..2], ["+12", "0"]);
+        assert_eq!(texts(18.0, 18.0, 133.)[..2], ["+18", "0"]);
+        assert_eq!(texts(6.0, 0.0, 133.)[0], "0", "a friend's volume stops at 0");
         for top in [6.0, 12.0, 18.0] {
             #[allow(clippy::cast_precision_loss)] // small heights
-            for h in (80..=240).map(|h| h as f32) {
+            for h in (60..=480).map(|h| h as f32) {
                 let kept = marks(top, top, h);
                 for two in kept.windows(2) {
-                    let gap = (fraction(two[0].0, top) - fraction(two[1].0, top)) as f32 * h;
-                    assert!(
-                        gap >= 20.0,
-                        "{} and {} are {gap} apart at {h} (top {top})",
-                        two[0].1,
-                        two[1].1
-                    );
+                    let gap = label_y(two[1].0, top, h) - label_y(two[0].0, top, h);
+                    assert!(gap >= 20.0, "{} and {}: {gap} at {h} (top {top})", two[0].1, two[1].1);
                 }
-                for db in [0.0, -24.0, FLOOR_DB] {
-                    assert!(
-                        kept.iter().any(|m| (m.0 - db).abs() < 0.1),
-                        "{db} gone at {h} (top {top})"
-                    );
+                for text in ["0", "−∞"] {
+                    assert!(kept.iter().any(|m| m.1 == text), "{text} gone at {h} (top {top})");
                 }
                 // the numbers under 0 (but −6, a half step at the top) are an even run
                 let run: Vec<f64> = (kept.iter().map(|m| m.0))
@@ -391,10 +411,20 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_lands_on_the_value_drawn_there_and_zero_lines_up() {
+        for top in [6.0, 12.0, 18.0] {
+            assert_eq!(fraction(0.0, top), ZERO);
+            for db in (0..=120 + (top * 2.0) as i32).map(|n| FLOOR_DB + f64::from(n) * STEP) {
+                let y = (1.0 - fraction(db, top) as f32) * FADER_H;
+                assert_eq!(at(y, FADER_H, top), db, "top {top}");
+            }
+        }
+    }
+
+    #[test]
     fn the_scale_is_shared_with_the_meter_and_steps_in_half_db() {
         assert_eq!(fraction(FLOOR_DB, 6.0), 0.0);
         assert_eq!(fraction(6.0, 6.0), 1.0);
-        assert!((fraction(0.0, 6.0) - 60.0 / 66.0).abs() < 1e-9);
         assert_eq!(fraction(f64::NAN, 6.0), 0.0);
         assert_eq!(at(0.0, 240.0, 6.0), 6.0);
         assert_eq!(at(240.0, 240.0, 6.0), FLOOR_DB);

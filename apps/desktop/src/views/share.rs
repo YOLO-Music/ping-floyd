@@ -49,6 +49,20 @@ pub(super) struct ShareView {
     dialog: Option<FocusRule>,
 }
 
+/// The strip over a share's picture: a panel, so the quiet buttons show on a light theme's call view, and buttons
+/// that wrap stay at the right.
+fn share_bar(bar: gpui::Div) -> gpui::Div {
+    bar.flex()
+        .flex_wrap()
+        .justify_end()
+        .items_center()
+        .gap_2()
+        .p_1()
+        .pl_2()
+        .rounded_md()
+        .bg(rgb(pal().panel))
+}
+
 impl ShareView {
     /// Watches the share's view model and both previews for the shell.
     pub(super) fn start(core: ShareCore, previews: Previews, cx: &mut Context<Shell>) -> Self {
@@ -362,7 +376,7 @@ impl Shell {
         let opening = cx.open_window(opts, move |window, cx| {
             let back = tx.clone();
             // its × puts the share back in the call
-            window.on_window_should_close(cx, move |_, _| {
+            crate::widgets::title_bar::on_should_close(window, cx, move |_, _| {
                 let _ = back.send(ShareCommand::PopOut(false));
                 true
             });
@@ -417,7 +431,7 @@ impl Shell {
         let opening = cx.open_window(opts, move |window, cx| {
             let gone = this.clone();
             // its × puts the share back on its card
-            window.on_window_should_close(cx, move |_, cx| {
+            crate::widgets::title_bar::on_should_close(window, cx, move |_, cx| {
                 gone.update(cx, |s, cx| {
                     s.share.friend_win = None;
                     cx.notify();
@@ -567,11 +581,7 @@ impl Shell {
                     .flex_col()
                     .gap_1()
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .items_center()
+                        share_bar(div())
                             .child(div().flex_1().text_color(rgb(pal().error)).child(caption))
                             .child(pop)
                             .child(danger("stop-sharing", "Stop sharing").on_click(sends(cx, ShareCommand::StopShare))),
@@ -629,11 +639,7 @@ impl Shell {
             .friend_win
             .as_ref()
             .is_some_and(|(w, kind, _)| w == id && *kind == VideoKind::Screen);
-        let bar = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
+        let bar = share_bar(div())
             .child(
                 div()
                     .flex_1()
