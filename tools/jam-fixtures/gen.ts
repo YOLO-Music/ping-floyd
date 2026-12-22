@@ -1,10 +1,10 @@
 // The jam rules port's fixtures (#958): runs today's TypeScript (shared/rules.ts jamChange, renderer/jam-pass.ts's pure
 // helpers) on seeded random and edge-case inputs and writes what it answered, so pf-core's Rust port (crates/pf-core/src/
 // jam) must answer the same: the same song JSON or the same error text. Deterministic: run it again and nothing changes
-// unless the rules did. CI (rewrite.yml, rust-lint) runs it and fails when the committed fixtures drift, so a rules change
-// on main fails Next until it is ported.
+// unless the rules did. CI (rewrite.yml, rust-lint) runs it and fails when the committed fixtures drift, or when main's
+// rules change from the versions in main.txt, until the change is ported.
 //   node tools/jam-fixtures/gen.ts            (Node ≥ 23.6: it strips the types itself)
-// JAM_SRC=<folder> reads shared/ and renderer/ from there instead (CI: main's, since `rewrite` doesn't carry main)
+// JAM_SRC=<folder> reads shared/ and renderer/ from there instead
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
