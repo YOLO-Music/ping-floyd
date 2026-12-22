@@ -391,6 +391,7 @@ fn plays_for_sends_the_track_only_into_the_call_and_a_play_for_everyone_holds_it
         }
     }
     // leaving (or changing) the voice channel goes back to Just me
+    m.apply(C::InChannel(Some(true)), &st);
     m.apply(C::InCall(true), &st);
     assert!(m.apply(C::LeftChannel, &st).contains(&track(false)));
     assert_eq!(m.vm().plays_for, PlaysFor::Me);
@@ -3621,6 +3622,17 @@ fn a_fresh_strip_on_a_mic_with_no_outputs_plays_friends_on_the_default_output() 
         format!("{changes:?}").contains("Output(Some((\"speakers\""),
         "{changes:?}"
     );
+}
+
+#[test]
+fn alone_in_a_channel_is_in_it_but_has_no_one_to_play_for() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::InChannel(Some(false)), &st);
+    m.apply(C::InCall(true), &st); // a cue plays: the same hold as a call's
+    assert!(m.vm().in_channel && !m.vm().can_play_all);
+    m.apply(C::InChannel(Some(true)), &st);
+    assert!(m.vm().can_play_all);
 }
 
 #[test]

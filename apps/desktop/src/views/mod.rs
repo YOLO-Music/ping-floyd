@@ -846,6 +846,10 @@ impl Shell {
         if was.is_some() && was != call_model::my_channel(&v) {
             let _ = self.mixer.commands.send(pf_core::MixerCommand::LeftChannel);
         }
+        let company = call_model::my_company(&v);
+        if company != call_model::my_company(&self.people) {
+            let _ = self.mixer.commands.send(pf_core::MixerCommand::InChannel(company));
+        }
         if in_voice(&self.people) && !in_voice(&v) {
             self.left_voice();
         }
@@ -1157,6 +1161,7 @@ impl Render for Shell {
     #[allow(clippy::too_many_lines)] // the window's element tree
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.baby_frame();
+        self.clip_frame();
         self.riff_only_on_screen(cx);
         if let Some(said) = self.announcer.take_unsaid() {
             crate::platform::announce(window, &said);

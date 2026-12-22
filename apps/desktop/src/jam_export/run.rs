@@ -141,18 +141,18 @@ fn work(
     let n = ask.jobs.len();
     for (k, job) in ask.jobs.iter().enumerate() {
         let of = if n > 1 {
-            format!("stem {} of {n}: ", k + 1)
+            format!(" stem {} of {n}", k + 1)
         } else {
             String::new()
         };
         let say = |t: String| {
-            let _ = tx.send(Note::Doing(format!("Exporting {of}{t}")));
+            let _ = tx.send(Note::Doing(format!("Exporting{of}: {t}")));
         };
         say("mixing…".into());
         let Some(channels) = mix(ask, job, &scratch, &say)? else {
             return Ok(None);
         };
-        say("saving…".into());
+        say("saving the file…".into());
         let mut pc = None;
         let (bytes, c) = encode(channels, ask.format, ask.normalize, &mut |f| {
             let now = (f * 10.0).floor() as u32 * 10; // every 10%
