@@ -463,6 +463,13 @@ impl Shell {
                 "Launches hidden in the tray when you sign in.",
                 pr.start_with_computer,
                 click(this, Self::toggle_start_with_computer),
+            ))
+            .child(switch(
+                "jam-own-window",
+                "Open songs in their own window",
+                "Off: the jam room opens inside this window.",
+                pr.jam_own_window,
+                click(this, |s, cx| s.set_prefs(|p| p.jam_own_window = !p.jam_own_window, cx)),
             ));
         if cfg!(target_os = "macos") {
             c = c

@@ -240,7 +240,8 @@ pub enum JamCmd {
     },
     /// Anyone stops the click.
     StopClick,
-    /// Play the open song for everyone in the voice channel, from sample `from`, cycling `loop_` (bars from 0, `to` not /// in it) if set.
+    /// Play the open song for everyone in the voice channel, from sample `from`, cycling `loop_` (bars from 0,
+    /// `to` not in it) if set.
     PlayEveryone {
         from: f64,
         loop_: Option<(f64, f64)>,

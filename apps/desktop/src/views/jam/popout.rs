@@ -21,6 +21,11 @@ pub struct PopOut;
 
 impl EventEmitter<PopOut> for JamView {}
 
+/// A song was opened (or another one in its place): the shell shows it in its window, as Settings says.
+pub struct Opened;
+
+impl EventEmitter<Opened> for JamView {}
+
 /// Draws the shell's question over the song's window, when it was asked there.
 type Ask = Box<dyn Fn(&mut Window, &mut App) -> Option<AnyElement>>;
 
@@ -74,7 +79,13 @@ pub fn open(
     };
     cx.open_window(opts, move |window, cx| {
         let (back, done2) = (jam.clone(), done.clone());
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
+            // a take is asked about first, as the song's ← does; Stop closes the song, and the window goes with it
+            if back.read(cx).taking() {
+                back.update(cx, JamView::close_asked);
+                window.refresh();
+                return false;
+            }
             back.update(cx, |j, _| j.close_song());
             done2(&back, cx);
             true
@@ -143,6 +154,41 @@ mod tests {
     use gpui::{Focusable as _, TestAppContext, VisualTestContext};
 
     use crate::views::harness::shell;
+
+    fn vm(song: &str) -> pf_core::jam::vm::JamVm {
+        let mut v = crate::views::jam::window_tests::open(&serde_json::json!([]));
+        v.open.as_mut().unwrap().id = song.into();
+        v
+    }
+
+    /// #867: a song opens in its own window, the next one in the same window; closing it mid-take asks first.
+    #[gpui::test]
+    fn a_song_opens_in_its_own_window_and_a_take_is_asked_about_before_it_closes(cx: &mut TestAppContext) {
+        let h = shell("song-own-window", false, cx);
+        let jam = h.window.update(cx, |s, _, _| s.jam.clone()).unwrap();
+        let open = |cx: &mut TestAppContext, song: &str| {
+            jam.update(cx, |j, cx| j.set_vm(vm(song), cx));
+            cx.run_until_parked();
+        };
+        let windows = |cx: &mut TestAppContext| cx.update(|cx| cx.windows().len());
+        open(cx, "s1");
+        assert_eq!(windows(cx), 1, "switched off: inside the main window");
+        jam.update(cx, |j, cx| j.set_vm(pf_core::jam::vm::JamVm::default(), cx));
+        h.window.update(cx, |s, _, _| s.prefs.jam_own_window = true).unwrap();
+        open(cx, "s1");
+        assert_eq!(windows(cx), 2);
+        open(cx, "s2");
+        assert_eq!(windows(cx), 2, "another song uses the same window");
+        let song = cx
+            .update(|cx| cx.windows().into_iter().find_map(|w| w.downcast::<super::JamWindow>()))
+            .unwrap();
+        let mut window = VisualTestContext::from_window(song.into(), cx);
+        jam.update(&mut window, |j, _| j.wait_for_lock());
+        assert!(!window.simulate_close(), "not before you say so");
+        window.run_until_parked();
+        assert!(jam.read_with(&window, |j, _| j.taking()), "the take goes on");
+        assert!(h.window.read_with(&window, |s, _| s.confirm_in_song()).unwrap());
+    }
 
     #[gpui::test]
     fn ctrl_k_in_the_songs_window_opens_the_switcher_in_the_main_one(cx: &mut TestAppContext) {
