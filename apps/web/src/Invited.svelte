@@ -1,7 +1,7 @@
 <script>
   // Someone invited you to a room: a card over the page, never a dialog. It comes from someone else, so it takes no focus.
   // And the question for a guest, who needs a link instead.
-  import { core, session } from './core.svelte.js';
+  import { core, session, titleOf } from './core.svelte.js';
   import { inviting, isIn, isBlocked, answered, setBlocked } from './inviting.svelte.js';
   import { copyInvite } from './invite.svelte.js';
   import Question from './ui/Question.svelte';
@@ -11,7 +11,7 @@
 
 {#if c}
   <div class="invited" role="group" aria-label="Invite">
-    <p role="status"><b>{c.name} invites you to {c.room}</b><br /><span class="hint">You can join without a password.</span></p>
+    <p role="status"><b>{c.name} invites you to {titleOf(c.room)}</b><br /><span class="hint">You can join without a password.</span></p>
     <div class="chips-row">
       <button class="primary" onclick={() => { const { room } = c; answered(room); onaccept(room); }}>Accept</button>
       <button onclick={() => answered(c.room)}>Decline</button>

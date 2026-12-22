@@ -95,6 +95,7 @@ pub fn question(
     text: SharedString,
     no: &'static str,
     yes: impl Into<Option<&'static str>>,
+    red: bool,
     focus: &FocusHandle,
     answer: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -127,7 +128,8 @@ pub fn question(
                         )
                         // none when it can't be done just now (only Cancel)
                         .children(yes.into().map(|yes| {
-                            danger("confirm-yes", yes)
+                            let button = if red { danger } else { quiet };
+                            button("confirm-yes", yes)
                                 .debug_selector(|| "confirm-yes".into())
                                 .on_click(move |_, w, cx| answer(true, w, cx))
                         })),

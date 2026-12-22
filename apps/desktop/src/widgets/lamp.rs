@@ -70,5 +70,6 @@ pub fn lamp(
         })
         .focusable()
         .tab_stop(true);
-    lamp_look(lamp, on, color).child(text)
+    // no words: no empty child, or a row's gap pushes what the caller adds off the middle
+    lamp_look(lamp, on, color).children((!text.is_empty()).then_some(text))
 }

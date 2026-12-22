@@ -274,7 +274,8 @@ pub struct JamView {
     head_was: Option<f64>,
     ask: Option<Ask>,
     /// The box asking about takes held for an answer (#1515).
-    waits: waiting::Waits,
+    /// The waiting takes' list is asked for; else they are one line.
+    waits_open: bool,
     /// What is moving now, as last drawn (#643): regions still loading, your takes going up, tracks with either.
     xfer: Xfer,
     /// The transfers under way: a download's blob or an upload's path → how far its thread is (ADR-026).
@@ -451,7 +452,7 @@ impl JamView {
             snap: true,
             head_was: None,
             ask: None,
-            waits: waiting::Waits::default(),
+            waits_open: false,
             xfer: Xfer::default(),
             moving: HashMap::new(),
             saved: Vec::new(),

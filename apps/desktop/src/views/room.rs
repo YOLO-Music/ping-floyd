@@ -69,8 +69,8 @@ impl Shell {
         self.events_if_wanted(window, cx);
         let main = self.main_column(chat, window, cx);
         let narrow = window.viewport_size().width < window.rem_size() * 64.;
-        let sidebar = self.render_sidebar(window, cx);
-        let sidebar = if narrow { sidebar.w(gpui::rems(11.)) } else { sidebar };
+        let sidebar = self.render_sidebar(window, narrow, cx);
+        let sidebar = if narrow { sidebar.w(gpui::rems(12.)) } else { sidebar };
         // the jam room keeps the width for the timeline (#1147)
         // under ~64 rems the chat would be squeezed: the people list waits for a wider window
         let members = (!narrow && (self.pane != super::Pane::Jam || self.jam_window.is_some()))

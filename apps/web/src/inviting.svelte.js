@@ -75,7 +75,7 @@ export function invited({ who, name, room }) {
   inviting.cards.push({ who, name, room });
   // as a message: with the switch on and the browser's permission (without, the card is enough), never in Do Not Disturb
   const on = core.notifyVm.switches.find((s) => s.key === 'notifyToast')?.on !== false;
-  if (on && away() && permission.v === 'granted' && me()?.presence !== 'dnd') show({ title: `${name} invites you to ${room}`, body: 'Open Ping Floyd to answer', target: null });
+  if (on && away() && permission.v === 'granted' && me()?.presence !== 'dnd') show({ title: `${name} invites you to ${titleOf(room)}`, body: 'Open Ping Floyd to answer', target: null });
 }
 /** The ones that waited on the account server (#548): [{ room, by, name }]. They come again at each look until answered. */
 export const waited = (list) => list.forEach(({ room, by, name }) => invited({ who: by, name, room }));

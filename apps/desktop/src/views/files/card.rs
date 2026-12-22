@@ -164,7 +164,10 @@ pub(in crate::views) fn file_card(
     } else {
         format!("Downloads straight from {} while they're in the room.", m.name)
     };
+    // where it downloads from is about the file: on its name and size, never over the card's own buttons
     let meta = div()
+        .id(SharedString::from(format!("file-about-{}", f.id)))
+        .tooltip(crate::views::call_view::tip(tip))
         .flex()
         .flex_col()
         .min_w(gpui::px(0.))
@@ -217,7 +220,6 @@ pub(in crate::views) fn file_card(
         .items_center()
         .gap_2()
         .max_w(gpui::rems(440. / 16.))
-        .tooltip(crate::views::call_view::tip(tip))
         .when(!pic, |d| {
             d.p_2()
                 .rounded(gpui::rems(8. / 16.))

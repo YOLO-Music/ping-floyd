@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Pixels,
-    Point, SharedString, Window, anchored, deferred,
+    Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
+    Pixels, Point, SharedString, Window, anchored, deferred,
 };
 
 use super::Shell;
@@ -25,6 +25,8 @@ pub(crate) struct Modal {
 /// The open menu and where it hangs.
 pub(crate) struct OpenMenu {
     at: Point<Pixels>,
+    /// Opens upwards from `at`, so it never covers the row of buttons it was opened from.
+    pub(super) above: bool,
     pub(super) menu: Entity<Menu>,
     back: Option<FocusHandle>,
 }
@@ -51,7 +53,12 @@ impl Shell {
         // what had focus before the menu takes it, so closing gives it back
         let back = window.focused(cx);
         window.focus(&menu.focus_handle(cx), cx);
-        self.menu = Some(OpenMenu { at, menu, back });
+        self.menu = Some(OpenMenu {
+            at,
+            above: false,
+            menu,
+            back,
+        });
         cx.notify();
     }
 
@@ -119,9 +126,14 @@ impl Shell {
         }
         if let Some(m) = &self.menu {
             out.push(
-                deferred(anchored().position(m.at).snap_to_window().child(m.menu.clone()))
-                    .with_priority(1)
-                    .into_any_element(),
+                deferred(
+                    anchored()
+                        .anchor(if m.above { Anchor::BottomLeft } else { Anchor::TopLeft })
+                        .position(m.at)
+                        .child(m.menu.clone()),
+                )
+                .with_priority(1)
+                .into_any_element(),
             );
         }
         out

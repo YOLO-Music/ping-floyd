@@ -319,7 +319,13 @@ impl Render for JamView {
             .child(
                 div()
                     .flex_1()
-                    .min_h(u(0.))
+                    // under the piano roll, the ruler and one track row stay
+                    .min_h(u(if self.roll.open.is_some() {
+                        super::model::RULER_H
+                            + super::model::row_h(self.size()).min(super::model::row_h(pf_core::jam::vm::TrackSize::M))
+                    } else {
+                        0.
+                    }))
                     .flex()
                     .child(heads)
                     .child(lanes)
@@ -407,7 +413,7 @@ impl JamView {
                 if s.keys_escape(window, cx) {
                     return;
                 }
-                if s.lcd_cancel(window, cx) {
+                if s.lcd_cancel(window, cx) || s.close_settings(window, cx) {
                     return;
                 }
                 if s.close_pin(window, cx) {
