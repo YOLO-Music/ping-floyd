@@ -31,7 +31,7 @@ cat >"$out/steps.json" <<JSON
  {"do": "wait", "window": "mixer", "label": "Hear friends on Null (test)", "on": true},
  {"do": "tap", "window": "mixer", "label": "Input 1 device: Default mic"},
  {"do": "wait", "window": "mixer", "label": "Input 1: use Null (test)"},
- {"do": "key", "key": "escape", "ignored": true},
+ {"do": "key", "window": "mixer", "key": "escape", "ignored": true},
  {"do": "wait", "window": "mixer", "label": "Input 1: use Null (test)", "gone": true},
  {"do": "key", "key": "f13", "ignored": true},
  {"do": "drag", "window": "mixer", "label": "Input 1 level", "nth": 0, "by": [0, 60]},
