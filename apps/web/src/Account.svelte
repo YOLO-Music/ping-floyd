@@ -1,4 +1,5 @@
 <script>
+  import Segments from './ui/Segments.svelte';
   import { untrack } from 'svelte';
   // The account (accounts.md): the sign-in dialog (username and password, Create account, Forgot your password?), Manage
   // (Discord, password, recovery code, devices, sign out, Server access), the core's two questions and the recovery code.
@@ -77,11 +78,7 @@
     {#if acct.discordOn}
       <button class="discord-btn" type="button" disabled={signin.going || acct.busy} onclick={() => discordSignIn(false, signin.card?.address ?? '', signin.card?.password ?? '')}>Sign in with Discord</button>
     {/if}
-    <div class="segment" role="group" aria-label="Account">
-      {#each [['in', 'Sign in'], ['up', 'Create account']] as [k, words] (k)}
-        <button type="button" aria-pressed={mode === k || (k === 'in' && mode === 'recover')} onclick={() => (mode = k)}>{words}</button>
-      {/each}
-    </div>
+    <Segments label="Account" options={[['in', 'Sign in'], ['up', 'Create account']]} value={mode === 'recover' ? 'in' : mode} pick={(k) => (mode = k)} />
     <form class="acct-form" onsubmit={submit}>
       <input bind:value={user} aria-label="Username" placeholder="Username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" />
       {#if mode === 'recover'}<input bind:value={code} aria-label="Recovery code" placeholder="Recovery code" autocomplete="off" autocapitalize="none" spellcheck="false" />{/if}
@@ -169,18 +166,12 @@
 {#if signin.ask === 'addRooms' && !signin.recovery}
   <Sheet label="Add rooms to your account" onclose={() => answer('addRooms', false)}>
     <p class="confirm pad">Add this device's rooms and admin keys to this account? If not, they stay on this device only.</p>
-    <div class="segment" role="group" aria-label="Add them?">
-      <button onclick={() => answer('addRooms', true)}>Add them</button>
-      <button onclick={() => answer('addRooms', false)}>Keep them here</button>
-    </div>
+    <Segments label="Add them?" options={[[true, 'Add them'], [false, 'Keep them here']]} pick={(v) => answer('addRooms', v)} />
   </Sheet>
 {:else if signin.ask === 'removeSecrets' && !signin.recovery}
   <Sheet label="Remove from this device" onclose={() => answer('removeSecrets', false)}>
     <p class="confirm pad">Also remove your rooms, admin keys and jam key from this device?{signin.someStay ? " Rooms and admin keys only on this device stay, so you don't lose admin." : ''}</p>
-    <div class="segment" role="group" aria-label="Remove them?">
-      <button onclick={() => answer('removeSecrets', true)}>Remove them</button>
-      <button onclick={() => answer('removeSecrets', false)}>Keep them</button>
-    </div>
+    <Segments label="Remove them?" options={[[true, 'Remove them'], [false, 'Keep them']]} pick={(v) => answer('removeSecrets', v)} />
   </Sheet>
 {/if}
 

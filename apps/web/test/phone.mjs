@@ -2065,9 +2065,24 @@ try {
   check('Screen share: B shares (its preview plays, the bar button is pressed, Stop share shows)', (await b.until(`const v = $('.share video.mine'); return !!v && v.videoWidth > 0 && !!$('.share .stop')`, 15000)) && (await b.evaluate(`return $('.voice-bar .share-btn').getAttribute('aria-pressed') === 'true'`)));
   check('Screen share: A is told who shares (a dot on its bar button)', await a.until(`return $('.voice-bar .share-btn').classList.contains('dot')`, 10000));
   check('LIVE: a red tag on the sharer (voice list), and a card on the call with Watch', (await b.until(`return !!$('.in-voice-list .live-tag')`)) && (await a.until(`return !!$('.tile .live-tag') && !!$('.stage-card .live-tag') && !!$('.stage-card .primary')`)));
-  // the "Camera: ... denied" error from the Flip check stays until dismissed, over the top of the call: a tap meant for
-  // Watch landed on it where fonts are wider (#1464)
-  await a.evaluate(`$('.toasts [aria-label="Dismiss"]')?.click()`);
+  // a staying error (the Flip check's) is up: it must not cover Watch, long and in wide fonts too (#1464: it did)
+  await a.evaluate(`const s = document.createElement('style'); s.id = 'wide-font'; s.textContent = '* { letter-spacing: 0.08em }'; document.head.append(s); $('.toast.bad span').textContent = 'Camera: the browser would not let this page use it. Allow it in the site settings.'`);
+  const covered = `const b = $('.stage-card .primary')?.getBoundingClientRect(), t = $('.toast.bad')?.getBoundingClientRect(); if (!b || !t) return 'missing'; const hit = [0.05, 0.5, 0.95].flatMap((x) => [0.1, 0.5, 0.9].map((y) => document.elementFromPoint(b.x + b.width * x, b.y + b.height * y))).every((e) => e?.closest('.stage-card .primary')); return (hit ? 'clear ' : 'COVERED ') + [t.top, t.bottom, b.top, b.bottom].map(Math.round)`;
+  const at = (width, height) => a.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
+  for (const [w, h] of [[390, 844], [768, 1024], [1280, 800]]) {
+    await at(w, h);
+    await a.until(w < 700 ? `return !!$('.tabs')` : `return !!$('.sidebar')`);
+    await a.evaluate(w < 700 ? `$$('.tabs .tab')[1].click()` : `$$('.sidebar .chan').find((c) => c.matches('.voice-chan')).click()`);
+    await a.until(`return !!$('.stage-card .primary')`);
+    await sleep(300);
+    const got = await a.evaluate(covered);
+    check(`a staying error leaves Watch clear at ${w} px`, got.startsWith('clear'), got);
+    await a.shot(`web-notice-watch-${w}`);
+  }
+  await at(390, 844);
+  await a.until(`return !!$('.tabs')`);
+  await a.tap('.tabs .tab:nth-child(2)');
+  await a.evaluate(`$('#wide-font').remove()`);
   const received = `return (async () => { let n = 0; for (const pc of __pcs.filter((p) => p.connectionState === 'connected')) (await pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'video') n += r.framesDecoded; }); return n; })()`;
   await sleep(3000);
   const sent0 = await a.evaluate(received);
@@ -3329,8 +3344,6 @@ try {
   await cat.evaluate(`const i = $('.composer textarea'); i.value = 'a DM to mark read'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
   await sleep(400); // the drawer slides in (0.2 s)
   check('a DM to A counts on the Direct messages button and in the tab title', await a.until(dmUnread, 10000) && /^\(\d+\) /.test(await a.evaluate(`return document.title`)));
-  await a.evaluate(`$('.toast button')?.click()`); // an earlier error notice stays until dismissed and lies over the rail
-  await a.until(`return !$('.toast, .toast-card')`, 15000);
   await hold('.room-icon.here');
   check('phone: every row of a long-press menu is 44 px or more', await a.until(`return !!$('.sheet .rows button') && ${rowsTall}`));
   check('phone: a long press on a room opens its menu (Mark as read, Copy invite link, Leave, Forget)', await a.until(`return $$('.sheet .rows button').map((b) => b.textContent).join() === 'Mark as read,Copy invite link,Leave room,Forget room'`));

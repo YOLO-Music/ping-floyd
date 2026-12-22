@@ -1,5 +1,5 @@
 <script>
-  import { reset } from './ui/reset.js';
+  import Slider from './ui/Slider.svelte';
   import Rename from './ui/Rename.svelte';
   import Question from './ui/Question.svelte';
   import { colorOf } from './tint.js';
@@ -110,7 +110,7 @@
         {#if clipping}<p class="clip-warning" role="alert"><Icon name="triangle-alert" /> Clipping: turn your interface's gain or Trim down.</p>{/if}
         <div class="row" class:hot={toDb(level) > -6}>
           <label for="trim">Trim</label>
-          <input id="trim" type="range" {@attach reset(0)} min="-24" max="24" step="0.5" aria-label="Trim" disabled={mixer.auto} value={trimDb} oninput={(e) => setTrim(+e.currentTarget.value)} />
+          <Slider def={0} id="trim" min="-24" max="24" step="0.5" aria-label="Trim" disabled={mixer.auto} value={trimDb} oninput={(e) => setTrim(+e.currentTarget.value)} />
           <output>{trimDb > 0 ? '+' : ''}{trimDb.toFixed(1)} dB</output>
           <button class="icon" aria-label="Reset trim" disabled={mixer.auto || mixer.trim === 0} onclick={() => setTrim(0)}><Icon name="x" /></button>
         </div>
@@ -120,7 +120,7 @@
           {#if mixer.auto}<p class="hint">Rides the gain to about -20 dBFS (-12 to +24 dB) while you talk.</p>{/if}
           <div class="row">
             <label for="pan"><Icon name="move-horizontal" /> Pan</label>
-            <input id="pan" type="range" min="-100" max="100" step="1" aria-label="Pan" aria-valuetext={panText} value={mixer.pan * 100} oninput={(e) => setMix({ pan: +e.currentTarget.value / 100 })} {@attach reset(0)} />
+            <Slider def={0} id="pan" min="-100" max="100" step="1" aria-label="Pan" aria-valuetext={panText} value={mixer.pan * 100} oninput={(e) => setMix({ pan: +e.currentTarget.value / 100 })} />
             <output>{panText}</output>
             <button class="icon" aria-label="Centre pan" disabled={mixer.pan === 0} onclick={() => setMix({ pan: 0 })}><Icon name="x" /></button>
           </div>
@@ -130,7 +130,7 @@
           {#if mixer.gate}
             <div class="row">
               <label for="gate">Threshold</label>
-              <input id="gate" type="range" {@attach reset(-50)} min={FLOOR} max="0" step="1" aria-label="Gate threshold" value={mixer.threshold} oninput={(e) => setMix({ threshold: +e.currentTarget.value })} />
+              <Slider def={-50} id="gate" min={FLOOR} max="0" step="1" aria-label="Gate threshold" value={mixer.threshold} oninput={(e) => setMix({ threshold: +e.currentTarget.value })} />
               <output>{mixer.threshold} dB</output>
             </div>
             <p class="hint">Friends hear silence while you are quieter than the line on the meter.</p>
@@ -205,13 +205,13 @@
         <section class="card" aria-label={m.name} style:--strip={colorOf(m)}>
           <h3>{m.name}</h3>
           <div class="row">
-            <input type="range" {@attach reset(0)} disabled={iphone && !speaker.on} min={FLOOR} max="0" step="1" aria-label={`${m.name}'s voice`} value={toDb(m.ears.volume)} oninput={(e) => ears(m, { volume: toVol(+e.currentTarget.value), muted: false })} />
+            <Slider def={0} disabled={iphone && !speaker.on} min={FLOOR} max="0" step="1" aria-label={`${m.name}'s voice`} value={toDb(m.ears.volume)} oninput={(e) => ears(m, { volume: toVol(+e.currentTarget.value), muted: false })} />
             <output>{text(m.ears.volume)}</output>
             <button class="icon" aria-pressed={m.ears.muted} aria-label={`Mute ${m.name} for me`} onclick={() => ears(m, { muted: !m.ears.muted })}><Icon name={m.ears.muted ? 'volume-x' : 'volume-2'} /></button>
           </div>
           {#if call.instruments.includes(m.id)}
             <div class="row">
-              <input type="range" {@attach reset(0)} disabled={iphone && !speaker.on} min={FLOOR} max="0" step="1" aria-label={`${m.name}'s instrument`} value={toDb(m.ears.instrument_volume)} oninput={(e) => ears(m, { instrument_volume: toVol(+e.currentTarget.value), instrument_muted: false })} />
+              <Slider def={0} disabled={iphone && !speaker.on} min={FLOOR} max="0" step="1" aria-label={`${m.name}'s instrument`} value={toDb(m.ears.instrument_volume)} oninput={(e) => ears(m, { instrument_volume: toVol(+e.currentTarget.value), instrument_muted: false })} />
               <output>{text(m.ears.instrument_volume)}</output>
               <button class="icon" aria-pressed={m.ears.instrument_muted} aria-label={`Mute ${m.name}'s instrument`} onclick={() => ears(m, { instrument_muted: !m.ears.instrument_muted })}
                 ><Icon name={m.ears.instrument_muted ? 'volume-x' : 'volume-2'} /></button

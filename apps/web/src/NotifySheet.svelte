@@ -1,4 +1,6 @@
 <script>
+  import Switch from './ui/Switch.svelte';
+  import Segments from './ui/Segments.svelte';
   // Notifications: this channel's bell and mute, the room's, and this device's switches (pf-core's Notifier keeps them).
   // The browser's permission is asked only here, in the tap that turns browser notifications on.
   import { core, session, notifyChange, inbox } from './core.svelte.js';
@@ -30,9 +32,7 @@
 <Sheet label="Notifications" {onclose}>
   <h2 class="sheet-title">Notifications</h2>
   {#snippet bell(level, set)}
-    <div class="segment" role="group" aria-label="Notify me about">
-      {#each vm.levels as l (l.key)}<button aria-pressed={level === l.key} onclick={() => set(l.key)}>{l.name}</button>{/each}
-    </div>
+    <Segments label="Notify me about" options={vm.levels.map((l) => [l.key, l.name])} value={level} pick={set} />
   {/snippet}
   {#snippet mutes(muted, set)}
     <div class="chips-row" role="group" aria-label="Mute">
@@ -61,21 +61,16 @@
   {@render bell(vm.songLevel, (level) => notifyChange('songLevel', { level }))}
 
   <h3>On this device</h3>
-  <button class="switch-row" role="switch" aria-checked={!core.inbox.off} onclick={() => inbox('off', !core.inbox.off)}>
-    <span>Direct messages<br /><small class="hint">Off: nothing anyone sends you is shown or kept, in any room, and nothing of yours is sent.</small></span><i class="knob" aria-hidden="true"></i>
-  </button>
-  <button class="switch-row" role="switch" aria-checked={dnd} onclick={() => setPresence((dnd = !dnd) ? 'dnd' : 'online')}>
-    <span>Do Not Disturb<br /><small class="hint">No toasts or notifications from any room.</small></span><i class="knob" aria-hidden="true"></i>
-  </button>
+<Switch on={!core.inbox.off} onclick={() => inbox('off', !core.inbox.off)}> <span>Direct messages<br /><small class="hint">Off: nothing anyone sends you is shown or kept, in any room, and nothing of yours is sent.</small></span> </Switch> <Switch on={dnd} onclick={() => setPresence((dnd = !dnd) ? 'dnd' : 'online')}> <span>Do Not Disturb<br /><small class="hint">No toasts or notifications from any room.</small></span> </Switch>
   {#each switches as s (s.key)}
     {@const blocked = s.key === 'notifyToast' && permission.v === 'denied'}
-    <button class="switch-row" role="switch" aria-checked={s.on && !blocked} disabled={blocked} onclick={() => flip(s)}>
-      <span>{words[s.key] ?? s.label}</span><i class="knob" aria-hidden="true"></i>
-    </button>
+    <Switch on={s.on && !blocked} disabled={blocked} onclick={() => flip(s)}>
+      <span>{words[s.key] ?? s.label}</span>
+    </Switch>
   {/each}
-  <button class="switch-row" role="switch" aria-checked={cues.blips} onclick={() => setBlips(!cues.blips)}>
-    <span>Blips for mute, deafen and leaving voice</span><i class="knob" aria-hidden="true"></i>
-  </button>
+  <Switch on={cues.blips} onclick={() => setBlips(!cues.blips)}>
+    <span>Blips for mute, deafen and leaving voice</span>
+  </Switch>
   {#if permission.v === 'denied'}
     <p class="hint">Your browser blocks notifications for this site. Allow them in its site settings to get them in the background.</p>
   {:else if permission.v === 'unsupported'}

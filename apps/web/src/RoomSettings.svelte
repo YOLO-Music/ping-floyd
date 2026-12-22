@@ -1,4 +1,6 @@
 <script>
+  import Switch from './ui/Switch.svelte';
+  import Segments from './ui/Segments.svelte';
   import Question from './ui/Question.svelte';
   // Room settings for an admin (the computer app's Room settings, plus the room emoji and the room effects): a section
   // list, then one page with Back. Every change is an admin command to the room, which checks it and answers with the new
@@ -193,7 +195,7 @@
       {/each}
     </ul>
     <form class="search" onsubmit={addVoice}><input bind:value={voiceName} aria-label="New voice channel" placeholder="New voice channel" maxlength="32" autocomplete="off" /><button class="primary" type="submit" disabled={!voiceName.trim()}><Icon name="plus" /> Add</button></form>
-    <button class="switch-row" role="switch" aria-checked={room.babytalk} onclick={() => admin({ do: 'babytalk', on: !room.babytalk })}><span>Babytalk<br /><small class="hint">Turns every new message into baby talk.</small></span><i class="knob"></i></button>
+    <Switch on={room.babytalk} onclick={() => admin({ do: 'babytalk', on: !room.babytalk })}><span>Babytalk<br /><small class="hint">Turns every new message into baby talk.</small></span></Switch>
   {:else if page === 'people'}
     <ul class="rs-list people-list">
       {#each members as m (m.id)}
@@ -217,16 +219,10 @@
       <p class="hint">People here stay; people with access still get in.</p>
       <div class="chips-row"><button class="primary" type="submit">Change password</button>{#if keeps}<button class="danger" type="button" onclick={() => confirm('Remove the room password? People without access will need an invite.', 'Remove password', () => admin({ do: 'password', password: '' }))}>Remove password</button>{/if}</div>
     </form>
-    <button class="switch-row" role="switch" aria-checked={room.open} onclick={() => (room.open ? admin({ do: 'open', open: false }) : confirm('Let anyone join without a password?', 'Open the room', () => admin({ do: 'open', open: true })))}
-      ><span>Anyone can join without a password<br /><small class="hint">Off again brings the password back.</small></span><i class="knob"></i></button
-    >
+    <Switch on={room.open} onclick={() => (room.open ? admin({ do: 'open', open: false }) : confirm('Let anyone join without a password?', 'Open the room', () => admin({ do: 'open', open: true })))}><span>Anyone can join without a password<br /><small class="hint">Off again brings the password back.</small></span></Switch>
     {#if keeps}
     <h3>Who can invite</h3>
-    <div class="segment" role="group" aria-label="Who can invite">
-      {#each [['members', 'Members'], ['admins', 'Only admins']] as [k, words] (k)}
-        <button aria-pressed={room.invites === k} onclick={() => access({ do: 'invites', invites: k })}>{words}</button>
-      {/each}
-    </div>
+    <Segments label="Who can invite" options={[['members', 'Members'], ['admins', 'Only admins']]} value={room.invites} pick={(k) => access({ do: 'invites', invites: k })} />
     <h3>People with access</h3>
     <p class="hint">They get in without the password.</p>
     <ul class="rs-list">
@@ -251,7 +247,7 @@
     </form>
   {:else if page === 'effects'}
     <p class="hint rs-pad">A word in chat sets off an effect for everyone looking.</p>
-    <button class="switch-row" role="switch" aria-checked={magic.off.length === 0} onclick={() => admin({ do: 'magic', op: 'all', on: magic.off.length > 0 })}><span>All built-in room effects</span><i class="knob"></i></button>
+    <Switch on={magic.off.length === 0} onclick={() => admin({ do: 'magic', op: 'all', on: magic.off.length > 0 })}><span>All built-in room effects</span></Switch>
     <div class="chips-row" role="group" aria-label="Built-in room effects">
       {#each BUILTIN as [id, icon] (id)}
         <button class="chip" aria-pressed={!magic.off.includes(id)} onclick={() => admin({ do: 'magic', op: 'toggle', id, on: magic.off.includes(id) })}>{icon} {id}</button>
