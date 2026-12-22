@@ -51,7 +51,7 @@ You are a builder on the Rust rewrite. The lead gave you one feature area: one o
 | `do` | fields |
 |---|---|
 | `tap` | `label`; `button: "right"`, `count: 2`, `mods: "cmd-shift"` |
-| `drag` | `label`; `to: {label, offset}` or `by: [x, y]`; `mods` |
+| `drag` | `label`; `to: {label, offset}` or `by: [x, y]`; `mods`; `hold: true` leaves the button down (a picture mid-drag) |
 | `scroll` | `label`, `by: [x, y]` (negative `y` scrolls down) |
 | `type` | `text`, into whatever has focus (tap it first) |
 | `key` | `key`: `"enter"`, `"cmd-z"`, ...; fails when nothing takes it, unless `ignored: true` |

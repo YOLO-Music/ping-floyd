@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, ExternalPaths, FileDropEvent, Modifiers, MouseButton, TestAppContext, VisualTestContext, Window, point, px,
+    Context, ExternalPaths, FileDropEvent, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, Window,
+    point, px,
 };
 use pf_core::jam::news::Change;
 use pf_core::jam::state::JamCmd;
@@ -954,4 +955,162 @@ fn the_menus_song_name_saves_on_leaving_and_keeps_what_you_type(cx: &mut TestApp
             .iter()
             .any(|c| matches!(c, Command::Jam(JamCmd::Op(o)) if o["name"] == "Gold"))
     );
+}
+
+/// #697: two audio tracks and an instrument one, a take on the first; where a point of the lanes is on screen.
+fn drag_room(
+    name: &str,
+    cx: &mut TestAppContext,
+) -> (
+    Harness,
+    VisualTestContext,
+    gpui::Point<Pixels>,
+    impl Fn(f32, usize) -> gpui::Point<Pixels>,
+) {
+    let t = json!([
+        { "id": 1, "name": "Guitar", "clips": [region(1, 96_000)] },
+        { "id": 2, "name": "Bass", "clips": [] },
+        { "id": 3, "name": "Keys", "sound": { "kind": "drums" }, "clips": [] },
+    ]);
+    let (h, mut v) = jam_window(name, &t, cx);
+    let (origin, rows) = jam(&h, &mut v, |j, _, _| {
+        let s = j.song.clone().unwrap();
+        (j.bounds.get().origin, rows(&s, j.size(), j.own_heights(), &j.folders))
+    });
+    // 40 px a second: the take runs from 80 to 120; its middle, under the name strip
+    let at = move |x: f32, row: usize| origin + point(px(x), px(RULER_H + rows[row].y + 30.));
+    let from = at(100., 0);
+    (h, v, from, at)
+}
+
+fn jam_ops(h: &mut Harness, v: &mut VisualTestContext) -> Vec<Value> {
+    v.run_until_parked();
+    sent(h)
+        .into_iter()
+        .flat_map(|c| match c {
+            Command::Jam(JamCmd::Op(o)) => vec![o],
+            Command::Jam(JamCmd::Ops(o)) => o,
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+fn tag(h: &Harness, v: &mut VisualTestContext) -> Option<(String, bool)> {
+    jam(h, v, |j, _, _| {
+        let s = j.song.clone().unwrap();
+        j.drag_mark(&s).map(|m| (m.0, m.3))
+    })
+}
+
+/// #697: a region dragged onto another lane says where it lands, snaps (⌘/Ctrl: free), copies with Alt, and says why
+/// it can't go somewhere.
+#[gpui::test]
+fn a_dragged_region_says_where_it_lands_and_moves_or_copies_across_lanes(cx: &mut TestAppContext) {
+    let (mut h, mut v, from, at) = drag_room("jam-drag-lanes", cx);
+    sent(&mut h);
+    let none = Modifiers::none();
+    v.simulate_mouse_down(from, MouseButton::Left, none);
+    // a beat right (20 px at 120 bpm), one lane down
+    v.simulate_mouse_move(at(122., 1), MouseButton::Left, none);
+    draw(&mut v);
+    assert_eq!(tag(&h, &mut v), Some(("2.2 · 0:02.500 → Bass".into(), true)));
+    assert!(v.debug_bounds("jam-drag-tag").is_some() && v.debug_bounds("jam-snap-line").is_some());
+    v.simulate_mouse_up(at(122., 1), MouseButton::Left, none);
+    assert_eq!(
+        jam_ops(&mut h, &mut v),
+        [json!({ "do": "clip", "track": 1, "clip": 1, "start": 120_000.0, "to": 2 })]
+    );
+    draw(&mut v);
+    assert!(v.debug_bounds("jam-drag-tag").is_none() && v.debug_bounds("jam-snap-line").is_none());
+
+    // ⌘/Ctrl: free, no line
+    let free = v.update(|_, cx| Modifiers::secondary_key(cx));
+    v.simulate_mouse_down(from, MouseButton::Left, none);
+    v.simulate_mouse_move(at(102., 0), MouseButton::Left, free);
+    draw(&mut v);
+    assert_eq!(tag(&h, &mut v).map(|t| t.1), Some(false));
+    assert!(v.debug_bounds("jam-snap-line").is_none());
+    v.simulate_mouse_up(at(102., 0), MouseButton::Left, free);
+    assert_eq!(jam_ops(&mut h, &mut v)[0]["start"], json!(98_400.0));
+
+    // Alt: a copy of the same file (the room's `copy`: nothing uploaded)
+    v.simulate_mouse_down(from, MouseButton::Left, Modifiers::alt());
+    v.simulate_mouse_move(at(140., 1), MouseButton::Left, Modifiers::alt());
+    assert_eq!(tag(&h, &mut v).unwrap().0, "2.3 · 0:03.000 → Bass · copy");
+    v.simulate_mouse_up(at(140., 1), MouseButton::Left, Modifiers::alt());
+    assert_eq!(
+        jam_ops(&mut h, &mut v),
+        [json!({ "do": "copy", "track": 1, "clip": 1, "start": 144_000.0, "to": 2 })]
+    );
+
+    // audio onto the instrument track: the tag says why, then the status line
+    v.simulate_mouse_down(from, MouseButton::Left, none);
+    v.simulate_mouse_move(at(100., 2), MouseButton::Left, none);
+    let why = "Audio goes on an audio track: this one plays an instrument.";
+    assert_eq!(tag(&h, &mut v), Some((why.into(), false)));
+    v.simulate_mouse_up(at(100., 2), MouseButton::Left, none);
+    assert_eq!(jam_ops(&mut h, &mut v), Vec::<Value>::new());
+    assert_eq!(jam(&h, &mut v, |j, _, _| j.status.clone()).as_deref(), Some(why));
+
+    // Escape, mid-drag
+    v.simulate_mouse_down(from, MouseButton::Left, none);
+    v.simulate_mouse_move(at(140., 1), MouseButton::Left, none);
+    v.simulate_keystrokes("escape");
+    v.simulate_mouse_up(at(140., 1), MouseButton::Left, none);
+    assert_eq!(jam_ops(&mut h, &mut v), Vec::<Value>::new());
+    assert_eq!(tag(&h, &mut v), None);
+}
+
+/// #697: onto a track someone else records on, the drag says so and sends nothing.
+#[gpui::test]
+fn a_drag_onto_a_track_being_recorded_says_who(cx: &mut TestAppContext) {
+    let (mut h, mut v, from, at) = drag_room("jam-drag-locked", cx);
+    jam(&h, &mut v, |j, _, _| {
+        j.vm.open.as_mut().unwrap().locks = vec![pf_core::jam::vm::LockVm {
+            name: "Robin".into(),
+            tracks: Some(vec![json!(2)]),
+            mine: false,
+        }];
+    });
+    sent(&mut h);
+    let none = Modifiers::none();
+    v.simulate_mouse_down(from, MouseButton::Left, none);
+    v.simulate_mouse_move(at(100., 1), MouseButton::Left, none);
+    let why = "Robin is recording on “Bass”: wait for the take.";
+    assert_eq!(tag(&h, &mut v), Some((why.into(), false)));
+    v.simulate_mouse_up(at(100., 1), MouseButton::Left, none);
+    assert_eq!(jam_ops(&mut h, &mut v), Vec::<Value>::new());
+    assert_eq!(jam(&h, &mut v, |j, _, _| j.status.clone()).as_deref(), Some(why));
+}
+
+/// #697: with Snap, pointer moves within one beat leave the view alone (20 tracks, 200 regions).
+#[gpui::test]
+fn a_drag_within_a_beat_rebuilds_nothing(cx: &mut TestAppContext) {
+    let tracks: Vec<Value> = (0..20)
+        .map(|t| {
+            let clips: Vec<Value> = (0..10).map(|c| region(t * 10 + c + 1, c * 96_000)).collect();
+            json!({ "id": t + 1, "name": format!("Track {}", t + 1), "clips": clips })
+        })
+        .collect();
+    let (h, mut v) = jam_window("jam-drag-many", &json!(tracks), cx);
+    let origin = jam(&h, &mut v, |j, _, _| j.bounds.get().origin);
+    let at = |x: f32| origin + point(px(x), px(RULER_H + 30.));
+    let count = std::rc::Rc::new(std::cell::Cell::new(0));
+    let c = count.clone();
+    let _watch = h
+        .window
+        .update(&mut v, |s, _, cx| cx.observe(&s.jam, move |_, _, _| c.set(c.get() + 1)))
+        .unwrap();
+    v.simulate_mouse_down(at(20.), MouseButton::Left, Modifiers::none());
+    v.simulate_mouse_move(at(40.), MouseButton::Left, Modifiers::none());
+    v.run_until_parked();
+    let before = count.get();
+    for x in 0..8_u8 {
+        v.simulate_mouse_move(at(41. + f32::from(x)), MouseButton::Left, Modifiers::none());
+    }
+    v.run_until_parked();
+    assert_eq!(count.get(), before, "the same beat: the same picture");
+    v.simulate_mouse_move(at(60.), MouseButton::Left, Modifiers::none());
+    v.run_until_parked();
+    assert_eq!(count.get(), before + 1);
 }
