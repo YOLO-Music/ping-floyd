@@ -570,7 +570,7 @@ impl Host {
             outputs: device.outputs,
         };
         let id = DeviceId(device.id.clone());
-        self.run_on(device.id.clone(), api, |make| {
+        self.run_on(device.id.clone(), api, None, |make| {
             at_48k(config, make, |config, make| {
                 Ok(Opened {
                     stream: b.open(&id, config, make())?,
@@ -652,7 +652,8 @@ impl Host {
             Err(reason) => return self.fail("open", None, reason),
         };
         let name = device.name.clone();
-        self.run_on(device.name.clone(), api, |make| {
+        let driver = (kind == BackendKind::Asio).then_some((device.inputs, device.outputs));
+        self.run_on(device.name.clone(), api, driver, |make| {
             #[cfg(windows)]
             if kind == BackendKind::Wasapi {
                 let mics: Vec<&str> = input.browser_mics.iter().map(String::as_str).collect();
@@ -688,6 +689,7 @@ impl Host {
         &mut self,
         name: String,
         api: Api,
+        driver: Option<(u16, u16)>,
         open: impl FnOnce(&mut dyn FnMut() -> Box<dyn AudioCallback>) -> Result<Opened, String>,
     ) {
         let mut controller = None;
@@ -771,6 +773,7 @@ impl Host {
                     device: name,
                     path,
                     refused: opened.refused,
+                    driver,
                 });
                 self.shared.meters.put_dropouts(0); // the new stream counts from 0
                 self.emit(&EngineEvent::Opened {

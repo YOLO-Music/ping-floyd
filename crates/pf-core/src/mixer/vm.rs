@@ -559,6 +559,8 @@ impl Mixer {
                 .app
                 .clone()
                 .or_else(|| s.input.label.clone())
+                // nothing picked: the ASIO driver the engine took for it
+                .or_else(|| (self.device.driver.as_ref()).and(self.device.name.clone()))
                 .unwrap_or_else(|| "Default mic".into()),
             low_latency: low,
             can_low_latency: s.input.app.is_none() && !s.daw(),
@@ -609,6 +611,7 @@ impl Mixer {
                     "Can't tell which mic is {}: silent until you pick it",
                     s.input.label.as_deref().unwrap_or_default()
                 )),
+                _ if self.gone_drivers.contains_key(&s.input.id) => self.gone_drivers.get(&s.input.id).cloned(),
                 _ if self.missing(s) => Some(match s.input.label.as_deref().unwrap_or_default() {
                     "" => "No mic is plugged in: silent until one is".into(),
                     name => format!("{name} isn't plugged in: silent until it is, or pick another input"),
