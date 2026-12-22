@@ -110,12 +110,12 @@ fn bar_of(s: &Song, at: f64) -> u32 {
 const PIN: f32 = 16.;
 
 /// Lane pins as drawn: each group's row, x, and which of `s.notes` it holds. Pins that would overlap are one.
-fn pin_groups(s: &Song, mut pins: Vec<(usize, f64, usize)>) -> Vec<(usize, f64, Vec<usize>)> {
+fn pin_groups(mut pins: Vec<(usize, f64, usize)>) -> Vec<(usize, f64, Vec<usize>)> {
     pins.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let mut out: Vec<(usize, f64, Vec<usize>)> = Vec::new();
     for (t, x, i) in pins {
         match out.last_mut() {
-            Some(g) if g.0 == t && x - g.1 < f64::from(PIN) && t < s.tracks.len() => g.2.push(i),
+            Some(g) if g.0 == t && x - g.1 < f64::from(PIN) => g.2.push(i),
             _ => out.push((t, x, vec![i])),
         }
     }
@@ -823,7 +823,7 @@ impl JamView {
                 (-f64::from(PIN)..=g.width).contains(&x).then_some((t, x, i))
             })
             .collect();
-        pin_groups(s, pins)
+        pin_groups(pins)
             .into_iter()
             .filter_map(|(t, x, of)| {
                 let (row, top) = (rows.get(t)?, *tops.get(t)?);

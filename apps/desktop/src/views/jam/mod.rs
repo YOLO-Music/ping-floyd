@@ -4335,7 +4335,10 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
         for &(n0, n1, _) in p.bands.iter().filter(|b| b.2 == Some(ti)) {
             let (xa, xb) = (g.x(n0) as f32, g.x(n1) as f32);
             let y0 = top.max(RULER_H);
-            q(a.r(xa, y0, xb - xa, (top + r.base - y0).max(0.0)), alpha(pal().link, 0.22));
+            q(
+                a.r(xa, y0, xb - xa, (top + r.base - y0).max(0.0)),
+                alpha(pal().link, 0.22),
+            );
         }
     }
     // your takes on their way up: a ghost where each lands, with a ring turning (a pulse) at its corner

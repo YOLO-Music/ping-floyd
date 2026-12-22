@@ -1400,3 +1400,26 @@ fn to_track_and_the_menus_submenus_move_and_copy(cx: &mut TestAppContext) {
         Some("No other audio track to take this: add one first.")
     );
 }
+
+/// #836: its writer drags a pin along its lane, as they could the flag.
+#[gpui::test]
+fn your_own_pin_drags_in_time(cx: &mut TestAppContext) {
+    let (mut h, mut v) = jam_window("jam-pin-drag", &lanes(), cx);
+    let mut vm = open(&lanes());
+    let song = json!({ "id": "s1", "bpm": 120, "tracks": lanes(), "comments": [note(1, 48_000, Some(2), "mine")], "mine": [1] });
+    vm.open.as_mut().unwrap().song = Some(Arc::new(song));
+    set(&h, vm, cx);
+    draw(&mut v);
+    sent(&mut h);
+    let from = v.debug_bounds("jam-pin-n0").unwrap().center();
+    let to = from + point(px(40.), px(0.)); // a second at 40 px a second
+    v.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    v.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    draw(&mut v);
+    v.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    assert_eq!(
+        jam_ops(&mut h, &mut v),
+        [json!({ "do": "comment", "comment": 1, "at": 96_000 })]
+    );
+    assert!(!shows(&mut v, "jam-pin-popover"), "a drag is not a click");
+}
