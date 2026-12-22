@@ -100,7 +100,7 @@
       <button class="icon" aria-label="Back to songs" onclick={onback}><Icon name="chevron-left" /></button>
       <div class="song-id">
         <h2>{song?.name ?? '…'}</h2>
-        {#if song}<p class="hint">{song.by} · {song.bpm} bpm · {song.beats || 4}/4</p>{/if}
+        {#if song}<p class="hint">{song.by} · {song.bpm} bpm · {song.beats || 4}/4{song.key ? ` · Key ${song.key}` : ''}</p>{/if}
       </div>
     </header>
     {#if song}

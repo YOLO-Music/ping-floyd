@@ -75,7 +75,7 @@ impl JamView {
                 .text_size(u(14.))
                 .text_color(tint(LCD_TEXT, 0.55))
                 .hover(|d| d.text_color(rgb(LCD_TEXT)))
-                .when(self.read_only(), |d| d.opacity(0.4))
+                .when(self.read_only() || self.song_off().is_some(), |d| d.opacity(0.4))
                 .child(label)
                 .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
                     s.step_song(field, if e.modifiers().shift { by * 10.0 } else { by }, cx);
@@ -152,7 +152,12 @@ impl JamView {
                         cx,
                     ))
                     .child(edit("jam-beats-up", "+", "More beats in a bar", "beats", 1.0)),
-            );
+            )
+            // the first to go in a narrower window
+            .when_some(self.song_key().filter(|_| self.bar_width() >= 1000.), |d, key| {
+                d.child(hair())
+                    .child(field(key.to_owned(), "KEY").debug_selector(|| "jam-lcd-key".into()))
+            });
         let mut rec = self.render_rec(cx).into_iter();
         let (rec_btn, click, count_in, punch) = (rec.next(), rec.next(), rec.next(), rec.next());
         let arms: Vec<_> = rec.collect();

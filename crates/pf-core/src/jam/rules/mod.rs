@@ -63,9 +63,9 @@ pub const EXTS: [&str; 6] = ["flac", "wav", "mp3", "ogg", "aif", "aiff"];
 pub const SOUNDS: [&str; 4] = ["keys", "bass", "pad", "drums"];
 /// The timeline's end: an hour.
 pub const HOUR: f64 = RATE * 3600.0;
-/// What someone else's lock on a track refuses there.
 const CLOSED: &str = "Only the song's maker or a room admin can record or edit this song.";
 const LOOP_BARS: f64 = 20000.0;
+/// What someone else's lock on a track refuses there.
 const HELD: [&str; 9] = [
     "deltrack", "clip", "copy", "split", "join", "delclip", "dellane", "upload", "midi",
 ];

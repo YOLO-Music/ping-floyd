@@ -888,6 +888,7 @@ fn song_settings_holds_the_songs_and_your_own(cx: &mut TestAppContext) {
         j.dir = Some(dir);
         j.rec_load(Some("s1"));
         assert!(!j.follow);
+        j.vm.admin = true; // Delete is off for who may not
     });
     draw(&mut v);
     let at = v.debug_bounds("jam-set-delete").unwrap().center();
