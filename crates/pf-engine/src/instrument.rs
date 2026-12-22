@@ -127,7 +127,9 @@ impl TestLoads {
         let done = std::sync::Arc::clone(&ready);
         std::thread::spawn(move || {
             let mut sounds = Vec::new();
-            for _ in 0..ms / 50 {
+            // by the clock, not a count: a busy computer's sleeps run long
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(ms.into());
+            while std::time::Instant::now() < until {
                 sounds.push(std::hint::black_box(vec![1u8; 512 << 10]));
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
