@@ -125,6 +125,23 @@ pub fn is_default(label: &str) -> bool {
     label == "default" || label.starts_with("Default - ")
 }
 
+/// The system's default (`id`) ahead of the rest, so "the first listed" means it.
+pub fn default_first(devices: &mut [DeviceInfo], id: Option<&str>) {
+    devices.sort_by_key(|d| Some(d.id.0.as_str()) != id);
+}
+
+/// The channels to open on `device`: what was asked, but never more than it has. `duplex`: one device carries both
+/// directions (Core Audio, ASIO); on Windows audio the outputs are another endpoint's, so they stay as asked.
+#[must_use]
+pub fn channels(device: &DeviceInfo, inputs: u16, outputs: u16, duplex: bool) -> (u16, u16) {
+    let outputs = match device.outputs {
+        _ if !duplex => outputs,
+        0 | 1 => 0,
+        has => outputs.min(has),
+    };
+    (inputs.min(device.inputs), outputs)
+}
+
 /// Which device a Low latency strip opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick<'a> {
@@ -138,7 +155,8 @@ pub enum Pick<'a> {
 /// very input through Windows audio, else nothing: friends never get another mic than the one named.
 /// An empty label (nothing picked yet) or the system's default ([`is_default`]; pass the default's own name
 /// where it's known) takes an ASIO driver matching one of `others`, else the first; with no driver at all,
-/// another input's endpoint, else the first. `windows` is Windows audio's capture endpoints. `id` is the endpoint meant
+/// another input's endpoint, else the first. `windows` is Windows audio's capture endpoints, the system's default
+/// input listed first where the platform names one ([`default_first`]): that's the last fallback. `id` is the endpoint meant
 /// (empty: not known), so of two with the same name the right one opens; without it, two alike are neither.
 #[must_use]
 pub fn device_for<'a>(
