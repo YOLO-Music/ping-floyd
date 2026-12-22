@@ -5,7 +5,6 @@ mod daw;
 pub mod engine;
 mod friends;
 mod fx_install;
-pub(crate) mod knob;
 pub(crate) mod look;
 pub(crate) mod meter;
 mod pick;
@@ -41,11 +40,11 @@ use crate::views::{
     ChannelNext, ChannelPrev, FocusNext, FocusPrev, OpenSettings, OpenShortcuts, OpenSwitcher, Shell, UnreadNext,
     UnreadPrev, ZoomIn, ZoomOut, ZoomReset,
 };
-use crate::widgets::a11y::{Announcer, FocusRule, disclosure, focus_ring};
-use crate::widgets::icon;
+use crate::widgets::a11y::{Announcer, FocusRule, disclosure};
+use crate::widgets::chip::{chip, face, icon_chip, menu_row, picked_chip, x_chip};
 use crate::widgets::picker::{Picked, Picker};
 use crate::widgets::strip::readout_color;
-use crate::widgets::{TextInput, fader, row_face};
+use crate::widgets::{TextInput, fader};
 
 /// The meters' rate (ADR-026).
 const FRAME: Duration = Duration::from_millis(33);
@@ -913,83 +912,6 @@ where
     } else {
         e.on_click(click)
     }
-}
-
-/// A small labelled button.
-pub(crate) fn chip(id: impl Into<gpui::ElementId>, label: String, text: String) -> gpui::Stateful<gpui::Div> {
-    picked_chip(id, label, text, false)
-}
-
-/// A `chip` that can be the picked one.
-pub(crate) fn picked_chip(
-    id: impl Into<gpui::ElementId>,
-    label: String,
-    text: String,
-    on: bool,
-) -> gpui::Stateful<gpui::Div> {
-    face(chip_of(id, label), on).child(text)
-}
-
-/// A chip with the Lucide `x` (remove, delete).
-pub(crate) fn x_chip(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
-    face(chip_of(id, label), false)
-        .px_1()
-        .child(icon("x", 12., rgb(pal().muted)))
-}
-
-fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
-    let named = label.clone();
-    div()
-        .id(id)
-        .debug_selector(move || named) // tests find it by its name
-        .role(Role::Button)
-        .aria_label(label)
-        .focusable()
-        .tab_stop(true)
-}
-
-/// A `chip` with an icon before its words (none: an icon-only chip).
-pub(crate) fn icon_chip(
-    id: impl Into<gpui::ElementId>,
-    label: String,
-    name: &'static str,
-    text: &'static str,
-) -> gpui::Stateful<gpui::Div> {
-    let chip = face(chip_of(id, label), false)
-        .gap_1()
-        .justify_center()
-        .child(icon(name, 12., rgb(pal().text)));
-    if text.is_empty() { chip.px_1() } else { chip.child(text) }
-}
-
-/// A small control of the console (a toolbar button or one choice of a row): the lamp's face, 22 px; `on` is picked.
-pub(crate) fn face<E>(e: E, on: bool) -> E
-where
-    E: FluentBuilder + gpui::StatefulInteractiveElement + gpui::Styled,
-{
-    lamp_look(e, on, pal().accent)
-        .flex_none()
-        .h(gpui::rems(22. / 16.))
-        .px_2()
-        .when(!on, |e| e.text_color(rgb(pal().text)))
-}
-
-/// A row of a list inside a panel: a menu row, as a button.
-pub(crate) fn menu_row(id: impl Into<gpui::ElementId>, label: String, text: String) -> gpui::Stateful<gpui::Div> {
-    menu_face(id, label).child(div().flex_1().min_w(px(0.)).truncate().child(text))
-}
-
-/// A `menu_row` with nothing in it yet.
-pub(crate) fn menu_face(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
-    let named = label.clone();
-    let row = div()
-        .id(id)
-        .debug_selector(move || named) // tests find it by its name
-        .role(Role::Button)
-        .aria_label(label)
-        .focusable()
-        .tab_stop(true);
-    focus_ring(row_face(row))
 }
 
 /// `#rrggbb` as a colour; anything else is the console's gray.
