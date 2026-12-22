@@ -581,6 +581,10 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Me, o: &Opts) -> Value {
             let (Some(track), Some(clip)) = (track, clip) else {
                 return err("That take is gone.");
             };
+            // ifv: the notes' version an edit was made on (#676): a list of notes replaces them all, so never a stale one
+            if has(msg, "ifv") && !same(get(msg, "ifv"), get(clip, "v")) {
+                return err("Someone else changed these notes meanwhile: nothing changed. Try again.");
+            }
             let mut c = clip.clone();
             if has(msg, "lane") {
                 let lanes = list(&c, "lanes").len() as f64;

@@ -463,6 +463,9 @@ pub enum JamReq {
         fade_out: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notes: Option<Vec<i32>>,
+        /// The notes' version `notes` was made on: the room refuses them when it has moved on (#676).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ifv: Option<u32>,
         /// Another track of the song: the region moves there.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<TrackId>,

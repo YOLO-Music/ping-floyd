@@ -557,7 +557,7 @@ async fn one_account_is_one_person_and_voice_on_another_device_moves_us_out() {
     let members = json!({"t":"members","members":[
         {"id":1,"name":"ann","who":"a:ann","device":"Mac app","voice":false,"admin":false},
         {"id":2,"name":"ann","who":"a:ann","device":"Windows browser","voice":"lounge","admin":true,"presence":"idle"},
-        {"id":3,"name":"guest","who":"g:x","voice":false,"admin":false},
+        {"id":3,"name":"guest","who":"g:x","voice":false,"admin":false,"lite":true},
         {"id":4,"name":"guest2","who":"g:y","voice":false,"admin":false}]});
     s.to_client.send(members.to_string()).unwrap();
     let p = tokio::time::timeout(Duration::from_secs(5), core.people.wait_for(|p| !p.members.is_empty()))
@@ -575,6 +575,8 @@ async fn one_account_is_one_person_and_voice_on_another_device_moves_us_out() {
     assert_eq!(ann.devices, ["Mac app", "Windows browser"]);
     assert_eq!(ann.presence, None, "active as any device is");
     assert_eq!(p.members[1].devices, Vec::<String>::new());
+    // only the app is there (#542), said per row; an account is there while any device is
+    assert_eq!((ann.lite, p.members[1].lite, p.members[2].lite), (false, true, false));
 
     core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
     // in voice before the move: the command and the server's frame otherwise race into the Store in either order
@@ -1945,4 +1947,44 @@ async fn a_room_dropped_from_a_full_list_is_named_once() {
     let mut core = synced(&st, http).await;
     assert_eq!(said(&mut core), [""; 0]);
     assert!(!opened(&doc, &k, "rooms").unwrap().contains(r#""r1""#));
+}
+
+/// #550: the app tells only the room on screen its status, so a background (lite) connection carries none: someone
+/// invisible would look online through it. Only their app is there: they are listed as not here (Offline).
+#[tokio::test(start_paused = true)]
+async fn someone_only_watching_in_the_background_is_never_shown_online() {
+    use pf_core::people::{Shown, presence_of};
+    let (socket, mut net) = FakeSocket::new();
+    let (mut core, task) = spawn_with(socket, TestClock::default(), pf_core::NoIdentity);
+    tokio::spawn(task);
+    let req = JoinRequest {
+        url: RoomUrl("ws://x/room/jam".into()),
+        name: "me".into(),
+        ..JoinRequest::default()
+    };
+    core.commands.send(Command::Join(Box::new(req))).unwrap();
+    let s = net.accept().await.unwrap();
+    let welcome = json!({"t":"welcome","v":2,"id":1,"resume":"s","channels":["general"],"topics":{},"voiceChannels":[],"history":{},
+        "mine":[],"pics":{},"profiles":{},"board":[],"emoji":[],"jams":[]});
+    s.to_client.send(welcome.to_string()).unwrap();
+    // as the server lists them: bob's lite connection has no presence, whatever bob set where bob is looking; ann is
+    // idle on one device while the other only watches
+    let members = json!({"t":"members","members":[
+        {"id":1,"name":"me","who":"a:me","voice":false,"admin":false},
+        {"id":2,"name":"bob","who":"a:bob","voice":false,"admin":false,"lite":true},
+        {"id":3,"name":"ann","who":"a:ann","voice":false,"admin":false,"presence":"idle"},
+        {"id":4,"name":"ann","who":"a:ann","voice":false,"admin":false,"lite":true}]});
+    s.to_client.send(members.to_string()).unwrap();
+    let p = tokio::time::timeout(Duration::from_secs(5), core.people.wait_for(|p| !p.members.is_empty()))
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+    let shown: Vec<_> = (p.members.iter())
+        .map(|m| (m.name.as_str(), presence_of(m.presence.as_ref())))
+        .collect();
+    assert_eq!(
+        shown,
+        [("me", Shown::Online), ("bob", Shown::Offline), ("ann", Shown::Idle)]
+    );
 }

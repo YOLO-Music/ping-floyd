@@ -362,6 +362,8 @@ pub struct PersonVm {
     pub devices: Vec<String>,
     /// Who they are (#551): `a:<account>` signed in, else `g:<per room>`; none from a server too old to say.
     pub who: Option<String>,
+    /// Only their app is here, watching in the background (#542): every device of theirs in this room is.
+    pub lite: bool,
 }
 
 /// A signed-in account that isn't here (worker only).
