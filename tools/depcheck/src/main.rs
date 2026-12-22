@@ -59,35 +59,7 @@ const MAX_LINES: usize = 1_000;
 /// Files still over it (#1452), each with why. One that fits again, or is gone, fails the check until it's taken off.
 const LONG_FILES: &[(&str, &str)] = &[
     (
-        "apps/desktop/src/views/chat.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
-        "apps/desktop/src/views/files.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
         "apps/desktop/src/views/join.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
-        "apps/desktop/src/views/notify/mod.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
-        "apps/desktop/src/views/settings.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
-        "apps/desktop/src/views/share.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
-        "apps/desktop/src/views/shortcuts.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
-        "apps/desktop/src/widgets/editor.rs",
         "#1452: a UI file, split after its controls move to the library",
     ),
     (

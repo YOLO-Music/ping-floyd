@@ -1,0 +1,323 @@
+//! A posted file's card: its name, preview and player.
+use super::*;
+
+/// `m:ss` (or `h:mm:ss`).
+pub(super) fn length(secs: f64) -> String {
+    let s = secs.round() as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// The player's place: `0:12 / 0:42`, and whether it's paused (frames at 48 kHz).
+pub(super) fn player_text(at: usize, frames: usize, paused: bool) -> String {
+    let at = format!(
+        "{} / {}",
+        length(at as f64 / 48_000.0),
+        length(frames as f64 / 48_000.0)
+    );
+    if paused { format!("{at} · paused") } else { at }
+}
+
+/// A picture by its name: these get a preview.
+/// A pasted bitmap as a PNG.
+pub(super) fn as_png(bmp: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory_with_format(bmp, image::ImageFormat::Bmp).ok()?;
+    let mut png = Vec::new();
+    img.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+    Some(png)
+}
+
+pub(super) fn is_picture(name: &str) -> bool {
+    kind_of(name).starts_with("image/")
+}
+
+/// A MIME type by extension, for the sender's `{type}` line (a browser's `File.type`); empty when unknown.
+pub(super) fn kind_of(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("ogg" | "oga" | "opus") => "audio/ogg",
+        Some("flac") => "audio/flac",
+        Some("m4a") => "audio/mp4",
+        Some("aif" | "aiff") => "audio/aiff",
+        Some("mp4" | "m4v") => "video/mp4",
+        Some("mov") => "video/quicktime",
+        Some("pdf") => "application/pdf",
+        Some("zip") => "application/zip",
+        Some("txt") => "text/plain",
+        _ => "",
+    }
+}
+
+/// A picture's preview for the chat message (files.ts `previewOf`): a GIF small enough goes as itself, so it
+/// animates; else a JPEG of up to 800 px under the room's 100 KB, transparency over the chat's colour. With its size
+/// as drawn (≤ 800 px). `None`: not a picture this can read (HEIC), or it never fits.
+#[must_use]
+pub(in crate::views) fn preview_of(bytes: &[u8]) -> Option<(String, u32, u32)> {
+    use base64::Engine as _;
+    use image::ImageDecoder as _;
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    let reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+    if reader.format() == Some(image::ImageFormat::Gif) && bytes.len() < GIF_AS_IS {
+        let (w, h) = reader.into_dimensions().ok()?;
+        let (w, h) = fit(w, h, 800);
+        return Some((format!("data:image/gif;base64,{}", b64(bytes)), w, h));
+    }
+    let mut decoder = reader.into_decoder().ok()?;
+    let orientation = decoder.orientation().ok()?;
+    let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
+    img.apply_orientation(orientation);
+    for (max, q) in PREVIEW_STEPS {
+        let (w, h) = fit(img.width(), img.height(), max);
+        let small = img
+            .resize_exact(w, h, image::imageops::FilterType::Triangle)
+            .into_rgba8();
+        // JPEG has no transparency: over the chat's dark grey, as today
+        let bg = [0x2b_u32, 0x2d, 0x31];
+        let rgb = image::RgbImage::from_fn(w, h, |x, y| {
+            let p = small.get_pixel(x, y).0;
+            let a = u32::from(p[3]);
+            image::Rgb(std::array::from_fn(|i| {
+                ((u32::from(p[i]) * a + bg[i] * (255 - a)) / 255) as u8
+            }))
+        });
+        let mut out = Cursor::new(Vec::new());
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, q)
+            .encode_image(&rgb)
+            .ok()?;
+        let url = format!("data:image/jpeg;base64,{}", b64(&out.into_inner()));
+        if url.len() <= PREVIEW_MAX {
+            return Some((url, w, h));
+        }
+    }
+    None
+}
+
+/// A file's card under its message (files.ts `fileCard`): its icon, name and size, a status line, and Download on
+/// others' (friends fetch it from you). A picture with a preview: the preview is the attachment and this its caption,
+/// without the icon. Names come from other people: text only.
+#[allow(clippy::too_many_lines)] // one card
+pub(in crate::views) fn file_card(
+    m: &MessageVm,
+    f: &FileVm,
+    cards: &Cards,
+    this: &WeakEntity<Shell>,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) -> AnyElement {
+    let p = pal();
+    let pic = m.image.is_some();
+    let audio = rules::is_audio(&f.name);
+    let video = rules::is_video(&f.name);
+    let plays = clip::plays_here(&f.name);
+    let shown = cards.clip.as_ref().filter(|c| c.id == f.id);
+    let playing = cards.playing.as_ref().filter(|(id, ..)| *id == f.id);
+    let status = playing
+        .map(|(_, at, frames, paused)| player_text(*at, *frames, *paused))
+        .or_else(|| shown.filter(|c| c.paused).map(|_| "Paused".to_string()))
+        .or_else(|| cards.notes.get(&f.id).cloned())
+        .or_else(|| cards.status.get(&f.id).map(status_text))
+        .unwrap_or_else(|| {
+            if f.drive.is_some() {
+                "Kept in the room's Drive".into()
+            } else if m.mine && f.stored.is_none() && cards.mine.contains(&f.id) {
+                "Stays available while you're in the room".into()
+            } else {
+                String::new()
+            }
+        });
+    // on a room server: stored, or (too big, the room was full) straight from its sender, and the card says which
+    let chip = if f.stored.is_some() {
+        Some((
+            "In the room",
+            "Stored in the room for 30 days (pinned: until unpinned): anyone here can download it.",
+        ))
+    } else if cards.room_files && f.drive.is_none() {
+        Some((
+            "Direct",
+            "Not stored in the room: it downloads straight from its sender while they're in the room.",
+        ))
+    } else {
+        None
+    };
+    let tip = if f.stored.is_some() {
+        format!(
+            "Stored in the room: it downloads from there, whether {} here or not.",
+            if m.mine {
+                "you are".to_string()
+            } else {
+                format!("{} is", m.name)
+            }
+        )
+    } else if f.drive.is_some() {
+        "Kept in the room's Google Drive: it downloads from there once its sender has left.".to_string()
+    } else if m.mine {
+        "Friends download it from you while you stay in the room.".to_string()
+    } else {
+        format!("Downloads straight from {} while they're in the room.", m.name)
+    };
+    let meta = div()
+        .flex()
+        .flex_col()
+        .min_w(gpui::px(0.))
+        .flex_1()
+        .child(
+            div()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(f.name.clone()),
+        )
+        .child(
+            div()
+                .text_size(gpui::rems(12. / 16.))
+                .text_color(rgb(p.muted))
+                .child(f.size.clone()),
+        )
+        .when_some(chip, |d, (text, why)| {
+            // in a row of its own: a column would stretch the chip into something like a field
+            d.child(
+                div().flex().child(
+                    div()
+                        .id(SharedString::from(format!("file-chip-{}", f.id)))
+                        .px_1()
+                        .rounded(gpui::rems(4. / 16.))
+                        .border_1()
+                        .border_color(rgb(p.row))
+                        .text_size(gpui::rems(11. / 16.))
+                        .text_color(rgb(p.muted))
+                        .tooltip(crate::views::call_view::tip(why))
+                        .child(text),
+                ),
+            )
+        })
+        .when(!status.is_empty(), |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("file-status-{}", f.id)))
+                    .role(Role::Status)
+                    .text_size(gpui::rems(12. / 16.))
+                    .text_color(rgb(p.muted))
+                    .child(status),
+            )
+        });
+    let mut card = div()
+        .id(SharedString::from(format!("file-{}-{}", m.key, f.id)))
+        .flex()
+        .items_center()
+        .gap_2()
+        .max_w(gpui::rems(440. / 16.))
+        .tooltip(crate::views::call_view::tip(tip))
+        .when(!pic, |d| {
+            d.p_2()
+                .rounded(gpui::rems(8. / 16.))
+                .border_1()
+                .border_color(rgb(p.row))
+                .bg(rgb(p.panel))
+                .child(crate::widgets::icon(
+                    if audio {
+                        "file-audio"
+                    } else if video {
+                        "video"
+                    } else {
+                        "file"
+                    },
+                    28.,
+                    rgb(p.muted),
+                ))
+        })
+        .child(meta);
+    if audio || plays {
+        let on = playing.is_some_and(|(.., paused)| !paused) || shown.is_some_and(|c| !c.paused);
+        card = card.child(play_button(m, f, on, this));
+    }
+    if !m.mine || f.stored.is_some() {
+        let (t, from, file) = (this.clone(), m.from.clone(), f.clone());
+        let busy = matches!(cards.status.get(&f.id), Some(Status::Connecting | Status::Progress(_)));
+        card = card.child(
+            icon_btn(
+                SharedString::from(format!("file-get-{}", f.id)),
+                "download",
+                format!("Download {}", f.name),
+                None,
+            )
+            .when(busy, |b| b.opacity(0.5))
+            .on_click(move |_, _, cx| {
+                if !busy {
+                    t.update(cx, |s, cx| s.download(from.clone(), &file, cx)).ok();
+                }
+            }),
+        );
+    }
+    // Keep in the room's Drive (a room with a linked Google Drive): our own file, not yet stored or kept
+    if m.mine && f.stored.is_none() && f.drive.is_none() && cards.drive_linked && cards.keepable.contains(&f.id) {
+        let (t, file) = (this.clone(), f.clone());
+        card = card.child(
+            icon_btn(
+                SharedString::from(format!("file-keep-{}", f.id)),
+                "upload",
+                format!("Keep {} in the room's Drive", f.name),
+                None,
+            )
+            .on_click(move |_, _, cx| {
+                t.update(cx, |s, cx| s.keep(&file, cx)).ok();
+            }),
+        );
+    }
+    match shown {
+        Some(c) => div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(clip::clip_view(c, &f.name, this, window, cx))
+            .child(card)
+            .into_any_element(),
+        None => card.into_any_element(),
+    }
+}
+
+/// The player's Play (Pause while it plays); ← and → seek 5 s.
+pub(super) fn play_button(m: &MessageVm, f: &FileVm, on: bool, this: &WeakEntity<Shell>) -> gpui::Stateful<gpui::Div> {
+    let (t, from, file) = (this.clone(), m.from.clone(), f.clone());
+    let (icon, label) = if on { ("pause", "Pause") } else { ("play", "Play") };
+    let (keys, id) = (this.clone(), f.id.clone());
+    icon_btn(
+        SharedString::from(format!("file-play-{}", f.id)),
+        icon,
+        format!("{label} {}", f.name),
+        None,
+    )
+    .aria_keyshortcuts("ArrowLeft ArrowRight")
+    .on_click(move |_, _, cx| {
+        t.update(cx, |s, cx| s.play(from.clone(), &file, cx)).ok();
+    })
+    .on_key_down(move |e: &gpui::KeyDownEvent, _, cx| {
+        let secs = match e.keystroke.key.as_str() {
+            "left" => -5.,
+            "right" => 5.,
+            _ => return,
+        };
+        keys.update(cx, |s, cx| s.player_seek(&id, secs, cx)).ok();
+        cx.stop_propagation();
+    })
+}
+
+/// A download's status line (files.ts' words).
+pub(super) fn status_text(s: &Status) -> String {
+    match s {
+        Status::Connecting => "Connecting…".into(),
+        Status::Progress(pct) => format!("Downloading {pct}%"),
+        Status::Saved => "Downloaded".into(),
+        Status::Fetched => String::new(), // the player's: it says the rest
+        Status::Failed(why) => format!("{}. Try again", why.text()),
+    }
+}
