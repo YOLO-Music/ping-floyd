@@ -1,5 +1,7 @@
 //! Read marks and unread counts, per channel.
 
+use std::collections::BTreeMap;
+
 use pf_proto::{ClientMsg, Ms, MsgId};
 
 use crate::platform::{Clock, Identity, ReadStore, Socket};
@@ -84,6 +86,19 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.guessed.insert(n.clone());
                 self.recount(&n);
             }
+        }
+    }
+
+    /// After a welcome: asks for the song chats' messages since we read them, so they count as channels' do. A song
+    /// never read here counts from the last thing read here.
+    pub(super) fn ask_song_news(&mut self) {
+        let reads: BTreeMap<String, Ms> = (self.reads.iter().filter(|(c, _)| c.starts_with("jam:")))
+            .map(|(c, t)| (c.clone(), Ms(t.0)))
+            .collect();
+        let since = self.reads.values().map(|t| t.0).max().map(Ms);
+        // a new device that isn't signed in has read nothing: every chat starts quiet, as its channels do
+        if since.is_some() || self.signed_in {
+            self.send(&ClientMsg::SongNews { reads, since });
         }
     }
 

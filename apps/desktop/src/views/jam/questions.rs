@@ -63,6 +63,9 @@ impl JamView {
             Ask::Note(_) => "Delete this note for everyone?".to_owned(),
             Ask::Msg(..) => "Delete this message?".to_owned(),
             Ask::Marker(_) => "Delete this marker for everyone?".to_owned(),
+            // answered meanwhile: nothing left to ask
+            Ask::Take(id) => (self.vm.waiting.iter().any(|w| &w.id == id))
+                .then(|| "Discard this take? It's only on this computer, and it can't be brought back.".to_owned())?,
             Ask::Track(op, seen) => {
                 let s = self.song.as_deref()?;
                 let t = s.tracks.iter().find(|t| t.id == op["track"])?;
@@ -79,7 +82,15 @@ impl JamView {
         Some((q, allowed))
     }
 
-    /// Delete, on the question.
+    /// What the question's action is called.
+    pub(in crate::views) fn yes(&self) -> &'static str {
+        match self.ask {
+            Some(Ask::Take(_)) => "Discard",
+            _ => "Delete",
+        }
+    }
+
+    /// Delete (or Discard), on the question.
     pub(in crate::views) fn answer_yes(&mut self, cx: &mut Context<Self>) {
         match self.ask.take() {
             Some(Ask::Takes(ops)) => {
@@ -99,6 +110,10 @@ impl JamView {
                 self.sc.picked = None;
             }
             Some(Ask::Note(op) | Ask::Marker(op) | Ask::Track(op, _)) => self.send(JamCmd::Op(op)),
+            Some(Ask::Take(recording)) => self.send(JamCmd::Answer {
+                recording,
+                upload: false,
+            }),
             None => {}
         }
         cx.notify();

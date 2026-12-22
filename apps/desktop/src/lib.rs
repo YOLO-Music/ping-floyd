@@ -9,7 +9,6 @@ pub mod host;
 mod images;
 pub mod import;
 pub mod ingame;
-pub mod invite;
 pub mod jam_export;
 pub mod keys;
 pub mod me;

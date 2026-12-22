@@ -1,4 +1,4 @@
-//! Settings for the room: channels, people, access, looks, emoji, storage, magic words and delete.
+//! Settings for the room: channels, people, looks, emoji, storage, magic words and delete.
 use super::*;
 
 impl Shell {
@@ -156,109 +156,6 @@ impl Shell {
         div().flex().flex_col().gap_3().child(c).into_any_element()
     }
 
-    pub(super) fn access_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
-        let pw = card("Room password")
-            .child(self.admin_in.pw.clone())
-            .child(self.admin_in.pw2.clone())
-            .child("People here stay; people with access still get in.")
-            .child(quiet("save-password", "Change password").on_click(click(this, |s, cx| {
-                let (a, b) = (
-                    s.admin_in.pw.read(cx).text().to_string(),
-                    s.admin_in.pw2.read(cx).text().to_string(),
-                );
-                if a.is_empty() {
-                    s.notice = Some("Type the new password.".into());
-                } else if a != b {
-                    s.notice = Some("The two passwords don't match.".into());
-                } else {
-                    s.notice = None;
-                    s.new_password = Some(a.clone());
-                    s.admin(AdminReq::Password { password: a });
-                    s.admin_in.pw.update(cx, |t, cx| t.set_text("", cx));
-                    s.admin_in.pw2.update(cx, |t, cx| t.set_text("", cx));
-                }
-                cx.notify();
-            })));
-        let open = card("Open room").child(switch(
-            "open-room",
-            "Anyone can join without a password",
-            "Off again brings the password back.",
-            self.room.open,
-            click(this, |s, cx| {
-                if s.room.open {
-                    s.admin(AdminReq::Open { open: false });
-                } else {
-                    s.ask(
-                        "Let anyone join without a password?",
-                        "Open the room",
-                        |s, _| s.admin(AdminReq::Open { open: true }),
-                        cx,
-                    );
-                }
-            }),
-        ));
-        let mut access = card("Remembered access")
-            .child("Once you've joined with the password you get back in without it.")
-            .child(quiet("load-access", "Show who has access").on_click(click(this, |s, _| s.admin(AdminReq::Access))));
-        for (i, g) in self.room.grants.iter().enumerate() {
-            let who = g.who.clone();
-            access = access.child(
-                div().flex().gap_2().items_center().child(who.clone()).child(
-                    quiet(("revoke", i), "Remove access")
-                        .aria_label(format!("Remove access for {who}"))
-                        .on_click(click(this, move |s, _| s.admin(AdminReq::Revoke { who: who.clone() }))),
-                ),
-            );
-        }
-        let members = self.room.invites != Some(Invites::Admins);
-        access = access
-            .child(
-                quiet("revoke-all", "Remove everyone's access").on_click(click(this, |s, cx| {
-                    s.ask(
-                        "Remove everyone's remembered access? They'll need the password again.",
-                        "Remove access",
-                        |s, _| s.admin(AdminReq::RevokeAll),
-                        cx,
-                    );
-                })),
-            )
-            .child("Who can invite:")
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(choice(
-                        "invites-members",
-                        "Members",
-                        members,
-                        click(this, |s, _| {
-                            s.admin(AdminReq::Invites {
-                                invites: Invites::Members,
-                            });
-                        }),
-                    ))
-                    .child(choice(
-                        "invites-admins",
-                        "Admins",
-                        !members,
-                        click(this, |s, _| {
-                            s.admin(AdminReq::Invites {
-                                invites: Invites::Admins,
-                            });
-                        }),
-                    )),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(pw)
-            .child(open)
-            .child(access)
-            .into_any_element()
-    }
-
-    /// Room settings › Name and picture: the display name (#621) and the room's picture (#622). The address stays.
     pub(super) fn look_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
         let p = pal();
         let muted = move |s: String| div().text_size(gpui::rems(12. / 16.)).text_color(rgb(p.muted)).child(s);

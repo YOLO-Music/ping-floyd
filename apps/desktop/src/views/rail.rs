@@ -1,13 +1,11 @@
 //! The room rail, a room's menu, invites, "are you sure?" and admin commands (web.md, "Room switcher", "Your rooms").
 use gpui::{
-    ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
-    StatefulInteractiveElement, Styled, div, point, prelude::FluentBuilder as _, px, rgb,
+    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role, StatefulInteractiveElement, Styled,
+    div, point, prelude::FluentBuilder as _, px, rgb,
 };
-use pf_core::http_url;
 use pf_proto::Voice;
 
 use super::{Confirm, Shell, Then, pal};
-use crate::invite::{invite_link, invite_of};
 use crate::rooms::{is_room, room_id};
 use crate::settings_nav::Section;
 use crate::widgets::MenuItem;
@@ -218,41 +216,6 @@ impl Shell {
         );
     }
 
-    /// Pasted invite text fills the room and its password.
-    pub(super) fn fill_invite(&mut self, text: &str, cx: &mut Context<Self>) {
-        match invite_of(text) {
-            Some((room, pw)) => {
-                self.form_error = None;
-                self.address.update(cx, |t, cx| t.set_text(&room, cx));
-                self.password.update(cx, |t, cx| t.set_text(&pw, cx));
-            }
-            None => self.form_error = Some("That invite link isn't valid: ask for a new one.".into()),
-        }
-        cx.notify();
-    }
-
-    /// Copies the link to `address` (the password in its fragment, never sent anywhere).
-    pub(super) fn copy_invite(&mut self, address: &str, cx: &mut Context<Self>) {
-        if is_room(address) {
-            let pw = self
-                .saved
-                .find(address)
-                .map_or_else(String::new, |r| r.password.clone());
-            let origin = http_url(&self.server);
-            cx.write_to_clipboard(ClipboardItem::new_string(invite_link(&origin, &room_id(address), &pw)));
-            let name = self.saved.title(address);
-            self.info = Some(if name.eq_ignore_ascii_case(address) {
-                "Invite link copied.".into()
-            } else {
-                format!("Invite link to {name} copied (address: {}).", room_id(address))
-            });
-        } else {
-            // an invite opens a room server's room: a link can't point the app at someone's host
-            self.notice = Some("Only rooms on the room server have invite links.".into());
-        }
-        cx.notify();
-    }
-
     pub(super) fn open_settings(&mut self, section: Section, cx: &mut Context<Self>) {
         self.drop_news(); // a chat line ("Saved for later…") is not the settings page's
         self.settings_ui = Some(super::settings::SettingsUi::new(section, cx));
@@ -356,6 +319,7 @@ impl Shell {
             // today's rail: the room's colour and letter, a rounded square with a pill on the edge while it's this room
             let color = pf_core::people::color_of(&room_id(addr));
             let (unread, mentions) = if current { (false, 0) } else { self.lite_pill(addr) };
+            let call = self.call_in(addr);
             let pill = div()
                 .absolute()
                 .left(gpui::rems(-12. / 16.))
@@ -379,16 +343,20 @@ impl Shell {
                     .when(current, |d| d.child(pill))
                     .when(unread, |d| d.child(unread_pill))
                     .when(mentions > 0, |d| d.child(mention_badge(mentions)))
+                    .when(call, |d| d.child(super::voice_room::call_mark()))
                     .role(Role::Button)
-                    .aria_label(if current {
-                        format!("{title}, this room")
-                    } else if mentions > 0 {
-                        format!("{title}, {mentions} mentions")
-                    } else if unread {
-                        format!("{title}, new messages")
-                    } else {
-                        title.clone()
-                    })
+                    .aria_label(super::voice_room::with_call(
+                        call,
+                        if current {
+                            format!("{title}, this room")
+                        } else if mentions > 0 {
+                            format!("{title}, {mentions} mentions")
+                        } else if unread {
+                            format!("{title}, new messages")
+                        } else {
+                            title.clone()
+                        },
+                    ))
                     .tooltip(crate::widgets::tooltip::tip(title.clone()))
                     .focusable()
                     .tab_stop(true)

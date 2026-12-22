@@ -13,7 +13,7 @@ use crate::jam::rules::Caps;
 use crate::jam::storage::{self};
 
 use super::{Effects, JamEvent, JamState, Open, PIPELINE, RATION, RATION_MS, forget, frame_of, transfer};
-use crate::jam::vm::{JamVm, LockVm, SongRowVm, SongVm};
+use crate::jam::vm::{DragVm, JamVm, LockVm, SongRowVm, SongVm};
 
 impl JamState {
     /// Mix's Dry flips: the plan follows when they changed.
@@ -232,10 +232,19 @@ impl JamState {
             open,
             layout: self.layout.clone(),
             transfers: self.transfers(),
+            waiting: self.waiting(),
             sent: self.sent.clone(),
             status: self.status.clone(),
             drive: self.drive_linked,
             moving: self.moving_vm(),
+            drags: (self.drags.iter().filter(|_| self.open.is_some()))
+                .filter_map(|(id, (_, at))| {
+                    Some(DragVm {
+                        name: self.names.get(id)?.clone(),
+                        at: at.clone(),
+                    })
+                })
+                .collect(),
             voices: self.voices.clone(),
             me: self.name.clone(),
             rec_muted: self.rec_muted,

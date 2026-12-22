@@ -17,7 +17,7 @@ import { rules } from './rules.mjs';
 const ROOT = path.resolve(import.meta.dirname, '../../..');
 const DIST = path.join(ROOT, 'apps/web/dist');
 const OFF = Number(process.env.PF_PORT_OFFSET ?? 0);
-const [WR, INSP, CDP, KLIPY, NWR, NINSP, GOOG, CDP2, CDP3] = [8987, 8988, 9581, 8989, 8993, 8994, 8992, 9582, 9583].map((p) => p + OFF);
+const [WR, INSP, CDP, KLIPY, NWR, NINSP, GOOG, CDP2, CDP3, AWR, AINSP] = [8987, 8988, 9581, 8989, 8993, 8994, 8992, 9582, 9583, 8995, 8996].map((p) => p + OFF);
 const SITE = `http://127.0.0.1:${WR}`;
 const CHROME = process.env.CHROME ?? { darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe' }[process.platform] ?? 'google-chrome';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -74,8 +74,8 @@ const up = async (url, ms = 60000) => {
   for (const t = Date.now(); Date.now() - t < ms; await sleep(300)) if (await fetch(url).then((r) => r.ok, () => false)) return true;
   return false;
 };
-const wrangler = () =>
-  start('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', `${WR}`, '--inspector-port', `${INSP}`, '--persist-to', path.join(tmp, 'state'), '--assets', DIST, '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${KLIPY}/v2`, ...Object.entries({ GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'csecret', DRIVE_KEY: 'a test key, not a real one', GOOGLE_API: `http://127.0.0.1:${GOOG}`, GOOGLE_TOKEN: `http://127.0.0.1:${GOOG}/token`, DRIVE_REDIRECT: `${SITE}/oauth/google` }).flatMap(([k, v]) => ['--var', `${k}:${v}`])], {
+const wrangler = (port = WR, insp = INSP, state = 'state', more = []) =>
+  start('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', `${port}`, '--inspector-port', `${insp}`, '--persist-to', path.join(tmp, state), ...more, '--assets', DIST, '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${KLIPY}/v2`, ...Object.entries({ GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'csecret', DRIVE_KEY: 'a test key, not a real one', GOOGLE_API: `http://127.0.0.1:${GOOG}`, GOOGLE_TOKEN: `http://127.0.0.1:${GOOG}/token`, DRIVE_REDIRECT: `${SITE}/oauth/google` }).flatMap(([k, v]) => ['--var', `${k}:${v}`])], {
     cwd: path.join(ROOT, 'server')
   });
 // a fake KLIPY (its Tenor-style v2 API) for the room server's GIF search: six GIFs per search
@@ -244,6 +244,115 @@ const LOOPBACK = `const connect = AudioNode.prototype.connect;
   navigator.mediaDevices.getUserMedia = async (k) => { if (window.__call || k?.audio?.channelCount !== 1 || k.audio.echoCancellation !== false) return realGum(k); window.__gum = k; const c = new AudioContext(); const out = c.createMediaStreamDestination().stream; c.close(); out.__loop = true; window.__take = out; return out; };
   const realSource = AudioContext.prototype.createMediaStreamSource;
   AudioContext.prototype.createMediaStreamSource = function (stream) { if (!stream.__loop) return realSource.call(this, stream); this.__loop ??= new DelayNode(this, { delayTime: 0.08 }); const g = new GainNode(this); connect.call(this.__loop, g); return g; };`;
+// --- Invite links (#545): made, opened, pasted, refused; the code never stays in the address bar ---
+async function invites() {
+  const room = `inv${Date.now().toString(36)}`;
+  const device = async (phone) => page(phone, { ...chromes[2], ctx: (await chromes[2].browser('Target.createBrowserContext', {})).result.browserContextId });
+  const ann = await device(false);
+  await ann.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.__copied = ''; navigator.clipboard.write = async ([i]) => { __copied = await (await i.getType('text/plain')).text(); }; navigator.clipboard.writeText = async (t) => { __copied = t; };`
+  });
+  await ann.go(SITE);
+  await join(ann, room, 'ann');
+  await ann.until(`return !!$('.composer textarea')`, 15000);
+  const copy = async () => {
+    await ann.evaluate(`__copied = ''`);
+    await click(ann, '.sidebar [aria-label="Copy invite link"]');
+    return ann.until(`return __copied`);
+  };
+  const link = (await copy()) ?? '';
+  check('invites: Copy invite link gives a one-time link without the password', link.startsWith(`${SITE}/#join=${room}&inv=`) && /&inv=[\w-]{22}$/.test(link), link.replace(/(inv|pw)=.*/, '$1=…'));
+  check('invites: it says the link works once, for a week', await ann.until(`return document.body.textContent.includes('Invite link copied. It works once, for a week.')`));
+  await ann.shot('web-invite-copied');
+  await ann.evaluate(`__copied = ''; const b = $('.sidebar [aria-label="Copy invite link"]'); b.click(); b.click()`);
+  check('invites: two quick taps copy one link', /&inv=/.test((await ann.until(`return __copied`)) ?? ''));
+  // opened on a phone with no name yet: the card is filled and the link is out of the address at once
+  const bea = await device(true);
+  await bea.go(link);
+  check('invites: opened, it fills the join card and leaves the address bar', await bea.until(`return $('[placeholder="a room name"]')?.value === '${room}' && /need a password/.test($('.join-card').textContent) && /not needed/.test($('.join-card [type=password]').placeholder) && location.hash === ''`, 15000));
+  await bea.shot('web-invite-join-phone');
+  await bea.evaluate(`localStorage.theme = 'light'; location.reload()`);
+  check('invites: a reload before the join keeps it', await bea.until(`return $('[placeholder="a room name"]')?.value === '${room}' && /need a password/.test($('.join-card').textContent)`, 15000));
+  await bea.shot('web-invite-join-phone-light');
+  await fill(bea, '[autocomplete=nickname]', 'bea');
+  await click(bea, '.join-card button.primary');
+  check('invites: Join lets them in with no password', await bea.until(`return !!$('.composer textarea') && !sessionStorage.invite`, 15000));
+  // with a name saved, a link opened joins at once
+  const opened = async (url, name) => {
+    const p = await device(false);
+    await p.go(SITE);
+    await p.evaluate(`localStorage.name = '${name}'`);
+    await p.go(`${SITE}/?away`); // so the link is a new page, not only a new hash
+    await p.go(url);
+    return p;
+  };
+  const cal = await opened(link, 'cal');
+  check('invites: a used link says so', await cal.until(`return /was used/.test($('.join-card')?.textContent ?? '') && !/Invite added/.test($('.join-card').textContent)`, 15000));
+  await cal.shot('web-invite-used');
+  await cal.send('Emulation.setDeviceMetricsOverride', { width: 940, height: 600, deviceScaleFactor: 1, mobile: false });
+  await cal.shot('web-invite-used-940');
+  await fill(cal, '[placeholder="a room name"]', `come in: ${await copy()} see you`);
+  await cal.until(`return $('[placeholder="a room name"]').value === '${room}'`);
+  await click(cal, '.join-card button.primary');
+  check('invites: a fresh one pasted into the Room box lets them in', await cal.until(`return !!$('.composer textarea')`, 15000));
+  const dee = await opened(await copy(), 'dee');
+  check('invites: with a name saved, an opened link joins at once', await dee.until(`return !!$('.composer textarea')`, 15000));
+  const eli = await opened(`${SITE}/#join=${room}&pw=pf-web-test-pw`, 'eli');
+  check('invites: an old link with the password still joins', await eli.until(`return !!$('.composer textarea') && location.hash === ''`, 15000));
+  await eli.evaluate(`location.hash = '#join=${room}b&pw=other-pw'`);
+  check('invites: opened inside a room, a link switches to its room', await eli.until(`return $('.room-title')?.textContent === '${room}b' && !!$('.composer textarea')`, 15000));
+  for (const p of [ann, bea, cal, dee, eli]) await p.close();
+}
+// --- Room settings > Access (#546): the password removed, one person's access taken away, both asked first ---
+async function accessPage() {
+  const room = `acc${Date.now().toString(36)}`;
+  const device = async (phone) => page(phone, { ...chromes[2], ctx: (await chromes[2].browser('Target.createBrowserContext', {})).result.browserContextId });
+  const [ann, bea, cal] = [await device(false), await device(true), await device(false)];
+  for (const [p, name] of [[ann, 'ann'], [bea, 'bea']]) {
+    await p.go(SITE);
+    if (p === ann) await p.evaluate(`localStorage.theme = 'system'`), await p.go(`${SITE}/?system`);
+    await join(p, room, name);
+    await p.until(`return !!$('.composer textarea')`, 15000);
+  }
+  await click(ann, '[aria-label="More"]');
+  await ann.until(`return $$('.sheet .rows button').some((b) => b.textContent.includes('Room settings'))`, 10000);
+  await clickText(ann, '.sheet .rows button', 'Room settings');
+  await ann.until(`return !!$('[data-section=access]')`);
+  await click(ann, '[data-section=access]');
+  const list = `($('.rs-list')?.textContent ?? '')`;
+  check('Access: people are listed by name, a guest as one', await ann.until(`return ${list}.includes('bea (guest)')`, 10000), await ann.evaluate(`return ${list}`));
+  const size = (w, h) => ann.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+  for (const [theme, w, h] of [['dark', 1280, 800], ['light', 1280, 800], ['light', 940, 600], ['dark', 390, 844]]) {
+    await size(w, h);
+    await ann.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
+    await ann.shot(`web-access-${theme}-${w}`);
+  }
+  await size(1280, 800);
+  const question = `($('.question')?.textContent ?? '')`;
+  await clickText(ann, '.rs-form button', 'Remove password');
+  check('Access: removing the password asks first', await ann.until(`return ${question}.includes('People without access will need an invite.')`));
+  await ann.shot('web-access-remove-password');
+  await clickText(ann, '.question button', 'Remove password');
+  await ann.until(`return !$('.question')`);
+  await sleep(500); // the room's word on it
+  await cal.go(SITE);
+  await join(cal, room, 'cal');
+  check('Access: without the password, a stranger needs an invite', await cal.until(`return $('.join-card')?.textContent.includes('invite-only')`, 15000));
+  const back = async () => {
+    await bea.go(SITE);
+    await bea.until(`return !!$('.room-row')`, 15000);
+    await click(bea, '.room-row');
+  };
+  await back();
+  check('Access: …and someone with access still joins', await bea.until(`return !!$('.composer textarea')`, 15000));
+  await click(ann, '[aria-label="Remove access for bea (guest)"]');
+  check("Access: taking someone's access away asks first", await ann.until(`return ${question}.includes("Remove bea (guest)'s access?")`));
+  await clickText(ann, '.question button', 'Remove access');
+  check('Access: …and they leave the list', await ann.until(`return !${list}.includes('bea')`, 10000), await ann.evaluate(`return ${list}`));
+  await back();
+  check('Access: …and stay out', await bea.until(`return $('.join-card')?.textContent.includes('invite-only')`, 15000));
+  for (const p of [ann, bea, cal]) await p.close();
+}
 async function recording() {
   const room = `rec${Date.now().toString(36)}`;
   const r = await page(false, chromes[2]);
@@ -635,6 +744,12 @@ async function songsAndNotes() {
   await fill(r, '.notes form input', 'on it');
   await r.evaluate(`$('.notes form').requestSubmit()`);
   check('notes: …and the reply lands on that note', await r.until(`return $('.pin[aria-label*="late on the two"]').getAttribute('aria-label').includes('1 reply')`, 10000));
+  await r.evaluate(`$$('.note button').find((b) => b.textContent.trim() === 'Reply').click()`);
+  await r.until(`return $('.notes form input').placeholder === 'Reply to the note'`);
+  await r.evaluate(`$('.notes form input').focus()`);
+  await r.key('Escape');
+  check('notes: Escape lets go of a reply', await r.until(`return $('.notes form input').placeholder !== 'Reply to the note'`));
+  await r.evaluate(`$('.notes form input').blur()`);
   await setOpen(r, night, false);
   await setOpen(r, sunday, false);
   await sam.send({ t: 'chat', channel: `jam:${sunday}`, text: 'bring the capo @rio' });
@@ -1269,6 +1384,98 @@ async function accountAndDiscord(room) {
   );
 }
 
+// --- "Also in" on the person card, and someone only there in the background listed as Offline (#550) ---
+async function alsoIn() {
+  const { browser } = chromes[2];
+  const fresh = async () => ({ ...chromes[2], ctx: (await browser('Target.createBrowserContext')).result.browserContextId });
+  const inRoom = (p, room) => p.until(`return $('.room-name .room-title')?.textContent === '${room}'`, 15000);
+  const enter = async (p, room, name) => {
+    await p.until(`return !!$('.join-card')`, 15000);
+    await join(p, room, name);
+    await inRoom(p, room);
+  };
+  // A server of its own: a room believes a signed-in account only when it sees the address the app dialled, and wrangler
+  // dev hands it wrangler.toml's route unless told otherwise (the other checks here expect that, so guests)
+  const at = `http://127.0.0.1:${AWR}`;
+  wrangler(AWR, AINSP, 'accounts', ['--local-upstream', `127.0.0.1:${AWR}`]);
+  if (!(await up(at))) throw new Error('the second wrangler dev did not start');
+  // juno: signed in, one tab in each of two rooms (the attic's tab also watches the garage in the background)
+  const theirs = await fresh();
+  const j1 = await page(false, theirs);
+  await j1.go(at);
+  await j1.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
+  await click(j1, '#account-open');
+  await j1.until(`return !!$('.acct-form')`);
+  await clickText(j1, '.sheet .segment button', 'Create account');
+  await fill(j1, '[aria-label=Username]', 'juno_w');
+  await fill(j1, '[aria-label=Password]', 'a long enough pw 1');
+  await j1.evaluate(`$('.acct-form').requestSubmit()`);
+  await j1.until(`return !!$('[data-recovery]')`, 30000);
+  await clickText(j1, '.sheet button', 'I saved it');
+  await j1.key('Escape');
+  await j1.until(`return !$('.sheet')`);
+  await enter(j1, 'garage', 'juno');
+  const j2 = await page(false, theirs);
+  await j2.go(at);
+  await j2.until(`return !!$('.join-card') || !!$('.room-icon.add')`, 15000);
+  if (await j2.evaluate(`return !$('.join-card')`)) await click(j2, '.room-icon.add');
+  await enter(j2, 'attic', 'juno');
+  // remy, a guest on a phone, saves both rooms and ends up in the attic
+  const a = await page(true, await fresh());
+  await a.go(at);
+  await enter(a, 'garage', 'remy');
+  await click(a, '.room-icon.add');
+  await enter(a, 'attic', 'remy');
+  // juno joins voice in the garage (the issue's case)
+  await j1.evaluate(`$('.sidebar .voice-chan').click()`);
+  await j1.until(`return !!$('.voice-card .join-voice')`);
+  await click(j1, '.voice-card .join-voice');
+  await j1.until(`return !!$('.voice-bar')`, 15000);
+  const people = () => a.evaluate(`$('.tabs .tab:nth-child(4)').click()`);
+  const openCard = async () => {
+    await people();
+    await a.until(`return $$('.people .person').some((p) => p.textContent.includes('juno'))`, 15000);
+    await clickText(a, '.people .person', 'juno');
+    await a.until(`return !!$('.sheet .person-card')`);
+  };
+  const rail = async (room) => {
+    await click(a, `.room-icon[aria-label^=${room}]`);
+    await inRoom(a, room);
+  };
+  // "Follow system" lets the emulated scheme repaint the page, for a picture in each
+  const shots = async (name) => {
+    await a.evaluate(`localStorage.theme = 'system'`);
+    for (const value of ['dark', 'light', 'dark']) {
+      await a.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] });
+      await sleep(300);
+      await a.shot(`${name}-${value}`);
+    }
+    await a.evaluate(`delete localStorage.theme`);
+  };
+  const line = `return $('.sheet .also-in')?.textContent.replace(/\\s+/g, ' ').trim()`;
+  await openCard();
+  await a.until(line, 20000);
+  check('also in (#550): the card names the other saved room where a signed-in friend is', (await a.evaluate(line)) === 'Also in: garage (in voice)', `${await a.evaluate(line)}`);
+  await shots('also-in-card');
+  await a.evaluate(`$('.sheet .also-in button')?.click()`);
+  check('also in: a tap on the room goes there', await inRoom(a, 'garage'), await a.evaluate(`return $('.room-name .room-title')?.textContent`));
+  await a.key('Escape');
+  await rail('attic');
+  await openCard();
+  await a.until(line, 20000);
+  const had = await a.until(line, 1000);
+  await j1.close();
+  check('also in: the line leaves the open card once they only watch that room in the background', had && await a.until(`return !!$('.sheet .person-card') && !$('.sheet .also-in')`, 20000), `${await a.evaluate(line)}`);
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+  await rail('garage');
+  await people();
+  const who = `return JSON.stringify(['.people li:not(.offline) .who', '.people li.offline .who'].map((s) => $$(s).map((x) => x.textContent).filter((t) => t.startsWith('juno'))))`;
+  await a.until(`return (() => { ${who} })() === '[[],["juno"]]'`, 20000);
+  check('lite only: listed under Offline, not Here', (await a.evaluate(who)) === '[[],["juno"]]', await a.evaluate(who));
+  await shots('also-in-offline');
+}
+
 try {
   rules(check);
   const room = `web${Date.now().toString(36)}`;
@@ -1299,7 +1506,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 
@@ -1588,6 +1795,9 @@ try {
   check('Mixer: with Auto level on, the voice still flows to the friend', (await flow(b)).recv > 50);
   await a.evaluate(`$('.mixer .toggle').click()`);
   check('Mixer: Auto level off brings the manual Trim back (+12.0 dB)', await a.until(`return $('.mixer .card output').textContent === '+12.0 dB' && !$('.mixer #trim').disabled && localStorage.autoLevel === 'off'`));
+  await a.evaluate(`$('.mixer #trim').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+  check('Mixer: a double-click puts Trim back to 0 dB', await a.until(`return $('.mixer #trim').value === '0' && $('.mixer .card output').textContent === '0.0 dB'`), await a.evaluate(`return $('.mixer .card output').textContent`));
+  await a.evaluate(`const r = $('.mixer #trim'); r.value = 12; r.dispatchEvent(new Event('input', { bubbles: true }))`);
   await a.shot('web-phone-mixer');
   check('Mixer: a title and a close button', await a.evaluate(`return $('.mixer .sheet-title')?.textContent === 'Mixer' && !!$('.mixer [aria-label=Close]')`));
   await mxMore('Scenes');
@@ -2350,8 +2560,8 @@ try {
   await click(a, '[aria-label="Back to room settings"]');
   await click(a, '[data-section=access]');
   check('Access: nobody is listed by a raw id', await a.until(`return !!$('.rs-form') && !/\bg:[0-9a-f]{8}/.test($('.sheet').textContent)`));
-  await clickText(a, '.segment button', 'Admins');
-  check('Access: who can invite is a segment (Admins pressed)', await a.until(`return $$('[aria-label="Who can invite"] button').find((x) => x.textContent === 'Admins').getAttribute('aria-pressed') === 'true'`, 10000), await a.evaluate(`return JSON.stringify(window.__toasts)`));
+  await clickText(a, '.segment button', 'Only admins');
+  check('Access: who can invite is a segment (Admins pressed)', await a.until(`return $$('[aria-label="Who can invite"] button').find((x) => x.textContent === 'Only admins').getAttribute('aria-pressed') === 'true'`, 10000), await a.evaluate(`return JSON.stringify(window.__toasts)`));
   await clickText(a, '.segment button', 'Members');
   await click(a, '[aria-label="Back to room settings"]');
   await click(a, '[data-section=emoji]');
@@ -2745,7 +2955,7 @@ try {
   check('a DM to A shows unread in the drawer', await a.until(dmUnread, 10000));
   await hold('.room-icon.here');
   check('phone: every row of a long-press menu is 44 px or more', await a.until(`return !!$('.sheet .rows button') && ${rowsTall}`));
-  check('phone: a long press on a room opens its menu (Mark as read, Leave, Forget)', await a.until(`return $$('.sheet .rows button').map((b) => b.textContent).join() === 'Mark as read,Leave room,Forget room'`));
+  check('phone: a long press on a room opens its menu (Mark as read, Copy invite link, Leave, Forget)', await a.until(`return $$('.sheet .rows button').map((b) => b.textContent).join() === 'Mark as read,Copy invite link,Leave room,Forget room'`));
   await a.evaluate(`$$('.sheet .rows button').at(-1).click()`);
   check('Forget room asks first', await a.until(`return /^Forget web/.test($('.sheet .confirm')?.textContent ?? '')`));
   await clickText(a, '.question button', 'Cancel');

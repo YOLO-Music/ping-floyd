@@ -1,6 +1,6 @@
 <script>
   // The page: the join card until the room lets us in, then the room. A reload for an update rejoins by itself.
-  import { core, session, signin, join, saveRoom, setLook, titleOf, send, myVoice, closeMic } from './core.svelte.js';
+  import { core, session, signin, join, saved, saveRoom, setLook, titleOf, send, myVoice, closeMic } from './core.svelte.js';
   import { ui, keepAwake, reloadForUpdate, joinVoice } from './page.svelte.js';
   import Join from './Join.svelte';
   import Room from './Room.svelte';
@@ -8,6 +8,7 @@
   import Account from './Account.svelte';
   import Effects from './Effects.svelte';
   import { restoreMe } from './me.js';
+  import { invite, doneInvite } from './invite.svelte.js';
 
   const phase = $derived(core.room.phase.kind);
   const inRoom = $derived(phase === 'joined' || phase === 'reconnecting');
@@ -33,6 +34,14 @@
     }
   });
 
+  // a link opened in this tab joins its room at once, under a name we have; else it waits on the join card. In a room,
+  // Room.svelte switches (it asks first during a call)
+  $effect(() => {
+    if (!core.ready || !core.account.ready || !invite.go || inRoom) return;
+    invite.go = false;
+    if (myName()) join(invite.now.room, myName(), invite.now.password || (saved.rooms.find((r) => r.address === invite.now.room)?.password ?? ''));
+  });
+
   // signed in with Discord from the join card with a room filled in: that room (a settings reload goes by retry instead)
   $effect(() => {
     if (!core.account.signedIn || core.account.busy || signin.going || !sessionStorage.discordRejoin) return;
@@ -51,6 +60,7 @@
       wasIn = true;
       lookAt = session.address;
       saveRoom(session.address, session.password);
+      doneInvite(session.address);
       restoreMe();
       if (retry?.voice && retry.address === session.address) {
         send('setMic', { muted: retry.muted, deafened: retry.deafened });

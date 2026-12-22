@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize};
 use pf_audio::{Insert, Planar, SampleRate};
 use pf_plugins::{Plugin, PluginState, Processor};
 
+use crate::instrument::{Seated, TestSynth};
+use crate::jam::Seat;
 use crate::os::Mapping;
 
 /// The most frames an insert is handed at once: pf-audio's largest block.
@@ -21,6 +23,10 @@ pub(crate) trait Instance {
     fn activate(&mut self, token: Arc<()>) -> Result<Box<dyn Insert>, String>;
     /// Tells it that it renders a file from its next `activate`, not live (VST3 has a mode for it).
     fn offline(&mut self) {}
+    /// It's an instrument: from its next `activate` it plays the notes of `seat`. An error if it can't.
+    fn plays(&mut self, _seat: Seat) -> Result<(), String> {
+        Err("it isn't an instrument".into())
+    }
     /// It asked to be set up again (its latency or buses changed) since the last look.
     fn needs_reactivation(&mut self) -> bool;
     /// Blocks its processors put out as silence because the plug-in failed, since it loaded.
@@ -38,12 +44,18 @@ fn insert<P: Run + 'static>(processor: P, latency: u32, token: Arc<()>, silenced
     Box::new(insert)
 }
 
-/// A VST3 plug-in, and its [`Instance::silenced_blocks`].
-pub(crate) struct Vst3(pub(crate) Plugin, pub(crate) Arc<AtomicU64>);
+/// A VST3 plug-in, its [`Instance::silenced_blocks`], and an instrument's notes.
+pub(crate) struct Vst3(pub(crate) Plugin, pub(crate) Arc<AtomicU64>, pub(crate) Option<Seat>);
 
 impl Instance for Vst3 {
     fn offline(&mut self) {
         self.0.offline();
+    }
+
+    fn plays(&mut self, seat: Seat) -> Result<(), String> {
+        self.0.play_notes().map_err(|e| e.to_string())?;
+        self.2 = Some(seat);
+        Ok(())
     }
 
     fn activate(&mut self, token: Arc<()>) -> Result<Box<dyn Insert>, String> {
@@ -51,7 +63,11 @@ impl Instance for Vst3 {
             .0
             .activate(f64::from(SampleRate::ENGINE.0), BLOCK)
             .map_err(|e| e.to_string())?;
-        Ok(insert(processor, self.0.latency_frames(), token, &self.1))
+        let latency = self.0.latency_frames();
+        Ok(match &self.2 {
+            Some(seat) => insert(Seated::new(processor, seat.clone()), latency, token, &self.1),
+            None => insert(processor, latency, token, &self.1),
+        })
     }
 
     fn needs_reactivation(&mut self) -> bool {
@@ -283,6 +299,7 @@ pub(crate) struct TestInstance {
     /// The "model" is in.
     ready: bool,
     loaded: std::time::Instant,
+    seat: Option<Seat>,
 }
 
 impl TestInstance {
@@ -302,7 +319,7 @@ impl TestInstance {
             "slow-load" => std::thread::sleep(std::time::Duration::from_millis(600)), // an amp sim's
             "slower-load" => std::thread::sleep(std::time::Duration::from_millis(2_500)),
             "abort" | "echo" | "latency" | "hiss" | "late" | "model" | "restless" | "growing" | "fickle" | "fails"
-            | "hang-audio" | "hang-editor" | "modal" => {}
+            | "hang-audio" | "hang-editor" | "modal" | "synth" | "kit" => {}
             _ => return Err(format!("no test plug-in {class}")),
         }
         let latency = component
@@ -316,12 +333,26 @@ impl TestInstance {
             asks: 0,
             ready: false,
             loaded: std::time::Instant::now(),
+            seat: None,
         })
     }
 }
 
 impl Instance for TestInstance {
+    fn plays(&mut self, seat: Seat) -> Result<(), String> {
+        if !matches!(self.class.as_str(), "synth" | "kit" | "abort") {
+            return Err(pf_plugins::Error::Missing("note input").to_string());
+        }
+        self.seat = Some(seat);
+        Ok(())
+    }
+
     fn activate(&mut self, token: Arc<()>) -> Result<Box<dyn Insert>, String> {
+        let silent = self.class == "kit" && self.latency == 0; // no kit picked in its window yet
+        if let ("synth" | "kit", Some(seat), false) = (self.class.as_str(), &self.seat, silent) {
+            let synth = Seated::new(TestSynth::new(self.latency as usize), seat.clone());
+            return Ok(insert(synth, self.latency, token, &Arc::default()));
+        }
         Ok(match self.class.as_str() {
             "abort" => Box::new(TestAbort),
             "hang-audio" => Box::new(TestHang),
@@ -372,7 +403,7 @@ impl Instance for TestInstance {
     fn state(&self) -> Option<PluginState> {
         // a plug-in that answers only on the thread that pumps its messages, as JUCE's do
         let main = std::thread::current().name() == Some("main");
-        (self.class == "latency" && main).then(|| PluginState {
+        (matches!(self.class.as_str(), "latency" | "synth" | "kit") && main).then(|| PluginState {
             component: self.latency.to_le_bytes().to_vec(),
             controller: Vec::new(),
         })
@@ -381,7 +412,7 @@ impl Instance for TestInstance {
     fn open_editor(&mut self, _title: &str) -> Result<(), String> {
         match self.class.as_str() {
             // a knob turned in its editor: lookahead on, so its latency and state change
-            "latency" => {
+            "latency" | "synth" | "kit" => {
                 self.latency += 64;
                 self.asked = true;
             }

@@ -1,5 +1,7 @@
 //! Chat: posting, changing, pins, search and read marks.
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 use super::{Room, loopback};
@@ -186,6 +188,45 @@ impl Room {
         });
         let results: Vec<Value> = hits.into_iter().take(text::SEARCH_MAX).map(text::search_hit).collect();
         self.send(id, &json!({"t": "search", "q": q, "results": results}));
+    }
+
+    /// The song chats' messages since the app last read them (#631): `songNews` in `shared/room-core.ts`.
+    pub(super) fn song_news(&mut self, id: u32, msg: &Value) {
+        let (Some(me), Some(who)) = (self.who_of(id), self.me(id).map(|m| m.who.clone())) else {
+            return;
+        };
+        if self.limit("news", id, LIM_OPEN, Some(&id.to_string())).is_some() {
+            return;
+        }
+        let sent: HashMap<String, i64> = reads_of(msg.get("reads"), &|c| is_jam_voice(c), now_ms())
+            .into_iter()
+            .collect();
+        let since = msg.get("since").and_then(Value::as_i64).filter(|t| *t > 0).unwrap_or(0);
+        let stored = who.and_then(|w| self.reads.get(&w));
+        let news: Vec<(String, Vec<Value>)> = (self.song_ids().iter())
+            .filter_map(|song| {
+                let c = format!("jam:{song}");
+                let mark = sent.get(&c).copied().max(stored.and_then(|s| s.get(&c).copied()));
+                let from = mark.unwrap_or(since);
+                if from == 0 {
+                    return None;
+                }
+                let mut found: Vec<Value> = (self.hist(&c).iter())
+                    .filter(|m| m.get("deleted").is_none() && m.get("ts").and_then(Value::as_i64) > Some(from))
+                    .cloned()
+                    .collect();
+                found.drain(..found.len().saturating_sub(LITE_SEND));
+                (!found.is_empty()).then_some((c, found))
+            })
+            .collect();
+        if news.is_empty() {
+            return;
+        }
+        let (history, mine) = history_for(news, &me);
+        self.send(
+            id,
+            &json!({"t": "songNews", "history": history_obj(history), "mine": mine}),
+        );
     }
 
     pub(super) fn read(&mut self, id: u32, msg: &Value) {

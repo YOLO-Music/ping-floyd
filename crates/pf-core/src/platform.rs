@@ -53,6 +53,11 @@ pub trait Identity: Clone + MaybeSend + 'static {
     /// A fresh identity for this room server, or `None` for a guest.
     fn fresh(&self, url: RoomUrl) -> impl Future<Output = Option<String>> + MaybeSend + use<Self>;
 
+    /// Signed in on this device, whether or not `fresh` got an identity just now.
+    fn signed_in(&self) -> bool {
+        false
+    }
+
     /// This install's ownerKey (who made what) as this room may know it, then up to 2 from before an account's replaced
     /// it. Asked on every connect too: a sign-in changes them. Secrets: never logged.
     fn owner_keys(&self, _url: &RoomUrl) -> Vec<String> {
@@ -120,16 +125,28 @@ pub trait ReadStore: Clone + MaybeSend + 'static {
     fn keep_people(&self, _people: &str) {}
 }
 
-/// Keeps your mix of each friend in the settings the account syncs, and no read times: every launch starts with the
-/// room's history read.
+/// Keeps both in a [`Storage`]: your mix of each friend in the settings the account syncs, and the read times under
+/// `seen:<room url>` (today's key, never synced).
 #[derive(Clone)]
 pub struct KeepPeople<St>(pub St);
 
 impl<St: Storage> ReadStore for KeepPeople<St> {
-    fn load(&self, _url: &RoomUrl) -> BTreeMap<String, Ms> {
-        BTreeMap::new()
+    fn load(&self, url: &RoomUrl) -> BTreeMap<String, Ms> {
+        (self.0.get(&format!("seen:{}", url.0)))
+            .and_then(|j| serde_json::from_str::<BTreeMap<String, serde_json::Value>>(&j).ok())
+            .map_or_default(|m| {
+                // today's apps may have written fractions
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                m.into_iter()
+                    .filter_map(|(c, t)| Some((c, Ms(t.as_f64()? as u64))))
+                    .collect()
+            })
     }
-    fn save(&self, _url: &RoomUrl, _reads: &BTreeMap<String, Ms>) {}
+    fn save(&self, url: &RoomUrl, reads: &BTreeMap<String, Ms>) {
+        if let Ok(j) = serde_json::to_string(reads) {
+            self.0.set(&format!("seen:{}", url.0), &j);
+        }
+    }
     fn people(&self) -> Option<String> {
         self.0.get("people")
     }

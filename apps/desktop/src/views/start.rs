@@ -41,7 +41,7 @@ impl Shell {
                 })
         });
         let password = cx.new(|cx| {
-            TextInput::new("Room password", "a new room: pick one", cx)
+            TextInput::new("Room password", super::access::NEW_ROOM, cx)
                 .tall()
                 .secret()
                 .on_submit(submit(t3, Self::join_another))
@@ -115,19 +115,21 @@ impl Shell {
         .detach();
         cx.subscribe(&jam, |s, _, _: &jam::side::SongBell, cx| s.song_bell(cx))
             .detach();
-        cx.subscribe(&jam, |s, _, _: &jam::mix::Rescan, _| {
+        cx.subscribe(&jam, |s, _, e: &jam::mix::Rescan, _| {
             let m = s.mixer.clone();
-            if !m.mute_audio {
+            let again = e.0;
+            if m.engine.can_scan() {
                 // off the UI thread: it waits on a child process per bundle
                 std::thread::spawn(move || {
-                    let _ = m.commands.send(pf_core::MixerCommand::Plugins(m.engine.scan(true)));
+                    let _ = m.commands.send(pf_core::MixerCommand::Plugins(m.engine.scan(again)));
                 });
             }
         })
         .detach();
         cx.subscribe(&jam, |s, jam, _: &jam::questions::Asked, cx| {
+            let yes = jam.read(cx).yes();
             let then = move |_: &mut Self, cx: &mut Context<Self>| jam.update(cx, jam::JamView::answer_yes);
-            s.ask(String::new(), "Delete", then, cx);
+            s.ask(String::new(), yes, then, cx);
             // the words are the jam's, read as they're drawn (`render_confirm`); the jam shows only in one window
             if let Some(c) = s.confirm.as_mut() {
                 c.jam = true;
@@ -255,6 +257,7 @@ impl Shell {
             voice_room: voice_room::VoiceRoom::new(w.apart),
             player: player::Player::default(),
             joining: None,
+            invite: None,
             current: None,
             current_url: None,
             entered: false,

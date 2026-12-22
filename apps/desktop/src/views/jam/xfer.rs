@@ -33,6 +33,8 @@ pub(super) struct Ghost {
     pub len: f64,
     pub wait: bool,
     pub p: Option<f32>,
+    /// It isn't going anywhere until you answer (#1515).
+    pub held: bool,
 }
 
 /// What is moving now. `coming` are the blobs the cache doesn't have (the core's), `transfers` the core's outbox and
@@ -80,6 +82,7 @@ pub(super) fn now(
             len,
             wait: moving.is_none(),
             p: moving.flatten(),
+            held: false,
         });
         x.busy.extend(ti);
     }

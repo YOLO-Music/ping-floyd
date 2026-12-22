@@ -2,6 +2,7 @@
 //! The room keeps the group (`{do:'group'}`); the tracks of one sit together in the song.
 
 mod head;
+mod linked;
 mod paint;
 #[cfg(test)]
 mod window_tests;
@@ -18,6 +19,7 @@ use super::{COLORS, JamView};
 use crate::widgets::MenuItem;
 
 pub(super) use head::group_mark;
+pub(super) use linked::{linked, peer_drags};
 pub(super) use paint::paint_groups;
 
 /// A group header being dragged: `y` the pointer in the tracks, `grab` down the header.
@@ -42,6 +44,8 @@ pub struct TrackGroup {
     pub tracks: Vec<Value>,
     /// Your own view: the view sets it after reading the song.
     pub folded: bool,
+    /// Region edits on one member go to the others (yours, like the fold).
+    pub linked: bool,
 }
 
 impl TrackGroup {
@@ -60,6 +64,7 @@ pub fn groups_of(song: &Value) -> Vec<TrackGroup> {
             color: g.get("color").and_then(Value::as_u64).map_or(0, |c| c as usize),
             tracks: g.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default(),
             folded: false,
+            linked: true,
         })
         .collect()
 }
@@ -136,6 +141,7 @@ impl JamView {
 
     fn fold_groups(&self, song: &mut Song) {
         for g in &mut song.groups {
+            g.linked = !self.unlinked_groups.contains(&self.group_key(&g.id));
             g.folded = self.folded_groups.contains(&self.group_key(&g.id));
         }
     }
@@ -219,7 +225,7 @@ impl JamView {
     }
 
     /// The group's fader: every member by the same dB (one undo step, and one more move of the same drag joins it).
-    pub(super) fn group_volume(&self, id: &Value, to: f64) {
+    pub(super) fn group_volume(&mut self, id: &Value, to: f64) {
         let Some(s) = self.song.as_deref() else { return };
         let Some(g) = s.groups.iter().find(|g| g.id == *id) else {
             return;
@@ -239,7 +245,7 @@ impl JamView {
     }
 
     /// M: everyone's, on every member; off again when all are muted.
-    pub(super) fn group_mute(&self, id: &Value) {
+    pub(super) fn group_mute(&mut self, id: &Value) {
         let Some(s) = self.song.as_deref() else { return };
         let Some(g) = s.groups.iter().find(|g| g.id == *id) else {
             return;
@@ -264,6 +270,26 @@ impl JamView {
         }
         let ids = self.solo_ids();
         self.player.solo(ids);
+        cx.notify();
+    }
+
+    /// The selection with the linked members' regions of the same span.
+    pub(super) fn link_sel(&mut self) {
+        if let Some(s) = &self.song {
+            self.sel = linked(s, &self.sel);
+        }
+    }
+
+    pub(super) fn toggle_linked(&mut self, id: &Value, cx: &mut Context<Self>) {
+        let key = self.group_key(id);
+        if !self.unlinked_groups.remove(&key) {
+            self.unlinked_groups.insert(key);
+        }
+        if let Some(mut s) = self.song.take() {
+            self.fold_groups(std::rc::Rc::make_mut(&mut s));
+            self.song = Some(s);
+        }
+        self.link_sel();
         cx.notify();
     }
 

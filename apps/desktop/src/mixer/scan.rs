@@ -70,7 +70,7 @@ impl MixerWindow {
 
     /// The plug-in scan off the UI thread; `scanning` holds until its list is in.
     pub(super) fn scan(&mut self, again: bool, cx: &mut Context<Self>) {
-        if self.mute_audio {
+        if !self.engine.can_scan() {
             return; // a test copy scans nothing
         }
         self.scanning = true;

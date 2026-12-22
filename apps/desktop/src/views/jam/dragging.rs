@@ -1,4 +1,5 @@
 //! A drag under way: a region or a track header lifted, what it would do, scrolling at an edge.
+use super::groups::peer_drags;
 use super::model::{Drag, RULER_H, Row, Song, ops_of, row_at, rows};
 use super::{JamView, MONO, model, u, un};
 use crate::palette::pal;
@@ -101,6 +102,7 @@ impl JamView {
 
     /// One frame of a drag held still at an edge; false once it's let go.
     pub(super) fn drag_scroll(&mut self, cx: &mut Context<Self>) -> bool {
+        self.share_drag(cx);
         let (true, Some(s)) = (self.drag.is_some(), self.song.clone()) else {
             return false;
         };
@@ -115,18 +117,29 @@ impl JamView {
 
     /// What a drag would send now, or why not: the song's own refusals, and a track someone else records on.
     pub(super) fn drag_ops(&self, s: &Song, d: &Drag) -> Result<Vec<Value>, String> {
-        let ops = ops_of(s, d, self.free || !self.snap)?;
-        let locks = self.vm.open.as_ref().map_or(&[][..], |o| o.locks.as_slice());
-        for id in ops.iter().flat_map(|o| [o.get("track"), o.get("to")]).flatten() {
-            if let Some(l) = locks
-                .iter()
-                .find(|l| !l.mine && l.tracks.as_ref().is_none_or(|t| t.contains(id)))
-            {
-                let name = s.tracks.iter().find(|t| t.id == *id).map_or("", |t| t.name.as_str());
-                return Err(format!("{} is recording on “{name}”: wait for the take.", l.name));
-            }
+        let free = self.free || !self.snap;
+        let mut ops = ops_of(s, d, free)?;
+        for peer in peer_drags(s, d) {
+            ops.extend(ops_of(s, &peer, free)?);
         }
-        Ok(ops)
+        match self.held(s, &ops) {
+            Some(why) => Err(why),
+            None => Ok(ops),
+        }
+    }
+
+    /// Why none of `ops` can go: one is on a track someone else is recording on.
+    pub(super) fn held(&self, s: &Song, ops: &[Value]) -> Option<String> {
+        let locks = self.vm.open.as_ref().map_or(&[][..], |o| o.locks.as_slice());
+        ops.iter()
+            .flat_map(|o| [o.get("track"), o.get("to")])
+            .flatten()
+            .find_map(|id| {
+                let held = |t: &Vec<Value>| t.contains(id);
+                let l = locks.iter().find(|l| !l.mine && l.tracks.as_ref().is_none_or(held))?;
+                let name = s.tracks.iter().find(|t| t.id == *id).map_or("", |t| t.name.as_str());
+                Some(format!("{} is recording on “{name}”: wait for the take.", l.name))
+            })
     }
 
     pub(super) fn drag_ops_now(&self, s: &Song) -> Option<Result<Vec<Value>, String>> {

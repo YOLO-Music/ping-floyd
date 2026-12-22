@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    ChatMessage, DirectMessage, Emoji, Fx, GifResult, Grant, IceServer, JamChat, JamListItem, JamTicket, Loop,
-    MagicWords, Member, MemberId, Ms, MsgId, OfflineMember, Profile, RoomEvent, SearchHit, Signal, SongBody, SongId,
-    Sound,
+    ChatMessage, DirectMessage, Emoji, Fx, GifResult, Grant, IceServer, JamChat, JamDragAt, JamListItem, JamTicket,
+    Loop, MagicWords, Member, MemberId, Ms, MsgId, OfflineMember, Profile, RoomEvent, SearchHit, Signal, SongBody,
+    SongId, Sound,
 };
 
 /// A full welcome: `createRoom().welcome` in `shared/room-core.ts`. Fields marked optional are the ones an older server
@@ -58,6 +58,9 @@ pub struct FullWelcome {
     pub offline: Option<Vec<OfflineMember>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_max: Option<u32>,
+    /// The room makes invite links (`ClientMsg::Link`, worker only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
 }
@@ -81,6 +84,9 @@ pub struct LiteWelcome {
     pub room_pic: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<bool>,
+    /// The room makes invite links (`ClientMsg::Link`, worker only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
 }
@@ -334,6 +340,11 @@ pub enum ServerMsg {
         channel: String,
         msgs: Vec<ChatMessage>,
     },
+    /// The answer to `songNews`: each song chat's newer messages (songs with none are left out).
+    SongNews {
+        history: BTreeMap<String, Vec<ChatMessage>>,
+        mine: Vec<MsgId>,
+    },
     Search(SearchAnswer),
     Typing {
         id: MemberId,
@@ -405,6 +416,13 @@ pub enum ServerMsg {
     Magic {
         magic: MagicWords,
     },
+    /// The invite link we asked for (`ClientMsg::Link`): its `code`, or why not.
+    Link {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     Access {
         grants: Vec<Grant>,
         invites: crate::Invites,
@@ -418,4 +436,10 @@ pub enum ServerMsg {
         created: Option<bool>,
     },
     JamTicket(JamTicket),
+    /// A friend is dragging regions in a song we have open (#697); `at` empty: they let go.
+    JamDrag {
+        id: MemberId,
+        song: SongId,
+        at: Vec<JamDragAt>,
+    },
 }

@@ -342,7 +342,7 @@ pub fn bounce_due(was: Option<&Value>, song: Option<&Value>) -> Vec<Value> {
         .collect()
 }
 
-/// A MIDI region to bounce with the built-in synth: its notes in samples from its start, its sound, and where the
+/// A MIDI region to bounce with the built-in synth or its track's plug-in: its notes in samples from its start, its sound, and where the
 /// bounce goes (`JamCmd::Bounce`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BounceJob {
@@ -351,7 +351,7 @@ pub struct BounceJob {
     /// The region's version the bounce is of.
     pub v: f64,
     pub name: String,
-    /// `keys`, `bass`, `pad` or `drums`.
+    /// `keys`, `bass`, `pad`, `drums`, or `plugin`: only an app that has it can.
     pub kind: String,
     pub notes: Vec<f64>,
     /// The region's length in samples (the synth's tail rings past it).
@@ -359,7 +359,7 @@ pub struct BounceJob {
 }
 
 /// The bounces `me` owes after a change from `was` (`None`: the song just opened, so every unbounced or stale region
-/// of `me`'s): its regions due (`bounce_due`) on tracks with a built-in sound. A plug-in instrument's aren't here.
+/// of `me`'s): its regions due (`bounce_due`) on instrument tracks.
 pub fn bounce_jobs(was: Option<&Value>, song: &Value, me: &str) -> Vec<BounceJob> {
     let empty = json!({ "id": get(song, "id").cloned(), "tracks": [] });
     let due = bounce_due(Some(was.unwrap_or(&empty)), Some(song));
@@ -368,20 +368,17 @@ pub fn bounce_jobs(was: Option<&Value>, song: &Value, me: &str) -> Vec<BounceJob
     })
 }
 
-/// Bounce now and Retry: region `clip`'s bounce, whoever's it is, if it plays a built-in sound.
+/// Bounce now and Retry: region `clip`'s bounce, whoever's it is.
 pub fn bounce_job(song: &Value, clip: &Value) -> Option<BounceJob> {
     jobs_where(song, |c| same(get(c, "id"), Some(clip))).pop()
 }
 
-/// The jobs for the regions `keep` picks, on tracks with a built-in sound (a plug-in instrument's aren't here).
+/// The jobs for the regions `keep` picks, on instrument tracks.
 fn jobs_where(song: &Value, keep: impl Fn(&Value) -> bool) -> Vec<BounceJob> {
     let bpm = num(song, "bpm").unwrap_or(120.0);
     let mut jobs = Vec::new();
     for t in list(song, "tracks") {
-        let Some(kind) = get(t, "sound")
-            .and_then(|s| str_of(s, "kind"))
-            .filter(|k| *k != "plugin")
-        else {
+        let Some(kind) = get(t, "sound").and_then(|s| str_of(s, "kind")) else {
             continue;
         };
         for c in list(t, "clips") {

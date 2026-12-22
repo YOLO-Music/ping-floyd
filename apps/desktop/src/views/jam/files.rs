@@ -136,7 +136,7 @@ impl JamView {
 
     /// Your racks, Dry flips and solo as they play now, for an Export (also a whole track dragged out).
     pub(in crate::views) fn heard(&self) -> crate::jam_export::Heard {
-        let racks = self.player.racks(self.mix.first);
+        let racks = self.instrument_racks();
         crate::jam_export::Heard {
             racks,
             dry: self.mix.dry_sent.clone(),
@@ -151,7 +151,8 @@ impl JamView {
             .filter(|_| !self.read_only())
             .map_or(&none, |o| &o.coming);
         let progress = |key: &str| self.moving.get(key).map(|p| p.get());
-        let x = xfer::now(song, coming, &self.vm.transfers, &self.vm.sent, progress, &self.xfer);
+        let mut x = xfer::now(song, coming, &self.vm.transfers, &self.vm.sent, progress, &self.xfer);
+        x.ghosts.extend(super::waiting::ghosts(&self.vm.waiting, song));
         self.saved
             .extend(x.landed.iter().map(|key| (key.clone(), Instant::now())));
         self.saved.retain(|(_, at)| at.elapsed() < SAVED_FOR);

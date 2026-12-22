@@ -71,7 +71,8 @@ impl Region {
         let (name, ..) = region(&self.song, &self.track, &self.clip);
         // a whole track is as new as its regions and its level
         let what = if self.clip.is_null() { &self.track } else { &self.clip };
-        let mut key = json!([self.song.get("id"), name, what]).to_string();
+        // the tempo: a track's notes play at it
+        let mut key = json!([self.song.get("id"), self.song.get("bpm"), name, what]).to_string();
         if self.clip.is_null() {
             // and as its inserts and Dry flips (a plug-in's state is long: hashed)
             let id = self.track["id"].to_string();
@@ -225,7 +226,8 @@ pub(crate) fn make(dir: &Path, base: &Path, r: &Region) -> anyhow::Result<PathBu
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // samples, whole and positive
         let length = r.length().round() as u64;
         let p = parts(&r.song, only.as_ref(), &[], 0, length);
-        anyhow::ensure!(!p.is_empty(), "there is no audio on the track");
+        let live = only.as_ref().is_some_and(|id| r.heard.live(&r.song).contains(id));
+        anyhow::ensure!(live || !p.is_empty(), "there is no audio on the track");
         for piece in p.iter().flat_map(|(_, v)| v) {
             let f = cache_file(dir, &piece.blob, piece.ext.as_deref().unwrap_or("flac"))
                 .ok_or_else(|| anyhow::anyhow!("the take has a bad name"))?;
@@ -473,6 +475,7 @@ mod tests {
                         class: "echo".into(),
                         component: Vec::new(),
                         controller: Vec::new(),
+                        instrument: false,
                     },
                     bypass: false,
                 })],

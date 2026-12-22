@@ -37,6 +37,7 @@ pub const LIM_EE: Limit = lim(5, 10_000, "Slow down: too many changes at once.")
 pub const LIM_LOOK: Limit = lim(5, 10_000, "Slow down: too many changes at once.");
 pub const LIM_MAGIC: Limit = lim(10, 10_000, "Slow down: too many changes at once.");
 pub const LIM_TYPING: Limit = lim(1, 2000, "too many");
+pub const LIM_DRAG: Limit = lim(10, 1000, "too many");
 pub const LIM_SEARCH: Limit = lim(10, 60_000, "Slow down a little: too many searches this minute.");
 pub const LIM_TIME: Limit = lim(20, 10_000, "too many");
 pub const LIM_TOGETHER: Limit = lim(10, 10_000, "Slow down: too many changes to playing together.");

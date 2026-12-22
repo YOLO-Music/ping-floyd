@@ -151,6 +151,15 @@ impl TextInput {
         cx.notify();
     }
 
+    pub fn placeholder(&self) -> &str {
+        &self.placeholder
+    }
+
+    /// For the next paint: set it as the view that holds the field renders.
+    pub fn set_placeholder(&mut self, text: &'static str) {
+        self.placeholder = text.into();
+    }
+
     fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(f) = &self.on_submit {
             f(&self.content, window, cx);

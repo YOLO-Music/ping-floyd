@@ -107,6 +107,24 @@ pub struct SongVm {
     pub movable: usize,
 }
 
+/// A recording whose takes wait to be uploaded or discarded (#1515): only on this computer until then.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingVm {
+    pub id: String,
+    pub song: String,
+    pub takes: Vec<WaitingTake>,
+}
+
+/// One of them: the track it lands on (none: a new one) and where, in song samples.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingTake {
+    pub track: Option<Value>,
+    pub start: f64,
+    pub length: f64,
+}
+
 /// A file going up or down.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,6 +154,8 @@ pub struct JamVm {
     pub open: Option<SongVm>,
     pub layout: Layout,
     pub transfers: Vec<TransferVm>,
+    /// Takes held for an answer, this room's, oldest first.
+    pub waiting: Vec<WaitingVm>,
     /// The last uploads that landed: (`TransferVm::id`, blob).
     pub sent: Vec<(String, String)>,
     /// The one status line: a refusal, an edit someone's change undid, "Offline: …".
@@ -146,6 +166,8 @@ pub struct JamVm {
     pub moving: Option<MovingVm>,
     /// The room clock, the click and the play for everyone.
     pub together: super::together::TogetherVm,
+    /// What others are dragging in the open song (#697): their faint outlines.
+    pub drags: Vec<DragVm>,
     /// Who is in each song's jam voice, by song id.
     pub voices: std::collections::BTreeMap<String, Vec<String>>,
     /// The song whose jam voice we are in.
@@ -156,6 +178,13 @@ pub struct JamVm {
     pub rec_muted: bool,
     /// We are an admin of the room: a lane's × shows on every lane.
     pub admin: bool,
+}
+
+/// A friend dragging regions: their name, and where the regions would land.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DragVm {
+    pub name: String,
+    pub at: Vec<pf_proto::JamDragAt>,
 }
 
 /// A move to Google Drive under way.

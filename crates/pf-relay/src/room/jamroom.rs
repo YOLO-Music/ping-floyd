@@ -136,6 +136,9 @@ impl Room {
                     self.send(id, &out);
                 }
             }
+            if let Some(m) = self.members.get_mut(&id) {
+                m.song = song.as_ref().map(|s| str_of(s.get("id")).to_owned());
+            }
             let body = match &song {
                 Some(s) => jam::jam_song_for(s, &me, &jam::jam_shown(s)),
                 None => json!({"id": str_of(msg.get("song")).chars().take(40).collect::<String>(), "deleted": true}),

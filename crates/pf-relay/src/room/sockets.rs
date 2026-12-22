@@ -93,7 +93,7 @@ impl Room {
 
     pub(super) fn forget(&mut self, id: u32) {
         let key = id.to_string();
-        for kind in ["time", "signal", "typing", "open"] {
+        for kind in ["time", "signal", "typing", "open", "news"] {
             if let Some(t) = self.times.get_mut(kind) {
                 t.remove(&key);
             }

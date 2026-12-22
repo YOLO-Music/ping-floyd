@@ -154,7 +154,9 @@ impl Render for JamView {
             .filter_map(|b| Some((b.clone(), self.peaks(&b)?)))
             .collect();
         self.xfer = self.transfers_now(&shown);
-        if !self.xfer.loading.is_empty() || !self.xfer.ghosts.is_empty() || !self.saved.is_empty() {
+        // a held take's ghost stands still: nothing to animate
+        let moving = self.xfer.ghosts.iter().any(|g| !g.held);
+        if !self.xfer.loading.is_empty() || moving || !self.saved.is_empty() {
             window.request_animation_frame();
         }
         let swipe = match (&self.drag, self.mark) {
@@ -163,7 +165,10 @@ impl Render for JamView {
             _ => None,
         };
         let p_tops = slots(&rows, self.lifted());
+        let others = self.others(&shown);
+        let other_names = self.other_names(&others, &p_tops, &rows.iter().map(|r| r.h).collect::<Vec<_>>());
         let p = Paint {
+            others,
             bands: self.note_bands(&shown),
             song: shown.clone(),
             geo: self.geo,
@@ -219,6 +224,7 @@ impl Render for JamView {
                 .absolute()
                 .size_full(),
             )
+            .children(other_names)
             .children(self.render_labels(&shown, &rows, cx))
             .children(self.render_pins(&shown, &rows, &p_tops, cx))
             .children(self.drag_overlay(&rows))
@@ -298,6 +304,7 @@ impl Render for JamView {
             .as_ref()
             .map(|m| deferred(anchored().position(m.at).snap_to_window().child(m.menu.clone())).with_priority(2));
         self.follow_selection();
+        self.keyboard_follow();
         let inspector = self.inspector.then(|| self.render_inspector(&shown, window, cx));
         let region_bar = (!self.inspector).then(|| self.render_region_bar(&shown, cx)).flatten();
         let main = div()
@@ -308,6 +315,7 @@ impl Render for JamView {
             .flex_col()
             .child(strip)
             .children(self.space.clone())
+            .children(self.render_waiting(cx))
             .child(
                 div()
                     .flex_1()
@@ -421,6 +429,7 @@ impl JamView {
                     && s.note_drag.take().is_none()
                     && s.mark.take().is_none()
                     && !s.close_export(cx)
+                    && !s.put_off()
                 {
                     s.sel.clear();
                     s.lane = None;

@@ -13,4 +13,8 @@ key?: string, ownerKey?: string, ownerKeysOld?: Array<string>,
 /**
  * Worker only: a signed identity.
  */
-identity?: string, resume?: Resume, lite?: Lite, };
+identity?: string, resume?: Resume, 
+/**
+ * Worker only: an invite link's code (#545), good for one join. A secret: never logged.
+ */
+inv?: string, lite?: Lite, };

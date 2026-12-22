@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{ClickState, JamReq, Loop, MemberId, Ms, MsgId, PollSpec, Presence, Profile, Reply, Signal, SongId, Src};
+use crate::{
+    ClickState, JamDragAt, JamReq, Loop, MemberId, Ms, MsgId, PollSpec, Presence, Profile, Reply, Signal, SongId, Src,
+};
 
 /// A seamless reconnect: this member id back.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -44,6 +46,9 @@ pub struct Join {
     pub identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<Resume>,
+    /// Worker only: an invite link's code (#545), good for one join. A secret: never logged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inv: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lite: Option<Lite>,
 }
@@ -399,6 +404,13 @@ pub enum ClientMsg {
     Read {
         reads: BTreeMap<String, Ms>,
     },
+    /// Asked once after a welcome: the song chats' messages since they were read, for the unread counts (#631). `reads`:
+    /// this device's marks on song chats; `since`: for a song with no mark here or on the account.
+    SongNews {
+        reads: BTreeMap<String, Ms>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<Ms>,
+    },
     Dm(Dm),
     Rename {
         name: String,
@@ -473,7 +485,15 @@ pub enum ClientMsg {
     Grant {
         who: String,
     },
+    /// Worker only: make an invite link (#545); the answer is `ServerMsg::Link`.
+    Link,
     Drive(DriveReq),
     Admin(AdminReq),
     Jam(JamReq),
+    /// Regions being dragged, for the others who have that song open (#697); no `at` ends it.
+    JamDrag {
+        song: SongId,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        at: Vec<JamDragAt>,
+    },
 }

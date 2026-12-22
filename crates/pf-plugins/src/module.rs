@@ -56,6 +56,14 @@ pub struct PluginInfo {
     pub categories: String,
 }
 
+impl PluginInfo {
+    /// It plays notes, not audio. An effect that can also be loaded as one (`Fx|Instrument`) is an effect.
+    #[must_use]
+    pub fn is_instrument(&self) -> bool {
+        self.categories.split('|').next() == Some("Instrument")
+    }
+}
+
 /// The class category of effects and instruments (`kVstAudioEffectClass`).
 const AUDIO_MODULE_CLASS: &str = "Audio Module Class";
 

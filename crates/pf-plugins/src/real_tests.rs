@@ -176,3 +176,81 @@ fn stepped_parameters_snap_once_processed_so_the_ui_reads_them_back() {
     // The spike's case (BYOD's Oversampling: 0.83 -> 0.75) is why the slot UI shows `param`, not what it set.
     assert!(!snapped.is_empty(), "no installed plug-in snapped a stepped parameter");
 }
+
+/// Quieter than this is noise, not a note (−80 dBFS).
+const HEARD: f32 = 1e-4;
+
+/// Runs `blocks` blocks with nothing in and `before` each; the output's peak. `paced`: like a device.
+fn listen(p: &mut Processor, blocks: usize, paced: bool, mut before: impl FnMut(&mut Processor, usize)) -> f32 {
+    let (mut left, mut right, mut peak) = ([0f32; BLOCK], [0f32; BLOCK], 0f32);
+    for block in 0..blocks {
+        before(p, block);
+        let allocations = rust_allocations(|| p.process(&[], &mut [&mut left, &mut right]).unwrap());
+        assert_eq!(allocations, 0, "our process code allocated");
+        peak = left.iter().chain(&right).fold(peak, |m, s| m.max(s.abs()));
+        if paced {
+            let block = Duration::from_secs_f64(BLOCK as f64 / RATE);
+            #[cfg(windows)]
+            pump(block); // a library may load on the UI thread's messages
+            #[cfg(not(windows))]
+            std::thread::sleep(block);
+        }
+    }
+    peak
+}
+
+/// Each installed instrument plays keys 28 to 60 into memory (drums start at 36), after a few seconds to load its
+/// library; one that stays silent is listed, never counted as played. Each effect without a note input says so.
+#[test]
+#[ignore = "needs installed VST3 plug-ins"]
+fn every_installed_instrument_plays_a_note() {
+    let (mut played, mut silent) = (0, Vec::new());
+    for (module, info) in installed() {
+        let is_instrument = info.is_instrument();
+        let mut plugin = match Plugin::new(module, info.class) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("skipped: {e}");
+                continue;
+            }
+        };
+        if let Err(e) = plugin.play_notes() {
+            assert!(!is_instrument, "{}: {e}", info.name);
+            assert_eq!(e.to_string(), "the plug-in has no note input");
+            continue;
+        }
+        if !is_instrument {
+            continue; // an effect that takes notes too
+        }
+        plugin.offline();
+        let mut p = plugin.activate(RATE, BLOCK).unwrap();
+        listen(&mut p, 1_500, true, |_, _| {}); // 4 s
+        let mut peak = 0f32;
+        for key in (28..=60).step_by(2) {
+            let loud = listen(&mut p, 100, false, |p, block| match block {
+                0 => p.note(5, key, 100),
+                80 => p.all_notes_off(),
+                _ => {}
+            });
+            eprintln!("  key {key}: {loud:e}");
+            peak = peak.max(loud);
+        }
+        if peak <= HEARD {
+            let why = if cfg!(target_os = "macos") {
+                "no main loop on a Mac"
+            } else {
+                "it may need a library or a sound chosen in its window"
+            };
+            eprintln!("{}: silent here: {why}", info.name);
+            silent.push(info.name);
+            continue;
+        }
+        listen(&mut p, 1_500, false, |_, _| {});
+        let later = listen(&mut p, 100, false, |_, _| {});
+        eprintln!("{}: {peak:e} while it plays, {later:e} long after", info.name);
+        assert!(later < peak, "{} hangs", info.name);
+        played += 1;
+    }
+    eprintln!("{played} instruments played; silent: {silent:?}");
+    assert!(played > 0 || silent.is_empty(), "no instrument was heard: {silent:?}");
+}

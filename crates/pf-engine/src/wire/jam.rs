@@ -74,6 +74,22 @@ pub struct JamTrack {
     /// A track with a rack: played into stem `n` (an `InputSpec::Jam` strip's input, its rack) instead of the monitor pair.
     #[serde(default)]
     pub stem: Option<usize>,
+    /// What its instrument plays: the `InsertSpec::Vst3` with `instrument` in that stem's strip. Without a stem, nothing.
+    #[serde(default)]
+    pub notes: Vec<JamNote>,
+}
+
+/// A note on the timeline; positions in samples at 48 kHz (pf-core's `render_notes`, from the song's start).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JamNote {
+    /// Where it starts.
+    pub start: f64,
+    /// How long the key is down.
+    pub len: f64,
+    /// Its MIDI key, 0 to 127 (60: middle C).
+    pub key: u8,
+    /// How hard, 1 to 127.
+    pub velocity: u8,
 }
 
 /// A cached file's window on the timeline (pf-core's `Piece`); positions in samples at 48 kHz.

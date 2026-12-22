@@ -6,6 +6,7 @@ import { onFileEvent } from './upload.svelte.js';
 import { onTicket } from './record.svelte.js';
 import { onEffects } from './effects.svelte.js';
 import * as chain from './mic-chain.js';
+import { readInvite, codeFor, inviteAnswer } from './invite.svelte.js';
 export { fileLine, fileKind, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind }; // pf-core's chat format and message box (pf-wasm chat.rs)
 
 export const core = $state({
@@ -84,6 +85,8 @@ function onEvent({ t, c }) {
   else if (t === 'fileTicket' || t === 'fileRefused') onTicket(t, c) || onFileEvent(t, c);
   else if (t === 'key' && session.url)
     put(`adminKey:${session.url}`, c); // the room's admin key: join with it next time
+  else if (t === 'inviteLink') inviteAnswer(c);
+  else if (t === 'inviteRefused') inviteAnswer(null, c);
   else if (t === 'jam' && c.Opened) send('jam', { Open: c.Opened }); // a song we made opens
   else if (t === 'moved') notice('Your voice moved to your other device.', true);
   else if (t === 'ring') ringed.call = c; // Ring.svelte shows it
@@ -202,6 +205,7 @@ export async function start() {
   // browsers keep sound started outside a tap silent: the speaker path starts in every tap (a touch's pointerdown isn't one)
   addEventListener('pointerup', () => app.resumeAudio(), { capture: true });
   if (maxAll.on) send('setMaxEverything', true); // per device, kept by the core across rooms
+  readInvite();
   core.ready = true;
 }
 
@@ -511,13 +515,20 @@ export function openLite(address, name, password, onUpdate) {
   return app.openLite((_, json) => onUpdate(JSON.parse(json)), JSON.stringify({ t: 'join', c: body }));
 }
 
+/** The other saved rooms where this member of the open room is too (#550; pf-core decides): `[{room, voice}]`. */
+export const alsoIn = (id) =>
+  JSON.parse(app.alsoIn(JSON.stringify(id), location.origin)).flatMap(([url, voice]) => {
+    const room = saved.rooms.find((r) => url.endsWith(`/room/${r.address}`));
+    return room ? [{ room, voice }] : [];
+  });
+
 /** Joins `address` (a room name); throws the Room box's reason when it can't be joined from a browser. */
 export function join(address, name, password, retry = false) {
   const url = roomUrl(location.origin, address);
   Object.assign(session, { address: address.trim().toLowerCase(), url, password });
   put('name', name);
   put('address', session.address);
-  send('join', { url, name, password, key: localStorage[`adminKey:${url}`] ?? null, retry });
+  send('join', { url, name, password, key: localStorage[`adminKey:${url}`] ?? null, inv: codeFor(address), retry });
 }
 
 // Rooms joined on this device, newest first, with the password that worked (today's localStorage.rooms)

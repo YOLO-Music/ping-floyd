@@ -353,7 +353,7 @@ impl Shell {
     }
 
     /// Who has this conversation's key and is in this room.
-    fn inbox_person(&self, k: &str) -> Option<&PersonVm> {
+    pub(super) fn inbox_person(&self, k: &str) -> Option<&PersonVm> {
         let session = self.session_here();
         (self.people.members.iter()).find(|p| !p.is_me && self.inbox_key(&session, p) == k)
     }
