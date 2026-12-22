@@ -94,6 +94,7 @@ export function use(song, blobUrl) {
   tracks = song.tracks ?? [];
   beats = song.beats || 4;
   spb = (beats * 60) / (song.bpm || 120);
+  if (!player.loop && song.loop) player.loop = [song.loop.from * spb, song.loop.to * spb]; // the song's default (#629), off until you turn it on
   const planned = jamPlan(JSON.stringify(song));
   const now = planned + JSON.stringify([tracks.map((t) => [t.gain, t.pan, t.mute]), song.bpm, beats]);
   if (now === key) return;

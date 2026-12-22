@@ -1,5 +1,5 @@
 [
-  {"t":"jamSong","from":1,"created":true,"song":{"id":"song-1","name":"Blues","bpm":90,"beats":4,"by":"alice","ts":1700000000000,"changed":1700000003000,"next":9,"mine":["song-1",1,4,"b-1"],"text":"verse","markers":[{"id":6,"at":4,"name":"Chorus"}],
+  {"t":"jamSong","from":1,"created":true,"song":{"id":"song-1","name":"Blues","bpm":90,"beats":4,"by":"alice","ts":1700000000000,"changed":1700000003000,"next":9,"mine":["song-1",1,4,"b-1"],"text":"verse","key":"F#m","countIn":2,"loop":{"from":4,"to":8},"editors":"creator","markers":[{"id":6,"at":4,"name":"Chorus"}],
     "comments":[{"id":8,"by":"bob","ts":1700000002000,"at":48000,"len":96000,"track":1,"clip":4,"text":"nice take","color":2,"edited":true,"done":{"by":"alice","ts":1700000003000},"replies":[{"by":"alice","ts":1700000002500,"text":"agreed"}]}],
     "tracks":[
       {"id":1,"name":"Bass","by":"alice","gain":1.0,"pan":0.0,"stereo":true,"mute":false,"color":3,"eq":{"low":1.5,"mid":0.0,"freq":1000.0,"high":-2.0,"hp":80.0},

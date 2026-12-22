@@ -135,7 +135,7 @@ impl JamView {
             now: self.now(),
             playing: self.transport.playing(),
             bar: song.bar(),
-            count_in: self.rec.count_in,
+            count_in: self.count_in(),
             snap: self.snap,
             cycle: self.loop_span().map(span),
             punch: self.rec.range.filter(|_| self.rec.punch).map(span),
