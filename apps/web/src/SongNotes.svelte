@@ -29,6 +29,7 @@
   const shown = $derived(notes.filter((n) => (filter === 'open' ? !n.done : filter === 'resolved' ? !!n.done : filter === 'mine' ? n.mine : pingsMe(n))));
 
   const readOnly = $derived(open.offline);
+  const waits = $derived(readOnly || open.pending > 0); // until the room answers, a new id is a guess: no box may hold it
   const mode = $derived(noteBox.mode);
   const label = $derived({ new: 'Add a note at the playhead', reply: 'Reply to the note', edit: 'Edit the note' }[mode.k]);
   const reset = () => ((noteBox.mode = { k: 'new' }), (noteBox.text = ''));
@@ -89,8 +90,8 @@
         {#if renaming === m.id}<Rename value={m.name} label="Marker name" max={40} done={() => (renaming = null)} save={(name) => op({ do: 'marker', marker: m.id, name })} />{:else}<button class="chip" onclick={() => seek((m.at * beat) / RATE)}>{m.name}</button>{/if}
         <span class="hint">bar {bar(m.at * beat)}</span>
         <button class="icon" aria-label={`Share ${m.name}`} onclick={() => share(song, open.id, m.name, m.at * beat)}><Icon name="map-pin" /></button>
-        <button class="icon" aria-label={`Rename ${m.name}`} disabled={readOnly} onclick={() => (renaming = m.id)}><Icon name="pencil" /></button>
-        <button class="icon" aria-label={`Delete ${m.name}`} disabled={readOnly} onclick={() => (noteBox.dropping = { id: m.id, marker: true, what: m.name })}><Icon name="trash-2" /></button>
+        <button class="icon" aria-label={`Rename ${m.name}`} disabled={waits} onclick={() => (renaming = m.id)}><Icon name="pencil" /></button>
+        <button class="icon" aria-label={`Delete ${m.name}`} disabled={waits} onclick={() => (noteBox.dropping = { id: m.id, marker: true, what: m.name })}><Icon name="trash-2" /></button>
       </li>
     {:else}
       <li class="empty">No markers.</li>

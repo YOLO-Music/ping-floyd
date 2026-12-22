@@ -690,7 +690,7 @@ impl JamView {
 
     fn put_insert(&mut self, track: &str, at: Option<SlotAt>, uid: String, cx: &mut Context<Self>) {
         // the mixer keeps a rack under its track's id
-        if self.id_waits() {
+        if self.id_waits(&serde_json::from_str::<Value>(track).ok()) {
             return cx.notify();
         }
         let rack = self.mix.racks.iter().find(|r| r.track == track);

@@ -18,6 +18,8 @@ export const core = $state({
   // pf-core's JamVm: the song list, the open song as the room will have it, and where a take downloads from
   jam: { songs: [], open: null, status: null, blobUrl: '', voices: {}, voice: null, me: '' },
   people: { members: [], offline: [] },
+  // the direct message inbox across rooms (pf-wasm's inbox.rs); thread: the conversation the page shows
+  inbox: { off: false, unread: 0, convs: [], blocked: [], thread: null },
   // pf-core's AccountVm: signedIn (null for a guest), discordOn, private, discordWaiting, busy, ready (the launch's sync)
   account: { ready: false, signedIn: null, discordOn: false, private: false, discordWaiting: false, busy: false },
   // pf-core's NotifyVm and the switches, as pf-wasm's notify host sends it (title, switches, mutes, levels too)
@@ -104,7 +106,7 @@ function onEvent({ t, c }) {
 // on its way to Discord's page (the button stays busy while the page goes)
 // `dialog` is the account dialog ('in' | 'manage' | null), `ask` the core's yes/no question ('addRooms' | 'removeSecrets',
 // with `someStay`), `recovery` the code to show once.
-export const signin = $state({ error: '', notListed: '', going: false, dialog: null, ask: null, someStay: false, recovery: null, card: null });
+export const signin = $state({ error: '', notListed: '', going: false, dialog: null, ask: null, someStay: false, dms: false, dmsLost: 0, recovery: null, card: null });
 // the account's settings came down: the page reloads once the account is idle (after its toast, which waits for the reload)
 let reloading = false;
 // back from Discord: the flow to finish once the account's launch is done (a launch that reloads carries it over)
@@ -150,7 +152,7 @@ function onAccount({ t, c }) {
   else if (t === 'listsChanged') readScenes(), (saved.rooms = stored()); // a sync brought or removed some
   else if (t === 'roomsCut') reloading ? (sessionStorage.notice = c) : notice(c);
   else if (t === 'askAddRooms') signin.ask = 'addRooms';
-  else if (t === 'askRemoveSecrets') (signin.ask = 'removeSecrets'), (signin.someStay = !!c?.someStay);
+  else if (t === 'askRemoveSecrets') (signin.ask = 'removeSecrets'), (signin.someStay = !!c?.someStay), (signin.dms = !!c?.dms), (signin.dmsLost = c?.dmsLost ?? 0);
   else if (t === 'recovery') signin.recovery = c.code; // the reload waits for I saved it
   else if (t === 'invites') waited(c);
   else if (t === 'signedOut') (signin.dialog = null), (inviting.cards = []), unsent && emptyPage(unsent);
@@ -167,6 +169,8 @@ export function removeSecrets(yes, takes = []) {
  *  join card's fields, `takes`), and the reload drops all the page holds in memory. */
 async function emptyPage(takes = []) {
   for (const k of ['roomLooks', 'drafts', 'name']) delete localStorage[k];
+  // the history went with the core's answer; these are the inbox's marks of what it just sent
+  for (const k of Object.keys(localStorage)) if (k.startsWith('inboxSent:')) delete localStorage[k];
   if (!stored().some((r) => r.address === localStorage.address)) delete localStorage.address; // a room kept on this device only
   delete sessionStorage.card;
   delete sessionStorage.retry;
@@ -235,11 +239,14 @@ export async function start() {
   document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && chain.wake());
   if (maxAll.on) send('setMaxEverything', true); // per device, kept by the core across rooms
   readInvite();
+  addEventListener('storage', (e) => e.key?.startsWith('inbox:') && inbox('reload')); // another tab wrote the history
   core.ready = true;
 }
 
 /** One command in pf-core's serde form: send('sendChat', {channel, text}). */
 export const send = (t, c = null) => app.send(JSON.stringify({ t, c }));
+/** One ask of the direct message inbox (#625): inbox('send', {key, text}). Gives its answer, if it has one. */
+export const inbox = (t, c = null) => app.inbox(JSON.stringify({ t, c }));
 /** The sidebar's songs and what an arrow key does there (#631, pf-core's `jam::tree`, from the view models). */
 export const songTree = (fold, muted) => JSON.parse(app.songTree(JSON.stringify(fold), JSON.stringify(muted)));
 export const songKey = (fold, muted, at, key) => JSON.parse(app.songKey(JSON.stringify(fold), JSON.stringify(muted), at, key));

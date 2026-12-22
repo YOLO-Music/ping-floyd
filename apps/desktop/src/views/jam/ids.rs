@@ -150,14 +150,33 @@ impl JamView {
         c
     }
 
-    /// An edit of ours is unanswered, so an id here may be a guess, and says so: what takes a while, or goes to the room
-    /// at once, waits.
-    pub(super) fn id_waits(&mut self) -> bool {
+    /// The room hasn't given this id yet: its number may turn out a friend's.
+    pub(super) fn is_guess(&self, id: &Value) -> bool {
+        (self.vm.open.as_ref()).is_some_and(|o| o.pending > 0 && id.as_u64().is_none_or(|id| id >= o.next))
+    }
+
+    /// One of these ids is a guess, and says so: what takes a while, or goes to the room at once, waits.
+    pub(super) fn id_waits<'a>(&mut self, ids: impl IntoIterator<Item = &'a Value>) -> bool {
+        let waits = ids.into_iter().any(|id| self.is_guess(id));
+        if waits {
+            self.status = Some(SAVING.into());
+        }
+        waits
+    }
+
+    /// An edit of ours is unanswered, and says so: a render of the song waits, whatever it reads.
+    pub(super) fn saving(&mut self) -> bool {
         let waits = self.vm.open.as_ref().is_some_and(|o| o.pending > 0);
         if waits {
             self.status = Some(SAVING.into());
         }
         waits
+    }
+
+    /// The element id of a control that is held (a fader, a knob): by what it sets, never its row, so a hold can't go
+    /// on over a friend's track.
+    pub(super) fn hold_id(&self, name: &str, id: impl std::fmt::Display) -> gpui::SharedString {
+        format!("{name}-{id}-{}-{}", self.since, self.ids_seen).into()
     }
 
     /// A rebounce can't start now, and why.
@@ -166,6 +185,6 @@ impl JamView {
             self.status = Some("A rebounce is under way: one at a time.".into());
             return true;
         }
-        self.id_waits()
+        self.saving()
     }
 }

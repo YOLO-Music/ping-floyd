@@ -5,11 +5,12 @@
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick, untrack } from 'svelte';
   import { core, session, send, notifyChange, me, myVoice, join, saved, forgetRoom, looks, titleOf, iphone, speaker, setSpeaker, camera, stopSounds, share } from './core.svelte.js';
-  import { ui, joinVoice, channelName, voiceIcon } from './page.svelte.js';
+  import { ui, joinVoice, channelName, voiceIcon, showInbox } from './page.svelte.js';
   import EarsPop from './EarsPop.svelte';
   import PersonCard from './PersonCard.svelte';
   import { copyLink } from './clip.js';
   import Chat from './Chat.svelte';
+  import Inbox from './Inbox.svelte';
   import { draftOf, renameDraft } from './drafts.svelte.js';
   import Voice from './Voice.svelte';
   import { colorOf } from './pkg/pf_wasm.js';
@@ -59,12 +60,16 @@
   // a friend in our channel whose call isn't up yet: the voice bar turns amber
   const connecting = $derived(!!here && core.people.members.some((m) => !m.isMe && !m.ghost && m.voice === here && !core.room.call.up.includes(m.callId)));
   const channels = $derived(core.chat.channels);
-  const news = $derived(channels.some((c) => c.unread > 0) || core.chat.dms.some((d) => d.unread > 0));
+  const news = $derived(channels.some((c) => c.unread > 0) || core.inbox.unread > 0);
+  const inbox = $derived(ui.view.kind === 'dm');
+  function openInbox() {
+    showInbox(ui.phone ? null : ui.dm);
+    closeDrawer();
+  }
   const nv = $derived(core.notifyVm);
   // amber while the channel (or the room) is muted (#998); a muted channel never looks unread
   const muted = (name) => nv.muted != null || nv.channels[name]?.muted != null;
   const roomMuted = $derived(ui.view.kind === 'channel' && muted(ui.view.name));
-  const dm = $derived(ui.view.kind === 'dm' ? core.chat.dms.find((d) => d.with === ui.view.with) : null);
 
   // a computer's main column is the call, the open song or the conversation: picking any conversation shows it
   $effect(() => {
@@ -121,16 +126,12 @@
     renaming = { voice, name };
   }
   // a channel that's gone (or none picked yet): the first one
-  let shownDm = null;
   $effect(() => {
     if (ui.view.kind === 'channel' && channels.length && !channels.some((c) => c.name === ui.view.name)) ui.view = { kind: 'channel', name: channels[0].name };
-    // a DM that was here and is gone (a new one isn't in the view model until the core has handled readDm)
-    if (dm) shownDm = dm.with;
-    else if (ui.view.kind === 'dm' && shownDm === ui.view.with) ui.view = { kind: 'channel', name: channels[0]?.name ?? '' };
   });
 
   const title = $derived(
-    ui.phone && ui.tab !== 'chat' ? (ui.tab === 'voice' ? (here ? channelName(here) : 'Voice') : ui.tab === 'jams' ? 'Jams' : 'People') : dm ? dm.name : `# ${ui.view.name}`
+    ui.phone && ui.tab !== 'chat' ? (ui.tab === 'voice' ? (here ? channelName(here) : 'Voice') : ui.tab === 'jams' ? 'Jams' : 'People') : inbox ? 'Direct messages' : `# ${ui.view.name}`
   );
 
   // --- the drawer (phones): ☰ or a swipe right from the left edge opens it; the scrim, a swipe left, Escape or a pick
@@ -176,11 +177,6 @@
   // picks in the drawer (or the sidebar on a computer)
   function pickChannel(name) {
     ui.view = { kind: 'channel', name };
-    ui.tab = 'chat';
-    closeDrawer();
-  }
-  function pickDm(id) {
-    ui.view = { kind: 'dm', with: id };
     ui.tab = 'chat';
     closeDrawer();
   }
@@ -308,6 +304,9 @@
   {#if ui.phone && ui.drawer}<div class="scrim drawer-scrim" onclick={closeDrawer} role="presentation"></div>{/if}
   <div class="drawer" class:open={ui.drawer} bind:this={drawer} inert={ui.phone && !ui.drawer} aria-label="Rooms and channels">
     <nav class="rail" aria-label="Rooms">
+      <button class="room-icon dms" class:here={inbox} aria-label={core.inbox.unread ? `Direct messages, ${core.inbox.unread} unread` : 'Direct messages'} title="Direct messages" onclick={openInbox}
+        ><Icon name="message-square" />{#if core.inbox.unread}<span class="badge room-mentions">{core.inbox.unread}</span>{/if}</button
+      >
       {#each saved.rooms as r (r.address)}
         <button
           class="room-icon"
@@ -334,18 +333,6 @@
           </li>
         {/each}
       </ul>
-      {#if core.chat.dms.length}
-        <h3>Direct messages</h3>
-        <ul>
-          {#each core.chat.dms as d (d.with)}
-            <li>
-              <button class="chan" class:here={!onCall && !inSong && dm?.with === d.with} class:unread={d.unread > 0} onclick={() => pickDm(d.with)}>
-                @ {d.name}{#if d.unread}<span class="badge">{d.unread}</span>{/if}
-              </button>
-            </li>
-          {/each}
-        </ul>
-      {/if}
       <h3>Voice channels</h3>
       <ul>
         {#each core.room.voiceChannels as c (c)}
@@ -375,7 +362,7 @@
     </aside>
   </div>
 
-  <div class="behind" class:calling={calling || inSong} inert={ui.phone && ui.drawer}>
+  <div class="behind" class:calling={calling || inSong || inbox} inert={ui.phone && ui.drawer}>
     <header class="top" class:bare={inSong}>
       {#if ui.phone}
         <button class="icon menu-btn" class:dot={news} bind:this={menuBtn} aria-label="Rooms and channels" aria-expanded={ui.drawer} onclick={openDrawer}><Icon name="menu" /></button>
@@ -384,7 +371,7 @@
       {#if !inSong}<h1 class="title" class:muted={roomMuted && !calling}>{#if calling}<Icon name={voiceIcon(here ?? ui.preview)} /> {channelName(here ?? ui.preview)}{:else}{#if ui.phone && ui.tab === 'voice' && here?.startsWith('jam:')}<Icon name="music" /> {/if}{title}{/if}{#if ui.phone && looks[session.address]?.name}<small class="title-room">{looks[session.address].name}</small>{/if}</h1>{/if}
       {#if calling && here}<span class="connected">Voice connected</span>{/if}
       {#if core.room.phase.kind === 'reconnecting'}<span class="pill" role="status">Reconnecting…</span>{/if}
-      {#if !inSong && (!ui.phone || ui.tab === 'chat')}
+      {#if !inSong && !(inbox && !calling) && (!ui.phone || ui.tab === 'chat')}
         <button class="icon" aria-label="Search" onclick={() => (searching = true)}><Icon name="search" /></button>
         <button class="icon" aria-label="More" onclick={() => (more = 'menu')}><Icon name="ellipsis" /></button>
       {/if}
@@ -393,7 +380,9 @@
     <main class="main">
       <!-- one Chat per conversation: its scroll, reply and edit never carry over to another -->
       {#if ui.phone && ui.tab === 'chat' && here}<ShareStage compact />{/if}
-      {#if ui.phone ? ui.tab === 'chat' : !calling && !inSong}{#key ui.view.kind === 'dm' ? `dm:${ui.view.with}` : `#${ui.view.name}`}<Chat />{/key}{/if}
+      {#if ui.phone ? ui.tab === 'chat' : !calling && !inSong}
+        {#if inbox}<Inbox />{:else}{#key ui.view.name}<Chat />{/key}{/if}
+      {/if}
       {#if ui.phone && ui.tab === 'voice'}<Voice />{/if}
       {#if calling}<Voice />{/if}
       {#if inSong}<Jams onback={() => ((ui.jam = false), (jams = true))} />{/if}
@@ -402,7 +391,7 @@
       {/if}
       {#if ui.phone && ui.tab === 'people'}<People />{/if}
     </main>
-    {#if !ui.phone && !calling && !inSong}<aside class="members"><People /></aside>{/if}
+    {#if !ui.phone && !calling && !inSong && !inbox}<aside class="members"><People /></aside>{/if}
 
     {#if here && !side}{@render voiceBar(false)}{/if}
 

@@ -33,7 +33,7 @@ fn id_of(v: &Value) -> Option<u64> {
 }
 
 /// The song's next id (one no room gives, from a hostile song, stays clear of `GONE`).
-fn next_of(song: &Value) -> u64 {
+pub(super) fn next_of(song: &Value) -> u64 {
     let next = num(song, "next").and_then(|f| id_of(&f.into()));
     next.unwrap_or(1).min(GONE / 2)
 }

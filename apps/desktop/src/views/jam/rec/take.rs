@@ -78,7 +78,7 @@ impl JamView {
             );
         }
         // a track of ours the room hasn't answered for: its number may turn out a friend's
-        if routes.iter().any(Option::is_some) && self.id_waits() {
+        if self.id_waits(routes.iter().flatten()) {
             return;
         }
         let locks = self.vm.open.as_ref().map_or_else(Vec::new, |o| o.locks.clone());

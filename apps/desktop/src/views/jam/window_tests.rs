@@ -44,6 +44,7 @@ pub(super) fn open(tracks: &Value) -> JamVm {
             movable: 0,
             moves: Vec::new(),
             since: 0,
+            next: 0,
         }),
         ..JamVm::default()
     }
@@ -2061,7 +2062,7 @@ fn a_track_the_room_hasnt_answered_for_is_not_duplicated_or_kept_armed(cx: &mut 
                 s.jam.update(cx, |j, _| {
                     j.rec.arms = vec![("mic".into(), Some(json!(2)))];
                     j.rec_save();
-                    (j.id_waits(), j.rec.save_due)
+                    (j.id_waits([&json!(2)]), j.rec.save_due)
                 })
             })
             .unwrap()
@@ -2072,4 +2073,70 @@ fn a_track_the_room_hasnt_answered_for_is_not_duplicated_or_kept_armed(cx: &mut 
     let due = h.window.update(cx, |s, _, cx| s.jam.read(cx).rec.save_due).unwrap();
     assert!(!due, "kept now");
     assert_eq!(waits(&h, cx), (false, false));
+}
+
+#[gpui::test]
+fn a_fader_drag_stays_on_its_track(cx: &mut TestAppContext) {
+    let two = json!([track(1, ""), track(2, "")]);
+    let (mut h, mut v) = jam_window("jam-fader-moves", &two, cx);
+    let put = |h: &Harness, v: &mut VisualTestContext, vm: JamVm| {
+        h.window
+            .update(v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(vm, cx)))
+            .unwrap();
+        draw(v);
+    };
+    let mut guessed = open(&two);
+    guessed.open.as_mut().unwrap().pending = 1;
+    put(&h, &mut v, guessed);
+    let at = v.debug_bounds("jam-volume-1").unwrap().center();
+    sent(&mut h);
+    v.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    draw(&mut v);
+    sent(&mut h);
+    let mut real = open(&json!([track(1, ""), track(2, "Bob"), track(3, "")]));
+    real.open.as_mut().unwrap().moves = vec![(1, [(2, 3)].into())];
+    put(&h, &mut v, real);
+    v.simulate_mouse_move(at + point(px(6.), px(0.)), MouseButton::Left, Modifiers::none());
+    let ops = jam_ops(&mut h, &mut v);
+    assert!(ops.iter().all(|o| o["track"] != json!(2)), "{ops:?}");
+}
+
+#[gpui::test]
+fn a_fader_drag_survives_a_friends_delete(cx: &mut TestAppContext) {
+    let (mut h, mut v) = jam_window(
+        "jam-fader-deleted",
+        &json!([track(1, ""), track(2, ""), track(3, "Bob")]),
+        cx,
+    );
+    draw(&mut v);
+    let at = v.debug_bounds("jam-volume-1").unwrap().center();
+    v.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    draw(&mut v);
+    sent(&mut h);
+    let vm = open(&json!([track(2, ""), track(3, "Bob")]));
+    h.window
+        .update(&mut v, |s, _, cx| s.jam.update(cx, |j, cx| j.set_vm(vm, cx)))
+        .unwrap();
+    draw(&mut v);
+    v.simulate_mouse_move(at + point(px(6.), px(0.)), MouseButton::Left, Modifiers::none());
+    let ops = jam_ops(&mut h, &mut v);
+    assert!(!ops.is_empty() && ops.iter().all(|o| o["track"] == json!(2)), "{ops:?}");
+}
+
+/// An unanswered edit holds up a take on a guessed track only: R works right after a fader is touched.
+#[gpui::test]
+fn only_a_guessed_track_waits(cx: &mut TestAppContext) {
+    let h = shell("jam-guess-waits", false, cx);
+    let mut vm = open(&json!([track(1, ""), track(2, "")]));
+    let o = vm.open.as_mut().unwrap();
+    (o.pending, o.next) = (1, 2);
+    set(&h, vm, cx);
+    let waits = h.window.update(cx, |s, _, cx| {
+        s.jam.update(cx, |j, _| {
+            j.rec.arms = vec![("mic".into(), Some(json!(1))), ("line".into(), Some(json!(2)))];
+            j.rec_save();
+            (j.id_waits([&json!(1)]), j.id_waits([&json!(2)]), j.rec.save_due)
+        })
+    });
+    assert_eq!(waits.unwrap(), (false, true, true));
 }

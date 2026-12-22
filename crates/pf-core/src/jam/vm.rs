@@ -98,6 +98,9 @@ pub struct SongVm {
     /// Which opening this is: the same song opened again is another, whose guesses start anew.
     #[serde(skip)]
     pub since: u64,
+    /// The room's next id: while edits wait, ours from here up are guesses.
+    #[serde(skip)]
+    pub next: u64,
     /// From this device's copy: edits wait for the room.
     pub offline: bool,
     /// Edits sent or waiting.

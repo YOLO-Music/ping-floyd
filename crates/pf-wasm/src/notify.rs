@@ -1,7 +1,7 @@
 //! The browser's host for pf-core's `Notifier` and the Saved list: the page says where the user looks and what they
 //! change, the core decides (DND, mutes, levels, the switches) and says what to show (`notifyAlerts`, `notifyVm`).
 //! Showing is the page's: a browser notification while the tab is away, an in-app toast otherwise, the title count.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use pf_core::notify::{MUTES, Notifier, Switch, View, read_all, title_of};
@@ -70,6 +70,8 @@ pub(crate) struct Host {
     url: Rc<RefCell<String>>,
     base: Rc<str>,
     cb: js_sys::Function,
+    /// The inbox's unread (#625): counted in the tab title beside the room's.
+    dms: Rc<Cell<u32>>,
 }
 
 impl Host {
@@ -83,6 +85,7 @@ impl Host {
             url: Rc::default(),
             base: base.into(),
             cb,
+            dms: Rc::default(),
         };
         let h = host.clone();
         spawn_local(async move {
@@ -105,7 +108,7 @@ impl Host {
         let n = self.n.borrow();
         let vm = n.vm(now());
         let mut v = serde_json::to_value(&vm).unwrap_or_default();
-        v["title"] = title_of(vm.title_count, &self.base).into();
+        v["title"] = title_of(vm.title_count + self.dms.get(), &self.base).into();
         v["switches"] = Switch::ALL
             .iter()
             .map(|s| json!({"key": s.key(), "label": s.label(), "on": n.switch(*s)}))
@@ -117,6 +120,12 @@ impl Host {
             .collect();
         v["songLevel"] = n.song_level().key().into();
         tell(&self.cb, "notifyVm", &v);
+    }
+
+    pub(crate) fn set_dms(&self, unread: u32) {
+        if self.dms.replace(unread) != unread {
+            self.emit();
+        }
     }
 
     pub(crate) fn looking(&self, json: &str) -> Result<(), JsError> {
@@ -194,8 +203,7 @@ impl LiteNotify {
             .into_values()
             .filter(|c| c.level != Level::Nothing && c.muted.is_none());
         let (unread, mentions) = loud.fold((0, 0), |(u, m), c| (u + c.unread, m + c.mentions));
-        // a DM always counts, as its alert goes through a mute (`alert_of`)
-        let unread = unread + chat.dms.iter().map(|d| d.unread).sum::<u32>();
+        // DMs count on the inbox's button, not on the room's
         let reads = read_all(chat);
         let v =
             json!({ "unread": unread, "mentions": mentions, "reads": reads.len(), "alerts": alerts, "refused": false });

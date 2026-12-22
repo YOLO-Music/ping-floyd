@@ -240,7 +240,7 @@ impl JamView {
         };
         let at = self.drop_at(self.geo.at(x.max(0.0)));
         // reading them takes a while: only onto a track whose id is the room's
-        if track.is_some() && self.id_waits() {
+        if self.id_waits(&track) {
             return cx.notify();
         }
         self.import(paths.paths(), at, track.as_ref(), cx);
