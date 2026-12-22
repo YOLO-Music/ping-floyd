@@ -8,7 +8,7 @@ use gpui::{
 use pf_core::inviting::{Inviter, Near, Plan, Step, near_people, plan, rooms_for};
 use pf_core::notify::Target;
 use pf_core::{AccountCommand, Command, PeopleVm, PersonVm, Phase, RoomVm, WaitingInvite, is_ours};
-use pf_proto::{MemberId, Presence};
+use pf_proto::MemberId;
 
 use super::Shell;
 use crate::palette::pal;
@@ -199,12 +199,17 @@ impl Shell {
         });
         self.announcer.say(&title);
         self.notify_view(cx);
-        let dnd = (self.me_person()).is_some_and(|p| p.presence == Some(Presence::Dnd));
-        if self.notify_ui.away() && !dnd {
+        if self.invite_alerts() {
             let body = format!("Open {} to answer", crate::APP_NAME);
             self.notify_ui.remind(&title, &body, Target::Room(session.to_owned()));
         }
         cx.notify();
+    }
+
+    /// Whether a new invite gets a desktop notification.
+    fn invite_alerts(&self) -> bool {
+        // our own setting, as every alert: with no room joined there's no row of ours to read it from
+        self.notify_ui.away() && !self.people_ui.me.me.status.dnd()
     }
 
     /// Invites left while we were away: the ones we're not showing yet.
@@ -354,4 +359,23 @@ pub(super) enum Slashed {
     Done,
     /// Said why not: it stays in the box.
     Refused,
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn do_not_disturb_holds_an_invites_notification_with_no_room_joined(cx: &mut TestAppContext) {
+        let h = super::super::harness::shell("invite-dnd", false, cx);
+        h.window
+            .update(cx, |s, _, _| {
+                s.notify_ui.core.view.away = true;
+                assert!(s.invite_alerts());
+                s.people_ui.me.me.status.presence = Some(pf_proto::Presence::Dnd);
+                assert!(!s.invite_alerts());
+            })
+            .unwrap();
+    }
 }

@@ -31,6 +31,7 @@ use super::call_model::{
 };
 use super::call_model::{RING_MS, RingVm, Ringing, can_add_voice, channel_menu, ring_vm, voice_link};
 use super::ears::{EarsPop, ears_vm};
+use super::people::now_ms;
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::{MenuItem, TextInput};
@@ -668,12 +669,6 @@ impl VoiceUi {
             );
         }
     }
-}
-
-pub(super) fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
 }
 
 #[cfg(test)]

@@ -2,8 +2,8 @@
 //! (`CommandOrControl+Shift+M`), how to show one, which are fit to take from every other app, the quick switcher's
 //! fuzzy ranking, a MIDI pedal's message as a binding, and the push-to-talk rule. No GPUI here, so all of it is tested.
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
@@ -343,9 +343,9 @@ impl Keys {
     /// Reads the file; a missing or broken one is the default (nothing bound).
     #[must_use]
     pub fn load(dir: &Path) -> Self {
-        fs::read_to_string(Self::file(dir))
+        crate::rooms::read_settled(&Self::file(dir))
             .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
+            .and_then(|t| serde_json::from_slice(&t).ok())
             .unwrap_or_default()
     }
 
@@ -355,10 +355,10 @@ impl Keys {
 
     /// Writes the file through a temp file and a rename.
     pub fn save(&self, dir: &Path) -> io::Result<()> {
-        let path = Self::file(dir);
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(io::Error::other)?)?;
-        fs::rename(&tmp, path)
+        crate::rooms::write_fresh(
+            &Self::file(dir),
+            &serde_json::to_vec_pretty(self).map_err(io::Error::other)?,
+        )
     }
 
     /// Binds the pedal message `id` to `action`; one message does one thing, so another action that had it lets go.
@@ -405,6 +405,8 @@ impl Keys {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    use std::fs;
+
     use super::*;
 
     #[allow(clippy::fn_params_excessive_bools)]

@@ -3,7 +3,7 @@ import App from './App.svelte';
 import { start } from './core.svelte.js';
 import { watchForCrash } from './crash.js';
 import './style.css';
-import './controls.css';
+import './ui/controls.css';
 import './appearance.js';
 
 watchForCrash();

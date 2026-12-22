@@ -51,6 +51,12 @@ impl Host {
         slot(&self.relay).as_ref().map(|r| r.addr.port())
     }
 
+    /// How many are in the hosted room, this computer's own window included.
+    #[must_use]
+    pub fn people(&self) -> usize {
+        slot(&self.relay).as_ref().map_or(0, pf_relay::Relay::people)
+    }
+
     /// Starting or stopping, until `settled` is called (the dialog shows it and ignores the switch).
     #[must_use]
     pub fn busy(&self) -> Option<Busy> {
