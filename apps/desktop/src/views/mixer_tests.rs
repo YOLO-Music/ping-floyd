@@ -100,7 +100,6 @@ fn reset_strip_is_pressed_twice_on_a_mic_too_and_says_why_it_waits_for_a_take(cx
     };
 
     click(&mut v, "name-0");
-    click(&mut v, "more-0");
     assert!(v.debug_bounds("take-first").is_none());
     click(&mut v, "reset-0");
     assert_eq!(reset(), 0, "the first press only asks");
@@ -223,16 +222,45 @@ fn a_strip_moves_by_its_grip_and_escape_puts_a_dragged_one_back(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn a_short_window_scrolls_rather_than_squashing_the_fader_under_open_settings(cx: &mut TestAppContext) {
-    let o = open("mixer-short", cx);
+fn a_strips_settings_open_beside_it_and_move_nothing(cx: &mut TestAppContext) {
+    let o = open("mixer-beside", cx);
     let mixer = o.window(cx);
     let mut v = VisualTestContext::from_window(mixer.into(), cx);
-    v.simulate_resize(size(px(900.), px(640.)));
+    for (w, h) in [(940., 750.), (680., 520.)] {
+        v.simulate_resize(size(px(w), px(h)));
+        v.run_until_parked();
+        let at = |v: &mut VisualTestContext| ["name-0", "fader-0", "name-1"].map(|e| v.debug_bounds(e).unwrap());
+        let before = at(&mut v);
+        click(&mut v, "name-0");
+        assert_eq!(at(&mut v), before, "{w}x{h}");
+        let panel = v.debug_bounds("settings-0").unwrap();
+        let fader = v.debug_bounds("fader-0").unwrap();
+        assert!(panel.left() >= fader.right(), "{w}x{h}: the level stays in sight");
+        assert!(panel.right() <= px(w) && panel.bottom() <= px(h) && panel.top() >= px(0.));
+        click(&mut v, "name-0");
+        assert!(v.debug_bounds("settings-0").is_none(), "its own name closes it");
+    }
+}
+
+#[gpui::test]
+fn a_small_window_shows_the_rows_that_fit(cx: &mut TestAppContext) {
+    let o = open("mixer-rows-fit", cx);
+    let mixer = o.window(cx);
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    v.simulate_resize(size(px(680.), px(520.)));
     v.run_until_parked();
-    let fader = |v: &mut VisualTestContext| v.debug_bounds("fader-0").unwrap().size.height;
-    let full = px(crate::widgets::fader::FADER_H);
+    for row in ["source-0", "well-0", "rack-0", "pan-0"] {
+        let b = v.debug_bounds(row).unwrap_or_else(|| panic!("no {row}"));
+        assert!(b.bottom() <= v.debug_bounds("fader-0").unwrap().top(), "{row}");
+    }
+    assert!(v.debug_bounds("fader-0").unwrap().bottom() <= px(520.));
+    // too short for the pan under two slots: it's in the strip's settings
+    v.simulate_resize(size(px(680.), px(480.)));
+    v.run_until_parked();
+    assert!(v.debug_bounds("rack-0").is_some());
+    assert!(v.debug_bounds("pan-0").is_none());
     click(&mut v, "name-0");
-    assert_eq!(fader(&mut v), full);
+    assert!(v.debug_bounds("pan-0").is_some());
 }
 
 #[gpui::test]
@@ -440,6 +468,10 @@ fn a_strips_device_is_picked_on_it_says_when_its_unplugged_and_is_locked_during_
     assert!(v.debug_bounds("source-state-0: Pick your mic").is_some());
     click(&mut v, "source-0");
     assert!(v.debug_bounds("Studio Mic, unplugged").is_some());
+    // its button closes it: the press isn't also taken as one outside, which would open it again
+    click(&mut v, "source-0");
+    assert!(v.debug_bounds("Studio Mic, unplugged").is_none());
+    click(&mut v, "source-0");
     click(&mut v, "Input 1: use Studio Mic");
     assert_eq!(picks(), [C::StripDevice { strip, id: "b".into() }]);
 
@@ -469,12 +501,12 @@ fn a_strips_device_is_picked_on_it_says_when_its_unplugged_and_is_locked_during_
     click(&mut v, "source-0");
     assert!(v.debug_bounds("Input 1: use Webcam").is_none());
 
-    // a short window reaches it through the strip's settings
+    // too short for its row: it's reached through the strip's settings
     m.apply(C::Taking(false), &st);
     tx.send(m.vm()).unwrap();
-    v.simulate_resize(size(px(640.), px(440.)));
+    v.simulate_resize(size(px(640.), px(340.)));
     v.run_until_parked();
-    assert!(v.debug_bounds("source-0").is_none_or(|b| b.size.height == px(0.)));
+    assert!(v.debug_bounds("source-0").is_none());
     click(&mut v, "name-0");
     click(&mut v, "source-0");
     click(&mut v, "Input 1: use Webcam");

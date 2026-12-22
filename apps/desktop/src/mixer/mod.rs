@@ -175,8 +175,6 @@ pub struct MixerWindow {
     scenes: Option<scenes::Scenes>,
     /// Save a strip preset with its fader, pan, name and colour.
     pub(crate) looks: bool,
-    /// The open strip settings show their ⋯ menu: presets and Reset strip.
-    pub(crate) more: bool,
     /// The Low latency strip whose Reset was pressed once.
     pub(crate) resetting: Option<StripId>,
     device_said: Option<String>,
@@ -193,8 +191,8 @@ pub struct MixerWindow {
     root: gpui::FocusHandle,
     /// What was open at the last draw.
     pub(crate) shown: Shown,
-    /// Where the open mic list's button is, so only a press on it is kept from reaching it.
-    pub(crate) source_at: Rc<std::cell::Cell<Bounds<gpui::Pixels>>>,
+    /// Where the button of the open mic list or settings is, so only a press on it is kept from reaching it.
+    pub(crate) opener_at: Rc<std::cell::Cell<Bounds<gpui::Pixels>>>,
     /// Add input's button: it isn't drawn while its chooser is, so its handle is kept here.
     add_focus: gpui::FocusHandle,
     /// How far the lane scrolls each frame while a dragged strip is at its edge.
@@ -422,10 +420,9 @@ impl MixerWindow {
             scenes_focus: FocusRule::new(cx),
             root: cx.focus_handle(),
             device_said,
-            more: false,
             resetting: None,
             shown: Shown::default(),
-            source_at: Rc::default(),
+            opener_at: Rc::default(),
             add_focus: cx.focus_handle().tab_stop(true),
             edge: 0.0,
             drops: (0, 0, 0),
@@ -766,7 +763,6 @@ impl MixerWindow {
     pub(crate) fn toggle(&mut self, open: Open, cx: &mut Context<Self>) {
         self.open = (self.open != Some(open)).then_some(open);
         self.name = None;
-        self.more = false;
         self.resetting = None;
         cx.notify();
     }
@@ -1180,7 +1176,7 @@ impl Render for MixerWindow {
                 .children(song)
                 .child(add);
             mixer.child(console(
-                self.open.is_some(),
+                self.grows(),
                 compact,
                 crate::widgets::scroll_tracked("lane-bar", &self.lane, lane),
                 Some(self.render_output(compact, cx)),
@@ -1402,16 +1398,23 @@ fn add_input(
 }
 
 impl MixerWindow {
+    /// A slot's menu or picker is open in a strip, which grows with it. (Settings and the mic list lie over the
+    /// console.)
+    pub(super) fn grows(&self) -> bool {
+        matches!(self.open, Some(Open::Actions(_) | Open::Picker(_)))
+    }
+
     /// Every fader's height in this window, so strips with more rows don't get shorter faders than their neighbours.
     fn fader_height(&self, window: &Window) -> f32 {
-        // with a strip's settings open the console grows past the window and scrolls instead
-        if self.open.is_some() {
+        // with a slot's menu open the console grows past the window and scrolls instead
+        if self.grows() {
             return fader::FADER_H;
         }
         // what the tallest strip has besides its fader, measured at 100%: title bar, toolbar, head, rows, pan, readout,
         // foot. The rows are in rems, so it grows with the zoom.
         let rest = if strip::compact(window) {
-            300.
+            // title bar, toolbar, head, peak, foot, and the rows that fit
+            220. + self.compact_fit(window).1
         } else {
             let slots = self.vm.strips.iter().map(|s| s.slots_shown).max().unwrap_or(1);
             495. + 28. * slots.saturating_sub(1) as f32
@@ -1619,8 +1622,8 @@ fn lane(compact: bool) -> gpui::Stateful<gpui::Div> {
 }
 
 /// The console under the header: the lane and the pinned strip, as tall as the window (the faders shrinking to fit),
-/// never below what the strips need (then it scrolls). `open`: with a strip's settings or a slot's list, it grows past
-/// the window instead.
+/// never below what the strips need (then it scrolls). `open`: with a slot's menu or picker, it grows past the window
+/// instead.
 fn console(
     open: bool,
     compact: bool,
@@ -1669,6 +1672,26 @@ mod tests {
             let ratio = crate::palette::contrast(pf_core::people::ink_on(c), c);
             assert!(ratio >= 4.5, "{name}: {ratio}");
         }
+    }
+
+    #[test]
+    fn a_compact_strip_shows_as_many_rows_as_fit_in_order() {
+        let shown = |height, slots| strip::compact_rows(height, slots).0;
+        // mic, noise and gate, effects, pan
+        for (height, rows) in [
+            (300., 0),
+            (347., 0),
+            (348., 1),
+            (388., 2),
+            (424., 3),
+            (462., 4),
+            (520., 4),
+        ] {
+            assert_eq!(shown(height, 1), rows, "{height}");
+        }
+        // a taller rack drops the pan sooner, then itself
+        assert_eq!(shown(462., 2), 3);
+        assert_eq!(shown(520., 6), 2);
     }
 
     #[test]
