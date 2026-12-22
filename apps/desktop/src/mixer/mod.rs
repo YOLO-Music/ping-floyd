@@ -16,6 +16,7 @@ pub(crate) use song::plays_for_picker;
 mod strip;
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -829,6 +830,81 @@ pub(crate) fn sends(
     }
 }
 
+/// One device of a picker: its name (wrapping: it's what tells devices apart), a note under it, the one in use lit.
+pub(crate) fn device_row(
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    name: String,
+    note: String,
+    picked: bool,
+) -> gpui::Stateful<gpui::Div> {
+    menu_face(id, label)
+        .role(Role::RadioButton)
+        .aria_toggled(if picked {
+            accesskit::Toggled::True
+        } else {
+            accesskit::Toggled::False
+        })
+        .h_auto()
+        .py_1()
+        .flex_col()
+        .items_start()
+        .gap_0()
+        .when(picked, |d| d.bg(look::tint(pal().accent, 0.3)))
+        .child(div().w_full().child(name))
+        .child(
+            div()
+                .text_size(gpui::rems(10. / 16.))
+                .text_color(rgb(pal().muted))
+                .child(note),
+        )
+}
+
+/// Where a picker sends its pick: the mixer's window or the shell.
+pub(crate) type SendTo = Rc<dyn Fn(MixerCommand, &mut App)>;
+
+/// The Output setting, the same wherever it shows (the mixer's Output and You hear strips, User settings): every device
+/// friends can play on, the one in use lit, and why it isn't the one picked or can't change.
+pub(crate) fn output_list(vm: &MixerVm, send: &SendTo) -> gpui::Stateful<gpui::Div> {
+    let note = |text: String, color: u32| {
+        div()
+            .text_size(gpui::rems(11. / 16.))
+            .text_color(rgb(color))
+            .child(text)
+    };
+    let rows = vm.output_devices.iter().enumerate().map(|(i, d)| {
+        let pick = Some(d.id.clone()).filter(|id| !id.is_empty());
+        let send = send.clone();
+        take_locked(
+            device_row(
+                ("output-device", i),
+                d.label.clone(),
+                d.name.clone(),
+                d.detail.clone(),
+                d.picked,
+            ),
+            vm.taking,
+            move |_, _, cx| send(MixerCommand::OutputDevice(pick.clone()), cx),
+        )
+    });
+    div()
+        .id("output-devices")
+        .role(Role::RadioGroup)
+        .aria_label("Which device you hear friends on")
+        .flex()
+        .flex_col()
+        .gap(gpui::rems(2. / 16.))
+        .children(rows)
+        .when(vm.output_devices.is_empty(), |d| {
+            let text = vm.devices_text.clone().unwrap_or_else(|| "No output device".into());
+            d.child(note(text, pal().muted))
+        })
+        .when(vm.taking, |d| {
+            d.child(note("Stop the take to change the output".into(), pal().muted))
+        })
+        .children(vm.output_problem.clone().map(|p| note(p, look::ink(AMBER))))
+}
+
 /// `e` with its click, or shown off while a take runs (core refuses then too).
 pub(crate) fn take_locked<E>(e: E, taking: bool, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> E
 where
@@ -1104,6 +1180,7 @@ impl Render for MixerWindow {
                 self.open.is_some(),
                 compact,
                 crate::widgets::scroll_tracked("lane-bar", &self.lane, lane),
+                Some(self.render_output(compact, cx)),
                 self.render_master(self.fader_height(window), compact, cx),
             ))
         };
@@ -1340,6 +1417,25 @@ impl MixerWindow {
     }
 
     #[allow(clippy::too_many_lines)] // the bus strip's element tree
+    /// Where friends, Hear and Solo play: beside To call, as a console's output strip.
+    fn render_output(&self, compact: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let this = cx.weak_entity();
+        let list = output_list(
+            &self.vm,
+            &(Rc::new(move |c, cx: &mut App| {
+                this.update(cx, |m, _| m.send(c)).ok();
+            }) as SendTo),
+        );
+        let scrolled = div()
+            .id("output-list")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .child(list);
+        pinned("output", "Output", compact, (look::LED_LISTEN, look::LED_LISTEN))
+            .child(crate::widgets::scroll("output-bar", scrolled))
+    }
+
     fn render_master(&self, height: f32, compact: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let this = &cx.weak_entity();
         let m = &self.vm.master;
@@ -1525,6 +1621,7 @@ fn console(
     open: bool,
     compact: bool,
     lane: crate::widgets::Scrollbar,
+    output: Option<gpui::Stateful<gpui::Div>>,
     pinned: gpui::Stateful<gpui::Div>,
 ) -> crate::widgets::Scrollbar {
     let rows = div()
@@ -1541,6 +1638,7 @@ fn console(
                 .min_h(px(if compact { ROWS_COMPACT } else { ROWS_MIN }))
                 .flex()
                 .child(lane)
+                .children(output)
                 .child(pinned),
         );
     crate::widgets::scroll("rows-bar", rows)

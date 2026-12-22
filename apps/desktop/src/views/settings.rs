@@ -547,7 +547,14 @@ impl Shell {
             voice = voice.child(hint);
         }
         voice = voice
-            .child(quiet("open-mixer", "Open the mixer").on_click(click(this, Self::show_mixer)))
+            .child(titled(
+                "output-help",
+                "Output",
+                "Where you hear friends, and your own Hear and Solo.",
+            ))
+            .child(self.output_setting())
+            // in a row, so it's as wide as its words
+            .child(div().flex().child(quiet("open-mixer", "Open the mixer").on_click(click(this, Self::show_mixer))))
             .child(switch(
                 "max-all",
                 "Max everything",
@@ -594,11 +601,12 @@ impl Shell {
             voice = voice.child("Overlay corner").child(corners);
         }
         let t = this.clone();
-        let updates = card("Updates")
-            .child(self.version_text())
-            .child(update_box(&self.update, move |_, cx| {
+        let updates = card("Updates").child(self.version_text()).child(
+            update_box(&self.update, move |_, cx| {
                 t.update(cx, Self::press_update).ok();
-            }));
+            })
+            .items_start(),
+        );
         div()
             .flex()
             .flex_col()
@@ -607,6 +615,16 @@ impl Shell {
             .child(voice)
             .child(updates)
             .into_any_element()
+    }
+
+    fn output_setting(&self) -> impl IntoElement + use<> {
+        let commands = self.mixer.commands.clone();
+        crate::mixer::output_list(
+            &self.mixer.vm.borrow(),
+            &(std::rc::Rc::new(move |c, _: &mut gpui::App| {
+                let _ = commands.send(c);
+            }) as crate::mixer::SendTo),
+        )
     }
 
     /// Opens the mixer, or raises it when it's open (the Mixer button by your name closes it instead).

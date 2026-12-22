@@ -784,6 +784,8 @@ pub struct Mixer {
     engine_problem: Option<String>,
     /// Where friends and Hear play: the device picked (its id), if not the one the strips run on. Saved.
     output_pick: Option<String>,
+    /// Its name, to say which device is unplugged. Saved.
+    output_name: Option<String>,
     output_problem: Option<String>,
     /// Why each aux slot's app doesn't play.
     app_problems: [Option<String>; AUX],
@@ -875,6 +877,7 @@ impl Mixer {
             devices: None,
             device: Device::default(),
             output_pick: st.get("monitorDevice").filter(|d| !d.is_empty()),
+            output_name: st.get("monitorDeviceName").filter(|d| !d.is_empty()),
             output_problem: None,
             app_problems: Default::default(),
             sent: Sent::default(),
