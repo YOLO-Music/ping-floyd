@@ -195,6 +195,23 @@ impl Shell {
                     c.no = "Keep them";
                 }
             }
+            AccountEvent::AskSignOutUnsaved => {
+                let (yes, no) = (self.acct.tx.clone(), self.acct.tx.clone());
+                self.ask_or(
+                    "The racks you saved haven't reached your account yet. Sign out and lose that save?",
+                    "Sign out anyway",
+                    move |_, _| {
+                        drop(yes.send(AccountCommand::SignOutUnsaved(true)));
+                    },
+                    Some(Box::new(move |_, _| {
+                        drop(no.send(AccountCommand::SignOutUnsaved(false)));
+                    })),
+                    cx,
+                );
+                if let Some(c) = self.confirm.as_mut() {
+                    c.no = "Stay signed in";
+                }
+            }
             // a recovery code is shown once: copied for you, since text here can't be selected
             AccountEvent::Recovery { code, reload } => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));

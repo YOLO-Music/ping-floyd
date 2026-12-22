@@ -60,6 +60,8 @@ pub enum AccountCommand {
     },
     /// The answer to [`AccountEvent::AskRemoveSecrets`].
     RemoveSecrets(bool),
+    /// The answer to [`AccountEvent::AskSignOutUnsaved`]: sign out although they're lost.
+    SignOutUnsaved(bool),
     /// Sign out one device from the list (this one: as [`AccountCommand::SignOut`]).
     SignOutDevice(String),
     /// Load the devices list, how the account signs in, and Server access.
@@ -104,6 +106,8 @@ pub enum AccountEvent {
     /// "Also remove your rooms, admin keys and jam key from this device?" `some_stay`: add "Rooms and admin keys only on
     /// this device stay, so you don't lose admin."
     AskRemoveSecrets { some_stay: bool },
+    /// "The racks you saved haven't reached your account. Sign out and lose that save?"
+    AskSignOutUnsaved,
     /// The recovery code: show it once (monospace, Copy, I saved it). `reload`: settings came from the account too, so
     /// after I saved it do what `SettingsChanged` says (today's reload waits for the code).
     Recovery { code: String, reload: bool },
@@ -427,12 +431,20 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         let waited = self.stamps.values().any(|s| s.up);
         if self.wait > 0 {
             self.wait -= 1;
-        } else if waited {
-            self.push().await;
+        } else if waited && let Some(doc) = self.push().await {
+            self.take(&doc);
+        }
+        // the racks panel was opened
+        if self.api.st.get("racksPull").is_some() {
+            self.api.st.remove("racksPull");
+            if let Ok(a) = self.settings(json!({})).await {
+                self.take(&a.settings);
+            }
         }
         if sync::scan(&self.api.st, &mut self.stamps, self.clock.now_ms()) {
             self.save_stamps();
         }
+        self.settle_racks();
     }
 
     /// Waits for the UI's answer to a question; other commands meanwhile run after this action.
@@ -441,7 +453,11 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         self.publish();
         loop {
             match self.cmds.recv().await {
-                Some(AccountCommand::AddRooms(yes) | AccountCommand::RemoveSecrets(yes)) => return yes,
+                Some(
+                    AccountCommand::AddRooms(yes)
+                    | AccountCommand::RemoveSecrets(yes)
+                    | AccountCommand::SignOutUnsaved(yes),
+                ) => return yes,
                 Some(c) => self.later.push_back(c),
                 None => return false,
             }
@@ -458,6 +474,8 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             "syncSkip",
             "racks",
             "racksTaken",
+            "racksSaving",
+            "racksPull",
             // what this account last held; `:more`, the lists' overflow, stays: it may be only here
             "scenes:base",
             "stripPresets:base",

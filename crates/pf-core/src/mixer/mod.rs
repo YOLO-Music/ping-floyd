@@ -798,6 +798,8 @@ pub struct Mixer {
     presets: Vec<Json>,
     /// The account's effect racks, while its server keeps them.
     account_racks: Option<RacksVm>,
+    /// A save of the racks not yet on the server: what to say after its status.
+    racks_saving: Option<String>,
     /// Plug-in names saved with them, for one not installed here.
     rack_names: std::collections::BTreeMap<String, String>,
     /// The mix's fingerprint as last saved or loaded as a scene.
@@ -908,6 +910,7 @@ impl Mixer {
             scenes: Vec::new(),
             presets: Vec::new(),
             account_racks: None,
+            racks_saving: None,
             rack_names: std::collections::BTreeMap::new(),
             last_scene: None,
             scene_status: None,

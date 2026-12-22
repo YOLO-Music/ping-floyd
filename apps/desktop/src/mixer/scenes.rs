@@ -55,7 +55,7 @@ impl MixerWindow {
                 confirm: None,
                 confirm_racks: None,
             });
-            self.send(C::Scene(S::Look));
+            self.send(C::Scene(S::Open));
         }
         cx.notify();
     }

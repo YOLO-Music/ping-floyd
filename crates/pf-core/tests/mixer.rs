@@ -3622,3 +3622,30 @@ fn a_fresh_strip_on_a_mic_with_no_outputs_plays_friends_on_the_default_output() 
         "{changes:?}"
     );
 }
+
+#[test]
+fn saved_is_said_only_once_the_account_says_so() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    st.set("racksOffered", "1");
+    let mut m = Mixer::load(&st);
+    let status = |m: &Mixer| m.vm().scene_status.unwrap();
+    m.apply(C::Scene(S::Open), &st);
+    assert_eq!(
+        st.get("racksPull"),
+        Some("1".into()),
+        "the panel asks what the account holds"
+    );
+    m.apply(C::Scene(S::SaveRacks), &st);
+    assert!(status(&m).starts_with("Saving your racks"), "{}", status(&m));
+    st.set("racksSaving", "No connection.");
+    m.apply(C::Scene(S::Look), &st);
+    assert!(
+        status(&m).contains("aren't saved yet. No connection."),
+        "{}",
+        status(&m)
+    );
+    st.set("racksSaving", "saved");
+    m.apply(C::Scene(S::Look), &st);
+    assert_eq!(status(&m), "Saved your racks to your account");
+}
