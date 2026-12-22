@@ -237,13 +237,28 @@ fn the_calls_room_is_a_background_room_on_its_own_connection(cx: &mut TestAppCon
             typing: Vec::new(),
             pins: Vec::new(),
         }],
+        songs: vec![ChannelVm {
+            name: "jam:s1".into(),
+            unread: 1,
+            was: None,
+            topic: String::new(),
+            messages: Vec::new(),
+            read: Ms(0),
+            mentions: 1,
+            typing: Vec::new(),
+            pins: Vec::new(),
+        }],
         ..ChatVm::default()
     });
     cx.run_until_parked();
     h.window
         .update(cx, |s, _, cx| {
             assert!(s.lite_live("room-a"));
-            assert!(s.lite_pill("room-a").0, "its unread shows in the rail");
+            assert_eq!(
+                s.lite_pill("room-a"),
+                (true, 1),
+                "unread and a song chat's mention show in the rail"
+            );
             s.lite_sync(cx);
             s.lite_restart(cx);
             assert!(s.lite_live("room-a"));

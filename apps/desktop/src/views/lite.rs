@@ -305,9 +305,8 @@ impl Shell {
         let Some(s) = self.lite.sessions.get_mut(key).filter(|s| s.epoch == epoch) else {
             return false;
         };
-        s.channels = chat
-            .channels
-            .iter()
+        // song chats too, for the rail's count; only channels are alerted below
+        s.channels = (chat.channels.iter().chain(&chat.songs))
             .map(|c| (c.name.clone(), c.unread, c.mentions))
             .collect();
         tracing::info!(

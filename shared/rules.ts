@@ -1676,10 +1676,12 @@ const newTrack = (song, name, me, sound?) => ({
 });
 // a song after jamAdd changed a region (a bounce, a retake into a folder): its notes settled
 const withNotes = (old, s) => (old.comments ? { ...s, comments: settle(old, s.tracks, old.comments) } : s);
+// what an upload changed: what jamDone saves and frees, or why it couldn't
+type JamAdded = { error?: string; song?: any; songs?: any[]; take?: boolean; freed?: any[]; trash?: any[] };
 // The bytes of an upload (from jamChange) arrived and were stored as blob: { song } with the new clip (in its track, or
 // a new one if it went meanwhile; into: as new lanes of that clip, or a clip of its own if it went or is full), or
 // { error } (the song went, or the room filled up meanwhile: the server deletes the blob).
-function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps }: JamCaps & { now?: number } = {}) {
+function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps }: JamCaps & { now?: number } = {}): JamAdded {
   const song = songs.find((s) => s.id === up.song);
   if (!song) return { error: 'That song is gone.' };
   if (song.editors === 'creator' && !up.editor) return { error: CLOSED };
