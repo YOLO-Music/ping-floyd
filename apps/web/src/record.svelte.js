@@ -1,7 +1,8 @@
 // Recording a take in the browser (#868): one mic, one armed track, a count-in, and the take lands on the timeline as a
 // desktop take does (the record lock, the room's upload ticket, its place from pf-core). Nothing is processed: echo
 // cancellation, noise suppression and AGC are off. The take is on this device (take-store.js) until the room has it.
-import { core, send, session, myVoice, me } from './core.svelte.js';
+// The call's mic is pf-core's business: it mutes you on the take's lock and unmutes at its end, as on desktop.
+import { core, send, session } from './core.svelte.js';
 import { player, audio, playTake, pause, beforeRelease } from './jam-play.svelte.js';
 import { takeStart, takePlace } from './pkg/pf_wasm.js';
 import * as store from './take-store.js';
@@ -86,8 +87,10 @@ export async function record() {
   const track = song.tracks.find((t) => t.id === rec.arm.track);
   rec.state = 'starting';
   rec.status = '';
+  navigator.storage?.persist?.().catch(() => {});
   let input = null;
   let release = null;
+  let t = null;
   // the mic prompt and the lock take a while: leaving the song meanwhile starts nothing
   const stillHere = () => {
     if (core.jam.open?.id !== song.id) throw new Error('The song was closed.');
@@ -108,17 +111,16 @@ export async function record() {
     release = await hold(id);
     const meta = { id, room: session.url, song: song.id, songName: song.name, track: track?.id ?? null, trackName: track?.name ?? 'a new track', clips: (track?.clips ?? []).filter((c) => !c.notes).map((c) => ({ id: c.id, start: c.start, length: c.length })), at: at.at, loop, rate: ctx.sampleRate, head: null, frames: 0, latency: 0, ts: Date.now() };
     await store.putTake(meta); // refused (a full or private browser): no take that couldn't be kept
-    const t = (take = { meta, input, release, n: 0, t0: null, writes: Promise.resolve(), early: [], mutedHere: false });
+    t = take = { meta, input, release, n: 0, got: 0, t0: null, writes: Promise.resolve(), early: [] };
     input.on((c) => chunk(t, c));
     input.lost.onended = () => stop('The mic went away. ');
-    // a take mutes you in the call, as desktop's does: friends don't hear it twice
-    if (myVoice() && !me()?.muted) (t.mutedHere = true), send('setMic', { muted: true, deafened: !!me()?.deafened });
-    t.t0 = await playTake(at.from / RATE, at.lead / RATE, at.at / RATE - (rec.countIn * bar) / RATE, at.at / RATE);
+    t.t0 = await playTake(at.from / RATE, at.lead / RATE, at.at / RATE - (rec.countIn * bar) / RATE, at.at / RATE, () => !t.stopped);
+    if (t.stopped) return; // while it was starting: stop() has it
     meta.latency = Math.round((rec.latency ?? ctx.outputLatency + ctx.baseLatency + input.latency) * RATE);
-    if (take !== t) return; // stopped while it was starting
     t.early.splice(0).forEach((c) => chunk(t, c));
     rec.state = 'recording';
   } catch (e) {
+    if (t?.stopped) return;
     await input?.close();
     release?.();
     if (take) store.dropTake(take.meta.id).catch(() => {});
@@ -134,26 +136,31 @@ function chunk(t, c) {
   if (t.t0 === null) return void t.early.push(c); // the song isn't scheduled yet
   const m = t.meta;
   m.head ??= Math.round((t.t0 + m.at / RATE) * m.rate) - c.frame; // the file's frame where the record point was played
-  m.frames += c.pcm.length;
+  t.got += c.pcm.length;
   const n = t.n++;
-  t.writes = t.writes.then(() => Promise.all([store.putChunk(m.id, n, c.pcm), store.putTake($state.snapshot(m))])).catch((e) => {
+  t.writes = t.writes.then(async () => {
+    if (t.failed) return; // a later one would leave a hole, and everything after it would land early
+    await store.putChunk(m.id, n, c.pcm);
+    m.frames += c.pcm.length;
+    await store.putTake($state.snapshot(m));
+  }).catch((e) => {
     t.failed = e?.message || 'the browser stopped keeping it';
     stop("This browser couldn't keep more of the take. ");
   });
-  if (m.frames >= MAX_FRAMES) stop('That is as long as one take can be. ');
+  if (t.got >= MAX_FRAMES) stop('That is as long as one take can be. ');
 }
 
 /** Stop and send the take. Safe to call twice, and when nothing records. */
 export function stop(why = '') {
   if (stopping || !take) return stopping ?? Promise.resolve();
   const t = take;
+  t.stopped = true;
   rec.state = 'saving';
   return (stopping = (async () => {
     await t.input.close();
     await t.writes;
     pause();
     send('jam', 'Unlock');
-    if (t.mutedHere) send('setMic', { muted: false, deafened: !!me()?.deafened });
     take = null;
     await t.release();
     rec.state = '';

@@ -331,10 +331,11 @@ export async function play() {
 
 /** For a take (the context is running): the song from `from` s after `lead` s of the click alone, clicking from
  *  `countFrom` up to the record point. The context time of the song's 0. */
-export async function playTake(from, lead, countFrom, point) {
+export async function playTake(from, lead, countFrom, point, alive) {
   const mine = gen;
   await load();
   if (mine !== gen) throw new Error('The song was closed.');
+  if (!alive()) return null; // the take was stopped while its song loaded
   player.take = true;
   player.playing = true;
   player.pos = from;

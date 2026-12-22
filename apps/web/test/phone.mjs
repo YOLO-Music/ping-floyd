@@ -231,9 +231,12 @@ const { client } = createRequire(import.meta.url)('../../../server/test-client.j
 // buffers each open a little differently: 0 to 9 ms of error that is the loopback's, not the app's.) ---
 const LOOPBACK = `const connect = AudioNode.prototype.connect;
   AudioNode.prototype.connect = function (to, ...a) { if (this.context.__loop && to === this.context.destination) connect.call(this, this.context.__loop); return connect.call(this, to, ...a); };
-  navigator.mediaDevices.getUserMedia = async (k) => { window.__gum = k; const c = __ctx.findLast((x) => x.state !== 'closed'); c.__loop ??= new DelayNode(c, { delayTime: 0.08 }); const out = c.createMediaStreamDestination().stream; out.__loop = true; return out; };
-  const source = AudioContext.prototype.createMediaStreamSource;
-  AudioContext.prototype.createMediaStreamSource = function (stream) { if (!stream.__loop) return source.call(this, stream); const g = new GainNode(this); connect.call(this.__loop, g); return g; };`;
+  const on = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'onmessage');
+  Object.defineProperty(WebSocket.prototype, 'onmessage', { get: on.get, set(f) { on.set.call(this, f && ((e) => (window.__lag && String(e.data).includes('"muted":true') ? setTimeout(() => f.call(this, e), __lag) : f.call(this, e)))); } });
+  const realGum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia = async (k) => { if (window.__call || k?.audio?.channelCount !== 1 || k.audio.echoCancellation !== false) return realGum(k); window.__gum = k; const c = new AudioContext(); const out = c.createMediaStreamDestination().stream; c.close(); out.__loop = true; window.__take = out; return out; };
+  const realSource = AudioContext.prototype.createMediaStreamSource;
+  AudioContext.prototype.createMediaStreamSource = function (stream) { if (!stream.__loop) return realSource.call(this, stream); this.__loop ??= new DelayNode(this, { delayTime: 0.08 }); const g = new GainNode(this); connect.call(this.__loop, g); return g; };`;
 async function recording() {
   const room = `rec${Date.now().toString(36)}`;
   const r = await page(false, chromes[1]);
@@ -370,6 +373,97 @@ async function recording() {
   await click(back, '[aria-label="Back to songs"]');
   await clipsNow((c) => c.some((x) => x.lanes?.length === 4));
   check('record: leaving the song mid-take stops it and sends it', true);
+  // starting and failing: in a call, with takes that can be made slow or not come at all
+  const q = await page(false, chromes[1]);
+  await q.send('Page.addScriptToEvaluateOnNewDocument', { source: LOOPBACK });
+  const fresh = async (blobs) => {
+    await q.go(SITE);
+    await join(q, room, 'max');
+    await q.until(`return !!$('.composer textarea')`, 15000);
+    await q.evaluate(`const f = fetch; window.__post = 1; window.fetch = async (u, o) => {
+      if (String(u).includes('/jam/blob/')) { if (${JSON.stringify(blobs)} === 'fail') return new Response('', { status: 500 }); if (${JSON.stringify(blobs)} === 'slow') { window.__slow = (window.__slow || 0) + 1; await new Promise((r) => setTimeout(r, 4000)); window.__slow--; } }
+      if (o?.method === 'POST' && String(u).includes('/jam/') && !window.__post) throw new TypeError('offline');
+      return f(u, o); }`);
+    await q.evaluate(`window.__call = 1`); // the call's mic is Chrome's fake device
+    await clickText(q, '.sidebar .chan', 'lounge');
+    await q.until(`return $$('.main button').some((b) => b.textContent.includes('Join'))`, 5000);
+    await clickText(q, '.main button', 'Join');
+    check('record: (fixture) in the call', await q.until(`return !!$('.voice-bar')`, 10000), await q.evaluate(`return $('.sidebar').textContent`));
+    await sleep(1500);
+    await q.evaluate(`window.__call = 0`);
+    await clickText(q, '.sidebar .chan', 'Jam room');
+    await q.until(`return /Demo tape/.test($('.songs')?.textContent)`, 10000);
+    await clickText(q, '.song-row', 'Demo tape');
+    await q.until(`return !!$('.track .lamp.arm')`, 10000);
+    await arm(q);
+  };
+  const muted = () => q.evaluate(`return !!$('.me-row [aria-label="Unmute"]')`);
+  const recording_ = () => q.until(`return /Stop/.test($('.rec-button')?.textContent)`, 10000);
+  await fresh('fail');
+  await q.evaluate(`window.__lag = 1500`);
+  await clickText(q, '.recorder .chip', 'Record');
+  await q.until(`return /didn't download/.test($('.recorder')?.textContent)`, 10000);
+  await sleep(1500);
+  check('record: a start that fails leaves your mic in the call as it was', !(await muted()), await q.evaluate(`return $('.recorder')?.textContent`));
+  await fresh('');
+  await q.evaluate(`window.__lag = 1500`);
+  await clickText(q, '.recorder .chip', 'Record');
+  await recording_();
+  check('record: a take mutes you in the call', await q.until(`return !!$('.me-row [aria-label="Unmute"]')`, 5000));
+  await sleep(3500);
+  await clickText(q, '.recorder .chip', 'Stop');
+  check('…and its end unmutes you', await q.until(`return !!$('.me-row [aria-label="Mute"]')`, 5000));
+  await q.until(`return !$('.pending') && !$('.rec-button')?.disabled`, 10000);
+  await clickText(q, '.recorder .chip', 'Record');
+  await recording_();
+  await q.until(`return !!$('.me-row [aria-label="Unmute"]')`, 5000);
+  await q.evaluate(`$('.me-row [aria-label="Unmute"]').click()`);
+  await q.until(`return !!$('.me-row [aria-label="Mute"]')`, 5000);
+  await q.evaluate(`$('.me-row [aria-label="Mute"]').click()`);
+  await sleep(3000);
+  await clickText(q, '.recorder .chip', 'Stop');
+  await sleep(1500);
+  check('record: unmuted and muted again by hand mid-take, you stay muted after it', await muted());
+  await q.evaluate(`$('.me-row [aria-label="Unmute"]').click()`);
+  // out of the call mid-take, and back in
+  await q.until(`return !$('.pending') && !$('.rec-button')?.disabled`, 10000);
+  await clickText(q, '.recorder .chip', 'Record');
+  await recording_();
+  await sleep(3000);
+  await q.evaluate(`$('[aria-label="Leave voice"]').click()`);
+  await sleep(1000);
+  await clickText(q, '.recorder .chip', 'Stop');
+  await sleep(1500);
+  await q.evaluate(`window.__call = 1`);
+  await clickText(q, '.sidebar .chan', 'lounge');
+  await q.until(`return $$('.main button').some((b) => b.textContent.includes('Join'))`, 5000);
+  await clickText(q, '.main button', 'Join');
+  await q.until(`return !!$('.voice-bar')`, 10000);
+  await sleep(2500);
+  check('record: leaving the call mid-take and joining again, you are not left muted', !(await muted()));
+  // the mic goes away while the takes are still coming
+  await fresh('slow');
+  await clickText(q, '.recorder .chip', 'Record');
+  await q.until(`return !!window.__take && $('.rec-button')?.disabled`, 5000);
+  await sleep(1000);
+  await q.evaluate(`__take.getAudioTracks()[0].dispatchEvent(new Event('ended'))`);
+  await q.until(`return window.__slow === 0`, 30000);
+  await sleep(3000);
+  const loop = await q.evaluate(`const b = $('.transport [aria-label="Loop"]'), was = b.getAttribute('aria-pressed'); b.click(); await new Promise((r) => setTimeout(r, 200)); const now = b.getAttribute('aria-pressed'); b.click(); return was !== now`);
+  check('record: a take stopped while it starts leaves the song stopped and the transport working', loop && (await q.evaluate(`return !!$('.transport [aria-label="Play"]') && /mic went away/.test($('.recorder').textContent)`)), `loop toggles: ${loop}, ${await q.evaluate(`return $('.recorder').textContent`)}, ${await q.evaluate(`return $('.transport .primary').getAttribute('aria-label') + ' at ' + $('.clock').textContent`)}`);
+  // one chunk the browser won't keep: what is kept ends there, with no hole
+  await fresh('');
+  await q.evaluate(`window.__post = 0; window.__failed = 0; const put = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function (v, ...a) { if (this.name === 'chunks' && v.n === 12 && !__failed++) throw new DOMException('full', 'QuotaExceededError'); return put.call(this, v, ...a); }`);
+  await clickText(q, '.recorder .chip', 'Record');
+  await q.until(`return __failed && /Couldn't reach the room/.test($('.pending')?.textContent ?? '')`, 15000);
+  const kept = await q.evaluate(`const db = await new Promise((r) => { const o = indexedDB.open('pf-takes'); o.onsuccess = () => r(o.result); });
+    const all = (s) => new Promise((r) => { const q = db.transaction(s).objectStore(s).getAll(); q.onsuccess = () => r(q.result); });
+    const take = (await all('takes')).at(-1), c = (await all('chunks')).filter((x) => x.id === take.id);
+    return { ns: c.map((x) => x.n).join(), stored: c.reduce((n, x) => n + x.pcm.length, 0), frames: take.frames };`);
+  check('record: after a chunk fails to be kept nothing more is stored, and the take counts only what is', kept.ns === [...Array(12).keys()].join() && kept.frames === kept.stored, JSON.stringify(kept));
+  await clickText(q, '.pending .chip', 'Discard');
+  await clickText(q, '.pending .chip', 'Discard for good?');
+  await q.close();
   // a phone: the same R and Record, finger-sized
   const ph = await page(true, chromes[1]);
   await ph.go(SITE);
