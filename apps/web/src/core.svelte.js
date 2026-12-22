@@ -494,19 +494,11 @@ export const linkStats = () => JSON.parse(app?.linkStats() || '[]');
 export const myCamera = () => app.myCamera();
 export const cameraOf = (id) => app.camera(id);
 
-// who made what (jam songs and takes), per install, as today's connect.ts ownerKey
-const ownerKey = () => {
-  if (localStorage.ownerKey) return localStorage.ownerKey;
-  const k = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_');
-  put('ownerKey', k);
-  return k;
-};
-
 /** A saved room kept live in the background (pf-wasm's lite session): `onUpdate({unread, mentions, refused})` as it changes;
  * the handle's `leave()` ends it. */
 export function openLite(address, name, password, onUpdate) {
   const url = roomUrl(location.origin, address);
-  const body = { url, name, password, key: localStorage[`adminKey:${url}`] ?? null, ownerKey: ownerKey(), retry: true };
+  const body = { url, name, password, key: localStorage[`adminKey:${url}`] ?? null, retry: true };
   return app.openLite((_, json) => onUpdate(JSON.parse(json)), JSON.stringify({ t: 'join', c: body }));
 }
 
@@ -516,7 +508,7 @@ export function join(address, name, password, retry = false) {
   Object.assign(session, { address: address.trim().toLowerCase(), url, password });
   put('name', name);
   put('address', session.address);
-  send('join', { url, name, password, key: localStorage[`adminKey:${url}`] ?? null, ownerKey: ownerKey(), retry });
+  send('join', { url, name, password, key: localStorage[`adminKey:${url}`] ?? null, retry });
 }
 
 // Rooms joined on this device, newest first, with the password that worked (today's localStorage.rooms)
