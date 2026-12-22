@@ -30,15 +30,22 @@ pub fn frame(id: impl Into<gpui::ElementId>, color: u32) -> gpui::Stateful<gpui:
             false,
         )])
         .child(
-            div()
-                .h(px(4.))
+            top_bar(rgb(color))
                 .mt(px(-4.))
                 .mx(px(-4.))
                 .mb(px(1.))
-                .rounded_t(px(10.))
-                .bg(rgb(color))
                 .shadow(vec![look::glow(color, 12., 0.55)]),
         )
+}
+
+/// The 4 px bar along a strip's top: the top of a rounded slab, so its corners follow the strip's and don't stick
+/// out (a 4 px element can't round that far itself).
+pub fn top_bar(fill: impl Into<gpui::Fill>) -> gpui::Div {
+    div()
+        .h(px(4.))
+        .flex_none()
+        .overflow_hidden()
+        .child(div().h(px(20.)).rounded(px(9.)).bg(fill))
 }
 
 /// The name in a strip's head: one line, ending in … when it doesn't fit.
