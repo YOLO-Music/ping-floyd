@@ -6,14 +6,14 @@
 //! doesn't exist yet, so a second run (a launch that quit mid-copy) changes nothing already there. A missing or
 //! damaged folder imports what it can (a damaged item is left out, not its list) and never stops the launch. What has
 //! no place in Next is in `NOT_BROUGHT`, and `imported.json` says so.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::{fs, io};
 
-use pf_core::jam::files::{cache_file, safe_name, take_file};
+use pf_core::jam::files::{cache_file, safe_name, sidecar_file, take_file};
 use pf_core::jam::pass::{Pass, Span};
 use pf_core::jam::take::{Sidecar, write_sidecar};
 use pf_core::jam::vm::{Layout, TrackSize};
@@ -140,8 +140,9 @@ pub fn run(base: &Path, settings: &Path) {
     }
     let to = settings.to_path_buf();
     let copying = std::thread::Builder::new().name("pf-import".into()).spawn(move || {
-        notes.extend(jam_files(&from, &to.join("jam"), &local));
-        if kept {
+        let (said, all) = jam_files(&from, &to.join("jam"), &local);
+        notes.extend(said);
+        if kept && all {
             done(&to, &notes, true);
         }
     });
@@ -630,7 +631,8 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Today's jam cache and takes into Next's jam folder. A take that never reached its room (`jamTake:<id>` without a
 /// blob) gets a sidecar from it, so Next sends it as it would a take of its own a crash left behind.
-fn jam_files(from: &Path, jam: &Path, local: &BTreeMap<String, String>) -> Vec<String> {
+/// What it says, and whether everything came: if not, the next launch runs it again.
+fn jam_files(from: &Path, jam: &Path, local: &BTreeMap<String, String>) -> (Vec<String>, bool) {
     let mut notes = Vec::new();
     let mut failed = 0;
     for (file, path) in entries(&from.join("jam-cache")) {
@@ -642,26 +644,40 @@ fn jam_files(from: &Path, jam: &Path, local: &BTreeMap<String, String>) -> Vec<S
         }
     }
     let mut queued = 0;
+    // the takes already over: one Next has sent since has no files left, and isn't brought back to be sent twice
+    let list = jam.join("imported-takes.json");
+    let mut over: BTreeSet<String> = crate::rooms::read_json(&list);
     for (file, path) in entries(&from.join("takes")) {
         // `<take>-dry.<ext>`: a dry copy, not a take of its own
         let Some((id, ext)) = split(&file).filter(|(n, e)| !n.ends_with("-dry") && (*e == "flac" || *e == "wav"))
         else {
             continue;
         };
-        let Some(to) = take_file(jam, id, ext).filter(|t| !t.exists()) else {
+        let Some(to) = take_file(jam, id, ext).filter(|_| !over.contains(id)) else {
             continue;
         };
-        if copy(&path, &to).is_err() {
+        if !to.exists() && copy(&path, &to).is_err() {
             failed += 1;
             continue;
         }
-        let meta: Option<Value> = local
-            .get(&format!("jamTake:{id}"))
-            .and_then(|m| serde_json::from_str(m).ok());
-        if let Some(s) = meta.and_then(|m| sidecar(id, ext, &m, &to))
-            && write_sidecar(jam, &s).is_ok()
-        {
+        // a quit after the copy leaves no sidecar, and without one a take is never sent
+        let unsent = (local.get(&format!("jamTake:{id}")))
+            .and_then(|m| serde_json::from_str::<Value>(m).ok())
+            .filter(|m| m.get("blob").is_none());
+        if let Some(m) = unsent.filter(|_| !sidecar_file(jam, id).is_some_and(|p| p.exists())) {
+            if sidecar(id, ext, &m, &to).is_none_or(|s| write_sidecar(jam, &s).is_err()) {
+                failed += 1;
+                continue;
+            }
             queued += 1;
+        }
+        over.insert(id.to_owned());
+        if serde_json::to_vec(&over)
+            .map_err(std::io::Error::other)
+            .and_then(|b| write_atomic(&list, &b))
+            .is_err()
+        {
+            failed += 1;
         }
     }
     if failed > 0 {
@@ -674,7 +690,7 @@ fn jam_files(from: &Path, jam: &Path, local: &BTreeMap<String, String>) -> Vec<S
             "{queued} take(s) that never reached their room are sent again."
         ));
     }
-    notes
+    (notes, failed == 0)
 }
 
 /// A take's sidecar from today's `jamTake:<id>` (room, song, track, start, punch); `None` once it landed (a blob) or
@@ -868,6 +884,33 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("the import never finished");
+    }
+
+    #[test]
+    fn a_take_copied_without_its_sidecar_gets_one_and_a_failed_one_is_tried_again() {
+        let t = Temp::new("halfway");
+        today(&t.0);
+        let to = t.0.join("Ping Floyd Next");
+        let takes = to.join("jam/takes");
+        fs::create_dir_all(&takes).unwrap();
+        // quit between the copy and the sidecar, and now the sidecar can't be written
+        fs::write(takes.join("t-1.wav"), wav(48_000)).unwrap();
+        fs::create_dir(takes.join("t-1.json.tmp")).unwrap();
+        run(&t.0, &to);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!(read(&to, DONE)["jam"], false, "not finished");
+        fs::remove_dir(takes.join("t-1.json.tmp")).unwrap();
+        run(&t.0, &to);
+        wait_done(&to);
+        let s = pf_core::jam::take::read_sidecar(&takes.join("t-1.json")).unwrap();
+        assert_eq!(s.room, "jam-night");
+        // sent and gone since: a later run doesn't bring it back
+        fs::write(to.join(DONE), r#"{"jam":false,"notes":[]}"#).unwrap();
+        fs::remove_file(takes.join("t-1.wav")).unwrap();
+        fs::remove_file(takes.join("t-1.json")).unwrap();
+        run(&t.0, &to);
+        wait_done(&to);
+        assert!(!takes.join("t-1.wav").exists() && !takes.join("t-1.json").exists());
     }
 
     #[test]

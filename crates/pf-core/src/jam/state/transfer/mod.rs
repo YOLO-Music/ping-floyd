@@ -420,7 +420,40 @@ impl JamState {
         });
         let payload = json!({ "import": true, "song": song, "ext": "wav", "path": path.to_string_lossy(), "msg": msg });
         let r = self.db.0.as_ref().map(|d| d.push_out(&self.room, "file", &payload, 0));
-        self.db_ok(r);
+        if self.db_ok(r).is_some() {
+            self.drop_older_bounces(&song, path);
+        }
+    }
+
+    /// The region's older bounces go (the room's copy is in the cache): only from this room's and song's own folder, and
+    /// never one that still waits to upload.
+    fn drop_older_bounces(&mut self, song: &str, newest: &std::path::Path) {
+        let Some(folder) = self
+            .dir
+            .as_ref()
+            .map(|d| crate::jam::files::bounce_dir(d, &self.room, song))
+        else {
+            return;
+        };
+        let stem = |p: &std::path::Path| Some(p.file_name()?.to_str()?.split_once('.')?.0.to_owned());
+        let rows = self.db.0.as_ref().map(JamDb::outbox);
+        // the queue unread: nothing is known to be done with
+        let (Some(rows), Some(of), true) = (
+            self.db_ok(rows),
+            stem(newest),
+            newest.parent() == Some(folder.as_path()),
+        ) else {
+            return;
+        };
+        let waiting: Vec<&str> = rows.iter().filter_map(|r| str_of(&r.payload, "path")).collect();
+        for p in disk::list(&folder) {
+            if p != newest
+                && stem(&p).as_ref() == Some(&of)
+                && !waiting.iter().any(|w| p.as_path() == std::path::Path::new(w))
+            {
+                disk::remove(&p);
+            }
+        }
     }
 
     /// A rebounce into the outbox: the room's `upload` with `into`, a new take in that region's folder.
