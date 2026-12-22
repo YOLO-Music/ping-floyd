@@ -471,7 +471,7 @@
       {#if here === voiceMenu}
         <button onclick={() => (send('setVoice', null), (voiceMenu = null))}>Leave voice</button>
       {:else}
-        <button onclick={() => (joinVoice(voiceMenu), (ui.tab = 'voice'), (voiceMenu = null), closeDrawer())}>Join {voiceMenu}</button>
+        <button onclick={() => (joinVoice(voiceMenu), (ui.tab = 'voice'), (voiceMenu = null), closeDrawer())}>{core.people.elsewhere === voiceMenu ? 'Join here' : `Join ${voiceMenu}`}</button>
       {/if}
       <button onclick={() => copyLink(voiceMenu)}><Icon name="link" /> Copy link</button>
       {#if self?.admin}<button onclick={() => rename(true, voiceMenu)}><Icon name="pencil" /> Rename channel</button>{/if}

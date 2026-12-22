@@ -1,9 +1,10 @@
 <script>
   // The page: the join card until the room lets us in, then the room. A reload for an update rejoins by itself.
-  import { core, session, signin, join, saved, saveRoom, setLook, titleOf, send, myVoice, closeMic } from './core.svelte.js';
+  import { core, session, signin, join, saved, saveRoom, setLook, titleOf, send, account, myVoice, closeMic } from './core.svelte.js';
   import { ui, keepAwake, reloadForUpdate, joinVoice } from './page.svelte.js';
   import Join from './Join.svelte';
   import Room from './Room.svelte';
+  import Invited from './Invited.svelte';
   import Notify from './Notify.svelte';
   import Account from './Account.svelte';
   import Effects from './Effects.svelte';
@@ -103,7 +104,7 @@
   });
 
   // the read times waiting out their 30 s throttle go now; leaving voice is said at once, so friends hang up
-  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && core.ready && send('flushReads'));
+  document.addEventListener('visibilitychange', () => core.ready && (document.visibilityState === 'hidden' ? send('flushReads') : account('lookForInvites')));
   addEventListener('pagehide', () => {
     if (!core.ready) return;
     send('flushReads');
@@ -115,6 +116,7 @@
   <Room />
 {:else}
   <Join />
+  <Invited onaccept={(room) => join(room, myName(), '')} />
 {/if}
 {#if ui.update}
   <button class="web-update" onclick={reloadForUpdate}>New version. Tap to reload</button>
