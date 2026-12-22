@@ -34,8 +34,9 @@ pub(super) struct InboxUi {
     pub open: Option<String>,
     /// (session, member) -> (key, name), from each roster seen: a room's DMs name members by id.
     seen: BTreeMap<(String, MemberId), (String, String)>,
-    /// (session, our member id there) from before the inbox changed hands: that connection is the last person's.
-    before: BTreeSet<(String, MemberId)>,
+    /// session -> our member id there from before the inbox changed hands, until we're seen with another: that connection
+    /// is the last person's.
+    before: BTreeMap<String, MemberId>,
     /// Said that we're only a guest there.
     guest: BTreeSet<(String, MemberId)>,
     len: usize,
@@ -48,7 +49,7 @@ impl InboxUi {
             shown: false,
             open: None,
             seen: BTreeMap::new(),
-            before: BTreeSet::new(),
+            before: BTreeMap::new(),
             guest: BTreeSet::new(),
             len: 0,
         }
@@ -82,7 +83,7 @@ impl Shell {
         here.push((self.session_here(), (*self.people).clone()));
         for (session, people) in here {
             if let Some(me) = people.members.iter().find(|p| p.is_me) {
-                self.inbox.before.insert((session, me.id.clone()));
+                self.inbox.before.insert(session, me.id.clone());
             }
         }
         if let Some(url) = &self.current_url {
@@ -98,8 +99,13 @@ impl Shell {
     fn inbox_owns(&mut self, session: &str, people: &PeopleVm) -> bool {
         let me = people.members.iter().find(|p| p.is_me);
         let at = me.map(|p| (session.to_owned(), p.id.clone()));
-        if at.as_ref().is_some_and(|at| self.inbox.before.contains(at)) {
-            return false;
+        if let Some((_, id)) = &at
+            && let Some(before) = self.inbox.before.get(session)
+        {
+            if before == id {
+                return false;
+            }
+            self.inbox.before.remove(session); // a host may give that id out again
         }
         let account = me.and_then(|p| p.who.as_deref()).filter(|w| w.starts_with("a:"));
         let Some(owner) = self.acct.vm.signed_in.as_ref().map(|s| &s.user) else {
@@ -955,10 +961,10 @@ mod window_tests {
         h.window
             .update(cx, |s, _, cx| {
                 pf_core::testing::signed_in_as(&s.acct.store, "zoe", "zoe");
-                s.people = Rc::new(with_me("a", 6, "a:ann"));
-                s.inbox_flush(cx);
                 s.people = Rc::new(with_me("a", 5, "a:zoe"));
                 s.inbox_flush(cx); // the last person's connection, whatever it says
+                s.people = Rc::new(with_me("a", 6, "a:ann"));
+                s.inbox_flush(cx);
                 s.people = Rc::new(with_me("a", 7, "g:1"));
                 s.inbox_flush(cx);
                 assert!(s.notice.as_deref().is_some_and(|n| n.contains("you're a guest in a")));
@@ -968,7 +974,7 @@ mod window_tests {
         assert!(!dm());
         h.window
             .update(cx, |s, _, cx| {
-                s.people = Rc::new(with_me("a", 8, "a:zoe"));
+                s.people = Rc::new(with_me("a", 5, "a:zoe")); // the id again, from a host that restarted
                 s.inbox_flush(cx);
             })
             .unwrap();
