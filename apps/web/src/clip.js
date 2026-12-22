@@ -24,5 +24,6 @@ export async function copyText(text) {
 
 /** A voice channel's link (`pf:voice:<name>`, as today's menu copies it): a click on it joins the channel. */
 export async function copyLink(channel) {
-  notice((await copyText(`pf:voice:${channel}`)) ? 'Link copied.' : "Couldn't copy the link.");
+  const ok = await copyText(`pf:voice:${channel}`);
+  notice(ok ? 'Link copied.' : "Couldn't copy the link.", ok);
 }
