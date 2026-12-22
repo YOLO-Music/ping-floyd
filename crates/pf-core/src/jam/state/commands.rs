@@ -132,6 +132,11 @@ pub enum JamCmd {
     /// A take the room won't take (its song is gone, over a cap): its file and row go, once the user saved it or chose
     /// Discard. The id is its `TransferVm::id`.
     Discard(i64),
+    /// "Upload takes: ask each time" (#1515): upload, or discard, what one recording made (`WaitingVm::id`).
+    Answer {
+        recording: String,
+        upload: bool,
+    },
     /// Upload again a take the room refused (a Drive was linked since).
     Retry(i64),
     /// Click for everyone in the voice channel: `bpm` and `beats` (a song's jam voice follows the song's; none: the open
@@ -285,6 +290,7 @@ impl JamState {
             JamCmd::MoveToDrive => self.move_to_drive(),
             JamCmd::CancelMove => self.cancel_move(),
             JamCmd::Discard(out) => self.discard(out),
+            JamCmd::Answer { recording, upload } => self.answer(&recording, upload),
             JamCmd::Retry(out) => {
                 self.stuck.remove(&out);
             }

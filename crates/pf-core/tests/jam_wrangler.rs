@@ -271,6 +271,7 @@ async fn next_and_todays_app_edit_one_song() {
             done: false,
             offline: false,
             join: None,
+            ask: None,
         }),
     );
     wav(&take_file(&dir, take, "wav").unwrap(), 96_000);

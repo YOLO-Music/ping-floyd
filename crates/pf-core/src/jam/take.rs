@@ -31,6 +31,9 @@ pub struct Sidecar {
     /// lands on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join: Option<String>,
+    /// "Upload takes: ask each time" (#1515): the recording it came from, to be asked about before it goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
 }
 
 /// Where a take lands, from its own passes.
@@ -255,6 +258,7 @@ mod tests {
             done,
             offline: false,
             join: None,
+            ask: None,
         }
     }
 
