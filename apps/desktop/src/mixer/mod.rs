@@ -1537,6 +1537,7 @@ impl MixerWindow {
                             look::LED_GREEN,
                         )
                         .flex_none()
+                        .when(compact, |d| d.h(px(look::TAG_H))) // two full lamps spill past a compact foot
                         .on_click(sends(this, MixerCommand::Protect(!m.protect))),
                     ),
             )
