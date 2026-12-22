@@ -7669,8 +7669,6 @@ dependencies = [
 [[package]]
 name = "webrtc-sys-build"
 version = "0.3.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f7b1ca1aca42ba883ca4f6afadf6ce77f9692b25ac72510e5ead654ef2a0ebb"
 dependencies = [
  "anyhow",
  "fs2",
@@ -7678,6 +7676,7 @@ dependencies = [
  "reqwest",
  "scratch",
  "semver",
+ "sha2 0.11.3",
  "zip",
 ]
 
