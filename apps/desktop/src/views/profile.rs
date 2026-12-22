@@ -20,6 +20,7 @@ use crate::palette::pal;
 use crate::widgets::MenuItem;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::pick;
+use crate::widgets::popover::popover_frame;
 
 /// A dialog of ours that saves when it closes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -454,21 +455,16 @@ impl Shell {
                     .child(more),
             )
             .children(voice);
-        let card = div()
-            .id("person-card")
-            .role(Role::Dialog)
-            .aria_label(p.name.clone())
+        let card = popover_frame("person-card", p.name.clone())
             .track_focus(&self.people_ui.card_focus.first)
             .absolute()
             .top(gpui::rems(48. / 16.))
             .left(gpui::rems(210. / 16.))
             .w(gpui::rems(300. / 16.))
+            .text_size(gpui::rems(1.))
             .pb_2()
-            .rounded_lg()
-            .bg(rgb(pal().panel))
             .border_1()
             .border_color(rgb(pal().row))
-            .occlude()
             .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                 if s.menu.is_none() && s.modal.is_none() {
                     s.close_card(cx);

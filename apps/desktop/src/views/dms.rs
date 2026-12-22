@@ -79,7 +79,7 @@ impl Shell {
             let person = self.person(&d.with);
             let shown = person.map(|p| presence_of(p.presence.as_ref()));
             let (t1, t2, w1, w2) = (cx.weak_entity(), cx.weak_entity(), d.with.clone(), d.with.clone());
-            let open = self.people_ui.dm.as_ref() == Some(&d.with);
+            let open = self.chat_shown() && self.people_ui.dm.as_ref() == Some(&d.with);
             let label = if d.unread > 0 {
                 format!("{}, {} unread", d.name, d.unread)
             } else {

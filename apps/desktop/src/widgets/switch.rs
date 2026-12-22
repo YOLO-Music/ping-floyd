@@ -6,7 +6,17 @@ use gpui::{
 
 use super::a11y::focus_ring;
 use super::tooltip::tip;
-use crate::palette::current as pal;
+use crate::mixer::look;
+use crate::palette::{Palette, current as pal};
+
+/// The track's and the knob's colours. A light theme's text is dark, so there the knob is the background over a grey track.
+fn knob_colors(p: &Palette, light: bool, on: bool) -> (u32, u32) {
+    match (on, light) {
+        (true, _) => (p.accent, p.on_accent),
+        (false, true) => (p.muted, p.bg),
+        (false, false) => (p.row, p.text),
+    }
+}
 
 /// A switch with its label, and `help` under it unless empty.
 pub fn switch(
@@ -17,6 +27,7 @@ pub fn switch(
     h: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let p = pal();
+    let (track, knob) = knob_colors(&p, look::light(), on);
     div()
         .flex()
         .flex_col()
@@ -36,13 +47,13 @@ pub fn switch(
                         .w(gpui::rems(36. / 16.))
                         .h(gpui::rems(18. / 16.))
                         .rounded_full()
-                        .bg(rgb(if on { p.accent } else { p.row }))
+                        .bg(rgb(track))
                         .child(
                             div()
                                 .size(gpui::rems(14. / 16.))
                                 .mt(gpui::rems(2. / 16.))
                                 .rounded_full()
-                                .bg(rgb(p.text))
+                                .bg(rgb(knob))
                                 .ml(px(if on { 20. } else { 2. })),
                         ),
                 )
@@ -80,4 +91,23 @@ pub fn info(id: &'static str, help: &'static str) -> impl IntoElement {
         .text_size(gpui::rems(11. / 16.))
         .child("?")
         .tooltip(tip(help))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palette::{Theme, contrast};
+
+    #[test]
+    fn the_knob_is_light_in_a_light_theme_and_shows_in_every_theme() {
+        for t in Theme::ALL.into_iter().filter(|t| *t != Theme::System) {
+            let light = matches!(t, Theme::Light | Theme::Aubergine);
+            let p = Palette::of(t);
+            for on in [false, true] {
+                let (track, knob) = knob_colors(&p, light, on);
+                assert!(contrast(track, knob) >= 3.0, "{t:?} on={on}");
+                assert!(!light || contrast(knob, p.bg) < 1.5, "{t:?} on={on}: a dark knob");
+            }
+        }
+    }
 }
