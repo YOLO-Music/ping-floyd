@@ -283,18 +283,15 @@ impl Shell {
 
     /// Why `to` can't take `name` any more.
     fn refusal(&self, name: &str, to: &To) -> Option<String> {
-        let why = if to.room != self.current_url {
-            "you left its room".to_owned()
-        } else {
-            match &to.place {
-                SendInto::Dm(k) if self.inbox_person(k).is_none_or(|p| p.ghost) || self.inbox.core.hidden(k) => {
-                    "a file in a direct message goes only while you're both in this room".to_owned()
-                }
-                SendInto::Channel(c) if !self.chat.channels.iter().any(|x| x.name == *c) => {
-                    format!("#{c} isn't there any more")
-                }
-                _ => return None,
+        let why = match &to.place {
+            _ if to.room != self.current_url => "you left its room".to_owned(),
+            SendInto::Dm(k) if self.inbox_person(k).is_none_or(|p| p.ghost) || self.inbox.core.hidden(k) => {
+                "a file in a direct message goes only while you're both in this room".to_owned()
             }
+            SendInto::Channel(c) if !self.chat.channels.iter().any(|x| x.name == *c) => {
+                format!("#{c} isn't there any more")
+            }
+            _ => return None,
         };
         Some(format!("{name} wasn't sent: {why}."))
     }
@@ -1042,6 +1039,8 @@ mod shell_tests {
         (s.channel, s.inbox.shown) = (0, false);
     }
 
+    type Step<'a> = &'a dyn Fn(&mut Shell, &mut Context<Shell>);
+
     /// A file asked for in one place never lands in another: each case asks, moves, then the file arrives.
     #[gpui::test]
     fn a_file_goes_where_it_was_asked_for_or_nowhere(cx: &mut TestAppContext) {
@@ -1060,7 +1059,6 @@ mod shell_tests {
             .unwrap();
         let bmp = ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::BMP, bmp.into_inner()));
 
-        type Step<'a> = &'a dyn Fn(&mut Shell, &mut Context<Shell>);
         let dm: Step = &|s, cx| s.open_dm(&MemberId(2), cx);
         let general: Step = &|_, _| {};
         let random: Step = &|s, _| (s.channel, s.inbox.shown) = (1, false);
