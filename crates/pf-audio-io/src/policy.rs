@@ -203,7 +203,11 @@ pub fn device_for<'a>(
         return Some(Pick::Asio(d));
     }
     if !id.is_empty() {
-        return windows.iter().find(|d| d.id.0 == id).map(Pick::WindowsAudio);
+        // an endpoint saved on another computer or port: the same name's
+        let same = || id.starts_with("{0.0.").then(|| own(label)).flatten();
+        return (windows.iter().find(|d| d.id.0 == id))
+            .or_else(same)
+            .map(Pick::WindowsAudio);
     }
     if let Some(d) = own(label) {
         return Some(Pick::WindowsAudio(d));

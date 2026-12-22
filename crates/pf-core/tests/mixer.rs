@@ -3974,3 +3974,29 @@ fn a_picked_output_is_found_again_by_its_name_but_never_taken_for_one_alike() {
     assert_eq!(lit_output(&m).as_deref(), Some("speakers"));
     assert_eq!(st.get("monitorDevice").as_deref(), Some("port2"));
 }
+
+/// Before the list arrives (launch), a saved Windows input or ASIO driver is asked for by its id, so the engine
+/// can't take another device that only its name matches. An id of today's app isn't one: the name finds it.
+#[test]
+fn a_saved_choice_is_asked_for_by_its_id_before_the_devices_are_listed() {
+    let endpoint = "{0.0.1.00000000}.{made-up}";
+    for (saved, asked) in [
+        (endpoint, endpoint),
+        ("asio:Northwind USB ASIO", "asio:Northwind USB ASIO"),
+        ("3f9a0c-browser-id", ""),
+    ] {
+        let st = MemStorage::default();
+        let mut m = Mixer::load(&st);
+        let add = C::AddInput {
+            id: saved.into(),
+            label: "Analogue 3 + 4 (Northwind USB Audio)".into(),
+            low_latency: true,
+        };
+        m.apply(add, &st);
+        let out = m.apply(C::Shown, &st);
+        assert!(
+            out.iter().any(|c| matches!(c, EngineChange::Open(o) if o.id == asked)),
+            "{saved}: {out:?}"
+        );
+    }
+}

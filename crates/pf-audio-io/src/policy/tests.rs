@@ -469,6 +469,9 @@ fn a_chosen_windows_endpoint_is_never_swapped_for_its_asio_driver() {
     assert_eq!(open(pair, id, &mics), ("Windows audio", pair.to_owned()));
     // unplugged: said to be missing, not opened on the driver
     assert_eq!(open(pair, id, &[]).0, "none");
+    // saved under another id (another port or computer): the same name, still not the driver
+    let other = "{0.0.1.00000000}.{another}";
+    assert_eq!(open(pair, other, &mics), ("Windows audio", pair.to_owned()));
     // the system's default, and a name saved by today's app (no Windows id), still take the driver
     let driver = ("ASIO", "Focusrite USB ASIO".to_owned());
     assert_eq!(
