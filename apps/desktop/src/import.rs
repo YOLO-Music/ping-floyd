@@ -305,7 +305,9 @@ fn fill_keys<V: AsRef<str>>(to: &Path, name: &str, kept: &BTreeMap<&str, V>) -> 
 /// Whether `inputs` is only the one strip Next makes itself, as it made it: nothing set there.
 fn blank_inputs(inputs: &str) -> bool {
     let mut strips: Vec<Map<String, Value>> = serde_json::from_str(inputs).unwrap_or_default();
-    strips.iter_mut().for_each(|s| drop(s.remove("arm")));
+    for s in &mut strips {
+        s.remove("arm");
+    }
     let made = serde_json::json!([{ "id": "", "gain": 1.0, "channel": null, "muted": false, "send": true }]);
     serde_json::to_value(strips).is_ok_and(|s| s == made)
 }
