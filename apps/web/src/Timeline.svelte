@@ -262,9 +262,9 @@
   .track-name { font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .track-row .hint { font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0; }
   .keys { display: flex; align-items: center; gap: 4px; padding: 0 8px 4px; }
-  .lamp { min-width: var(--tap); min-height: var(--tap); padding: 0; font-weight: 700; }
-  .lamp[aria-pressed='true'] { background: var(--red); color: #fff; }
-  .lamp.solo[aria-pressed='true'] { background: #f0b232; color: #000; }
+  .lamp { min-width: var(--tap); min-height: var(--tap); padding: 0; font-weight: 700; background: var(--raised); border: 1px solid var(--line); }
+  .lamp[aria-pressed='true'] { background: color-mix(in srgb, var(--red) 45%, var(--bg-2)); border-color: var(--red); }
+  .lamp.solo[aria-pressed='true'] { background: color-mix(in srgb, #f0b232 45%, var(--bg-2)); border-color: #f0b232; }
   .lamp:disabled { opacity: 0.6; }
   .db { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .lane { position: relative; flex: none; min-height: 72px; background-image: linear-gradient(90deg, var(--bg-3) 1px, transparent 1px); }
