@@ -169,6 +169,7 @@ impl JamView {
         self.news_at += 1;
         self.seek(ch.at);
         self.sel = BTreeSet::from([ch.clip.to_string()]);
+        self.link_sel();
         self.track = Some(ch.track.to_string());
         self.geo.follow(None, ch.at);
         self.send(JamCmd::Seen { clip: ch.clip });

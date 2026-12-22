@@ -153,6 +153,7 @@ impl JamView {
                             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                                 if !s.sel.contains(&key) {
                                     s.sel = BTreeSet::from([key.clone()]);
+                                    s.link_sel();
                                 }
                                 let items = s.take_items(None, cx);
                                 s.open_menu("Take", e.position(), items, w, cx);
