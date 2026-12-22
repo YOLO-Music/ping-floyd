@@ -3,7 +3,7 @@
   // doesn't have yet.
   import { onMount } from 'svelte';
   import { core } from './core.svelte.js';
-  import { rec, arm, record, stop, cycleCountIn, measure, unmeasure, upload, save, discard, refresh, phonesSeen } from './record.svelte.js';
+  import { rec, arm, record, stop, cycleCountIn, countIn, measure, unmeasure, upload, save, discard, refresh, phonesSeen } from './record.svelte.js';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
 
@@ -12,6 +12,7 @@
   const name = $derived(open.song.tracks.find((t) => t.id === armed?.track)?.name ?? 'a new track');
   const mine = $derived(rec.pending.filter((p) => p.song === open.id));
   const recording = $derived(rec.state === 'recording');
+  const bars = $derived(countIn(open.song));
   let sure = $state(null); // the take whose Discard was tapped once
   onMount(refresh);
 </script>
@@ -22,7 +23,7 @@
   {:else if armed || rec.state}
     <div class="chips-row">
       <button class="chip rec-button" aria-pressed={recording} disabled={rec.state && !recording} onclick={() => (recording ? stop() : record())}><i></i> {recording ? 'Stop' : 'Record'}</button>
-      <button class="chip" disabled={!!rec.state} onclick={cycleCountIn}>Count-in: {rec.countIn ? `${rec.countIn} ${rec.countIn === 1 ? 'bar' : 'bars'}` : 'off'}</button>
+      <button class="chip" disabled={!!rec.state || open.song.countIn != null} title={open.song.countIn != null ? 'Set by the song' : undefined} onclick={cycleCountIn}>Count-in: {bars ? `${bars} ${bars === 1 ? 'bar' : 'bars'}` : 'off'}</button>
       <button class="chip" disabled={!!rec.state} title="Play clicks and listen for them: takes are placed by what it measures" onclick={measure}><Icon name="audio-lines" /> {rec.latency === null ? 'Measure latency' : `Latency ${Math.round(rec.latency * 1000)} ms`}</button>
       {#if rec.latency !== null && !rec.state}<button class="icon" aria-label="Forget the measured latency" onclick={unmeasure}><Icon name="x" /></button>{/if}
     </div>

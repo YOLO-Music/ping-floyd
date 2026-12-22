@@ -5,12 +5,12 @@ use crate::rules::{Who, plain, str_of};
 use serde_json::{Value, json};
 
 use super::{
-    CLOSED, Comp, Cx, Extra, HELD, LOOP_BARS, HOUR, JAM_COLORS, JAM_COMP, JAM_GAIN_MAX, JAM_MARKERS, JAM_SONGS, JAM_TRACKS, JamOpts, Lock,
-    NOTES_BAD, Place, SONG_TEXT, arr, blank_cc, bpm_of, by_key_into, chars, clips_arr, clips_of, comment_at,
-    comment_change, comp_of, comp_of_val, comp_val, copy_key, crlf, cut_comp, del, duptrack, end_of, eq_of, eq_on, eqv,
-    err, fit_fades, fnum, instrument_of, is_int, is_midi, jam_int, jam_num, js_max, js_min, js_round, js_ws, lanes_of,
-    new_track, nn, notes_of, notes_val, notes_vec, notes_where, numv, pick_lane, place_of, put_place, rebase,
-    replace_at, restale, set, set_f, ticks_of, tracks_of, truthy, upload_change, with_extra,
+    CLOSED, Comp, Cx, Extra, HELD, HOUR, JAM_COLORS, JAM_COMP, JAM_GAIN_MAX, JAM_MARKERS, JAM_SONGS, JAM_TRACKS,
+    JamOpts, LOOP_BARS, Lock, NOTES_BAD, Place, SONG_TEXT, arr, blank_cc, bpm_of, by_key_into, chars, clips_arr,
+    clips_of, comment_at, comment_change, comp_of, comp_of_val, comp_val, copy_key, crlf, cut_comp, del, duptrack,
+    end_of, eq_of, eq_on, eqv, err, fit_fades, fnum, instrument_of, is_int, is_midi, jam_int, jam_num, js_max, js_min,
+    js_round, js_ws, lanes_of, new_track, nn, notes_of, notes_val, notes_vec, notes_where, numv, pick_lane, place_of,
+    put_place, rebase, replace_at, restale, set, set_f, ticks_of, tracks_of, truthy, upload_change, with_extra,
 };
 
 /// `{ t: 'jam', do, song?, ... }` by member `me` on the room's songs: `{song}` (new or changed), `{removed}`, either with
@@ -238,9 +238,17 @@ pub fn jam_change(songs: &[Value], msg: &Value, me: &Who, o: &JamOpts) -> Value 
                 }
             }
             if let Some(b) = cx.busy.first() {
-                let was = [("key", &key), ("countIn", &count_in), ("loop", &loop_), ("editors", &editors)];
+                let was = [
+                    ("key", &key),
+                    ("countIn", &count_in),
+                    ("loop", &loop_),
+                    ("editors", &editors),
+                ];
                 if was.iter().any(|(k, v)| song.get(k) != v.as_ref()) {
-                    return err(format!("{} is recording: the song's settings wait for the take.", b.name));
+                    return err(format!(
+                        "{} is recording: the song's settings wait for the take.",
+                        b.name
+                    ));
                 }
             }
             let sbpm = fnum(song, "bpm");

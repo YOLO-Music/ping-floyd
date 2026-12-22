@@ -624,7 +624,7 @@ impl JamView {
             now: self.now(),
             playing: self.transport.playing(),
             bar: song.bar(),
-            count_in: self.rec.count_in,
+            count_in: self.count_in(),
             snap: self.snap,
             cycle: self.loop_span().map(span),
             punch: self.rec.range.filter(|_| self.rec.punch).map(span),
@@ -939,6 +939,11 @@ impl JamView {
     }
 
     fn set_count_in(&mut self, bars: u32, cx: &mut Context<Self>) {
+        if self.song_count_in().is_some() {
+            self.status = Some("The song sets the count-in (Song settings).".into());
+            cx.notify();
+            return;
+        }
         self.rec.count_in = bars;
         self.rec_save();
         cx.notify();
@@ -1038,7 +1043,7 @@ impl JamView {
                 .on_click(cx.listener(|s, _, _, cx| s.toggle_metronome(cx)))
                 .into_any_element(),
         ];
-        let n = self.rec.count_in;
+        let n = self.count_in();
         out.push(
             tool_btn(
                 "jam-count-in",
@@ -1058,7 +1063,7 @@ impl JamView {
                         .child(n.to_string()),
                 )
             })
-            .on_click(cx.listener(|s, _, _, cx| s.set_count_in((s.rec.count_in + 1) % 3, cx)))
+            .on_click(cx.listener(|s, _, _, cx| s.set_count_in((s.count_in() + 1) % 3, cx)))
             .into_any_element(),
         );
         out.push(
