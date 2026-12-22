@@ -75,18 +75,22 @@ fn wanted(saved: &[String], here: Option<&str>, refused: &BTreeSet<String>) -> V
 impl Shell {
     /// Opens the lite sessions that are missing and closes those that are not wanted (after each room change).
     pub(super) fn lite_sync(&mut self, cx: &mut Context<Self>) {
+        self.apart_sync(cx);
+        // the call's room has its own connection
+        let apart = self.apart_key();
         let here = self.current.as_deref().map(room_id).filter(|_| self.entered);
         let saved: Vec<String> = self.saved.rooms.iter().map(|r| r.address.clone()).collect();
-        let want = if self.saved.name.is_empty() {
+        let mut want = if self.saved.name.is_empty() {
             Vec::new()
         } else {
             wanted(&saved, here.as_deref(), &self.lite.refused)
         };
+        want.retain(|k| Some(k) != apart.as_ref());
         let gone: Vec<String> = self
             .lite
             .sessions
             .keys()
-            .filter(|k| !want.contains(k))
+            .filter(|k| !want.contains(k) && Some(*k) != apart.as_ref())
             .cloned()
             .collect();
         for k in gone {
@@ -103,8 +107,13 @@ impl Shell {
 
     /// Joins the background rooms again, as whoever is signed in now.
     pub(super) fn lite_restart(&mut self, cx: &mut Context<Self>) {
-        for s in std::mem::take(&mut self.lite.sessions).into_values() {
-            let _ = s.commands.send(Command::Leave);
+        let apart = self.apart_key();
+        for (k, s) in std::mem::take(&mut self.lite.sessions) {
+            if Some(&k) == apart.as_ref() {
+                self.lite.sessions.insert(k, s);
+            } else {
+                let _ = s.commands.send(Command::Leave);
+            }
         }
         self.lite_sync(cx);
     }
@@ -146,45 +155,16 @@ impl Shell {
         } = (self.lite.make)();
         tracing::info!("lite: keeping {key} live");
         let _ = commands.send(Command::Join(Box::new(req)));
-        self.lite.epoch += 1;
-        let epoch = self.lite.epoch;
-        self.lite.sessions.insert(
-            key.to_string(),
-            Session {
-                epoch,
-                address: r.address,
-                commands,
-                people: people.clone(),
-                _hold: Box::new((calls, files, jam)),
-                channels: Vec::new(),
-                primed: false,
-                newest: BTreeMap::new(),
-                dm_newest: BTreeMap::new(),
-            },
+        let epoch = self.lite_add(
+            key,
+            r.address,
+            commands,
+            people,
+            chat,
+            Box::new((calls, files, jam)),
+            cx,
         );
-        let (k1, k2, k3) = (key.to_string(), key.to_string(), key.to_string());
-        // someone turning up in a background room gets what was waiting for them
-        let mut roster = people;
-        cx.spawn(async move |this, cx| {
-            while roster.changed().await.is_ok() {
-                roster.borrow_and_update();
-                if this.update(cx, super::Shell::inbox_flush).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-        let mut chat = chat;
-        cx.spawn(async move |this, cx| {
-            while chat.changed().await.is_ok() {
-                let v = chat.borrow_and_update().clone();
-                let alive = this.update(cx, |s, cx| s.lite_chat(&k1, epoch, &v, cx));
-                if !alive.unwrap_or(false) {
-                    break;
-                }
-            }
-        })
-        .detach();
+        let (k2, k3) = (key.to_string(), key.to_string());
         let (mut room, address) = (room, key.to_string());
         cx.spawn(async move |this, cx| {
             while room.changed().await.is_ok() {
@@ -219,6 +199,79 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    /// A background room's session: its unread, alerts and conversations from here on. Its epoch.
+    #[allow(clippy::too_many_arguments)] // one session's parts
+    fn lite_add(
+        &mut self,
+        key: &str,
+        address: String,
+        commands: mpsc::UnboundedSender<Command>,
+        people: watch::Receiver<pf_core::PeopleVm>,
+        mut chat: watch::Receiver<ChatVm>,
+        hold: Box<dyn std::any::Any>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        self.lite.epoch += 1;
+        let epoch = self.lite.epoch;
+        self.lite.sessions.insert(
+            key.to_string(),
+            Session {
+                epoch,
+                address,
+                commands,
+                people: people.clone(),
+                _hold: hold,
+                channels: Vec::new(),
+                primed: false,
+                newest: BTreeMap::new(),
+                dm_newest: BTreeMap::new(),
+            },
+        );
+        // someone turning up in a background room gets what was waiting for them
+        let mut roster = people;
+        cx.spawn(async move |this, cx| {
+            while roster.changed().await.is_ok() {
+                roster.borrow_and_update();
+                if this.update(cx, super::Shell::inbox_flush).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let key = key.to_string();
+        cx.spawn(async move |this, cx| {
+            while chat.changed().await.is_ok() {
+                let v = chat.borrow_and_update().clone();
+                let alive = this.update(cx, |s, cx| s.lite_chat(&key, epoch, &v, cx));
+                if !alive.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        epoch
+    }
+
+    /// The call's room goes to the background on the connection it has (#484): what we have seen of it is no news.
+    pub(super) fn lite_adopt(&mut self, key: &str, address: &str, a: &pf_core::Apart, cx: &mut Context<Self>) {
+        let mut chat = a.chat.clone();
+        let seen = chat.borrow_and_update().clone();
+        let (commands, people) = (a.commands.clone(), a.people.clone());
+        let epoch = self.lite_add(key, address.to_string(), commands, people, chat, Box::new(()), cx);
+        self.lite_chat(key, epoch, &seen, cx);
+    }
+
+    /// The call's room is no background room any more; its connection isn't ours to close.
+    pub(super) fn lite_let_go(&mut self, key: &str) {
+        self.lite.sessions.remove(key);
+    }
+
+    pub(super) fn apart_ring(&mut self, key: &str, from: &MemberId, cx: &mut Context<Self>) {
+        if let Some(epoch) = self.lite.sessions.get(key).map(|s| s.epoch) {
+            self.lite_ring(key, epoch, from, cx);
+        }
     }
 
     /// A refused room goes back to being a plain saved room.

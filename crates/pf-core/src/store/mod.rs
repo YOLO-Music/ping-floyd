@@ -14,8 +14,9 @@ use crate::jam::state::{Effects, JamState};
 use crate::jam::vm::JamVm;
 use crate::platform::{BoxFuture, Clock, Conn, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket};
 mod rename;
+mod stickers;
 
-use crate::vm::{ChannelVm, ChatVm, Delivery, Event, OfflineVm, PeopleVm, Phase, Problem, Revised, RoomVm};
+use crate::vm::{ChannelVm, ChatVm, Delivery, Event, OfflineVm, PeopleVm, Phase, Problem, RoomVm, put};
 
 mod connection;
 mod direct;
@@ -130,6 +131,7 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
         dm_seq: 0,
         reads: BTreeMap::new(),
         pins_known: BTreeSet::new(),
+        stickers_asked: BTreeSet::new(),
         signed_in: false,
         req: None,
         resume: None,
@@ -226,6 +228,8 @@ struct Store<S, C, I, R> {
     reads: BTreeMap<String, Ms>,
     /// Channels whose pins we asked for, so a pin or unpin there updates the list.
     pins_known: BTreeSet<String>,
+    /// Room stickers whose picture we asked for.
+    stickers_asked: BTreeSet<String>,
     /// Read times waiting to go to the room, and the timer that ends the throttle (running: one just went).
     read_out: BTreeMap<String, Ms>,
     read_timer: Option<Sleep>,
@@ -384,18 +388,6 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     }
 
     fn publish(&self) {
-        fn put<T: PartialEq + Clone + Revised>(tx: &watch::Sender<T>, cur: &T) {
-            tx.send_if_modified(|old| {
-                let mut next = cur.clone();
-                *next.revision_mut() = *old.revision_mut();
-                if next == *old {
-                    return false;
-                }
-                *next.revision_mut() += 1;
-                *old = next;
-                true
-            });
-        }
         put(&self.out.room, &self.room);
         put(&self.out.chat, &self.chat);
         put(&self.out.people, &self.people);
@@ -522,7 +514,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             Command::Forward { channel, src } => self.change(&ClientMsg::Forward { channel, src }),
             Command::ForwardDm { to, src } => self.forward_dm(to, src),
             Command::Search(q) => self.search(q),
-            Command::Gifs { q, pos } => self.gifs(q, pos),
+            Command::Gifs { q, pos, stickers } => self.gifs(q, pos, stickers),
+            Command::Sticker(req) => self.sticker(req),
             Command::Preview { url } => self.preview(&url),
             Command::Typing { channel } => self.send(&ClientMsg::Typing { channel }),
             Command::SetVoice(channel) => self.set_voice(channel),
@@ -550,6 +543,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             | Command::SetMaxEverything(_)
             | Command::SetVoiceBuffer(_)
             | Command::CallState { .. }) => self.call_command(c),
+            Command::HandedOver => {} // `rooms.rs`'s
             Command::SetStatus {
                 status,
                 emoji,

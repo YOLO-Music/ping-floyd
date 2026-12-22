@@ -125,6 +125,7 @@ const OWN_CONTROLS: &[(&str, usize)] = &[
     ("apps/desktop/src/views/settings/app.rs", 2),
     ("apps/desktop/src/views/share.rs", 2),
     ("apps/desktop/src/views/shortcuts.rs", 1),
+    ("apps/desktop/src/views/stickers.rs", 1), // a sticker to send, as the GIF beside it
     ("apps/desktop/src/views/viewer.rs", 1),
 ];
 
