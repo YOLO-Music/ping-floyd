@@ -187,6 +187,7 @@ impl Shell {
                 cx.write_to_clipboard(ClipboardItem::new_string(n2.clone()));
             }),
         ];
+        items.extend(self.invite_items(p, cx));
         if !p.is_me {
             if volume && p.voice != pf_proto::Voice::Out {
                 let id = p.id.clone();

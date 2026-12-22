@@ -109,8 +109,7 @@ impl Shell {
         } else {
             format!("Invite link to {name} copied (address: {}).", room_id(address))
         };
-        self.notice = None; // an earlier refusal
-        self.info = Some(format!("{what}{how}"));
+        self.notice = Some(format!("{what}{how}")); // a room doesn't show `info`
     }
 }
 
@@ -185,7 +184,7 @@ mod tests {
                 s.saved.remember("den", "s3cret", "Cara", 1).unwrap();
                 s.current = Some("den".into());
                 s.copy_invite("den", cx);
-                assert!(s.info.as_deref().unwrap().contains("carries the room password"));
+                assert!(s.notice.as_deref().unwrap().contains("carries the room password"));
             })
             .unwrap();
         assert!(clip(cx).unwrap().ends_with("/#join=den&pw=s3cret"));
@@ -205,7 +204,7 @@ mod tests {
             .update(cx, |s, _, cx| {
                 s.room_event(None, Event::InviteLink(LINK.into()), cx);
                 assert_eq!(
-                    s.info.as_deref(),
+                    s.notice.as_deref(),
                     Some("Invite link copied. It works once, for a week.")
                 );
             })

@@ -9,6 +9,10 @@ import type { MsgId } from "./MsgId";
  */
 export type LiteWelcome = { v: number, id: MemberId, lite: boolean, channels: Array<string>, voiceChannels: Array<string>, history: { [key in string]: Array<ChatMessage> }, mine: Array<MsgId>, latest: { [key in string]: Ms }, roomName?: string, roomPic?: string, open?: boolean, 
 /**
+ * We may invite people here (worker only; #547): an admin, or with access where members invite.
+ */
+mayInvite?: boolean, 
+/**
  * The room makes invite links (`ClientMsg::Link`, worker only).
  */
 links?: boolean, key?: string, };

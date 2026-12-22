@@ -41,6 +41,15 @@ pub enum Command {
     Leave,
     /// Ask the room for an invite link (`RoomVm::links`): `Event::InviteLink`, or `Event::InviteRefused`.
     InviteLink,
+    /// Give `who` access to this room (`inviting.rs`): `Event::InviteAnswer`.
+    GiveAccess {
+        who: String,
+    },
+    /// Tell the account `who`, in this room too, that it has access to `room`: `Event::InviteAnswer`.
+    Invite {
+        who: String,
+        room: String,
+    },
     /// Send a message to a channel. It shows at once as pending.
     SendChat {
         channel: String,

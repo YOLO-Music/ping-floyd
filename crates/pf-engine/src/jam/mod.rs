@@ -184,11 +184,15 @@ fn sample(x: f64) -> u64 {
 /// The key of a file held whole: one for all its pieces.
 const WHOLE: i64 = i64::MIN;
 
-/// Opens songs' files, keeping each while a song plays it: a file held whole by its path, a streamed one by its path
-/// and where it sits on the playhead (its pieces' `start - at`), as each such place reads its own frames.
+/// A file's path, where it sits (or [`WHOLE`]), and who reads it: (the rack's strip, else 0 and its stem).
+type FileKey = (PathBuf, i64, Option<(u32, usize)>);
+
+/// Opens songs' files, keeping each while a song plays it: a file held whole by its path, a streamed one by its path,
+/// where it sits on the playhead (its pieces' `start - at`) and the rack or stem that reads it, as each reads its own
+/// frames.
 #[derive(Default)]
 pub(crate) struct Loader {
-    files: HashMap<(PathBuf, i64), Source>,
+    files: HashMap<FileKey, Source>,
     /// Each stem's notes: the same ones stay the same `Arc`, so the callback knows an instrument plays on.
     notes: HashMap<usize, Arc<[NoteEvent]>>,
     /// None: every file is decoded whole.

@@ -134,3 +134,64 @@ async fn an_account_that_cannot_be_confirmed_does_not_spend_the_link_as_a_guest(
         .unwrap();
     assert!(net.accept_now().is_none(), "no socket was opened");
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_invite_names_a_room_never_an_address_and_answers_come_back_by_who() {
+    let (socket, mut net) = FakeSocket::new();
+    let (mut core, task) = spawn(socket, TestClock::default());
+    tokio::spawn(task);
+    let give = || Command::GiveAccess { who: "a:bob".into() };
+    let answer = |error: Option<&str>| Event::InviteAnswer {
+        who: "a:bob".into(),
+        error: error.map(str::to_owned),
+    };
+    core.commands.send(give()).unwrap();
+    assert_eq!(
+        core.events.recv().await.unwrap(),
+        answer(Some("Not connected to the room."))
+    );
+    core.commands.send(join(true)).unwrap();
+    let mut s = net.accept().await.unwrap();
+    next_json(&mut s).await;
+    welcome(&s, true);
+    assert!(
+        !core
+            .room
+            .wait_for(|r| r.phase == Phase::Joined)
+            .await
+            .unwrap()
+            .may_invite
+    );
+    core.commands.send(give()).unwrap();
+    assert_eq!(next_json(&mut s).await, json!({"t":"grant","who":"a:bob"}));
+    s.to_client
+        .send(json!({"t":"grant","who":"a:bob"}).to_string())
+        .unwrap();
+    let invite = Command::Invite {
+        who: "a:bob".into(),
+        room: "band".into(),
+    };
+    core.commands.send(invite).unwrap();
+    assert_eq!(
+        next_json(&mut s).await,
+        json!({"t":"invite","who":"a:bob","room":"band"})
+    );
+    for bad in ["10.0.0.9:7777", "wss://evil.example/room/x", "evil.example", ""] {
+        s.to_client
+            .send(json!({"t":"invite","from":7,"room":bad}).to_string())
+            .unwrap();
+    }
+    s.to_client
+        .send(json!({"t":"invite","from":7,"room":"Band"}).to_string())
+        .unwrap();
+    let mut heard = Vec::new();
+    while !heard.iter().any(|e| matches!(e, Event::Invited { .. })) {
+        heard.push(core.events.recv().await.unwrap());
+    }
+    heard.retain(|e| matches!(e, Event::Invited { .. } | Event::InviteAnswer { .. }));
+    let invited = Event::Invited {
+        from: pf_proto::MemberId(7),
+        room: "band".into(),
+    };
+    assert_eq!(heard, [answer(None), invited]);
+}
