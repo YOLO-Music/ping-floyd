@@ -381,11 +381,19 @@ fn plays_for_sends_the_track_only_into_the_call_and_a_play_for_everyone_holds_it
     m.apply(C::Together(false), &st);
     m.apply(C::PlaysFor(PlaysFor::Me), &st);
     assert_eq!(m.vm().plays_for, PlaysFor::Me);
-    // leaving the call goes back to Just me
+    // the last friend goes and a cue plays in the channel: the call's hold on the device comes and goes, the pick stays
     m.apply(C::PlaysFor(PlaysFor::Call), &st);
-    assert!(m.apply(C::InCall(false), &st).contains(&track(false)));
+    for pick in [PlaysFor::Everyone, PlaysFor::Call] {
+        m.apply(C::PlaysFor(pick), &st);
+        for on in [false, true, false] {
+            m.apply(C::InCall(on), &st);
+            assert_eq!(m.vm().plays_for, pick);
+        }
+    }
+    // leaving (or changing) the voice channel goes back to Just me
+    m.apply(C::InCall(true), &st);
+    assert!(m.apply(C::LeftChannel, &st).contains(&track(false)));
     assert_eq!(m.vm().plays_for, PlaysFor::Me);
-    assert!(m.apply(C::InCall(true), &st).is_empty() || m.vm().can_play_all);
     assert!(m.vm().can_play_all);
     // a new launch is Just me, and an engine restart hears it
     let again = Mixer::load(&st);
