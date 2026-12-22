@@ -256,6 +256,7 @@ impl Shell {
             player: player::Player::default(),
             joining: None,
             invite: None,
+            inviting: inviting::InviteUi::default(),
             current: None,
             current_url: None,
             entered: false,

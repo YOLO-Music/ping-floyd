@@ -3,7 +3,7 @@
 use pf_proto::{AdminReq, MemberId};
 
 use crate::Command;
-use crate::inviting::{self, Near, Plan};
+use crate::inviting::{self, Near, No, Plan};
 
 /// A command: its name, its argument's kind, its help, and who sees it.
 pub struct Slash {
@@ -114,6 +114,8 @@ pub enum Outcome {
     Run(Box<Command>),
     /// Invite them (`Inviter::start`).
     Invite(Plan),
+    /// They're a guest: ask with `text` whether to copy an invite link to `room`.
+    InviteLink { text: String, room: String },
     /// Say this in the chat (never sent to the room).
     Say(String),
 }
@@ -130,6 +132,12 @@ fn mine(c: &Slash, here: &Here) -> bool {
         Who::Anyone => !here.room_has_admin,
         Who::Admins => here.am_admin,
     }
+}
+
+/// What a message that isn't a command sends: `//word` sends `/word`.
+#[must_use]
+pub fn literal(text: &str) -> &str {
+    if text.starts_with("//") { &text[1..] } else { text }
 }
 
 /// Runs a typed `/word arg`.
@@ -193,7 +201,11 @@ pub fn run(text: &str, here: &Here) -> Outcome {
                 _ => AdminReq::Unadmin { id },
             })
         }
-        "invite" => inviting::parse(arg, here.near, here.room).map_or_else(Outcome::Say, Outcome::Invite),
+        "invite" => match inviting::parse(arg, here.near, here.room) {
+            Ok(plan) => Outcome::Invite(plan),
+            Err(No::Say(s)) => Outcome::Say(s),
+            Err(No::Link { text, room }) => Outcome::InviteLink { text, room },
+        },
         "nick" => Outcome::run(Command::Rename(arg.to_owned())),
         "password" => req(AdminReq::Password {
             password: arg.to_owned(),
@@ -306,6 +318,11 @@ mod tests {
     #[test]
     fn commands_become_requests_or_words() {
         assert_eq!(run("/r/music", &here(true)), Outcome::Chat);
+        assert_eq!(
+            (run("//kick", &here(true)), literal("//kick")),
+            (Outcome::Chat, "/kick")
+        );
+        assert_eq!(literal("/r/music // x"), "/r/music // x");
         assert_eq!(run("hello", &here(true)), Outcome::Chat);
         assert_eq!(run("/frob", &here(true)), Outcome::Say("Unknown command: /frob".into()));
         assert_eq!(

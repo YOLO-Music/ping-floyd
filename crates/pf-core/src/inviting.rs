@@ -51,6 +51,23 @@ pub struct Plan {
     pub via: String,
 }
 
+/// Why there's no invite.
+#[derive(Debug, Clone, PartialEq)]
+pub enum No {
+    Say(String),
+    /// A guest has no account to give access to: offer a link to `room` instead.
+    Link {
+        text: String,
+        room: String,
+    },
+}
+
+impl From<String> for No {
+    fn from(text: String) -> Self {
+        Self::Say(text)
+    }
+}
+
 fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
@@ -72,7 +89,7 @@ fn called<'a>(name: &str, near: &'a [Near]) -> (BTreeMap<&'a String, &'a str>, b
 }
 
 /// What `/invite <arg>` asks for, or what to say instead. `here`: the room on screen, used when none is named.
-pub fn parse(arg: &str, near: &[Near], here: Option<&str>) -> Result<Plan, String> {
+pub fn parse(arg: &str, near: &[Near], here: Option<&str>) -> Result<Plan, No> {
     let arg = arg.trim();
     let known = |name: &str| {
         let (accounts, guest) = called(name, near);
@@ -86,20 +103,9 @@ pub fn parse(arg: &str, near: &[Near], here: Option<&str>) -> Result<Plan, Strin
         .map(|(i, _)| i);
     let Some(cut) = std::iter::once(arg.len()).chain(cuts).find(|i| known(arg[..*i].trim())) else {
         // the same words whether or not anyone has that name elsewhere, or is here unseen
-        return Err("Nobody by that name is online in a room with you.".into());
+        return Err(No::Say("Nobody by that name is online in a room with you.".into()));
     };
     let (name, room) = (arg[..cut].trim(), arg[cut..].trim());
-    let (accounts, guest) = called(name, near);
-    let who = match (accounts.len(), guest) {
-        (0, _) => return Err(format!("{name} is a guest: send them an invite link.")),
-        (1, false) => accounts.keys().next().map_or_else(String::new, |w| (*w).clone()),
-        // never guess whom to let in
-        _ => {
-            return Err(format!(
-                "More than one person here is called {name}: use Invite to… on their card."
-            ));
-        }
-    };
     let target = if room.is_empty() {
         here.and_then(|h| near.iter().find(|n| n.room == h))
             .ok_or_else(|| format!("Say which room: /invite {name} <room>"))?
@@ -110,7 +116,23 @@ pub fn parse(arg: &str, near: &[Near], here: Option<&str>) -> Result<Plan, Strin
             .or(by_title)
             .ok_or_else(|| format!("You aren't in a room called {room}."))?
     };
-    plan(&who, &target.room, near, here)
+    let (accounts, guest) = called(name, near);
+    match (accounts.keys().next(), guest) {
+        (Some(who), false) if accounts.len() == 1 => Ok(plan(who, &target.room, near, here)?),
+        // never guess whom to let in
+        (Some(_), _) => Err(No::Say(format!(
+            "More than one person here is called {name}: use Invite to… on their card."
+        ))),
+        _ if !target.may => Err(only_admins(target).into()),
+        _ => Err(No::Link {
+            text: format!("{name} is a guest, so they need an invite link to {}.", target.title),
+            room: target.room.clone(),
+        }),
+    }
+}
+
+fn only_admins(n: &Near) -> String {
+    format!("Only room admins can invite to {}.", n.title)
 }
 
 /// Inviting the account `who` to `room`, or why not.
@@ -126,7 +148,7 @@ pub fn plan(who: &str, room: &str, near: &[Near], here: Option<&str>) -> Result<
         return Err(format!("{name} is in {} already.", target.title));
     }
     if !target.may {
-        return Err(format!("Only room admins can invite to {}.", target.title));
+        return Err(only_admins(target));
     }
     // the room on screen first: it's where you see them
     let mut shared = near.iter().filter_map(|n| Some((n, person(n)?)));
@@ -268,7 +290,7 @@ mod tests {
         ]
     }
 
-    fn got(arg: &str) -> Result<(String, String, String), String> {
+    fn got(arg: &str) -> Result<(String, String, String), No> {
         parse(arg, &rooms(), Some("den")).map(|p| (p.who, p.room, p.via))
     }
 
@@ -287,18 +309,27 @@ mod tests {
 
     #[test]
     fn it_says_why_not_and_never_guesses_a_person() {
-        let no = |arg: &str| got(arg).unwrap_err();
+        let no = |arg: &str| match got(arg).unwrap_err() {
+            No::Say(s) => s,
+            No::Link { .. } => panic!("{arg}: a link"),
+        };
         // the same words for a name nobody has and one that isn't in a room with you
         assert_eq!(no("zed"), no("someone else"));
         assert!(!no("zed").contains("zed"));
-        assert_eq!(no("gus band"), "gus is a guest: send them an invite link.");
+        let link = |arg: &str| match got(arg).unwrap_err() {
+            No::Link { text, room } => (text, room),
+            No::Say(s) => panic!("{arg}: {s}"),
+        };
+        let to_band = "gus is a guest, so they need an invite link to Band.";
+        assert_eq!(link("gus band"), (to_band.into(), "band".into()));
+        assert_eq!(no("gus club"), "Only room admins can invite to Club.");
         assert!(no("sam band").starts_with("More than one person"));
         assert_eq!(no("bob nowhere"), "You aren't in a room called nowhere.");
         assert_eq!(no("bob club"), "Only room admins can invite to Club.");
         assert_eq!(no("bob"), "Bob is in The Den already.");
         assert_eq!(
             parse("cat", &rooms(), None).unwrap_err(),
-            "Say which room: /invite cat <room>"
+            No::Say("Say which room: /invite cat <room>".into())
         );
         // a guest who takes an account's name can't be let in in their place, nor the other way round
         let mut near = rooms();
@@ -306,11 +337,7 @@ mod tests {
             name: "BOB".into(),
             who: Some("g:3".into()),
         });
-        assert!(
-            parse("bob attic", &near, None)
-                .unwrap_err()
-                .starts_with("More than one")
-        );
+        assert!(matches!(parse("bob attic", &near, None), Err(No::Say(s)) if s.starts_with("More than one")));
     }
 
     #[test]

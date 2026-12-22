@@ -126,6 +126,13 @@ impl Shell {
             .collect()
     }
 
+    /// Each background room as it is now.
+    pub(super) fn lite_rooms(&self) -> Vec<(String, pf_core::RoomVm, pf_core::PeopleVm)> {
+        (self.lite.sessions.iter())
+            .map(|(k, s)| (k.clone(), s.room.borrow().clone(), s.people.borrow().clone()))
+            .collect()
+    }
+
     /// Whether a background room makes invite links.
     pub(super) fn lite_links(&self, session: &str) -> bool {
         let s = self.lite.sessions.get(session).map(|s| s.room.borrow());
@@ -201,6 +208,10 @@ impl Shell {
                     Event::Ring { from, .. } => this.update(cx, |s, cx| s.lite_ring(&k3, epoch, &from, cx)),
                     Event::InviteLink(link) => this.update(cx, |s, cx| s.invite_made(&k3, Ok(link), cx)),
                     Event::InviteRefused(why) => this.update(cx, |s, cx| s.invite_made(&k3, Err(why), cx)),
+                    Event::InviteAnswer { who, error } => {
+                        this.update(cx, |s, cx| s.invite_answered(&k3, &who, error.as_deref(), cx))
+                    }
+                    Event::Invited { from, room } => this.update(cx, |s, cx| s.invited(&k3, &from, &room, cx)),
                     _ => Ok(()),
                 };
                 if alive.is_err() {

@@ -7,6 +7,7 @@ use pf_proto::{MemberId, Ms, Voice};
 use tokio::sync::mpsc;
 
 use super::super::harness::{Harness, shell};
+use super::super::inviting::Slashed;
 use super::*;
 
 const SERVER: &str = "ws://127.0.0.1:1";
@@ -409,4 +410,106 @@ fn the_rail_marks_the_room_the_call_is_in(cx: &mut TestAppContext) {
         "Room, this room, your call is here"
     );
     drop(a);
+}
+
+/// room-b on screen with cat signed in, and we may invite to room-a.
+fn with_cat(h: &mut Harness, a: &mut A, cx: &mut TestAppContext) {
+    let mut v = room("room-a", 1, Phase::Joined);
+    v.may_invite = true;
+    a.room.send_replace(v);
+    let mut b = people_b();
+    b.members[1].who = Some("a:cat".into());
+    h.window
+        .update(cx, |s, _, cx| {
+            s.set_room(room("room-b", 2, Phase::Joined), cx);
+            s.set_people(b, cx);
+        })
+        .unwrap();
+    sent(h);
+}
+
+#[gpui::test]
+fn an_invite_asks_the_room_first_then_tells_them_where_you_see_them(cx: &mut TestAppContext) {
+    let (mut h, mut a) = apart("vr-invite-who", cx);
+    with_cat(&mut h, &mut a, cx);
+    let answer = |error: Option<&str>| Event::InviteAnswer {
+        who: "a:cat".into(),
+        error: error.map(str::to_owned),
+    };
+    h.window
+        .update(cx, |s, _, cx| {
+            assert_eq!(s.run_slash("/nope", Some("general"), cx), Slashed::Refused);
+            assert_eq!(s.notice.as_deref(), Some("Unknown command: /nope"));
+            assert_eq!(s.run_slash("/r/music", Some("general"), cx), Slashed::Message);
+            assert_eq!(s.run_slash("/invite cat room-a", None, cx), Slashed::Done);
+        })
+        .unwrap();
+    let give = Command::GiveAccess { who: "a:cat".into() };
+    assert_eq!(
+        a.commands.try_recv().unwrap(),
+        give,
+        "the room they get into, on its own connection"
+    );
+    assert_eq!(sent(&mut h), [], "nobody is told before that room says yes");
+    h.window
+        .update(cx, |s, _, cx| s.room_event(Some(&url("room-a")), answer(None), cx))
+        .unwrap();
+    let invite = Command::Invite {
+        who: "a:cat".into(),
+        room: "room-a".into(),
+    };
+    assert_eq!(sent(&mut h), [invite]);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.room_event(Some(&url("room-b")), answer(None), cx);
+            assert_eq!(s.info.as_deref(), Some("cat is invited to room-a."));
+            // refused: the reason, and no invite
+            s.run_slash("/invite cat room-a", None, cx);
+            s.room_event(
+                Some(&url("room-a")),
+                answer(Some("Only room admins can give access here.")),
+                cx,
+            );
+            assert_eq!(s.notice.as_deref(), Some("Only room admins can give access here."));
+        })
+        .unwrap();
+    assert_eq!(sent(&mut h), []);
+}
+
+#[gpui::test]
+fn an_invite_opens_the_room_on_our_own_server_and_only_our_own_rooms_can_send_one(cx: &mut TestAppContext) {
+    let (mut h, mut a) = apart("vr-invited", cx);
+    with_cat(&mut h, &mut a, cx);
+    let invited = |room: &str| Event::Invited {
+        from: MemberId(1),
+        room: room.into(),
+    };
+    let card = |s: &Shell, cx: &mut Context<Shell>| s.render_invited(cx).is_some();
+    h.window
+        .update(cx, |s, _, cx| {
+            s.room_event(Some(&url("room-b")), invited("room-a"), cx);
+            assert!(!card(s, cx), "we're in it");
+            // blocked in direct messages: their invites too
+            s.toggle_block(&MemberId(1), cx);
+            s.room_event(Some(&url("room-b")), invited("den"), cx);
+            assert!(!card(s, cx));
+            s.toggle_block(&MemberId(1), cx);
+            // a hosted room on screen can say anyone sent it
+            let server = std::mem::replace(&mut s.server, "wss://elsewhere.example".into());
+            s.current = Some("127.0.0.1:1".into());
+            s.room_event(None, invited("den"), cx);
+            assert!(!card(s, cx));
+            (s.server, s.current) = (server, Some("room-b".into()));
+            s.room_event(Some(&url("room-b")), invited("den"), cx);
+            assert!(card(s, cx));
+        })
+        .unwrap();
+    assert_eq!(joins(&sent(&mut h)), [], "only once you accept");
+    h.window
+        .update(cx, |s, _, cx| {
+            s.accept_invite("den", cx);
+            assert!(!card(s, cx));
+        })
+        .unwrap();
+    assert_eq!(joins(&sent(&mut h)), [url("den")]);
 }
