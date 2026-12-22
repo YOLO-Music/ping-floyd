@@ -4,6 +4,7 @@ use super::{NOT_DRY, RENDER_MAX, TAIL};
 use crate::palette::pal;
 use crate::widgets::button::tool_btn;
 use gpui::{Context, IntoElement, Styled, prelude::*};
+use pf_core::jam::files::bounce_dir;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -65,7 +66,7 @@ impl JamView {
             self.status = Some("Its dry copy isn't playing yet: try again in a moment.".into());
             return cx.notify();
         };
-        let folder = dir.join("bounces");
+        let folder = bounce_dir(&dir, &self.vm.room, self.player.song());
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());

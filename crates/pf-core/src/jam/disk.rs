@@ -62,6 +62,11 @@ mod native {
             .collect()
     }
 
+    /// The files and folders in `dir`; none when it can't be read.
+    pub fn list(dir: &Path) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir).map_or_else(|_| Vec::new(), |d| d.flatten().map(|e| e.path()).collect())
+    }
+
     pub fn remove(p: &Path) {
         let _ = fs::remove_file(p);
     }
@@ -200,6 +205,9 @@ mod web {
     }
     pub fn ensure(_: &Path) {}
     pub fn cache_list(_: &Path) -> Vec<(String, String, u64)> {
+        Vec::new()
+    }
+    pub fn list(_: &Path) -> Vec<std::path::PathBuf> {
         Vec::new()
     }
     pub fn remove(_: &Path) {}
