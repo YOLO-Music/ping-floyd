@@ -198,3 +198,49 @@ async fn a_song_message_that_never_arrived_is_not_sent() {
     let c = core.chat.wait_for(|c| !failed(c)).await.unwrap().clone();
     assert_eq!(c.songs[0].messages.len(), 1);
 }
+
+/// #1589: the typing line, polls and Mark unread cover a song's chat as they do a channel's.
+#[tokio::test(start_paused = true)]
+async fn a_songs_chat_has_the_typing_line_closing_polls_and_mark_unread() {
+    let (mut core, s) = joined().await;
+    let members = json!([{"id":2,"name":"bob","voice":false,"admin":false}]);
+    s.to_client
+        .send(json!({"t":"members","members":members}).to_string())
+        .unwrap();
+    let mut poll = msg(2, 2, "vote");
+    // closed long ago by the test clock
+    poll["poll"] = json!({"question":"?","options":["a","b"],"votes":{},"ends":9000});
+    let chat = json!({"t":"jamChat","channel":"jam:s1","msgs":[msg(1, 2, "take one"), poll],"mine":[]});
+    s.to_client.send(chat.to_string()).unwrap();
+    let c = core.chat.wait_for(|c| !c.songs.is_empty()).await.unwrap().clone();
+    assert!(
+        c.songs[0].messages[1].poll.as_ref().unwrap().closed,
+        "its time has passed"
+    );
+
+    let typing = json!({"t":"typing","id":2,"channel":"jam:s1"});
+    s.to_client.send(typing.to_string()).unwrap();
+    // a channel list from the room says nothing of the songs' chats
+    let channels = json!({"t":"channels","channels":["general","new"],"topics":{}});
+    s.to_client.send(channels.to_string()).unwrap();
+    let c = core.chat.wait_for(|c| c.channels.len() == 2).await.unwrap().clone();
+    assert_eq!(c.songs[0].typing, ["bob"]);
+
+    core.commands
+        .send(Command::MarkRead {
+            channel: "jam:s1".into(),
+        })
+        .unwrap();
+    core.chat.wait_for(|c| c.songs[0].unread == 0).await.unwrap();
+    core.commands
+        .send(Command::MarkUnread {
+            channel: "jam:s1".into(),
+            id: pf_proto::MsgId(2),
+        })
+        .unwrap();
+    let marked = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        core.chat.wait_for(|c| c.songs[0].unread == 1),
+    );
+    assert!(marked.await.is_ok(), "marked unread");
+}

@@ -502,7 +502,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 ch
             })
             .collect();
-        self.typing.retain(|((_, c), _)| names.contains(c));
+        // a song's chat isn't in the room's list
+        self.typing
+            .retain(|((_, c), _)| names.contains(c) || c.starts_with("jam:"));
         for n in names {
             self.recount(n);
         }

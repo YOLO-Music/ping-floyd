@@ -370,7 +370,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     pub(super) fn paint_polls(&mut self) {
         let now = self.clock.now_ms().max(self.poll_floor);
         let mut next: Option<u64> = None;
-        for ch in &mut self.chat.channels {
+        for ch in self.chat.channels.iter_mut().chain(&mut self.chat.songs) {
             for p in ch
                 .messages
                 .iter_mut()
@@ -478,7 +478,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     /// Who is typing in each channel, by name; people who left the roster drop out.
     pub(super) fn paint_typing(&mut self) {
         self.typing.retain(|((id, _), _)| self.raw.iter().any(|m| m.id == *id));
-        for ch in &mut self.chat.channels {
+        for ch in self.chat.channels.iter_mut().chain(&mut self.chat.songs) {
             ch.typing = self
                 .typing
                 .iter()
