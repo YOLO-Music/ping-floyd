@@ -27,6 +27,7 @@ fn track(pieces: Vec<Piece>) -> Track {
         mono: false,
         pieces,
         stem: None,
+        rack: 0,
         notes: Arc::default(),
     }
 }
@@ -1053,6 +1054,7 @@ fn a_long_file_streams_and_holds_where_a_jump_lands() {
         mono: false,
         mute: false,
         stem: None,
+        rack: 0,
         notes: Vec::new(),
         // two pieces at one place on the playhead share a stream; a third elsewhere has its own
         pieces: vec![p(48_000.0, 0.0), p(148_000.0, 100_000.0), p(0.0, 0.0)],
@@ -1120,6 +1122,7 @@ fn the_loader_keeps_decoded_files_and_skips_bad_ones() {
         mono: false,
         mute: false,
         stem: None,
+        rack: 0,
         notes: Vec::new(),
         pieces: vec![piece(wav.clone()), piece(dir.join("gone.wav"))],
     };

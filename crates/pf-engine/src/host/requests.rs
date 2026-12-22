@@ -100,7 +100,14 @@ impl Host {
             Request::BackingSeek { to } => self.backing.seek(to, &self.shared),
             // its plug-ins load here: marked slow, so the watchdog gives a heavy one its time
             Request::JamRender(r) => self.slow(|h| h.render(r)),
-            Request::JamArm { takes, adjust } => {
+            Request::JamArm { mut takes, adjust } => {
+                // a group's rack has no input of its own: its dry copy would be the device's first one
+                let groups = |i: usize| self.strips.get(i).is_some_and(|s| matches!(s.input, InputSpec::Bus(_)));
+                let asked = takes.len();
+                takes.retain(|t| !(t.dry && groups(t.strip)));
+                if takes.len() < asked {
+                    self.fail("arm", None, "a track group's rack has no dry signal to record".into());
+                }
                 let strips = &self.strips;
                 let mono = |i: usize| strips.get(i).is_some_and(|s| matches!(s.input, InputSpec::Mono(_)));
                 // a strip on a running aux source comes in through it (a silent slot: as the device, nothing to place)

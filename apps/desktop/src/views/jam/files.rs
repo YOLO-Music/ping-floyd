@@ -136,7 +136,7 @@ impl JamView {
 
     /// Your racks, Dry flips and solo as they play now, for an Export (also a whole track dragged out).
     pub(in crate::views) fn heard(&self) -> crate::jam_export::Heard {
-        let racks = self.player.racks(self.mix.first);
+        let racks = self.instrument_racks();
         crate::jam_export::Heard {
             racks,
             dry: self.mix.dry_sent.clone(),

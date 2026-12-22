@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::decode::load;
+use super::part;
 
 /// What you hear beside the song itself: your racks, your Dry flips and your solo.
 #[derive(Clone, Default)]
@@ -25,6 +26,18 @@ pub struct Heard {
     pub dry: Vec<Value>,
     /// Your solo (track ids): the mixdown plays only those.
     pub solo: Vec<Value>,
+}
+
+impl Heard {
+    /// The tracks of `song` (ids) whose instrument plays their notes.
+    pub fn live(&self, song: &Value) -> Vec<Value> {
+        let tracks = song["tracks"].as_array().into_iter().flatten().map(|t| &t["id"]);
+        let plays = |id: &&Value| {
+            let id = id.to_string();
+            self.racks.iter().any(|r| r.0 == id && r.1.plays_notes())
+        };
+        tracks.filter(plays).cloned().collect()
+    }
 }
 
 /// What an Export was asked to do.
@@ -180,7 +193,8 @@ fn mix(ask: &Ask, job: &Job, scratch: &Scratch, say: &dyn Fn(String)) -> anyhow:
     } else {
         (job.only.as_ref(), &ask.heard.solo[..])
     };
-    let mut parts = parts_dry(&ask.song, only, solo, &ask.heard.dry, ask.from, ask.to);
+    let live = ask.heard.live(&ask.song);
+    let mut parts = parts_dry(&ask.song, only, solo, (&ask.heard.dry, &live), ask.from, ask.to);
     let groups = ask.song["groups"].as_array().map_or(&[][..], Vec::as_slice);
     let id_of = |i: usize| &ask.song["tracks"][i]["id"];
     let holds = |g: &Value, i: usize| g["tracks"].as_array().is_some_and(|t| t.contains(id_of(i)));
@@ -253,6 +267,15 @@ fn add(sum: &mut Option<[Vec<f32>; 2]>, got: [Vec<f32>; 2]) {
     }
 }
 
+/// How long a rack may ring on past the range.
+fn tail_of(ask: &Ask) -> u64 {
+    if ask.tail {
+        MAX_TAIL.min(MAX.saturating_sub(ask.to - ask.from))
+    } else {
+        0
+    }
+}
+
 /// `dry` through `name`'s rack, with its tail; `None` once canceled.
 fn through(
     ask: &Ask,
@@ -263,11 +286,7 @@ fn through(
     say: &dyn Fn(String),
 ) -> anyhow::Result<Option<[Vec<f32>; 2]>> {
     say(format!("{name}'s effects…"));
-    let tail = if ask.tail {
-        MAX_TAIL.min(MAX.saturating_sub(ask.to - ask.from))
-    } else {
-        0
-    };
+    let tail = tail_of(ask);
     (rack.render(dry, tail, &scratch.dir, &ask.cancel)).map_err(|e| anyhow::anyhow!("{name}'s effects: {e}"))
 }
 
@@ -288,6 +307,12 @@ fn track(
     scratch: &Scratch,
     say: &dyn Fn(String),
 ) -> anyhow::Result<Option<[Vec<f32>; 2]>> {
+    let track = &ask.song["tracks"][i];
+    let id = track["id"].to_string();
+    let rack = ask.heard.racks.iter().find(|r| r.0 == id).map(|r| &r.1);
+    let live = rack.is_some_and(Rack::plays_notes);
+    // an instrument plays the notes, whatever is bounced
+    let pieces = if live { Vec::new() } else { pieces };
     for piece in &pieces {
         if ask.cancel.load(Relaxed) {
             return Ok(None);
@@ -302,9 +327,6 @@ fn track(
             audio.insert(piece.blob.clone(), a);
         }
     }
-    let track = &ask.song["tracks"][i];
-    let id = track["id"].to_string();
-    let rack = ask.heard.racks.iter().find(|r| r.0 == id).map(|r| &r.1);
     // through inserts: the track alone into them, before its volume and pan, as the engine plays it
     let mut alone = track.clone();
     if rack.is_some() {
@@ -319,9 +341,22 @@ fn track(
         return Ok(Some(out));
     };
     let name = track["name"].as_str().unwrap_or("a track");
-    let Some(wet) = through(ask, rack, name, out, scratch, say)? else {
-        return Ok(None);
+    let what = if live { "instrument" } else { "effects" };
+    say(format!("{name}'s {what}…"));
+    let tail = tail_of(ask);
+    let wet = if live {
+        let mut notes = part::of_track(track, part::bpm(&ask.song));
+        // as playback from there: a note already under way isn't started
+        notes.retain(|n| n.start >= ask.from as f64);
+        for n in &mut notes {
+            n.start -= ask.from as f64;
+        }
+        rack.render_notes(notes, ask.to - ask.from, tail, &scratch.dir, &ask.cancel)
+    } else {
+        rack.render(out, tail, &scratch.dir, &ask.cancel)
     };
+    let wet = wet.map_err(|e| anyhow::anyhow!("{name}'s {what}: {e}"))?;
+    let Some(wet) = wet else { return Ok(None) };
     let mut after = track.clone();
     after["stereo"] = json!(true); // what the inserts gave
     let length = wet[0].len() as u64;
@@ -402,6 +437,9 @@ pub fn downloads() -> PathBuf {
 }
 
 #[cfg(test)]
+mod instrument_tests;
+
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
@@ -426,7 +464,7 @@ mod tests {
             { "id": 2, "name": "B/C", "gain": 1, "pan": 0, "stereo": false, "clips": [{ "id": 2, "blob": "b1", "ext": "wav", "start": 2400, "length": 4800 }] }
         ]}));
         let ask = Ask {
-            jobs: jobs(&song, true, 0, 7200).unwrap(),
+            jobs: jobs(&song, true, 0, 7200, &[]).unwrap(),
             song,
             from: 0,
             to: 7200,
@@ -572,7 +610,7 @@ mod tests {
         let song = Arc::new(json!({ "name": "Long", "tracks": tracks }));
         for stems in [false, true] {
             let ask = Ask {
-                jobs: jobs(&song, stems, 0, n as u64).unwrap(),
+                jobs: jobs(&song, stems, 0, n as u64, &[]).unwrap(),
                 song: song.clone(),
                 from: 0,
                 to: n as u64,
@@ -653,7 +691,7 @@ mod tests {
         ]}));
         let export = |heard: Heard, tail: bool| {
             let ask = Ask {
-                jobs: jobs(&song, false, 0, 4800).unwrap(),
+                jobs: jobs(&song, false, 0, 4800, &[]).unwrap(),
                 song: song.clone(),
                 from: 0,
                 to: 4800,
@@ -698,7 +736,7 @@ mod tests {
         let mut grouped = (*song).clone();
         grouped["groups"] = json!([{ "id": 9, "name": "Both", "tracks": [1, 2] }]);
         let ask = |stems: bool, racks| Ask {
-            jobs: jobs(&grouped, stems, 0, 4800).unwrap(),
+            jobs: jobs(&grouped, stems, 0, 4800, &[]).unwrap(),
             song: Arc::new(grouped.clone()),
             from: 0,
             to: 4800,

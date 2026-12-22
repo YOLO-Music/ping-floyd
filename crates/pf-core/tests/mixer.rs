@@ -436,6 +436,7 @@ fn fx(uid: &str, name: &str, vendor: &str) -> Plugin {
         uid: uid.into(),
         name: name.into(),
         vendor: vendor.into(),
+        instrument: false,
     }
 }
 
@@ -1730,6 +1731,7 @@ fn jam_racks_follow_the_mixers_strips_keep_their_slots_and_are_saved_per_song_tr
         pan: 0.5,
         keep: true,
         route: pf_core::JamRoute::Own,
+        instrument: None,
     };
     let out = m.apply(
         C::JamRacks {
@@ -1806,6 +1808,7 @@ fn jam_dry_flips_are_kept_in_the_racks_file_across_a_song_close() {
                 pan: 0.0,
                 keep: true,
                 route: pf_core::JamRoute::Own,
+                instrument: None,
             }]
         } else {
             vec![]
@@ -1855,6 +1858,7 @@ fn jam_racks_past_sixteen_strips_neither_run_nor_take_slots_and_a_volume_is_a_mi
             pan: 0.0,
             keep: true,
             route: pf_core::JamRoute::Own,
+            instrument: None,
         })
         .collect();
     let out = m.apply(
@@ -2233,6 +2237,7 @@ fn a_jam_rack_not_kept_loads_only_when_it_has_saved_inserts() {
         pan: 0.0,
         keep,
         route: pf_core::JamRoute::Own,
+        instrument: None,
     };
     let jam = |tracks| C::JamRacks {
         song: "s1".into(),
@@ -4018,6 +4023,7 @@ fn a_track_groups_rack_takes_its_members_and_its_strip_first_and_comes_back_afte
         pan: 0.0,
         keep,
         route,
+        instrument: None,
     };
     let jam = |tracks| C::JamRacks {
         song: "s1".into(),
@@ -4043,6 +4049,24 @@ fn a_track_groups_rack_takes_its_members_and_its_strip_first_and_comes_back_afte
         &st,
     );
     assert!(st.get("rack:jam-s1-group9").is_some_and(|t| t.contains("VST3-fuzz")));
+    // a member's instrument, dragged onto the group's rack, stays on its track: it would replace the group's sound
+    let synth = Plugin {
+        instrument: true,
+        ..fx("VST3-synth", "Glass", "Acme")
+    };
+    m.apply(C::Plugins(vec![fx("VST3-fuzz", "Fuzz", "Acme"), synth]), &st);
+    let mut keys = member();
+    keys.instrument = Some("VST3-synth".into());
+    m.apply(jam(vec![keys, other(), rack("group9", true, Bus)]), &st);
+    let from = SlotAt {
+        strip: m.vm().jam[1].id,
+        slot: 0,
+    };
+    let to = SlotAt { strip: bus, slot: 1 };
+    for copy in [false, true] {
+        assert_eq!(m.apply(C::MoveInsert { from, to, copy }, &st), []);
+    }
+    m.apply(jam(vec![member(), other(), rack("group9", true, Bus)]), &st);
     // the group is deleted: its rack stops running, as a deleted track's does
     let gone = m.apply(jam(vec![rack("1", true, Own), other()]), &st);
     assert_eq!(inputs(&gone), [EngineInput::Jam(0), EngineInput::Jam(1)]);
@@ -4056,4 +4080,88 @@ fn a_track_groups_rack_takes_its_members_and_its_strip_first_and_comes_back_afte
     m.apply(jam(many), &st);
     assert_eq!(m.vm().jam[0].track, "group9");
     assert_eq!(m.vm().jam_over, ["24"]);
+}
+
+#[test]
+fn a_jam_tracks_instrument_sits_first_keeps_its_state_and_goes_with_the_tracks_sound() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let synth = |uid: &str| Plugin {
+        instrument: true,
+        ..fx(uid, "Glass", "Acme")
+    };
+    m.apply(
+        C::Plugins(vec![fx("VST3-fuzz", "Fuzz", "Acme"), synth("VST3-a"), synth("VST3-b")]),
+        &st,
+    );
+    let jam = |uid: Option<&str>, keep| C::JamRacks {
+        song: "s1".into(),
+        tracks: vec![pf_core::JamRack {
+            track: "1".into(),
+            name: String::new(),
+            gain_db: 0.0,
+            pan: 0.0,
+            keep,
+            route: pf_core::JamRoute::Own,
+            instrument: uid.map(Into::into),
+        }],
+    };
+    let uids =
+        |m: &Mixer| -> Vec<Option<String>> { m.vm().jam[0].slots.iter().take(3).map(|s| s.uid.clone()).collect() };
+    let some = |s: &str| Some(s.to_owned());
+    // an effect there first moves down for it
+    m.apply(jam(None, true), &st);
+    let strip = m.vm().jam[0].id;
+    let at = |slot| SlotAt { strip, slot };
+    let fuzz = Some("VST3-fuzz".to_owned());
+    m.apply(
+        C::Place {
+            at: at(0),
+            uid: fuzz.clone(),
+        },
+        &st,
+    );
+    let out = m.apply(jam(Some("VST3-a"), false), &st);
+    assert_eq!(strips(&out)[1].slots[0].as_ref().unwrap().uid, "VST3-a");
+    assert_eq!(uids(&m), [some("VST3-a"), some("VST3-fuzz"), None]);
+    assert!(m.vm().jam[0].instrument);
+    // nothing else takes its place, and it goes nowhere
+    let moved = |from, to| C::MoveInsert {
+        from: at(from),
+        to: at(to),
+        copy: false,
+    };
+    for c in [
+        C::Place { at: at(0), uid: fuzz },
+        C::Place { at: at(0), uid: None },
+        moved(0, 1),
+        moved(1, 0),
+    ] {
+        assert_eq!(m.apply(c, &st), []);
+    }
+    assert_eq!(uids(&m), [some("VST3-a"), some("VST3-fuzz"), None]);
+    // its state is saved with the track, and a song opened again has it
+    let state = |t: &str| C::SlotState {
+        strip: 1,
+        slot: 0,
+        uid: "VST3-a".into(),
+        state: t.into(),
+    };
+    m.apply(state("one."), &st);
+    m.apply(state("two."), &st);
+    m.apply(state("two."), &st);
+    assert_eq!(m.vm().jam[0].turns, 1, "its first state is how it loaded");
+    let mut again = Mixer::load(&st);
+    again.apply(C::Plugins(vec![synth("VST3-a"), synth("VST3-b")]), &st);
+    let out = again.apply(jam(Some("VST3-a"), false), &st);
+    assert_eq!(
+        strips(&out)[1].slots[0].as_ref().unwrap().state.as_deref(),
+        Some("two.")
+    );
+    // another sound starts fresh; a built-in one leaves only the effects
+    m.apply(jam(Some("VST3-b"), false), &st);
+    let first = m.vm().jam[0].slots[0].clone();
+    assert_eq!((first.uid, m.vm().jam[0].turns), (some("VST3-b"), 0));
+    m.apply(jam(None, true), &st);
+    assert_eq!(uids(&m), [None, some("VST3-fuzz"), None]);
 }

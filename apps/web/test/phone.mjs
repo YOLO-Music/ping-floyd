@@ -17,7 +17,7 @@ import { rules } from './rules.mjs';
 const ROOT = path.resolve(import.meta.dirname, '../../..');
 const DIST = path.join(ROOT, 'apps/web/dist');
 const OFF = Number(process.env.PF_PORT_OFFSET ?? 0);
-const [WR, INSP, CDP, KLIPY, NWR, NINSP, GOOG, CDP2, CDP3] = [8987, 8988, 9581, 8989, 8993, 8994, 8992, 9582, 9583].map((p) => p + OFF);
+const [WR, INSP, CDP, KLIPY, NWR, NINSP, GOOG, CDP2, CDP3, AWR, AINSP] = [8987, 8988, 9581, 8989, 8993, 8994, 8992, 9582, 9583, 8995, 8996].map((p) => p + OFF);
 const SITE = `http://127.0.0.1:${WR}`;
 const CHROME = process.env.CHROME ?? { darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe' }[process.platform] ?? 'google-chrome';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -74,8 +74,8 @@ const up = async (url, ms = 60000) => {
   for (const t = Date.now(); Date.now() - t < ms; await sleep(300)) if (await fetch(url).then((r) => r.ok, () => false)) return true;
   return false;
 };
-const wrangler = () =>
-  start('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', `${WR}`, '--inspector-port', `${INSP}`, '--persist-to', path.join(tmp, 'state'), '--assets', DIST, '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${KLIPY}/v2`, ...Object.entries({ GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'csecret', DRIVE_KEY: 'a test key, not a real one', GOOGLE_API: `http://127.0.0.1:${GOOG}`, GOOGLE_TOKEN: `http://127.0.0.1:${GOOG}/token`, DRIVE_REDIRECT: `${SITE}/oauth/google` }).flatMap(([k, v]) => ['--var', `${k}:${v}`])], {
+const wrangler = (port = WR, insp = INSP, state = 'state', more = []) =>
+  start('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', `${port}`, '--inspector-port', `${insp}`, '--persist-to', path.join(tmp, state), ...more, '--assets', DIST, '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${KLIPY}/v2`, ...Object.entries({ GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'csecret', DRIVE_KEY: 'a test key, not a real one', GOOGLE_API: `http://127.0.0.1:${GOOG}`, GOOGLE_TOKEN: `http://127.0.0.1:${GOOG}/token`, DRIVE_REDIRECT: `${SITE}/oauth/google` }).flatMap(([k, v]) => ['--var', `${k}:${v}`])], {
     cwd: path.join(ROOT, 'server')
   });
 // a fake KLIPY (its Tenor-style v2 API) for the room server's GIF search: six GIFs per search
@@ -1380,6 +1380,98 @@ async function accountAndDiscord(room) {
     await d.until(`return !!$('.tabs') && localStorage.name === 'dev.one' && $('.toast')?.textContent === 'Signed in with Discord as dev.one'`, 25000),
     await d.evaluate(`return [localStorage.name, $('.join-status')?.textContent, $('.toast')?.textContent].join(' | ')`)
   );
+}
+
+// --- "Also in" on the person card, and someone only there in the background listed as Offline (#550) ---
+async function alsoIn() {
+  const { browser } = chromes[2];
+  const fresh = async () => ({ ...chromes[2], ctx: (await browser('Target.createBrowserContext')).result.browserContextId });
+  const inRoom = (p, room) => p.until(`return $('.room-name .room-title')?.textContent === '${room}'`, 15000);
+  const enter = async (p, room, name) => {
+    await p.until(`return !!$('.join-card')`, 15000);
+    await join(p, room, name);
+    await inRoom(p, room);
+  };
+  // A server of its own: a room believes a signed-in account only when it sees the address the app dialled, and wrangler
+  // dev hands it wrangler.toml's route unless told otherwise (the other checks here expect that, so guests)
+  const at = `http://127.0.0.1:${AWR}`;
+  wrangler(AWR, AINSP, 'accounts', ['--local-upstream', `127.0.0.1:${AWR}`]);
+  if (!(await up(at))) throw new Error('the second wrangler dev did not start');
+  // juno: signed in, one tab in each of two rooms (the attic's tab also watches the garage in the background)
+  const theirs = await fresh();
+  const j1 = await page(false, theirs);
+  await j1.go(at);
+  await j1.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
+  await click(j1, '#account-open');
+  await j1.until(`return !!$('.acct-form')`);
+  await clickText(j1, '.sheet .segment button', 'Create account');
+  await fill(j1, '[aria-label=Username]', 'juno_w');
+  await fill(j1, '[aria-label=Password]', 'a long enough pw 1');
+  await j1.evaluate(`$('.acct-form').requestSubmit()`);
+  await j1.until(`return !!$('[data-recovery]')`, 30000);
+  await clickText(j1, '.sheet button', 'I saved it');
+  await j1.key('Escape');
+  await j1.until(`return !$('.sheet')`);
+  await enter(j1, 'garage', 'juno');
+  const j2 = await page(false, theirs);
+  await j2.go(at);
+  await j2.until(`return !!$('.join-card') || !!$('.room-icon.add')`, 15000);
+  if (await j2.evaluate(`return !$('.join-card')`)) await click(j2, '.room-icon.add');
+  await enter(j2, 'attic', 'juno');
+  // remy, a guest on a phone, saves both rooms and ends up in the attic
+  const a = await page(true, await fresh());
+  await a.go(at);
+  await enter(a, 'garage', 'remy');
+  await click(a, '.room-icon.add');
+  await enter(a, 'attic', 'remy');
+  // juno joins voice in the garage (the issue's case)
+  await j1.evaluate(`$('.sidebar .voice-chan').click()`);
+  await j1.until(`return !!$('.voice-card .join-voice')`);
+  await click(j1, '.voice-card .join-voice');
+  await j1.until(`return !!$('.voice-bar')`, 15000);
+  const people = () => a.evaluate(`$('.tabs .tab:nth-child(4)').click()`);
+  const openCard = async () => {
+    await people();
+    await a.until(`return $$('.people .person').some((p) => p.textContent.includes('juno'))`, 15000);
+    await clickText(a, '.people .person', 'juno');
+    await a.until(`return !!$('.sheet .person-card')`);
+  };
+  const rail = async (room) => {
+    await click(a, `.room-icon[aria-label^=${room}]`);
+    await inRoom(a, room);
+  };
+  // "Follow system" lets the emulated scheme repaint the page, for a picture in each
+  const shots = async (name) => {
+    await a.evaluate(`localStorage.theme = 'system'`);
+    for (const value of ['dark', 'light', 'dark']) {
+      await a.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] });
+      await sleep(300);
+      await a.shot(`${name}-${value}`);
+    }
+    await a.evaluate(`delete localStorage.theme`);
+  };
+  const line = `return $('.sheet .also-in')?.textContent.replace(/\\s+/g, ' ').trim()`;
+  await openCard();
+  await a.until(line, 20000);
+  check('also in (#550): the card names the other saved room where a signed-in friend is', (await a.evaluate(line)) === 'Also in: garage (in voice)', `${await a.evaluate(line)}`);
+  await shots('also-in-card');
+  await a.evaluate(`$('.sheet .also-in button')?.click()`);
+  check('also in: a tap on the room goes there', await inRoom(a, 'garage'), await a.evaluate(`return $('.room-name .room-title')?.textContent`));
+  await a.key('Escape');
+  await rail('attic');
+  await openCard();
+  await a.until(line, 20000);
+  const had = await a.until(line, 1000);
+  await j1.close();
+  check('also in: the line leaves the open card once they only watch that room in the background', had && await a.until(`return !!$('.sheet .person-card') && !$('.sheet .also-in')`, 20000), `${await a.evaluate(line)}`);
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+  await rail('garage');
+  await people();
+  const who = `return JSON.stringify(['.people li:not(.offline) .who', '.people li.offline .who'].map((s) => $$(s).map((x) => x.textContent).filter((t) => t.startsWith('juno'))))`;
+  await a.until(`return (() => { ${who} })() === '[[],["juno"]]'`, 20000);
+  check('lite only: listed under Offline, not Here', (await a.evaluate(who)) === '[[],["juno"]]', await a.evaluate(who));
+  await shots('also-in-offline');
 }
 
 try {

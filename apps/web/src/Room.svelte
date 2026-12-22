@@ -430,7 +430,7 @@
 {/if}
 
 <EarsPop />
-{#if ui.card}<PersonCard />{/if}
+{#if ui.card}<PersonCard onroom={(r) => ((ui.card = null), switchRoom(r))} />{/if}
 
 <Cues />
 <AutoLevel />

@@ -3,43 +3,28 @@
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, rgb,
 };
-use pf_core::{PeopleVm, PersonVm, is_ours};
-use pf_proto::{Presence, Voice};
+use pf_core::{PeopleVm, PersonVm};
 
 use super::Shell;
 use crate::palette::pal;
 use crate::rooms::room_url;
 use crate::widgets::button::quiet;
 
-/// The sessions of `others` where the person of `here`'s card is too, and whether in voice there. Accounts only, and
-/// only as our own room server says so (a hosted room can claim anyone is anyone; guests are never matched). A lite
-/// connection (their app watching in the background) is not being there, and a room where they're invisible never shows.
+/// pf-core's `also_in` over the sessions of `others`, each believed only while its roster is that session's own.
 fn also_in<'a>(
     person: &PersonVm,
     here: (&str, &PeopleVm),
     others: &'a [(String, PeopleVm)],
     server: &str,
 ) -> Vec<(&'a str, bool)> {
-    // a roster that is this room's own, and ours to believe
-    let trusted = |session: &str, people: &PeopleVm| {
-        let url = room_url(server, session);
-        people.room.as_ref() == Some(&url) && is_ours(&url.0, server)
-    };
-    let invisible = |p: &PersonVm| p.presence == Some(Presence::Invisible);
-    let Some(who) = person.who.as_deref().filter(|w| w.starts_with("a:")) else {
-        return Vec::new();
-    };
-    // a lite one here reads as invisible (we can't tell); where they are, their own status decides
-    if person.is_me || !person.lite && invisible(person) || !trusted(here.0, here.1) {
+    let own = |session: &str, people: &PeopleVm| people.room.as_ref() == Some(&room_url(server, session));
+    if !own(here.0, here.1) {
         return Vec::new();
     }
-    (others.iter())
-        .filter(|(session, people)| session != here.0 && trusted(session, people))
-        .filter_map(|(session, people)| {
-            let p = (people.members.iter()).find(|p| p.who.as_deref() == Some(who))?;
-            (!p.lite && !p.ghost && !invisible(p)).then(|| (session.as_str(), p.voice != Voice::Out))
-        })
-        .collect()
+    let others = (others.iter())
+        .filter(|(session, people)| own(session, people))
+        .map(|(session, people)| (session.as_str(), people));
+    pf_core::people::also_in(person, here.1, others, server)
 }
 
 impl Shell {

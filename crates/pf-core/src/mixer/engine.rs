@@ -17,6 +17,8 @@ pub struct JamRack {
     pub keep: bool,
     /// Where it sits among the track groups' racks (#672).
     pub route: JamRoute,
+    /// The uid of the instrument it plays its notes with, in slot 0.
+    pub instrument: Option<String>,
 }
 
 /// How a jam rack and the track groups' racks connect.

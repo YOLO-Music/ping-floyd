@@ -200,6 +200,7 @@ fn replace_opens_the_plug_in_list_grouped_by_maker_and_searched(cx: &mut TestApp
             name: format!("Verb {i}"),
             vendor: if i < 5 { "Acme" } else { "Borg" }.into(),
             aliases: Vec::new(),
+            instrument: i == 9,
         })
         .collect();
     o.vm.send(vm.clone()).unwrap();

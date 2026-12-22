@@ -304,6 +304,7 @@ impl Render for JamView {
             .as_ref()
             .map(|m| deferred(anchored().position(m.at).snap_to_window().child(m.menu.clone())).with_priority(2));
         self.follow_selection();
+        self.keyboard_follow();
         let inspector = self.inspector.then(|| self.render_inspector(&shown, window, cx));
         let region_bar = (!self.inspector).then(|| self.render_region_bar(&shown, cx)).flatten();
         let main = div()

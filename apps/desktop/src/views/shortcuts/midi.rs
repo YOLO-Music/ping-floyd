@@ -131,7 +131,7 @@ impl Shell {
 }
 
 /// The MIDI inputs as the picker's rows: None first, then what's plugged in (and the chosen one if it isn't).
-pub(super) fn midi_choices(current: Option<&str>, devices: &[String]) -> Content {
+pub(in crate::views) fn midi_choices(current: Option<&str>, devices: &[String]) -> Content {
     let row = |key: &str, name: &str, picked: bool| Choice {
         key: key.into(),
         name: name.into(),
