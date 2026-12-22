@@ -294,6 +294,8 @@ pub struct JamView {
     group_lift: Option<groups::GroupLift>,
     /// What Copy took: (track id, the region as the song has it).
     copied: Vec<(Value, Value)>,
+    /// The plug-in list, while open.
+    plugin_pick: Option<gpui::Entity<crate::widgets::picker::Picker>>,
     menu: Option<OpenMenu>,
     export: Option<Entity<ExportPopover>>,
     drag_out: Option<Entity<DragOut>>,
@@ -452,6 +454,7 @@ impl JamView {
             group_lift: None,
             copied: Vec::new(),
             menu: None,
+            plugin_pick: None,
             export: None,
             drag_out,
             click_held: false,

@@ -1672,6 +1672,32 @@ mod key_map {
     }
 }
 
+/// #1452: a song's Mix view has the mixer's plug-in list and slot menu.
+#[gpui::test]
+fn the_songs_plug_in_list_and_slot_menu_are_the_mixers(cx: &mut TestAppContext) {
+    let (h, mut v) = jam_window("jam-plugins", &json!([track(1, "")]), cx);
+    jam(&h, &mut v, |j, w, cx| {
+        j.pick_plugin("1", None, gpui::point(gpui::px(200.), gpui::px(200.)), w, cx);
+    });
+    draw(&mut v);
+    assert!(v.debug_bounds("Rescan plug-ins").is_some());
+    v.simulate_keystrokes("escape");
+    draw(&mut v);
+    assert!(v.debug_bounds("Rescan plug-ins").is_none(), "Escape closes it");
+    let at = pf_core::SlotAt {
+        strip: pf_core::StripId(0),
+        slot: 0,
+    };
+    jam(&h, &mut v, |j, w, cx| {
+        let items = j.slot_items(at, cx);
+        j.open_menu("Insert", gpui::point(gpui::px(200.), gpui::px(200.)), items, w, cx);
+    });
+    draw(&mut v);
+    press(&mut v, "menu-row-Replace\u{2026}");
+    draw(&mut v);
+    assert!(v.debug_bounds("Rescan plug-ins").is_some(), "Replace opens the list");
+}
+
 /// #1452: the song's name is renamed in place, so a click elsewhere keeps what was typed.
 #[gpui::test]
 fn a_click_elsewhere_keeps_the_songs_new_name(cx: &mut TestAppContext) {
