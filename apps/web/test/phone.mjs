@@ -757,7 +757,8 @@ async function songWide() {
         side: $('.side') ? [Math.round(box($('.side')).width), Math.round(box($('.side')).height), box($('.side')).left >= tl.right - 1 ? 'beside' : 'under', box($('.side')).bottom <= innerHeight + 1] : null,
         over: [$('.timeline'), $('.side .notes')].filter((e) => e && e.scrollWidth > e.clientWidth + 1).map((e) => e.className + ' ' + e.scrollWidth + '>' + e.clientWidth),
         wide: document.documentElement.scrollWidth - innerWidth }`);
-  const size = (p, width, height, mobile = false) => p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+  // to the front: a tab behind others draws no frames, so the timeline would never hear of its new size
+  const size = async (p, width, height, mobile = false) => (await p.send('Page.bringToFront'), p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile }));
   const SIZES = [[1280, 800], [1440, 900], [1024, 768]];
   const pictures = async (p, tag, theme) => {
     for (const [w, h] of SIZES) {
