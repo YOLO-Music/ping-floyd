@@ -10,11 +10,11 @@ use gpui::{
 };
 
 use super::keymap::{self, DEFS, Do, FIXED, Group, MAC};
-use super::{CYCLE, GREEN, JamView, alpha, u, un};
+use super::keys_board::{Cap, MAIN, UNIT, WIDE, board, step};
+use super::{CYCLE, GREEN, JamView, u, un};
 use crate::palette::pal;
 use crate::widgets::TextInput;
-use crate::widgets::a11y::focus_ring;
-use crate::widgets::button::{icon_btn, pick, quiet, small};
+use crate::widgets::button::{icon_btn, quiet, small};
 use crate::widgets::keybind::{self, Capture, Pressed};
 use crate::widgets::segmented::segment;
 
@@ -28,58 +28,20 @@ enum Change {
 /// The open key map.
 pub(super) struct KeysUi {
     back: Option<FocusHandle>,
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     /// The computer whose keys are shown.
-    mac: bool,
+    pub(super) mac: bool,
     /// The modifiers held, and those switched on by a click.
     held: Modifiers,
-    pinned: Modifiers,
-    /// The picture's cursor: row, key.
-    at: (usize, usize),
+    pub(super) pinned: Modifiers,
+    /// The picture's cursor: a place in [`board`].
+    pub(super) at: usize,
     search: Entity<TextInput>,
     waiting: Option<(Do, Capture)>,
     ask: Option<(Change, String)>,
     note: String,
     /// The panel's size as last painted, in design pixels.
     size: Rc<Cell<(f32, f32)>>,
-}
-
-/// One key cap: what's printed on it, the accelerator's name for it (none: a modifier or a fixed key), its width.
-type Cap = (&'static str, &'static str, f32);
-
-const UNIT: f32 = 40.;
-/// Fifteen key widths.
-const PICTURE: f32 = 15. * UNIT;
-
-fn rows(mac: bool) -> [Vec<Cap>; 5] {
-    let keys = |s: &'static str| -> Vec<Cap> { s.split_whitespace().map(|k| (k, k, 1.)).collect() };
-    let mut digits = keys("` 1 2 3 4 5 6 7 8 9 0 - =");
-    digits.push(("⌫", "Backspace", 2.));
-    let mut top = vec![("Tab", "", 1.5)];
-    top.extend(keys("Q W E R T Y U I O P [ ]"));
-    top.push(("\\", "\\", 1.5));
-    let mut home = vec![("Caps", "", 1.75)];
-    home.extend(keys("A S D F G H J K L ; '"));
-    home.push(("Enter", "Enter", 2.25));
-    let mut low = vec![("Shift", "", 2.25)];
-    low.extend(keys("Z X C V B N M , . /"));
-    low.push(("Shift", "", 2.75));
-    let mods: [Cap; 3] = if mac {
-        [("⌃", "", 1.), ("⌥", "", 1.), ("⌘", "", 1.25)]
-    } else {
-        [("Ctrl", "", 1.25), ("Win", "", 1.), ("Alt", "", 1.)]
-    };
-    let mut bottom = mods.to_vec();
-    bottom.extend([
-        ("Space", "Space", 5.75),
-        ("Home", "Home", 1.),
-        ("Del", "Delete", 1.),
-        ("←", "Left", 1.),
-        ("↑", "Up", 1.),
-        ("↓", "Down", 1.),
-        ("→", "Right", 1.),
-    ]);
-    [digits, top, home, low, bottom]
 }
 
 /// What `key` types with Shift on a US keyboard, when that is another character.
@@ -96,7 +58,7 @@ fn shifted(key: &str) -> Option<&'static str> {
 }
 
 /// The accelerator `key` makes with `m` held.
-fn accel(key: &str, m: Modifiers, mac: bool) -> String {
+pub(super) fn accel(key: &str, m: Modifiers, mac: bool) -> String {
     let typed = shifted(key).filter(|_| m.shift);
     let mut out = String::new();
     for (on, name) in [
@@ -117,7 +79,7 @@ fn accel(key: &str, m: Modifiers, mac: bool) -> String {
     out
 }
 
-fn color(g: Group) -> u32 {
+pub(super) fn color(g: Group) -> u32 {
     match g {
         Group::Play => GREEN,
         Group::Move => 0x0038_bdf8,
@@ -159,7 +121,7 @@ impl JamView {
             mac: MAC,
             held: Modifiers::default(),
             pinned: Modifiers::default(),
-            at: (1, 1),
+            at: 15, // Q
             search,
             waiting: None,
             ask: None,
@@ -277,40 +239,54 @@ impl JamView {
         if !ui.focus.is_focused(window) {
             return;
         }
-        let rows = rows(ui.mac);
-        let (r, c) = ui.at;
-        // the key under the middle of the one we leave
-        let mid = |row: &[Cap], i: usize| row[..i].iter().map(|k| k.2).sum::<f32>() + row[i].2 / 2.;
-        let under = |row: &[Cap], x: f32| {
-            (0..row.len())
-                .min_by(|a, b| (mid(row, *a) - x).abs().total_cmp(&(mid(row, *b) - x).abs()))
-                .unwrap_or(0)
-        };
-        ui.at = match e.keystroke.key.as_str() {
-            "left" => (r, c.saturating_sub(1)),
-            "right" => (r, (c + 1).min(rows[r].len() - 1)),
-            "up" if r > 0 => (r - 1, under(&rows[r - 1], mid(&rows[r], c))),
-            "down" if r + 1 < rows.len() => (r + 1, under(&rows[r + 1], mid(&rows[r], c))),
-            "up" | "down" => (r, c),
+        match e.keystroke.key.as_str() {
+            k @ ("left" | "right" | "up" | "down") => {
+                let to = step(&self.keys_board(cx), self.keys_ui.as_ref().map_or(0, |ui| ui.at), k);
+                if let Some(ui) = &mut self.keys_ui {
+                    ui.at = to;
+                }
+            }
             "enter" => {
                 let at = ui.at;
                 self.keys_cap(at, window, cx);
-                cx.stop_propagation();
-                return;
             }
             _ => return,
-        };
+        }
         cx.stop_propagation();
         cx.notify();
     }
 
+    /// The keys of the computer being shown: yours for this one, the defaults for the other.
+    pub(super) fn keys_shown(&self, cx: &Context<Self>) -> Vec<Vec<String>> {
+        let mac = self.keys_ui.as_ref().is_some_and(|ui| ui.mac);
+        if mac == MAC {
+            keymap::now(cx)
+        } else {
+            DEFS.iter().map(|d| keymap::defaults(d.act, mac)).collect()
+        }
+    }
+
+    /// The board as it is shown now.
+    pub(super) fn keys_board(&self, cx: &Context<Self>) -> Vec<Cap> {
+        let Some(ui) = &self.keys_ui else { return Vec::new() };
+        // a panel not yet painted is taken as wide
+        let under = ui.size.get().0 > 0. && ui.size.get().0 < WIDE + 24.;
+        let f_keys = self.keys_shown(cx).iter().flatten().any(|k| {
+            let key = k.rsplit('+').next().unwrap_or_default();
+            key.strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok())
+        });
+        board(ui.mac, under, f_keys)
+    }
+
     /// A cap was chosen: a modifier switches, a lit key waits for the action's new key.
-    fn keys_cap(&mut self, (r, c): (usize, usize), window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn keys_cap(&mut self, at: usize, window: &Window, cx: &mut Context<Self>) {
+        let Some(&Cap { label, key, .. }) = self.keys_board(cx).get(at) else {
+            return;
+        };
         let Some(ui) = &mut self.keys_ui else { return };
-        ui.at = (r, c);
-        let (label, key, _) = rows(ui.mac)[r][c];
+        ui.at = at;
         match label {
-            "Shift" => ui.pinned.shift = !ui.pinned.shift,
+            "Shift" | "shift" => ui.pinned.shift = !ui.pinned.shift,
             "⌘" => ui.pinned.platform = !ui.pinned.platform,
             "⌃" | "Ctrl" => ui.pinned.control = !ui.pinned.control,
             "⌥" | "Alt" => ui.pinned.alt = !ui.pinned.alt,
@@ -343,8 +319,13 @@ impl JamView {
             let v = window.viewport_size();
             (un(v.width), un(v.height))
         };
-        let picture = w >= PICTURE + 24. && h >= 430.;
-        let beside = picture && w >= PICTURE + 380.;
+        let picture = w >= MAIN + 24. && h >= 430.;
+        // the block beside the main one if it fits whole, else under it
+        let wide = if w >= WIDE + 24. { WIDE } else { MAIN };
+        let beside = picture && w >= WIDE + 380.;
+        let rows = self.keys_board(cx).iter().map(|c| c.y + c.h).fold(0., f32::max);
+        // too short for the list to keep a place of its own under the board: the two scroll as one
+        let one_scroll = picture && !beside && h < rows * UNIT + 400.;
         let size = ui.size.clone();
         let measure = canvas(
             move |b, window, _| {
@@ -449,17 +430,33 @@ impl JamView {
                 .text_color(rgb(pal().error))
                 .child(ui.note.clone())
         });
-        let map = picture.then(|| self.keys_picture(beside, cx)).flatten();
-        let list = self.keys_list(cx);
+        let map = picture.then(|| self.keys_picture(wide, beside, cx)).flatten();
+        let list = self.keys_list(!one_scroll, cx);
         let ui = self.keys_ui.as_ref()?;
         let body = div()
             .flex()
-            .flex_1()
-            .min_h(u(0.))
             .gap(u(12.))
             .map(|d| if beside { d.flex_row() } else { d.flex_col() })
             .children(map)
             .child(list);
+        let body = if one_scroll {
+            let body = body
+                .id("jam-key-body")
+                .role(Role::Group)
+                .aria_label("The keyboard and the list")
+                .accessibility_id(crate::widgets::SCROLLS)
+                .size_full()
+                .overflow_y_scroll()
+                .pl(u(3.)) // the keyboard's focus ring, which a scrolling box would cut off
+                .pr(u(14.));
+            div()
+                .flex_1()
+                .min_h(u(0.))
+                .child(crate::widgets::scroll("jam-key-body-bar", body))
+                .into_any_element()
+        } else {
+            body.flex_1().min_h(u(0.)).into_any_element()
+        };
         Some(
             div()
                 .id("jam-key-map")
@@ -494,7 +491,11 @@ impl JamView {
                         .flex_1()
                         .min_h(u(0.))
                         .w_full()
-                        .max_w(u(if beside { PICTURE + 500. } else { PICTURE }))
+                        .max_w(u(if beside {
+                            wide + 500.
+                        } else {
+                            wide + if one_scroll { 17. } else { 0. }
+                        }))
                         .gap(u(8.))
                         .child(head)
                         .children(ask)
@@ -513,201 +514,8 @@ impl JamView {
         )
     }
 
-    /// The keyboard, with the switches for its modifiers and what the key under the cursor does.
     #[allow(clippy::too_many_lines)] // one layout, top to bottom
-    fn keys_picture(&self, beside: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let ui = self.keys_ui.as_ref()?;
-        let (mac, mods) = (ui.mac, ui.shown_mods());
-        // the other computer's keys are its defaults, to look at only
-        let keys: Vec<Vec<String>> = if mac == MAC {
-            keymap::now(cx)
-        } else {
-            DEFS.iter().map(|d| keymap::defaults(d.act, mac)).collect()
-        };
-        let of = |acc: &str| keys.iter().position(|k| k.iter().any(|k| k == acc));
-        let mut info = String::new();
-        let board = rows(mac).into_iter().enumerate().map(|(r, row)| {
-            div()
-                .flex()
-                .children(row.into_iter().enumerate().map(|(c, (label, key, width))| {
-                    let held = match label {
-                        "Shift" => mods.shift,
-                        "⌘" => mods.platform,
-                        "⌃" | "Ctrl" => mods.control,
-                        "⌥" | "Alt" => mods.alt,
-                        _ => false,
-                    };
-                    let acc = (!key.is_empty()).then(|| accel(key, mods, mac));
-                    let def = acc
-                        .as_deref()
-                        .and_then(of)
-                        .map(|i| (&DEFS[i], keys[i] != keymap::defaults(DEFS[i].act, mac)));
-                    let fixed = matches!(label, "Tab");
-                    let words = match (&acc, def) {
-                        (Some(a), Some((d, _))) => {
-                            format!("{}: {} · {}", keymap::shown(a, mac), d.words, d.group.words())
-                        }
-                        (Some(a), None) => format!("{}: nothing", keymap::shown(a, mac)),
-                        (None, _) if fixed => "Tab: next control (can't be changed)".to_owned(),
-                        (None, _) => format!("{label}: hold or click to see what the keys do with it"),
-                    };
-                    let cursor = ui.at == (r, c);
-                    if cursor {
-                        info.clone_from(&words);
-                    }
-                    let lit = def.map(|(d, _)| color(d.group));
-                    let cap = div()
-                        .id(("jam-cap", r * 100 + c))
-                        .role(Role::Button)
-                        .aria_label(SharedString::from(words))
-                        .flex_none()
-                        .w(u(width * UNIT))
-                        .h(u(UNIT))
-                        .p(u(1.))
-                        .on_hover(cx.listener(move |s, over: &bool, _, cx| {
-                            if let Some(ui) = &mut s.keys_ui
-                                && *over
-                            {
-                                ui.at = (r, c);
-                                cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(move |s, _, w, cx| s.keys_cap((r, c), w, cx)));
-                    cap.child(
-                        div()
-                            .size_full()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .overflow_hidden()
-                            .rounded(u(5.))
-                            .border_1()
-                            .border_color(rgb(if cursor {
-                                pal().focus
-                            } else {
-                                lit.unwrap_or(crate::mixer::look::line())
-                            }))
-                            .when(cursor, Styled::border_2)
-                            .bg(match lit {
-                                Some(c) => alpha(c, 0.28),
-                                None if held => alpha(pal().accent, 0.6),
-                                None => alpha(pal().row, 1.0),
-                            })
-                            .child(
-                                div()
-                                    .text_size(u(11.))
-                                    .line_height(u(13.))
-                                    .when(lit.is_none(), |d| d.text_color(rgb(pal().muted)))
-                                    .child(match def {
-                                        Some((_, true)) => format!("{label} •"),
-                                        _ => label.to_owned(),
-                                    }),
-                            )
-                            .children(def.map(|(d, _)| {
-                                div()
-                                    .text_size(u(9.))
-                                    .line_height(u(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .whitespace_nowrap()
-                                    .child(d.short)
-                            })),
-                    )
-                }))
-        });
-        let board: Vec<gpui::Div> = board.collect();
-        let board = focus_ring(div().id("jam-keyboard"))
-            .p(u(3.)) // the focus ring clear of the keys
-            .m(u(-3.))
-            .role(Role::Group)
-            .aria_label(SharedString::from(format!("Keyboard, arrows move over it. {info}")))
-            .track_focus(&ui.focus)
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(u(PICTURE + 6.))
-            .rounded(u(6.))
-            .children(board);
-        let names: [(&str, &str, bool); 4] = if mac {
-            [
-                ("jam-mod-cmd", "⌘", mods.platform),
-                ("jam-mod-shift", "⇧", mods.shift),
-                ("jam-mod-alt", "⌥", mods.alt),
-                ("jam-mod-ctrl", "⌃", mods.control),
-            ]
-        } else {
-            [
-                ("jam-mod-ctrl", "Ctrl", mods.control),
-                ("jam-mod-shift", "Shift", mods.shift),
-                ("jam-mod-alt", "Alt", mods.alt),
-                ("jam-mod-cmd", "Win", mods.platform),
-            ]
-        };
-        // the last is in no key of the room's on Windows
-        let switches = names.into_iter().take(if mac { 4 } else { 3 }).map(|(id, label, on)| {
-            small(pick(id, label, on))
-                .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    if let Some(ui) = &mut s.keys_ui {
-                        let m = &mut ui.pinned;
-                        let flag = match label {
-                            "⌘" | "Win" => &mut m.platform,
-                            "⇧" | "Shift" => &mut m.shift,
-                            "⌥" | "Alt" => &mut m.alt,
-                            _ => &mut m.control,
-                        };
-                        *flag = !*flag;
-                    }
-                    cx.notify();
-                }))
-        });
-        let legend = Group::ALL.map(|g| {
-            div()
-                .flex()
-                .items_center()
-                .gap(u(4.))
-                .child(div().size(u(8.)).rounded_full().bg(rgb(color(g))))
-                .child(g.words())
-        });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap(u(8.))
-                .w(u(PICTURE))
-                .when(beside, Styled::justify_start)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(u(6.))
-                        .child(div().text_color(rgb(pal().muted)).child("With"))
-                        .children(switches),
-                )
-                .child(board)
-                .child(div().min_h(u(34.)).line_height(u(17.)).child(info))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(u(10.))
-                        .text_size(u(11.))
-                        .text_color(rgb(pal().muted))
-                        .children(legend),
-                )
-                .child(
-                    div()
-                        .text_size(u(11.))
-                        .text_color(rgb(pal().muted))
-                        .child("Keys are placed as on a US keyboard. A press is matched by the character it types."),
-                )
-                .into_any_element(),
-        )
-    }
-
-    #[allow(clippy::too_many_lines)] // one layout, top to bottom
-    fn keys_list(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn keys_list(&self, own_scroll: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(ui) = &self.keys_ui else {
             return div().into_any_element();
         };
@@ -716,11 +524,7 @@ impl JamView {
         let found = |words: &str, keys: &str| {
             q.is_empty() || words.to_lowercase().contains(&q) || keys.to_lowercase().contains(&q)
         };
-        let keys: Vec<Vec<String>> = if mac == MAC {
-            keymap::now(cx)
-        } else {
-            DEFS.iter().map(|d| keymap::defaults(d.act, mac)).collect()
-        };
+        let keys = self.keys_shown(cx);
         let heading = |words: &'static str, c: Option<u32>| {
             div()
                 .flex()
@@ -816,33 +620,38 @@ impl JamView {
             .id("jam-key-list")
             .role(Role::List)
             .aria_label("Keys by group")
-            .accessibility_id(crate::widgets::SCROLLS)
             .flex()
             .flex_col()
-            .size_full()
-            .overflow_y_scroll()
-            .pr(u(14.))
             .children(out);
+        let list = if own_scroll {
+            let list = list
+                .accessibility_id(crate::widgets::SCROLLS)
+                .size_full()
+                .overflow_y_scroll()
+                .pl(u(3.)) // the keyboard's focus ring, which a scrolling box would cut off
+                .pr(u(14.));
+            div()
+                .flex_1()
+                .min_h(u(0.))
+                .child(crate::widgets::scroll("jam-key-bar", list))
+                .into_any_element()
+        } else {
+            list.into_any_element()
+        };
         div()
             .flex()
             .flex_col()
-            .flex_1()
+            .when(own_scroll, |d| d.flex_1().min_h(u(0.)))
             .min_w(u(0.))
-            .min_h(u(0.))
             .gap(u(4.))
             .child(div().flex_none().child(ui.search.clone()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(u(0.))
-                    .child(crate::widgets::scroll("jam-key-bar", list)),
-            )
+            .child(list)
             .into_any_element()
     }
 }
 
 impl KeysUi {
-    fn shown_mods(&self) -> Modifiers {
+    pub(super) fn shown_mods(&self) -> Modifiers {
         let (a, b) = (self.held, self.pinned);
         Modifiers {
             control: a.control || b.control,
