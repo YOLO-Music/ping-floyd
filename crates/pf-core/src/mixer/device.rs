@@ -176,7 +176,7 @@ impl Mixer {
 
     /// A strip whose device was found by its name (moved to another port, or saved by today's app) is saved on that
     /// device's id from now on, so another strip saved on it never counts as someone else's.
-    fn keep_ids(&mut self, st: &impl Storage) {
+    pub(super) fn keep_ids(&mut self, st: &impl Storage) {
         let found: Vec<_> = (self.strips.iter())
             .map(|s| {
                 let d = self
