@@ -3320,8 +3320,14 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
       song.tracks.map((t) => [t.name, t.by, t.clips.map((c) => [c.blob, c.by, c.ext, c.start, c.in, c.length, c.size])]),
       [['Bass', 'bob', [[blob, 'bob', 'flac', 96000, 128, 48000, 3000]]]]
     );
-    assert.equal((await fetch(`${base}/jam/${ticket}`, { method: 'POST', body: bytes })).status, 403); // one use
     assert.deepEqual(fs.readFileSync(path.join(dir, 'jam', blob)), bytes); // a file beside chat.json
+    // one use: a ticket posted again answers with the blob it made (a retry after a lost reply, #1078), and writes nothing
+    const stored = fs.readdirSync(path.join(dir, 'jam'));
+    const again = await fetch(`${base}/jam/${ticket}`, { method: 'POST', body: Buffer.alloc(bytes.length, 7) });
+    assert.equal(again.status, 200);
+    assert.deepEqual(await again.json(), { blob });
+    assert.deepEqual(fs.readdirSync(path.join(dir, 'jam')), stored);
+    assert.deepEqual(fs.readFileSync(path.join(dir, 'jam', blob)), bytes);
 
     const get = (key) => fetch(`${base}/jam/blob/${blob}${key ? `?key=${key}` : ''}`);
     assert.equal((await get()).status, 403);

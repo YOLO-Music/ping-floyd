@@ -1,0 +1,189 @@
+//! The jam room's popup menus: regions, takes, the ruler and tracks.
+use super::keymap::Do;
+use super::model::{Hit, RULER_H, gain_ops, hit, join_ops, rows, split_ops};
+use super::{JamView, OpenMenu, keymap, model, notes};
+use crate::widgets::{Menu, MenuItem};
+use gpui::{App, AppContext as _, Context, Focusable, MouseDownEvent, Pixels, Point, SharedString, Window};
+use std::collections::BTreeSet;
+
+pub(super) fn paste_item(me: &gpui::WeakEntity<JamView>, cx: &App) -> MenuItem {
+    let hint = keymap::hint(cx, Do::Paste);
+    let me = me.clone();
+    MenuItem::new("Paste", move |_, cx| {
+        me.update(cx, JamView::paste).ok();
+    })
+    .hint(hint)
+}
+
+impl JamView {
+    /// Opens a menu of `items` at `at` (a click's position), closing any other; focus goes back when it closes.
+    pub(super) fn open_menu(
+        &mut self,
+        label: impl Into<SharedString>,
+        at: Point<Pixels>,
+        items: Vec<MenuItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let me = cx.weak_entity();
+        let close = move |w: &mut Window, cx: &mut App| {
+            me.update(cx, |s, cx| {
+                if let Some(m) = s.menu.take()
+                    && let Some(f) = m.back
+                {
+                    w.focus(&f, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        };
+        let label = label.into();
+        let menu = cx.new(|cx| Menu::new(label, items, close, cx));
+        let back = window.focused(cx);
+        window.focus(&menu.focus_handle(cx), cx);
+        self.menu = Some(OpenMenu { at, menu, back });
+        cx.notify();
+    }
+
+    /// Right-click: a region's menu (selecting it first), or the lanes' (Paste, Import…).
+    pub(super) fn context_menu(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.song.clone() else { return };
+        if self.read_only() {
+            return;
+        }
+        let (x, y) = self.local(e.position);
+        let rows = rows(&s, self.size(), self.own_heights(), &self.folders);
+        let me = cx.weak_entity();
+        let act = |f: fn(&mut Self, &mut Context<Self>)| {
+            let me = me.clone();
+            move |_: &mut Window, cx: &mut App| {
+                me.update(cx, f).ok();
+            }
+        };
+        let paste = paste_item(&me, cx);
+        let note = |label: &'static str, mode: notes::Mode| {
+            let me = me.clone();
+            MenuItem::new(label, move |w, cx| {
+                me.update(cx, |s, cx| s.compose_note(mode.clone(), w, cx)).ok();
+            })
+        };
+        let here = self.geo.at(x).max(0.0);
+        let items = if y < RULER_H {
+            let mut items = vec![note("Add note here", notes::Mode::At(here, 0.0, None))];
+            if let Some((a, b)) = self.cycle.filter(|_| self.cycle_on) {
+                items.push(note("Add note on the cycle", notes::Mode::At(a, b - a, None)));
+            }
+            items
+        } else if let Hit::Region { t, c, .. } = hit(&s, &self.geo, &rows, &self.folders, x, y, self.y0) {
+            let key = s.tracks[t].clips[c].key.clone();
+            self.track = Some(s.tracks[t].id.to_string());
+            if !self.sel.contains(&key) {
+                self.sel = BTreeSet::from([key]);
+            }
+            let on = (s.tracks[t].id.clone(), Some(s.tracks[t].clips[c].id.clone()));
+            self.take_items(Some(notes::Mode::At(here, 0.0, Some(on))), cx)
+        } else {
+            let mut items = vec![paste, MenuItem::new("Import audio…", act(Self::import_picked))];
+            let at = y - RULER_H + self.y0;
+            if let Some((t, _)) = s.tracks.iter().zip(&rows).find(|(_, r)| (r.y..r.y + r.h).contains(&at)) {
+                self.track = Some(t.id.to_string());
+                let on = Some((t.id.clone(), None));
+                items.insert(0, note("Add note here", notes::Mode::At(here, 0.0, on)));
+            }
+            items
+        };
+        let label = if y < RULER_H { "Ruler" } else { "Take" };
+        self.open_menu(label, e.position, items, window, cx);
+    }
+
+    /// The take menu, on what is selected; `here`: the note a right-click's point would add.
+    pub(super) fn take_items(&self, here: Option<notes::Mode>, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let me = cx.weak_entity();
+        let act = |f: fn(&mut Self, &mut Context<Self>)| {
+            let me = me.clone();
+            move |_: &mut Window, cx: &mut App| {
+                me.update(cx, f).ok();
+            }
+        };
+        let note = me.clone();
+        let mut items = vec![
+            MenuItem::new("Split at the playhead", act(|s, cx| s.with_song(split_ops, cx)))
+                .hint(keymap::hint(cx, Do::Split)),
+            MenuItem::new(
+                "Join with the next part",
+                act(|s, cx| s.with_song(|s, sel, _| join_ops(s, sel), cx)),
+            ),
+            MenuItem::new("Copy", act(Self::copy)).hint(keymap::hint(cx, Do::Copy)),
+            paste_item(&me, cx),
+            match here {
+                Some(mode) => MenuItem::new("Add note here", move |w, cx| {
+                    note.update(cx, |s, cx| s.compose_note(mode.clone(), w, cx)).ok();
+                }),
+                None => MenuItem::new("Add note", move |w, cx| {
+                    note.update(cx, |s, cx| s.compose_note(notes::Mode::New, w, cx)).ok();
+                })
+                .hint(keymap::hint(cx, Do::Note)),
+            },
+            MenuItem::new(
+                "Gain back to 0 dB",
+                act(|s, cx| s.with_song(|s, sel, _| gain_ops(s, sel, None), cx)),
+            ),
+            MenuItem::new("Delete…", act(Self::delete))
+                .hint(keymap::hint(cx, Do::Delete))
+                .danger(),
+        ];
+        let to = self.track_subs(cx);
+        items.splice(items.len() - 1..items.len() - 1, to);
+        items
+    }
+
+    /// "Move to track" and "Copy to track", with the tracks that take the selected regions.
+    pub(super) fn track_subs(&self, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let me = cx.weak_entity();
+        let Some(s) = self.song.as_deref() else {
+            return Vec::new();
+        };
+        [("Move to track", false), ("Copy to track", true)]
+            .into_iter()
+            .filter_map(|(label, copy)| {
+                let subs: Vec<MenuItem> = model::onto(s, &self.sel, copy)
+                    .into_iter()
+                    .map(|(t, ops)| {
+                        let me = me.clone();
+                        MenuItem::new(t.name.clone(), move |_, cx| {
+                            me.update(cx, |s, _| s.ops(ops.clone())).ok();
+                        })
+                    })
+                    .collect();
+                (!subs.is_empty()).then(|| MenuItem::sub(label, subs))
+            })
+            .collect()
+    }
+
+    /// The track's menu (its ⋯, its grip's click, or a right-click on its header).
+    pub(super) fn track_menu(&mut self, i: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.song.clone().filter(|_| !self.read_only()) else {
+            return;
+        };
+        let (n, Some(t)) = (s.tracks.len(), s.tracks.get(i)) else {
+            return;
+        };
+        let me = cx.weak_entity();
+        let mv = |label: &'static str, key: &'static str, down: bool| {
+            let (me, id) = (me.clone(), t.id.to_string());
+            MenuItem::new(label, move |_, cx| {
+                me.update(cx, |s, _| s.step_track(&id, down)).ok();
+            })
+            .hint(key)
+        };
+        let mut items: Vec<MenuItem> = [
+            (i > 0).then(|| mv("Move up", "↑", false)),
+            (i + 1 < n).then(|| mv("Move down", "↓", true)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        items.extend(self.track_items(t, cx));
+        self.open_menu("Track", at, items, window, cx);
+    }
+}
