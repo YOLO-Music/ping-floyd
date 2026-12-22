@@ -486,7 +486,7 @@ impl Host {
     fn slow(&mut self, f: impl FnOnce(&mut Self)) {
         self.shared.slow.store(1, Release);
         f(self);
-        self.shared.slow.store(0, Release);
+        self.shared.unmark(&self.shared.slow);
     }
 
     /// Opens a device with `f`, telling the app meanwhile and how it went.
@@ -1216,7 +1216,7 @@ impl Host {
         let made = self
             .load(&spec.insert)
             .and_then(|mut instance| Ok((instance.activate(Arc::clone(&token))?, instance)));
-        self.shared.loading.store(0, Release);
+        self.shared.unmark(&self.shared.loading);
         match made {
             Ok((inner, instance)) => {
                 let marked = Marked {
