@@ -361,6 +361,7 @@ mod tests {
                 },
                 unused: Vec::new(),
                 movable: 0,
+                moves: Vec::new(),
             }),
             ..JamVm::default()
         }

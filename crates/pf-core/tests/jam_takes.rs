@@ -1070,6 +1070,7 @@ fn a_take_still_on_its_way_after_a_room_switch_goes_with_the_same_ticket() {
 
 /// A Drive upload that ended elsewhere isn't the room's until it confirms it: the row and its session stay.
 #[test]
+#[allow(clippy::many_single_char_names)]
 fn a_drive_upload_that_ends_in_another_room_is_still_confirmed() {
     let d = dir("switch-drive");
     recorded(&d);
@@ -1139,7 +1140,7 @@ fn a_refusal_that_keeps_coming_is_said() {
         for n in 1..=5 {
             refuse(&mut a, &fx, words, now);
             let error = a.vm().transfers[0].error.clone();
-            assert_eq!(error.as_deref(), Some(words).filter(|_| says && n > 2), "try {n}");
+            assert_eq!(error.as_deref(), (says && n > 2).then_some(words), "try {n}");
             now = a.wake_at().unwrap();
             fx = a.tick(now);
         }

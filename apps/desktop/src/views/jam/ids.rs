@@ -101,9 +101,13 @@ impl JamView {
         c
     }
 
-    /// An edit of ours is still unanswered, so region `clip`'s id may be a guess: work that takes a while can't start on
-    /// it yet.
-    pub(super) fn id_waits(&self) -> bool {
-        self.vm.open.as_ref().is_some_and(|o| o.pending > 0)
+    /// Why a rebounce can't start now: one runs, or an edit of ours is unanswered, so the region's id may be a guess.
+    pub(super) fn no_rebounce_yet(&self) -> Option<&'static str> {
+        if self.mix.rebouncing.is_some() {
+            return Some("A rebounce is under way: one at a time.");
+        }
+        (self.vm.open.as_ref())
+            .is_some_and(|o| o.pending > 0)
+            .then_some("Saving your last edit: try again in a moment.")
     }
 }

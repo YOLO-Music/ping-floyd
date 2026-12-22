@@ -42,6 +42,7 @@ pub(super) fn open(tracks: &Value) -> JamVm {
             },
             unused: Vec::new(),
             movable: 0,
+            moves: Vec::new(),
         }),
         ..JamVm::default()
     }
@@ -90,6 +91,42 @@ fn a_track_added_with_an_input_comes_armed_once_the_room_has_it(cx: &mut TestApp
     // a friend's add reached the room first and has that id: ours is the next
     set(&h, open(&json!([track(1, ""), track(2, "Bob"), track(3, "")])), cx);
     assert_eq!(arms(&h, cx), vec![("mic".to_owned(), Some(json!(3)))]);
+}
+
+#[gpui::test]
+fn what_is_picked_follows_when_a_friend_took_its_number(cx: &mut TestAppContext) {
+    let mut h = shell("jam-ids-follow", false, cx);
+    let region = |id: u32, by: &str| json!({ "id": id, "blob": "b", "ext": "flac", "by": by, "start": 0, "in": 0, "length": 48_000 });
+    let on = |clips: Value| open(&json!([{ "id": 1, "name": "Gtr", "by": "", "clips": clips }]));
+    let mut guessed = on(json!([region(10, ""), region(11, "")]));
+    guessed.open.as_mut().unwrap().pending = 2;
+    set(&h, guessed, cx);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.jam.update(cx, |j, _| j.sel = ["10".into(), "11".into()].into());
+        })
+        .unwrap();
+    let mut real = on(json!([region(10, "Bob"), region(11, ""), region(12, "")]));
+    real.open.as_mut().unwrap().moves = vec![(1, [(10, 11), (11, 12)].into())];
+    // the same moves come with every song after: followed once
+    for _ in 0..2 {
+        set(&h, real.clone(), cx);
+        let sel = h.window.update(cx, |s, _, cx| s.jam.read(cx).sel.clone()).unwrap();
+        assert_eq!(sel.into_iter().collect::<Vec<_>>(), ["11", "12"], "never Bob's");
+    }
+    sent(&mut h);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.jam.update(cx, |j, _| {
+                j.send(JamCmd::Op(json!({ "do": "clip", "track": 1, "clip": 11 })));
+            });
+        })
+        .unwrap();
+    let seen = sent(&mut h).into_iter().find_map(|c| match c {
+        Command::Jam(JamCmd::Op(op)) => op.get("seen").cloned(),
+        _ => None,
+    });
+    assert_eq!(seen, Some(json!(1)), "the core knows which ids the view meant");
 }
 
 #[gpui::test]

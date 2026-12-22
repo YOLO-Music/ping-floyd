@@ -465,8 +465,8 @@ impl JamState {
             .collect()
     }
 
-    /// Queues bodies (with the ids each makes) for `song` behind the pending ones (an unsent op on the same target and fields takes the new one's
-    /// place), and gives their reqs.
+    /// Queues bodies (with the ids each makes) for `song` behind the pending ones (an unsent op on the same target and
+    /// fields takes the new one's place), and gives their reqs.
     fn queue(&mut self, bodies: impl IntoIterator<Item = (Value, Range<u64>)>, song: &str) -> Vec<u32> {
         let mut reqs = Vec::new();
         for (msg, makes) in bodies {

@@ -68,6 +68,30 @@ impl JamState {
         self.paint();
     }
 
+    /// `song` is what's shown now, and what of it needs a bounce is asked for.
+    fn show_and_bounce(&self, o: &mut Open, song: Value, fx: &mut Effects) {
+        // a region the room hasn't answered for has no id to bounce under yet: it's asked for once it has
+        let (wait, ready): (BTreeSet<u64>, BTreeSet<u64>) =
+            (o.unbounced.iter()).partition(|id| self.is_guess(&o.id, &(**id).into()));
+        o.unbounced = wait;
+        let mut jobs: Vec<_> = (ready.into_iter())
+            .filter_map(|id| crate::jam::pass::bounce_job(&song, &id.into()))
+            .collect();
+        if o.shown.as_deref() != Some(&song) {
+            for j in crate::jam::pass::bounce_jobs(o.shown.as_deref(), &song, &self.name) {
+                if self.is_guess(&o.id, &j.clip) || self.is_guess(&o.id, &j.track) {
+                    o.unbounced.extend(j.clip.as_u64());
+                } else if !jobs.iter().any(|x| x.clip == j.clip) {
+                    jobs.push(j);
+                }
+            }
+            o.shown = Some(Arc::new(song));
+        }
+        if !jobs.is_empty() {
+            fx.events.push(JamEvent::Bounce(jobs));
+        }
+    }
+
     /// `confirmed ⊕ pending` and the plan again, only when something they depend on changed (`dirty`).
     fn reshow(&mut self, mut o: Open, now: u64, fx: &mut Effects) -> Open {
         if !o.dirty {
@@ -169,26 +193,7 @@ impl JamState {
             fx.events.push(JamEvent::Engine(c));
         }
         o.plan = Some(next);
-        // a region the room hasn't answered for has no id to bounce under yet: it's asked for once it has
-        let (wait, ready): (BTreeSet<u64>, BTreeSet<u64>) =
-            (o.unbounced.iter()).partition(|id| self.is_guess(&o.id, &(**id).into()));
-        o.unbounced = wait;
-        let mut jobs: Vec<_> = (ready.into_iter())
-            .filter_map(|id| crate::jam::pass::bounce_job(&song, &id.into()))
-            .collect();
-        if o.shown.as_deref() != Some(&song) {
-            for j in crate::jam::pass::bounce_jobs(o.shown.as_deref(), &song, &self.name) {
-                if self.is_guess(&o.id, &j.clip) || self.is_guess(&o.id, &j.track) {
-                    o.unbounced.extend(j.clip.as_u64());
-                } else if !jobs.iter().any(|x| x.clip == j.clip) {
-                    jobs.push(j);
-                }
-            }
-            o.shown = Some(Arc::new(song));
-        }
-        if !jobs.is_empty() {
-            fx.events.push(JamEvent::Bounce(jobs));
-        }
+        self.show_and_bounce(&mut o, song, fx);
         o
     }
 

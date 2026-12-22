@@ -427,6 +427,7 @@ mod mem {
             Ok(self.t.borrow().outbox.values().cloned().collect())
         }
 
+        #[allow(clippy::unused_self)] // as the SQLite one
         pub fn unread_out(&self) -> Result<usize, DbError> {
             Ok(0)
         }
