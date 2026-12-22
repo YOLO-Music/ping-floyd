@@ -36,9 +36,9 @@ mod incoming;
 mod live;
 mod room;
 mod show;
-pub use commands::JamCmd;
+pub use commands::{JamCmd, SAVING};
 use edits::{forget, frame_of, same_change};
-pub use ids::{Renumber, renumber};
+pub use ids::{GONE, Renumber, renumber};
 pub use incoming::is_refusal;
 
 /// The room's edit ration (rules.ts `LIMITS.jamEdit`): 20 per 10 s, every jam frame but `open` and uploads. Counted
@@ -135,6 +135,8 @@ struct Open {
     unbounced: BTreeSet<u64>,
     /// How my guessed ids moved, newest last, numbered (`JamState::move_seq`).
     moves: Vec<(u64, Renumber)>,
+    /// Which opening this is, of all this run's.
+    since: u64,
     /// The song as you last closed it (what's new is against it).
     seen: Option<Value>,
     news: News,

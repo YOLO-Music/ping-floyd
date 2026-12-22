@@ -95,6 +95,9 @@ pub struct SongVm {
     /// the last one its view had seen (`seen`).
     #[serde(skip)]
     pub moves: Vec<(u64, super::state::Renumber)>,
+    /// Which opening this is: the same song opened again is another, whose guesses start anew.
+    #[serde(skip)]
+    pub since: u64,
     /// From this device's copy: edits wait for the room.
     pub offline: bool,
     /// Edits sent or waiting.

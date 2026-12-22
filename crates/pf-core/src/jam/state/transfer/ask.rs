@@ -35,6 +35,10 @@ impl JamState {
             };
             payload["into"] = self.over_take(&row, None).unwrap_or(Value::Null);
         }
+        if room == self.room {
+            let song = str_of(&payload, "song").unwrap_or("").to_owned();
+            self.mark_guess(&song, &mut payload);
+        }
         payload["ask"] = json!(recording);
         let r = self.db.0.as_ref().map(|d| d.push_out(room, "take", &payload, HELD));
         self.db_ok(r);

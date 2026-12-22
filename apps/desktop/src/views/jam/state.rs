@@ -35,7 +35,9 @@ impl JamView {
     #[allow(clippy::too_many_lines)] // one view model, taken in step by step
     pub(super) fn set_vm(&mut self, v: JamVm, cx: &mut Context<Self>) {
         let id = v.open.as_ref().map(|o| o.id.clone());
-        let id_changed = id != self.song_id;
+        let since = v.open.as_ref().map_or(0, |o| o.since);
+        let id_changed = id != self.song_id || since != self.since;
+        self.since = since;
         self.peaks.retain(|_, p| p.is_some()); // a waveform not there yet is looked for again
         if id_changed {
             // another song: nothing of the last one's view carries over
@@ -138,7 +140,7 @@ impl JamView {
                 self.reorder = None; // the lifted track is gone
             }
             self.prune_arms();
-            self.roll_follow(cx);
+            self.roll_follow();
             self.mix_sync(); // a track's sound may have changed
         }
         self.arm_new(&v);
@@ -164,6 +166,7 @@ impl JamView {
             self.player.mixer(pf_core::MixerCommand::Together(joined(&v)));
         }
         self.vm = v;
+        self.settled(cx);
         self.follow_instruments(cx);
         cx.notify();
     }

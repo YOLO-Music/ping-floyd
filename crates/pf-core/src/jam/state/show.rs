@@ -249,6 +249,7 @@ impl JamState {
                 id: o.id.clone(),
                 song: o.shown.clone(),
                 moves: o.moves.clone(),
+                since: o.since,
                 offline: !self.online,
                 pending: self.pending.iter().filter(|p| p.song == o.id).count(),
                 can_undo: !o.undo.is_empty(),

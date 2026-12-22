@@ -16,6 +16,9 @@ use crate::jam::take::Sidecar;
 use super::{Effects, JamEvent, JamState, Open};
 use crate::jam::vm::Layout;
 
+/// Something can't start yet: an edit of ours is unanswered, so an id it needs may be a guess.
+pub const SAVING: &str = "Saving your last edit: try again in a moment.";
+
 /// What the UI asks of the jam room.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum JamCmd {
@@ -191,6 +194,7 @@ impl JamState {
                 self.direct(m, now, &mut fx);
             }
             JamCmd::Dup(song) => self.direct(json!({ "t": "jam", "do": "dupsong", "song": song }), now, &mut fx),
+            JamCmd::DupTrack(track) if self.guess_here(&track) => {}
             JamCmd::DupTrack(track) => {
                 if let Some(song) = self.open.as_ref().map(|o| o.id.clone()) {
                     self.direct(
@@ -206,6 +210,7 @@ impl JamState {
             JamCmd::FreeUp(picked) => self.edit(&storage::delete_ops(&picked), now),
             JamCmd::Undo => self.step(Dir::Undo, now),
             JamCmd::Redo => self.step(Dir::Redo, now),
+            JamCmd::Lock { tracks, .. } if tracks.iter().any(|t| self.guess_here(t)) => {}
             JamCmd::Lock { tracks, takes } => {
                 self.takes = takes;
                 // no take, no lock: the song would roll with nothing recording it
@@ -327,6 +332,15 @@ impl JamState {
         fx
     }
 
+    /// A track of the open song whose id is still a guess, and says so: what goes to the room at once can't name it.
+    fn guess_here(&mut self, track: &Value) -> bool {
+        let guess = self.open.as_ref().is_some_and(|o| self.is_guess(&o.id, track));
+        if guess {
+            self.status = Some(SAVING.into());
+        }
+        guess
+    }
+
     /// Not an edit of the open song (the list's, the lock): sent as is (with a req, so a refusal finds its words), the
     /// room's answer is the truth. It spends the ration like an edit.
     pub(super) fn direct(&mut self, mut m: Value, now: u64, fx: &mut Effects) {
@@ -365,7 +379,9 @@ impl JamState {
         let news = confirmed
             .as_ref()
             .map_or_else(News::default, |c| news::diff(seen.as_ref(), c));
+        self.move_seq += 1;
         self.open = Some(Open {
+            since: self.move_seq,
             id: id.to_owned(),
             confirmed,
             seen,

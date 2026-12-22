@@ -43,6 +43,7 @@ pub(super) fn open(tracks: &Value) -> JamVm {
             unused: Vec::new(),
             movable: 0,
             moves: Vec::new(),
+            since: 0,
         }),
         ..JamVm::default()
     }
@@ -1876,29 +1877,29 @@ fn the_shared_question_keeps_the_jams_words_up_to_date(cx: &mut TestAppContext) 
     assert!(v.debug_bounds("confirm-no").is_none(), "gone with its song");
 }
 
-fn rv_region(id: u32, by: &str) -> Value {
+fn a_region(id: u32, by: &str) -> Value {
     json!({ "id": id, "blob": "b", "ext": "flac", "by": by, "start": 0, "in": 0, "length": 48_000 })
 }
 
-fn rv_on(clips: &Value) -> JamVm {
+fn on_one_track(clips: &Value) -> JamVm {
     open(&json!([{ "id": 1, "name": "Gtr", "by": "", "clips": clips }]))
 }
 
 #[gpui::test]
-fn rv_picks_follow_in_a_second_room_too(cx: &mut TestAppContext) {
-    let h = shell("rv-second-room", false, cx);
-    let mut first = rv_on(&json!([rv_region(10, "")]));
+fn picks_follow_in_a_second_room_too(cx: &mut TestAppContext) {
+    let h = shell("jam-second-room", false, cx);
+    let mut first = on_one_track(&json!([a_region(10, "")]));
     first.open.as_mut().unwrap().moves = vec![(5, [(8, 10)].into())];
     set(&h, first, cx);
     set(&h, JamVm::default(), cx); // left; another room's core counts from 1 again
-    let mut guessed = rv_on(&json!([rv_region(10, "")]));
+    let mut guessed = on_one_track(&json!([a_region(10, "")]));
     guessed.open.as_mut().unwrap().id = "s9".into();
     guessed.open.as_mut().unwrap().pending = 1;
     set(&h, guessed, cx);
     h.window
         .update(cx, |s, _, cx| s.jam.update(cx, |j, _| j.sel = ["10".into()].into()))
         .unwrap();
-    let mut real = rv_on(&json!([rv_region(10, "Bob"), rv_region(11, "")]));
+    let mut real = on_one_track(&json!([a_region(10, "Bob"), a_region(11, "")]));
     real.open.as_mut().unwrap().id = "s9".into();
     real.open.as_mut().unwrap().moves = vec![(1, [(10, 11)].into())];
     set(&h, real, cx);
@@ -1907,14 +1908,15 @@ fn rv_picks_follow_in_a_second_room_too(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn rv_an_arm_follows_its_track(cx: &mut TestAppContext) {
-    let h = shell("rv-arm", false, cx);
+fn an_arm_follows_its_track(cx: &mut TestAppContext) {
+    let h = shell("jam-arm-follows", false, cx);
     let mut guessed = open(&json!([track(1, ""), track(2, "")]));
     guessed.open.as_mut().unwrap().pending = 1;
     set(&h, guessed, cx);
     h.window
         .update(cx, |s, _, cx| {
-            s.jam.update(cx, |j, _| j.rec.arms = vec![("mic".into(), Some(json!(2)))]);
+            s.jam
+                .update(cx, |j, _| j.rec.arms = vec![("mic".into(), Some(json!(2)))]);
         })
         .unwrap();
     let mut real = open(&json!([track(1, ""), track(2, "Bob"), track(3, "")]));
@@ -1924,9 +1926,9 @@ fn rv_an_arm_follows_its_track(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn rv_a_drag_under_way_never_moves_bobs(cx: &mut TestAppContext) {
-    let mut h = shell("rv-drag", false, cx);
-    let mut guessed = rv_on(&json!([rv_region(10, "")]));
+fn a_drag_under_way_never_moves_bobs(cx: &mut TestAppContext) {
+    let mut h = shell("jam-drag-follows", false, cx);
+    let mut guessed = on_one_track(&json!([a_region(10, "")]));
     guessed.open.as_mut().unwrap().pending = 1;
     set(&h, guessed, cx);
     let d = super::model::Drag::Move {
@@ -1941,7 +1943,7 @@ fn rv_a_drag_under_way_never_moves_bobs(cx: &mut TestAppContext) {
     h.window
         .update(cx, |s, _, cx| s.jam.update(cx, |j, _| j.drag = Some(d)))
         .unwrap();
-    let mut real = rv_on(&json!([rv_region(10, "Bob"), rv_region(11, "")]));
+    let mut real = on_one_track(&json!([a_region(10, "Bob"), a_region(11, "")]));
     real.open.as_mut().unwrap().moves = vec![(1, [(10, 11)].into())];
     set(&h, real, cx);
     sent(&mut h);
@@ -1962,12 +1964,14 @@ fn rv_a_drag_under_way_never_moves_bobs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn rv_a_marker_being_renamed_follows(cx: &mut TestAppContext) {
-    let mut h = shell("rv-rename", false, cx);
+fn a_marker_being_renamed_follows(cx: &mut TestAppContext) {
+    let mut h = shell("jam-rename-follows", false, cx);
     let marks = |m: Value| {
-        let mut v = rv_on(&json!([]));
+        let mut v = on_one_track(&json!([]));
         let o = v.open.as_mut().unwrap();
-        o.song = Some(Arc::new(json!({ "name": "Blue", "bpm": 120, "tracks": [], "markers": m })));
+        o.song = Some(Arc::new(
+            json!({ "name": "Blue", "bpm": 120, "tracks": [], "markers": m }),
+        ));
         v
     };
     let mut guessed = marks(json!([{ "id": 10, "at": 4, "name": "Marker 1" }]));
@@ -1997,4 +2001,75 @@ fn rv_a_marker_being_renamed_follows(cx: &mut TestAppContext) {
         })
         .collect();
     assert_eq!(ops[0]["marker"], json!(11), "{ops:?}");
+}
+
+/// The same song opened again starts anew, also when the view never saw it closed.
+#[gpui::test]
+fn the_same_song_opened_again_keeps_no_guess(cx: &mut TestAppContext) {
+    let h = shell("jam-reopened", false, cx);
+    let mut guessed = on_one_track(&json!([a_region(10, "")]));
+    guessed.open.as_mut().unwrap().since = 1;
+    guessed.open.as_mut().unwrap().pending = 1;
+    set(&h, guessed, cx);
+    h.window
+        .update(cx, |s, _, cx| s.jam.update(cx, |j, _| j.sel = ["10".into()].into()))
+        .unwrap();
+    let mut again = on_one_track(&json!([a_region(10, "Bob")]));
+    again.open.as_mut().unwrap().since = 2;
+    set(&h, again, cx);
+    let sel = h.window.update(cx, |s, _, cx| s.jam.read(cx).sel.clone()).unwrap();
+    assert!(sel.is_empty(), "10 is Bob's now");
+}
+
+/// A reply to a note the room refused: its words stay in the box, as a new note.
+#[gpui::test]
+fn words_typed_about_something_refused_are_kept(cx: &mut TestAppContext) {
+    let h = shell("jam-words-kept", false, cx);
+    set(&h, on_one_track(&json!([])), cx);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.jam.update(cx, |j, cx| {
+                j.nt.mode = super::notes::Mode::Reply(json!(10));
+                j.nt.input.update(cx, |t, cx| t.set_text("louder here", cx));
+            });
+        })
+        .unwrap();
+    let mut refused = on_one_track(&json!([]));
+    refused.open.as_mut().unwrap().moves = vec![(1, [(10, pf_core::jam::state::GONE + 3)].into())];
+    set(&h, refused, cx);
+    let kept = |s: &mut crate::views::Shell, _: &mut Window, cx: &mut Context<crate::views::Shell>| {
+        let j = s.jam.read(cx);
+        (
+            matches!(j.nt.mode, super::notes::Mode::New),
+            j.nt.input.read(cx).text().to_owned(),
+        )
+    };
+    assert_eq!(h.window.update(cx, kept).unwrap(), (true, "louder here".to_owned()));
+}
+
+/// What takes a while, or goes to the room at once, waits until every id here is the room's.
+#[gpui::test]
+fn a_track_the_room_hasnt_answered_for_is_not_duplicated_or_kept_armed(cx: &mut TestAppContext) {
+    let mut h = shell("jam-id-waits", false, cx);
+    let mut guessed = open(&json!([track(1, ""), track(2, "")]));
+    guessed.open.as_mut().unwrap().pending = 1;
+    set(&h, guessed.clone(), cx);
+    sent(&mut h);
+    let waits = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |s, _, cx| {
+                s.jam.update(cx, |j, _| {
+                    j.rec.arms = vec![("mic".into(), Some(json!(2)))];
+                    j.rec_save();
+                    (j.id_waits(), j.rec.save_due)
+                })
+            })
+            .unwrap()
+    };
+    assert_eq!(waits(&h, cx), (true, true));
+    guessed.open.as_mut().unwrap().pending = 0;
+    set(&h, guessed, cx);
+    let due = h.window.update(cx, |s, _, cx| s.jam.read(cx).rec.save_due).unwrap();
+    assert!(!due, "kept now");
+    assert_eq!(waits(&h, cx), (false, false));
 }

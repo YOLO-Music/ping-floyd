@@ -47,7 +47,7 @@ pub(super) enum Mode {
 /// The Notes panel's state in the view.
 pub(super) struct NotesState {
     /// The song the box's mode was set in.
-    pub song: Option<String>,
+    pub(super) song: Option<String>,
     pub filter: Filter,
     pub input: gpui::Entity<TextInput>,
     pub mode: Mode,
@@ -64,6 +64,32 @@ pub(super) struct NotesState {
 }
 
 impl NotesState {
+    /// What the box is about follows when guessed ids move. Gone with a refused edit, the box is a new note's: what was
+    /// typed stays.
+    pub(super) fn renumber(&mut self, map: &pf_core::jam::state::Renumber) {
+        let new = |v: &Value| v.as_u64().and_then(|id| map.get(&id)).copied();
+        let gone = |id: u64| id >= pf_core::jam::state::GONE;
+        match &mut self.mode {
+            Mode::Reply(v) | Mode::Edit(v) | Mode::Rename(v) => match new(v) {
+                Some(id) if gone(id) => self.mode = Mode::New,
+                Some(id) => *v = json!(id),
+                None => {}
+            },
+            Mode::At(_, _, on) => {
+                let Some((track, clip)) = on else { return };
+                if let Some(id) = clip.as_ref().and_then(new) {
+                    *clip = (!gone(id)).then(|| json!(id));
+                }
+                match new(track) {
+                    Some(id) if gone(id) => *on = None,
+                    Some(id) => *track = json!(id),
+                    None => {}
+                }
+            }
+            Mode::New => {}
+        }
+    }
+
     pub fn new(cx: &mut Context<JamView>) -> Self {
         let me = cx.weak_entity();
         let input = cx.new(|cx| {

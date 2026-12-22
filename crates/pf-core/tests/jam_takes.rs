@@ -1216,10 +1216,10 @@ fn a_file_for_a_track_still_on_its_way_waits_for_its_real_id() {
     }
 }
 
-/// Review: quit while a file waits for a track the room hasn't answered for.
+/// Quit while a file waits for a track the room hasn't answered for.
 #[test]
-fn rv_a_quit_before_the_track_is_answered_never_puts_the_file_on_a_friends() {
-    let d = dir("rv-guess-quit");
+fn a_quit_before_the_track_is_answered_never_puts_the_file_on_a_friends() {
+    let d = dir("guess-quit");
     let mut s = song();
     let mut a = open(&d, 1_000, &s);
     a.command(JamCmd::Op(json!({ "do": "addtrack" })), 2_000);
@@ -1236,17 +1236,20 @@ fn rv_a_quit_before_the_track_is_answered_never_puts_the_file_on_a_friends() {
     };
     assert!(uploads(&a.command(import, 2_100)).is_empty());
     drop(a);
-    s["tracks"].as_array_mut().unwrap().push(json!({ "id": 5, "name": "T", "by": "bob", "clips": [] }));
+    s["tracks"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": 5, "name": "T", "by": "bob", "clips": [] }));
     s["next"] = json!(6);
     let (_b, fx) = launch(&d, 9_000);
     let up = uploads(&fx);
     assert_ne!(up[0].get("track"), Some(&json!(5)), "bob's track");
 }
 
-/// Review: a take armed on a guessed track that moved before the take ended.
+/// A take armed on a guessed track (the view waits, so none should be): never on a friend's.
 #[test]
-fn rv_a_take_armed_on_a_guess_lands_on_its_track() {
-    let d = dir("rv-guess-take");
+fn a_take_armed_on_a_guess_goes_on_a_new_track() {
+    let d = dir("guess-take");
     let mut s = song();
     let mut a = open(&d, 1_000, &s);
     let fx = a.command(JamCmd::Op(json!({ "do": "addtrack" })), 2_000);
@@ -1259,7 +1262,58 @@ fn rv_a_take_armed_on_a_guess_lands_on_its_track() {
     tracks.push(json!({ "id": 5, "name": "T", "by": "bob", "clips": [] }));
     tracks.push(json!({ "id": 6, "name": "T", "by": "ann", "clips": [] }));
     s["next"] = json!(7);
-    a.frame(&json!({ "t": "jamSong", "song": s, "from": 1, "req": req }).to_string(), 2_200);
+    a.frame(
+        &json!({ "t": "jamSong", "song": s, "from": 1, "req": req }).to_string(),
+        2_200,
+    );
     let fx = finished(&mut a, "t1", 3_000);
-    assert_eq!(uploads(&fx)[0].get("track"), Some(&json!(6)));
+    assert_eq!(uploads(&fx)[0].get("track"), None);
+}
+
+/// The room left (not the app quit) while a file waits for a guessed track, and joined again.
+#[test]
+fn a_room_left_before_the_track_is_answered_never_puts_the_file_on_a_friends() {
+    let d = dir("guess-leave");
+    let s = song();
+    let mut a = open(&d, 1_000, &s);
+    a.command(JamCmd::Op(json!({ "do": "addtrack" })), 2_000);
+    let path = d.join("riff.wav");
+    wav(&path, 48_000);
+    let import = JamCmd::Import {
+        song: "s1".into(),
+        path,
+        ext: "wav".into(),
+        name: "Riff".into(),
+        start: 0.0,
+        length: 48_000.0,
+        track: Some(json!(5)),
+    };
+    assert!(uploads(&a.command(import, 2_100)).is_empty());
+    a.reset();
+    let fx = a.welcome(MemberId(1), "ann", ROOM, Vec::new(), 3_000);
+    let up = uploads(&fx);
+    assert_eq!((up.len(), up[0].get("track")), (1, None));
+}
+
+/// A rebounce of a region that's gone has no place any more: it isn't tried for ever.
+#[test]
+fn a_rebounce_of_a_region_thats_gone_is_dropped() {
+    let d = dir("rebounce-gone");
+    let mut a = open(&d, 1_000, &song());
+    let path = d.join("re.wav");
+    wav(&path, 48_000);
+    let re = JamCmd::Rebounce {
+        song: "s1".into(),
+        path,
+        track: json!(1),
+        into: json!(77),
+        start: 0.0,
+        length: 48_000.0,
+        dry: None,
+    };
+    let req = uploads(&a.command(re, 2_000))[0]["req"].clone();
+    let no = json!({ "t": "jamTicket", "req": req, "error": "That take is gone." });
+    a.frame(&no.to_string(), 2_100);
+    assert_eq!(a.vm().transfers, []);
+    assert!(uploads(&a.tick(9_000_000)).is_empty());
 }

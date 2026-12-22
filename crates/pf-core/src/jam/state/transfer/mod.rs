@@ -15,7 +15,7 @@ use super::{Db, Effects, JamEvent, JamState, Open};
 use crate::jam::db::JamDb;
 use crate::jam::disk;
 use crate::jam::files::{CacheFile, DEFAULT_CAP, cache_file, dry_file, evict, part_file, peak_file, take_file, wanted};
-use crate::jam::js::{get, list, num, str_of};
+use crate::jam::js::{get, has, list, num, str_of};
 use crate::jam::pass::{Pass, files_of, take_place, uploaded_dry};
 use crate::jam::record;
 use crate::jam::rules::{EXTS, LANES};
@@ -271,6 +271,10 @@ impl JamState {
         if s.room.is_empty() {
             s.room.clone_from(&self.room);
         }
+        // the view waits for the room before it records on a new track; one that came anyway gets its own
+        if self.is_guess(&s.song, &s.track) {
+            s.track = Value::Null;
+        }
         if let Err(e) = disk::write_sidecar(dir, &s) {
             self.status = Some(format!("This take can't be kept safe on disk: {e}"));
         }
@@ -372,7 +376,9 @@ impl JamState {
         if let Some(t) = track {
             msg["track"] = t;
         }
-        let payload = json!({ "import": true, "song": song, "ext": ext, "path": path.to_string_lossy(), "msg": msg });
+        let mut payload =
+            json!({ "import": true, "song": song, "ext": ext, "path": path.to_string_lossy(), "msg": msg });
+        self.mark_guess(song, &mut payload);
         let r = self.db.0.as_ref().map(|d| d.push_out(&self.room, "file", &payload, 0));
         self.db_ok(r);
     }
@@ -866,6 +872,24 @@ impl JamState {
         }
         if self.changed_while_waiting(&r, text, now) {
             return;
+        }
+        let msg = &r.payload["msg"];
+        let gone = text.starts_with("That ") && text.ends_with(" is gone.") && text != "That song is gone.";
+        if gone && (has(msg, "bounce") || has(msg, "into")) {
+            // rendered of a region that's gone: it has no place any more
+            if let Some(p) = str_of(&r.payload, "path") {
+                disk::remove(p.as_ref());
+            }
+            let d = self.db.0.as_ref().map(|d| d.drop_out(r.id));
+            self.db_ok(d);
+            return;
+        }
+        // a friend filled the folder first: once the song shows it, the take is a region of its own (`over_take`)
+        if text.starts_with("A take folder holds")
+            && str_of(&r.payload, "take").is_some()
+            && r.payload.get("into").is_none()
+        {
+            return self.later(&r, text, now);
         }
         let d = match classify(text) {
             Refusal::Retry => return self.later(&r, text, now),

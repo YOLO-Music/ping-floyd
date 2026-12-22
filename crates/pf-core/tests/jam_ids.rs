@@ -407,11 +407,9 @@ fn no_mix_of_edits_ever_touches_a_friends_region() {
     }
 }
 
-// ---- review ----
-
 /// A refused copy's number goes to bob; an op from a view that still meant the refused copy.
 #[test]
-fn rv_an_op_on_a_refused_copy_never_names_a_friends() {
+fn an_op_on_a_refused_copy_never_names_a_friends_region() {
     let mut r = Room::new();
     r.cmd(JamCmd::Op(copy(2, 200_000)));
     r.refuse();
@@ -461,24 +459,15 @@ fn bobs_all(s: &Value) -> Value {
     json!([c, t, m])
 }
 
+/// The same with every kind of edit, tracks and markers, and reconnects.
 #[test]
-fn rv_fuzz_everything() {
-    let mut bad = Vec::new();
-    for seed in 1..=100u64 {
-        let got = std::panic::catch_unwind(|| fuzz(seed));
-        if let Err(e) = got {
-            let m = e.downcast_ref::<String>().cloned().unwrap_or_else(|| "?".into());
-            bad.push((seed, m.chars().take(900).collect::<String>()));
-        }
+fn no_mix_of_every_kind_of_edit_touches_a_friends_part() {
+    for seed in 1..=100 {
+        fuzz(seed);
     }
-    println!("{} bad", bad.len());
-    for b in bad.iter().take(4) {
-        println!("{} {}", b.0, b.1);
-    }
-    assert!(bad.is_empty());
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)]
 fn fuzz(seed: u64) {
     let mut r = Room::new();
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -583,7 +572,10 @@ fn fuzz(seed: u64) {
                 let f = r.wire.pop_front().unwrap();
                 r.refuse_with(&f, "Slow down: too many jam changes at once.");
             }
-            (19, Some(c), _) => op(&mut r, json!({"do":"comment","track":c.0,"clip":c.1,"at":c.2,"text":"x"})),
+            (19, Some(c), _) => op(
+                &mut r,
+                json!({"do":"comment","track":c.0,"clip":c.1,"at":c.2,"text":"x"}),
+            ),
             _ if !r.wire.is_empty() => {
                 log.push("answer".into());
                 r.answer();

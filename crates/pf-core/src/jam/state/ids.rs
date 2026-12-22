@@ -24,7 +24,7 @@ const ROW_NAMES: [&str; 4] = ["track", "clip", "bounce", "into"];
 /// How many moves are kept for the views and the ops still on their way from them.
 const MOVES: usize = 64;
 /// Ids that name nothing any more count up from here, far past any song's.
-const GONE: u64 = 1 << 52;
+pub const GONE: u64 = 1 << 52;
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a whole id, checked
 fn id_of(v: &Value) -> Option<u64> {
@@ -95,9 +95,31 @@ pub(super) fn renumber_steps(o: &mut Open, map: &Renumber) {
     edits.for_each(|e| renumber_edit(e, map));
 }
 
-fn row_names(r: &OutRow, hit: &impl Fn(u64) -> bool) -> bool {
+fn row_names(payload: &Value, hit: &impl Fn(u64) -> bool) -> bool {
     let one = |v: Option<&Value>| v.and_then(id_of).is_some_and(hit);
-    ROW_NAMES.iter().any(|k| one(r.payload["msg"].get(*k))) || one(r.payload.get("into"))
+    ROW_NAMES.iter().any(|k| one(payload["msg"].get(*k))) || one(payload.get("into"))
+}
+
+/// Takes out of an upload what `dead` picks: it goes on a new track, over nothing.
+fn unplace(payload: &mut Value, dead: &impl Fn(u64) -> bool) {
+    let is_dead = |v: Option<&Value>| v.and_then(id_of).is_some_and(dead);
+    if is_dead(payload.get("into")) {
+        payload["into"] = Value::Null;
+    }
+    if is_dead(payload["msg"].get("track"))
+        && let Some(m) = payload["msg"].as_object_mut()
+    {
+        m.remove("track");
+        payload["into"] = Value::Null; // that region was on it
+    }
+}
+
+/// Kept for the view, the newest `MOVES`.
+fn moved(o: &mut Open, seq: u64, map: Renumber) {
+    if o.moves.len() == MOVES {
+        o.moves.remove(0);
+    }
+    o.moves.push((seq, map));
 }
 
 impl JamState {
@@ -120,7 +142,38 @@ impl JamState {
     /// An outbox row that names what a waiting op makes.
     pub(super) fn row_waits(&self, r: &OutRow) -> bool {
         let song = str_of(&r.payload, "song").unwrap_or("");
-        r.room == self.room && row_names(r, &|id| self.guessed(song, id))
+        r.room == self.room && row_names(&r.payload, &|id| self.guessed(song, id))
+    }
+
+    /// An upload about to be queued that names a guess says so (`guess`): should the app quit or leave the room before
+    /// the answer, that number is a friend's by then.
+    pub(super) fn mark_guess(&self, song: &str, payload: &mut Value) {
+        if row_names(payload, &|id| self.guessed(song, id)) {
+            payload["guess"] = true.into();
+        }
+    }
+
+    /// Joined: uploads that waited for an answer which never came (the app quit, or left the room) go on a new track.
+    pub(super) fn forget_guesses(&mut self) {
+        let rows = self.db.0.as_ref().map(JamDb::outbox);
+        for mut r in self.db_ok(rows).unwrap_or_default() {
+            if r.room != self.room || r.payload["guess"] != true || self.row_waits(&r) {
+                continue;
+            }
+            unplace(&mut r.payload, &|_| true);
+            self.keep_row(r);
+        }
+    }
+
+    /// `r` as it is now, its mark off once it names no guess.
+    fn keep_row(&mut self, mut r: OutRow) {
+        if !self.row_waits(&r)
+            && let Some(p) = r.payload.as_object_mut()
+        {
+            p.remove("guess");
+        }
+        let d = self.db.0.as_ref().map(|d| d.set_out(r.id, &r.payload, r.next_at));
+        self.db_ok(d);
     }
 
     /// The room's `song` came (`acked`: the ids my op it answers had guessed): that op's are the last it gave out, and
@@ -129,6 +182,7 @@ impl JamState {
         let id = str_of(song, "id").unwrap_or("").to_owned();
         let mut next = next_of(song);
         let mut map = Renumber::new();
+        let made = acked.as_ref().is_some_and(|r| !r.is_empty());
         if let Some(old) = acked {
             let first = next.saturating_sub(old.end - old.start);
             map.extend(old.zip(first..));
@@ -140,23 +194,22 @@ impl JamState {
             p.makes = new;
         }
         map.retain(|a, b| a != b);
+        if made || !map.is_empty() {
+            self.renumber_rows(&id, &map);
+        }
         if map.is_empty() {
             return;
         }
         for p in self.pending.iter_mut().filter(|p| p.song == id) {
             renumber(&mut p.msg, &map);
         }
-        self.renumber_rows(&id, &map);
         self.move_seq += 1;
         let seq = self.move_seq;
         if let Some(o) = self.open.as_mut().filter(|o| o.id == id) {
             renumber_steps(o, &map);
             o.dry.iter_mut().for_each(|v| renumber_one(v, &map));
             o.unbounced = o.unbounced.iter().map(|i| *map.get(i).unwrap_or(i)).collect();
-            if o.moves.len() == MOVES {
-                o.moves.remove(0);
-            }
-            o.moves.push((seq, map));
+            moved(o, seq, map);
         }
     }
 
@@ -178,9 +231,10 @@ impl JamState {
         rows
     }
 
+    /// The uploads' ids moved along, and their marks off where the room has answered.
     fn renumber_rows(&mut self, song: &str, map: &Renumber) {
         for mut r in self.rows_of(song) {
-            if !row_names(&r, &|id| map.contains_key(&id)) {
+            if r.payload["guess"] != true && !row_names(&r.payload, &|id| map.contains_key(&id)) {
                 continue;
             }
             if let Some(p) = r.payload.as_object_mut() {
@@ -189,8 +243,7 @@ impl JamState {
                     renumber_fields(m, &ROW_NAMES, map);
                 }
             }
-            let d = self.db.0.as_ref().map(|d| d.set_out(r.id, &r.payload, r.next_at));
-            self.db_ok(d);
+            self.keep_row(r);
         }
     }
 
@@ -228,30 +281,22 @@ impl JamState {
             o.dry.retain(|v| id_of(v).is_none_or(|id| !dead.contains(&id)));
             o.unbounced.retain(|id| !dead.contains(id));
             self.move_seq += 1;
-            o.moves.push((self.move_seq, map));
+            moved(o, self.move_seq, map);
         }
         // a take or a file for it is never lost: it goes on a new track; what was rendered of a region has no place
-        let is_dead = |v: Option<&Value>| v.and_then(id_of).is_some_and(|id| dead.contains(&id));
         for mut r in self.rows_of(song) {
-            if !row_names(&r, &|id| dead.contains(&id)) {
+            if !row_names(&r.payload, &|id| dead.contains(&id)) {
                 continue;
             }
             let msg = &r.payload["msg"];
             let rendered = ["bounce", "into", "clip"].iter().any(|k| msg.get(*k).is_some());
-            let d = if rendered {
-                self.db.0.as_ref().map(|d| d.drop_out(r.id))
+            if rendered {
+                let d = self.db.0.as_ref().map(|d| d.drop_out(r.id));
+                self.db_ok(d);
             } else {
-                if is_dead(r.payload.get("into")) {
-                    r.payload["into"] = Value::Null;
-                }
-                if is_dead(r.payload["msg"].get("track"))
-                    && let Some(m) = r.payload["msg"].as_object_mut()
-                {
-                    m.remove("track");
-                }
-                self.db.0.as_ref().map(|d| d.set_out(r.id, &r.payload, r.next_at))
-            };
-            self.db_ok(d);
+                unplace(&mut r.payload, &|id| dead.contains(&id));
+                self.keep_row(r);
+            }
         }
     }
 }

@@ -254,6 +254,8 @@ pub struct JamView {
     sel: BTreeSet<String>,
     /// The last of the core's id moves followed (`ids`).
     ids_seen: u64,
+    /// Which opening of the song this is (`SongVm::since`).
+    since: u64,
     folders: BTreeSet<String>,
     drag: Option<Drag>,
     /// Where the drag's pointer last was (and Alt), and what keeps scrolling while it's held at an edge.
@@ -439,6 +441,7 @@ impl JamView {
             y0: 0.,
             sel: BTreeSet::new(),
             ids_seen: 0,
+            since: 0,
             folders: BTreeSet::new(),
             drag: None,
             drag_at: (0.0, 0.0, false),

@@ -56,8 +56,7 @@ impl JamView {
     /// Rebounce (today's #514): the region through its track's rack, offline, into a new take of its folder. It
     /// plays one take's file as is; its gain and fades stay the region's, after the rack.
     pub(in crate::views::jam) fn rebounce(&mut self, track: &Value, clip: &Value, cx: &mut Context<Self>) {
-        if let Some(why) = self.no_rebounce_yet() {
-            self.status = Some(why.into());
+        if self.no_rebounce_yet() {
             return cx.notify();
         }
         let (Some(dir), Some(song)) = (self.dir.clone(), self.song.as_ref()) else {

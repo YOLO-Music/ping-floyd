@@ -39,6 +39,7 @@ impl JamState {
         for p in lost {
             self.drop_made(&p.song, p.makes);
         }
+        self.forget_guesses();
         if let Some(o) = &mut self.open {
             o.fresh = false;
             o.dirty = true;
@@ -78,6 +79,7 @@ impl JamState {
             db,
             dir,
             have,
+            move_seq: self.move_seq, // a view may still show the song it had
             ..Self::default()
         };
         self.paint();
