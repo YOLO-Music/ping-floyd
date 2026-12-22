@@ -81,6 +81,7 @@ pub(super) enum Do {
     Marker,
     NextChange,
     EditNotes,
+    NewRegion,
     NoteUp,
     NoteDown,
     OctaveUp,
@@ -159,6 +160,7 @@ defs! {
     Marker "marker" Notes "Add a marker" "Marker" ["M"] AddMarker;
     NextChange "next-change" Notes "Next change since you were here" "Next" ["Shift+N"] NextChange;
     EditNotes "piano-roll" Edit "Open or close the piano roll" "Roll" ["E"] EditNotes;
+    NewRegion "new-region" Edit "New MIDI region at the playhead" "Region" ["Shift+E"] NewRegion;
     NoteUp "note-up" Roll "Notes up a semitone" "Note ↑" ["Up"] NoteUp;
     NoteDown "note-down" Roll "Notes down a semitone" "Note ↓" ["Down"] NoteDown;
     OctaveUp "octave-up" Roll "Notes up an octave" "Oct ↑" ["Shift+Up"] OctaveUp;
@@ -588,7 +590,7 @@ mod tests {
         let had = "space r enter home c , . left right shift-left shift-right alt-left alt-right cmd-right cmd-left z s \
                    cmd-t cmd-j cmd-g delete backspace cmd-z cmd-shift-z ctrl-y cmd-a alt-up alt-down n shift-n m x i k \
                    alt-shift-up alt-shift-down shift-z cmd-c cmd-v ? \
-                   e up down shift-up shift-down cmd-d q [ ] p";
+                   e shift-e up down shift-up shift-down cmd-d q [ ] p";
         let mut had: Vec<&str> = had.split_whitespace().collect();
         let mut got: Vec<&str> = mac.iter().map(String::as_str).collect();
         had.sort_unstable();

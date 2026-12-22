@@ -64,6 +64,32 @@ fn same_plugin(a: &InsertSpec, b: &InsertSpec) -> bool {
     }
 }
 
+/// Which running strip each new one takes its plug-ins from: itself (by id) if its rack is unchanged, else one with
+/// the same rack in the same place, else anywhere (a strip added above the others still keeps theirs).
+fn carried_from(old: &[StripSpec], new: &[StripSpec]) -> Vec<Option<usize>> {
+    let mut from = vec![None; new.len()];
+    let mut taken = vec![false; old.len()];
+    for pass in 0..3 {
+        for (i, spec) in new.iter().enumerate() {
+            if from[i].is_some() {
+                continue;
+            }
+            let found = (0..old.len()).find(|&j| {
+                let near = match pass {
+                    0 => spec.id != 0 && old[j].id == spec.id,
+                    1 => j == i,
+                    _ => true,
+                };
+                near && !taken[j] && same_rack(&old[j], spec)
+            });
+            if let Some(j) = found {
+                (from[i], taken[j]) = (Some(j), true);
+            }
+        }
+    }
+    from
+}
+
 impl Host {
     /// Builds every strip from its spec (a new device: nothing to carry).
     pub(super) fn build_all(&mut self) {
@@ -85,21 +111,10 @@ impl Host {
         }
         let old_specs = std::mem::take(&mut self.strips);
         let mut old: Vec<Option<Rack>> = std::mem::take(&mut self.live).into_iter().map(Some).collect();
-        let mut carry: Vec<Option<(usize, Rack)>> = new.iter().map(|_| None).collect();
-        // the same place first, then anywhere: a strip added above the others still keeps theirs
-        for anywhere in [false, true] {
-            for (i, spec) in new.iter().enumerate() {
-                if carry[i].is_some() {
-                    continue;
-                }
-                let found = (0..old.len()).find(|&j| {
-                    (anywhere || j == i) && old[j].is_some() && old_specs.get(j).is_some_and(|o| same_rack(o, spec))
-                });
-                if let Some(j) = found {
-                    carry[i] = old[j].take().map(|rack| (j, rack));
-                }
-            }
-        }
+        let carry: Vec<Option<(usize, Rack)>> = carried_from(&old_specs, &new)
+            .into_iter()
+            .map(|j| j.and_then(|j| Some((j, old.get_mut(j)?.take()?))))
+            .collect();
         // What isn't carried leaves the layout now (it runs until the swap, listed as on its way out).
         self.retired.extend(old.into_iter().flatten().flatten().flatten());
         let carried_specs: Vec<_> = carry
@@ -466,5 +481,32 @@ impl Host {
         {
             self.retired.push(built);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{InputSpec, MixSpec};
+
+    /// A strip that moved keeps its own plug-ins, not those of one with the same rack now where it was: their
+    /// states differ (a group's rack goes before the tracks').
+    #[test]
+    fn a_strip_that_moved_takes_its_own_rack() {
+        let strip = |id| StripSpec {
+            id,
+            input: InputSpec::Jam(0),
+            mix: MixSpec::default(),
+            slots: Vec::new(),
+            instrument: false,
+            gate: None,
+        };
+        let old = [strip(1), strip(2)];
+        assert_eq!(
+            carried_from(&old, &[strip(3), strip(1), strip(2)]),
+            [None, Some(0), Some(1)]
+        );
+        // no ids (or new ones): by place, then anywhere
+        assert_eq!(carried_from(&old, &[strip(7), strip(8)]), [Some(0), Some(1)]);
     }
 }

@@ -90,6 +90,8 @@ fn strip(s: &EngineStrip, found: &BTreeMap<String, Found>) -> StripSpec {
             EngineInput::Stereo(c) => InputSpec::Stereo(usize::from(c)),
             EngineInput::Aux(k) => InputSpec::Aux(usize::from(k)),
             EngineInput::Jam(k) => InputSpec::Jam(usize::from(k)),
+            EngineInput::JamInto(k, g) => InputSpec::JamInto(usize::from(k), usize::from(g)),
+            EngineInput::Bus(k) => InputSpec::Bus(usize::from(k)),
         },
         mix: mix(s.mix),
         instrument: s.instrument,
