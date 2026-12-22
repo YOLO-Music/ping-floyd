@@ -325,12 +325,14 @@ impl Render for JamView {
                     .child(lanes)
                     .children(self.render_side(cx)),
             )
+            // lines that come and go: here only the tracks' end gives way, so neither they nor the roll's notes move
+            // from under a click
+            .children(self.render_transfers(cx))
+            .children(self.render_status())
             .children(self.render_console(window, cx))
             .children(self.render_roll(window, cx))
             // under the tracks, so a selection never moves them (a click lands where it was aimed)
-            .children(region_bar)
-            .children(self.render_transfers(cx))
-            .children(self.render_status());
+            .children(region_bar);
         let keys = self.render_keys(window, cx);
         root.relative()
             .child(bar)
