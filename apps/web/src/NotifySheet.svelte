@@ -6,7 +6,7 @@
   import { permission, askPermission, testNotification } from './notify.svelte.js';
   import { cues, setBlips } from './cues.svelte.js';
   import { presence, setPresence } from './me.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
 
   let { onclose } = $props();
