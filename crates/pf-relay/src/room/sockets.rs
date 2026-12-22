@@ -32,6 +32,11 @@ impl Room {
         );
     }
 
+    /// How many are in the room.
+    pub(crate) fn people(&self) -> usize {
+        self.members.len()
+    }
+
     pub fn close_conn(&mut self, conn: u64) {
         let Some(c) = self.conns.remove(&conn) else { return };
         if let Some(id) = c.member

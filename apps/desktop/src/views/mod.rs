@@ -180,7 +180,6 @@ pub fn hang_up_on_quit(commands: mpsc::UnboundedSender<pf_core::Command>, cx: &m
     .detach();
 }
 
-#[cfg(test)]
 /// #1448: the Drive sign-in page went to the browser around the test copy's guard.
 #[cfg(test)]
 #[gpui::test]
@@ -194,6 +193,7 @@ fn a_test_copy_opens_no_drive_sign_in(cx: &mut gpui::TestAppContext) {
     assert_eq!(cx.opened_url(), None);
 }
 
+#[cfg(test)]
 #[gpui::test]
 fn quitting_hangs_up(cx: &mut gpui::TestAppContext) {
     let (commands, mut sent) = mpsc::unbounded_channel();

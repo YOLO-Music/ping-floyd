@@ -60,10 +60,7 @@ pub(in crate::views::jam) struct Arm {
 }
 
 pub(super) fn kept(dir: &std::path::Path) -> Kept {
-    std::fs::read(dir.join("rec.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    crate::rooms::read_json(&dir.join("rec.json"))
 }
 
 /// Arms whose track isn't `there` record onto a new one; whether any did.
@@ -113,13 +110,12 @@ impl JamView {
             k.songs.insert(song.clone(), self.rec.arms.clone());
         }
         k.inputs.insert(song.clone(), self.rec.inputs.clone());
-        let ok = serde_json::to_vec(&k).ok().and_then(|b| {
-            std::fs::create_dir_all(dir)
-                .and_then(|()| crate::rooms::write_fresh(&dir.join("rec.json"), &b))
-                .ok()
+        let ok = serde_json::to_vec(&k).map_err(std::io::Error::other).and_then(|b| {
+            std::fs::create_dir_all(dir)?;
+            crate::rooms::write_atomic(&dir.join("rec.json"), &b)
         });
-        if ok.is_none() {
-            tracing::warn!("couldn't keep the jam room's arms");
+        if let Err(e) = ok {
+            tracing::warn!("couldn't keep the jam room's arms: {e}");
         }
     }
 
@@ -209,5 +205,23 @@ impl JamView {
             .iter()
             .filter_map(|(k, t)| Some((strips.iter().position(|s| &s.0 == k)?, k.clone(), t.clone())))
             .collect()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    #[test]
+    fn a_damaged_rec_json_is_set_aside_not_lost() {
+        let dir = std::env::temp_dir().join(format!("pf-rec-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("rec.json"), b"{nope").unwrap();
+        assert_eq!(super::kept(&dir), super::Kept::default());
+        let kept = std::fs::read_dir(&dir).unwrap().flatten();
+        assert!(
+            kept.into_iter()
+                .any(|f| f.file_name().to_string_lossy().contains(".bad-"))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

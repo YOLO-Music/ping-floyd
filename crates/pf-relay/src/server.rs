@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -81,6 +81,7 @@ pub struct Relay {
     tx: mpsc::UnboundedSender<Event>,
     actor: JoinHandle<()>,
     listeners: Vec<JoinHandle<()>>,
+    people: Arc<AtomicUsize>,
 }
 
 #[derive(Clone)]
@@ -155,7 +156,8 @@ impl Relay {
             jam_dir: Arc::new(jam_dir.clone()),
         };
         let saver = Saver::start(opts.data_file);
-        let actor = tokio::spawn(run(room, rx, saver, tx.clone(), jam_dir));
+        let people = Arc::new(AtomicUsize::new(0));
+        let actor = tokio::spawn(run(room, rx, saver, tx.clone(), jam_dir, people.clone()));
         let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         let listeners = std::iter::once(primary)
             .chain(second)
@@ -166,7 +168,13 @@ impl Relay {
             tx,
             actor,
             listeners,
+            people,
         })
+    }
+
+    /// How many are in the room now.
+    pub fn people(&self) -> usize {
+        self.people.load(Ordering::Relaxed)
     }
 
     /// Affects new joins; people already in stay.
@@ -197,6 +205,7 @@ async fn run(
     saver: Saver,
     tx: mpsc::UnboundedSender<Event>,
     jam_dir: PathBuf,
+    people: Arc<AtomicUsize>,
 ) {
     let mut sweep = tokio::time::interval(Duration::from_secs(5));
     let mut save = tokio::time::interval(Duration::from_millis(250));
@@ -219,6 +228,7 @@ async fn run(
                         return;
                     }
                 }
+                people.store(room.people(), Ordering::Relaxed);
                 for (id, q) in room.take_sounds() {
                     let tx = tx.clone();
                     tokio::spawn(async move {

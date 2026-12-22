@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pf_core::jam::files::{cache_file, sidecar_file, take_file};
+use pf_core::jam::files::{bounce_dir, cache_file, sidecar_file, take_file};
 use pf_core::jam::pass::Pass;
 use pf_core::jam::state::{Effects, JamCmd, JamEvent, JamState};
 use pf_core::jam::take::{Sidecar, read_sidecar, write_sidecar};
@@ -626,6 +626,56 @@ fn a_dry_take_uploads_once_and_its_file_stays() {
         2_100,
     );
     assert!(a.vm().transfers.is_empty() && dry.exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Bounce files are named by ids that count from 1 in each song: an older one goes only from this room's and song's
+/// own folder, and only once it no longer waits to upload.
+#[test]
+fn a_new_bounce_clears_only_its_own_songs_older_ones_that_dont_wait() {
+    let d = dir("bounces");
+    let (mut a, _) = launch(&d, 1_000);
+    a.command(JamCmd::Open("s1".into()), 1_000);
+    a.frame(&json!({ "t": "jamSong", "song": song() }).to_string(), 1_000);
+    let mine = bounce_dir(&d, ROOM, "s1");
+    let other = bounce_dir(&d, ROOM, "s2");
+    assert_ne!(mine, bounce_dir(&d, "ws://127.0.0.1:8787/room/u", "s1"));
+    let made = |folder: &Path, name: &str| {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join(name), b"x").unwrap();
+        folder.join(name)
+    };
+    let (theirs, gone) = (made(&other, "1_1.1.a.wav"), made(&mine, "1_1.1.a.wav"));
+    let another_region = made(&mine, "1_11.1.a.wav");
+    let bounce = |jam: &mut JamState, path: &Path, v: f64| {
+        let job = pf_core::jam::pass::BounceJob {
+            track: json!(1),
+            clip: json!(1),
+            v,
+            name: "Bass".into(),
+            kind: "bass".into(),
+            notes: Vec::new(),
+            length: 48_000.0,
+        };
+        let path = path.to_owned();
+        jam.command(
+            JamCmd::Bounce {
+                path,
+                job,
+                tail: 0.0,
+                end: 48_000.0,
+            },
+            2_000,
+        );
+    };
+    let first = made(&mine, "1_1.2.b.wav");
+    bounce(&mut a, &first, 2.0);
+    assert!(!gone.exists(), "an older one of this region that waits for nothing");
+    assert!(theirs.exists() && another_region.exists());
+    let second = made(&mine, "1_1.3.c.wav");
+    bounce(&mut a, &second, 3.0);
+    assert!(first.exists(), "it still waits to upload");
+    assert!(second.exists() && theirs.exists());
     let _ = std::fs::remove_dir_all(&d);
 }
 

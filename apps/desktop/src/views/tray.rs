@@ -164,6 +164,12 @@ impl Shell {
             }
         })
         .detach();
+        let asking = shell.downgrade();
+        platform::ask_before_quit(cx, move |cx| {
+            if asking.update(cx, Shell::quit_asked).is_err() {
+                cx.quit();
+            }
+        });
         let follow = cx.observe(shell, |shell, cx| shell.update(cx, Self::sync_tray));
         // the icon must not outlive the app: an icon left behind stays in the tray until the mouse passes over it
         let quitting = shell.downgrade();
@@ -318,7 +324,7 @@ impl Shell {
             Pick::DockIcon => self.toggle_dock_icon(cx),
             Pick::CloseQuits => self.set_prefs(|p| p.close_quits = !p.close_quits, cx),
             Pick::StartWithComputer => self.toggle_start_with_computer(cx),
-            Pick::Quit => cx.quit(),
+            Pick::Quit => self.quit_asked(cx),
         }
     }
 
@@ -561,6 +567,22 @@ mod tests {
                 s.press_update(cx);
                 assert_eq!(fake.calls(), Vec::<&str>::new(), "Restart to update asks first");
                 assert!(s.confirm.is_some(), "it asks");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn quitting_by_hand_asks_only_when_something_would_be_lost(cx: &mut gpui::TestAppContext) {
+        let h = super::super::harness::shell("tray-quit", false, cx);
+        cx.run_until_parked();
+        let task = h.window.update(cx, |s, _, _| s.host_ui.host.start("pw", 0)).unwrap();
+        h.rt.block_on(task).unwrap().unwrap();
+        h.window
+            .update(cx, |s, _, cx| {
+                // hosting with nobody else there: no nagging
+                s.quit_asked(cx);
+                assert!(s.confirm.is_none());
+                s.host_ui.host.stop();
             })
             .unwrap();
     }
