@@ -65,9 +65,10 @@ const GONE_MAX: usize = 100;
 
 /// The saved scenes, strip presets and deleted ids: united both ways, and only a delete (`presetsGone`) removes.
 pub(crate) const LISTS: &[&str] = &["scenes", "stripPresets", "presetsGone"];
-/// Kept copies: a device that lost its own never removes the account's.
+/// Kept copies: a device that lost its own never removes the account's. Nothing removes one of these on purpose (a
+/// forgotten room goes by `roomsGone`), so a missing one is a damaged or unreadable file.
 fn never_removed(k: &str) -> bool {
-    k == "racks" || LISTS.contains(&k)
+    matches!(k, "racks" | "rooms" | "ownerKey") || k.starts_with("adminKey:") || LISTS.contains(&k)
 }
 
 /// JavaScript's `length`: UTF-16 code units.
