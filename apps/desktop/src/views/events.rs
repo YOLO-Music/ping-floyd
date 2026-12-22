@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gpui::Focusable as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
@@ -132,6 +133,8 @@ struct Snap {
 }
 
 /// The calendar's width at 100% zoom: seven 34 px days and their gaps.
+/// The dialog with Day and Time side by side.
+const WIDE: f32 = 620.;
 const GRID_W: f32 = 262.;
 
 fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
@@ -202,8 +205,10 @@ impl Shell {
                 .debug_selector(|| "event-new".into())
                 .on_click(cx.listener({
                     let st = st.clone();
-                    move |s, _, _, cx| {
+                    move |s, _, w, cx| {
                         let title = cx.new(|cx| TextInput::new("Jam title", "What are you jamming?", cx));
+                        // the button just pressed is gone: type straight into the form
+                        w.focus(&title.focus_handle(cx), cx);
                         let form = Form::new(title, next_hour(now_ms()), None, voice.clone());
                         st.borrow_mut().form = Some(form);
                         s.events_ui.want = false;
@@ -264,18 +269,28 @@ impl Shell {
         if e.mine || admin {
             let edit = {
                 let (e, st) = (e.clone(), st.clone());
-                button("event-edit", "Edit").on_click(cx.listener(move |_, _, _, cx| {
+                button("event-edit", "Edit").on_click(cx.listener(move |_, _, w, cx| {
                     let title = e.title.clone();
                     let field = cx.new(|cx| TextInput::new("Jam title", "What are you jamming?", cx));
                     field.update(cx, |t, cx| t.set_text(&title, cx));
+                    w.focus(&field.focus_handle(cx), cx);
                     st.borrow_mut().form = Some(Form::new(field, e.when.0, Some(e.id.clone()), e.voice.clone()));
                     cx.notify();
                 }))
             };
             let delete = {
-                let id = id.clone();
-                button("event-delete", "Delete").on_click(cx.listener(move |s, _, _, _| {
-                    s.send_command(Command::Schedule(ScheduleCmd::Delete { id: id.clone() }));
+                let (id, title) = (id.clone(), e.title.clone());
+                button("event-delete", "Delete").on_click(cx.listener(move |s, _, _, cx| {
+                    let id = id.clone();
+                    let then = move |s: &mut Shell, _: &mut Context<Shell>| {
+                        s.send_command(Command::Schedule(ScheduleCmd::Delete { id }));
+                    };
+                    s.ask(
+                        format!("Delete the scheduled jam \"{title}\" for everyone?"),
+                        "Delete",
+                        then,
+                        cx,
+                    );
                 }))
             };
             tools = tools.child(edit).child(delete);
@@ -331,6 +346,7 @@ impl Shell {
             title: f.title.clone(),
         };
         drop(state);
+        self.modal_typed = !f.title.read(cx).text().is_empty();
         // the month's calendar
         let nav = |id: &'static str, label: &'static str, step: i32| {
             let st = st.clone();
@@ -476,7 +492,7 @@ impl Shell {
             let st = st.clone();
             super::button("event-save", if editing.is_some() { "Save" } else { "Schedule" })
                 .debug_selector(|| "event-save".into())
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_click(cx.listener(move |s, _, w, cx| {
                     let title_text = field.read(cx).text().trim().to_owned();
                     let mut state = st.borrow_mut();
                     let Some(f) = state.form.as_mut() else { return };
@@ -501,6 +517,7 @@ impl Shell {
                             };
                             s.send_command(Command::Schedule(cmd));
                             state.form = None;
+                            s.focus_modal(w, cx);
                             cx.notify();
                             return;
                         }
@@ -513,17 +530,18 @@ impl Shell {
             let st = st.clone();
             crate::widgets::button::quiet("event-back", "Back")
                 .debug_selector(|| "event-back".into())
-                .on_click(cx.listener(move |_, _, _, cx| {
+                .on_click(cx.listener(move |s, _, w, cx| {
                     st.borrow_mut().form = None;
+                    s.focus_modal(w, cx);
                     cx.notify();
                 }))
         };
         let label = |t: &'static str| div().pt_2().font_weight(gpui::FontWeight::BOLD).child(t);
-        let fields = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(title)
+        // Day and Time side by side when the window has room, so the form fits without scrolling
+        let wide = window.viewport_size().width >= window.rem_size() * (WIDE / 16. + 2.);
+        self.modal_wide = wide.then_some(WIDE);
+        let column = || div().flex().flex_col().gap_2();
+        let day = column()
             .child(label("Day"))
             .child(
                 div()
@@ -536,7 +554,8 @@ impl Shell {
                     .child(nav("month-next", "Next month", 1)),
             )
             .child(week_head)
-            .child(grid)
+            .child(grid);
+        let time = column()
             .child(
                 div()
                     .flex()
@@ -576,7 +595,15 @@ impl Shell {
                     .w(rems(GRID_W / 16.))
                     .gap_1()
                     .children(minutes),
-            )
+            );
+        let when = if wide {
+            div().flex().items_start().gap(rems(32. / 16.))
+        } else {
+            column()
+        };
+        let fields = column()
+            .child(title)
+            .child(when.child(day).child(time))
             .child(label("Voice channel"))
             .child(
                 div()
@@ -712,6 +739,29 @@ mod shell_tests {
             let b = v.debug_bounds(button).unwrap();
             // the card is at most 90% of the window, in its middle, with 24 px under its last row
             assert!(b.bottom() <= px(800. * 0.95 - 24.), "{button} ends at {:?}", b.bottom());
+        }
+    }
+
+    #[gpui::test]
+    fn escape_still_closes_the_dialog_after_going_to_the_form_and_back(cx: &mut TestAppContext) {
+        let h = shell("schedule-escape", false, cx);
+        h.room.send_modify(|r| r.phase = pf_core::Phase::Joined);
+        h.window.update(cx, |s, _, _| s.entered = true).unwrap();
+        cx.update(crate::widgets::bind_text_field_keys);
+        let mut v = VisualTestContext::from_window(h.window.into(), cx);
+        v.simulate_resize(size(px(1280.), px(800.)));
+        for path in [&["event-new"][..], &["event-new", "event-back"]] {
+            h.window.update(&mut v, super::super::Shell::events_dialog).unwrap();
+            v.run_until_parked();
+            for button in path {
+                let at = v.debug_bounds(button).unwrap().center();
+                v.simulate_click(at, Modifiers::none());
+                v.run_until_parked();
+            }
+            v.simulate_keystrokes("escape");
+            v.run_until_parked();
+            let open = h.window.update(&mut v, |s, _, _| s.modal.is_some()).unwrap();
+            assert!(!open, "Escape after {path:?}");
         }
     }
 }

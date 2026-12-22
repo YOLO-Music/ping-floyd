@@ -202,7 +202,6 @@ impl Shell {
             .px_2()
             .child(heading("Text channels"))
             .child(channel_list)
-            .children(self.render_dm_rows(cx))
             .child(voice_list)
             .child(heading("Jams").child(icon("flask-conical", 14., rgb(AMBER))))
             .child(jam_row)

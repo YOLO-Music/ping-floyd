@@ -1113,6 +1113,7 @@ mod tests {
             guest: false,
             ears: pf_core::Ears::default(),
             devices: Vec::new(),
+            who: None,
         };
         let take = JamVm {
             rec_muted: true,

@@ -241,7 +241,7 @@ impl Mixer {
         let open = EngineOpen {
             shared: !self.strips[lead].low_latency() || self.shared_inputs.contains(&label),
             label,
-            id: on.map_or_else(String::new, |d| d.id.clone()),
+            id: on.map_or_else(|| device::chosen_id(&self.strips[lead].input), |d| d.id.clone()),
             others,
             inputs: self.open_inputs(),
             outputs: self.open_outputs(),

@@ -549,6 +549,11 @@ impl Shell {
                 .rounded(gpui::rems(8. / 16.))
                 .bg(rgb(pal().panel))
                 .occlude()
+                // stopped here, so a click on the button that opened it closes it rather than opening it again
+                .on_mouse_down_out(cx.listener(|s, _, w, cx| {
+                    s.close_picker(w, cx);
+                    cx.stop_propagation();
+                }))
                 .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| {
                     if e.keystroke.key == "escape" {
                         s.close_picker(w, cx);

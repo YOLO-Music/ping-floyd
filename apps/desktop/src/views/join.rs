@@ -144,9 +144,10 @@ fn open_discord(url: &str, test_copy: bool, cx: &mut gpui::App) {
 }
 
 impl Shell {
-    fn set_account(&mut self, v: AccountVm, cx: &mut Context<Self>) {
+    pub(super) fn set_account(&mut self, v: AccountVm, cx: &mut Context<Self>) {
         let waiting_now = v.discord_waiting && !self.acct.vm.discord_waiting;
         self.acct.vm = v;
+        self.inbox_owner(cx);
         // "Signed out." must not outlive the next sign-in
         if self.acct.vm.signed_in.is_some() && self.info.as_deref() == Some("Signed out.") {
             self.info = None;

@@ -231,7 +231,9 @@ impl Host {
             let label = default.map_or(input.label.as_str(), |d| &d.name);
             // the default's is the one it is now, whatever the app listed
             let id = default.map_or(input.id.as_str(), |d| &d.id.0);
-            policy::device_for(label, id, &asio, &endpoints, &others)
+            // by what was saved, not the default's name put in its place above
+            let asio = policy::drivers_for(&input.label, &input.id, &asio);
+            policy::device_for(label, id, asio, &endpoints, &others)
         };
         let (device, api, kind) = match picked {
             Some(Pick::Asio(d)) => (d.clone(), Api::Asio, BackendKind::Asio),
