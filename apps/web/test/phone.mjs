@@ -1569,6 +1569,16 @@ try {
         if (r.type === 'inbound-rtp') (s.recv += r.packetsReceived), (s.level = Math.max(s.level, r.audioLevel ?? 0));
       });
     return s;`;
+  // what a watcher of a share has, printed when a share check fails: never offered, never sent, stalled or not watched
+  const WATCHER = `return (async () => {
+    const w = $('.stage-card .primary')?.getBoundingClientRect();
+    const o = { card: !!w, over: w && document.elementFromPoint(w.x + w.width / 2, w.y + w.height / 2)?.outerHTML.slice(0, 80), videos: $$('.share-video, .share video').map((v) => v.videoWidth + 'x' + v.videoHeight), peers: [] };
+    for (const pc of __pcs.filter((p) => p.connectionState !== 'closed')) {
+      const stats = [...(await pc.getStats()).values()].filter((r) => r.type === 'inbound-rtp' && r.kind === 'video');
+      o.peers.push({ pc: pc.connectionState, video: pc.getTransceivers().filter((t) => t.receiver.track.kind === 'video').map((t) => t.currentDirection + ' ' + t.receiver.track.readyState), in: stats.map((r) => ({ frames: r.framesDecoded, bytes: r.bytesReceived })) });
+    }
+    return JSON.stringify(o);
+  })()`;
   const flow = async (p) => {
     const s0 = await p.evaluate(STATS);
     await sleep(1500);
@@ -1725,8 +1735,23 @@ try {
   check('Screen share: B shares (its preview plays, the bar button is pressed, Stop share shows)', (await b.until(`const v = $('.share video.mine'); return !!v && v.videoWidth > 0 && !!$('.share .stop')`, 15000)) && (await b.evaluate(`return $('.voice-bar .share-btn').getAttribute('aria-pressed') === 'true'`)));
   check('Screen share: A is told who shares (a dot on its bar button)', await a.until(`return $('.voice-bar .share-btn').classList.contains('dot')`, 10000));
   check('LIVE: a red tag on the sharer (voice list), and a card on the call with Watch', (await b.until(`return !!$('.in-voice-list .live-tag')`)) && (await a.until(`return !!$('.tile .live-tag') && !!$('.stage-card .live-tag') && !!$('.stage-card .primary')`)));
+  // the "Camera: ... denied" error from the Flip check stays until dismissed, over the top of the call: a tap meant for
+  // Watch landed on it where fonts are wider (#1464)
+  await a.evaluate(`$('.toasts [aria-label="Dismiss"]')?.click()`);
+  const received = `return (async () => { let n = 0; for (const pc of __pcs.filter((p) => p.connectionState === 'connected')) (await pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'video') n += r.framesDecoded; }); return n; })()`;
+  await sleep(3000);
+  const sent0 = await a.evaluate(received);
+  await sleep(2000);
+  const sent1 = await a.evaluate(received);
+  check('Screen share: nothing is sent to a friend who has not pressed Watch', sent1 === sent0, `${sent0} then ${sent1} frames`);
   await a.tap('.stage-card .primary');
-  check('Share fills the call area: the share (frames, contained, never cropped) above, the tiles a strip under it', await a.until(`const v = $('.stage-share video'); const g = $('.call .grid'); return !!v && v.videoWidth > 0 && getComputedStyle(v).objectFit === 'contain' && $('.call').classList.contains('sharing') && getComputedStyle(g).display === 'flex' && v.getBoundingClientRect().bottom <= g.getBoundingClientRect().top + 1`, 15000), await a.evaluate(`return $('.call')?.className`));
+  check('Share fills the call area: the share (frames, contained, never cropped) above, the tiles a strip under it', await a.until(`const v = $('.stage-share video'); const g = $('.call .grid'); return !!v && v.videoWidth > 0 && getComputedStyle(v).objectFit === 'contain' && $('.call').classList.contains('sharing') && getComputedStyle(g).display === 'flex' && v.getBoundingClientRect().bottom <= g.getBoundingClientRect().top + 1`, 15000), await a.evaluate(WATCHER));
+  // a moment of lost connection (a busy machine, a bad network) must not throw away what you watch
+  await a.evaluate(`for (const pc of __pcs.filter((p) => p.connectionState === 'connected')) Object.defineProperty(pc, 'connectionState', { configurable: true, get: () => 'disconnected' })`);
+  await sleep(3000);
+  await a.evaluate(`for (const pc of __pcs) delete pc.connectionState`);
+  await sleep(1500);
+  check('a watched share is still watched after a moment of lost connection', await a.until(`return $('.stage-share video')?.videoWidth > 0 && !$('.stage-card')`), await a.evaluate(WATCHER));
   // a tablet upright and a short window (the computer's layout, with a finger)
   const size = (width, height) => a.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
   for (const [w, h] of [[744, 1133], [1280, 650]]) {
@@ -1745,14 +1770,14 @@ try {
   await a.tap('.tab:nth-child(1)');
   check('phone: on the Chat tab the share is one line over the chat until Watch', await a.until(`const c = $('.stage.compact .stage-card'); return !!c && !!$('.messages') && c.getBoundingClientRect().bottom <= $('.messages').getBoundingClientRect().top + 1`));
   await a.tap('.stage.compact .stage-card .primary');
-  check('phone: after Watch the share plays above the chat, under 34% of the screen', await a.until(`const v = $('.stage.compact video'); return !!v && v.videoWidth > 0 && v.getBoundingClientRect().height <= innerHeight * 0.34 + 1 && v.getBoundingClientRect().bottom <= $('.messages').getBoundingClientRect().top + 1`, 15000));
+  check('phone: after Watch the share plays above the chat, under 34% of the screen', await a.until(`const v = $('.stage.compact video'); return !!v && v.videoWidth > 0 && v.getBoundingClientRect().height <= innerHeight * 0.34 + 1 && v.getBoundingClientRect().bottom <= $('.messages').getBoundingClientRect().top + 1`, 15000), await a.evaluate(WATCHER));
   await a.tap('.stage.compact figcaption > .stage-tools button:last-child');
   await a.until(`return !$('.stage.compact video')`);
   await a.tap('.tab:nth-child(2)');
   await a.tap('.voice-bar .share-btn');
   check("Screen share: A's sheet has a chip for B, not watched yet", await a.until(`const c = $('.share ul[aria-label=Sharing] .chip'); return !!c && c.getAttribute('aria-pressed') === 'false' && !$('.share video')`));
   await a.tap('.share ul[aria-label=Sharing] .chip');
-  check('Screen share: a tap on the chip watches it (frames arrive), with Full screen, a dB share-sound fader and Mute', await a.until(`const v = $('.share video'); return !!v && v.videoWidth > 0 && !!$('.share [aria-label="Full screen"]') && !!$('.share input[type=range]') && !!$('.share [aria-label="Mute the share sound"]')`, 15000));
+  check('Screen share: a tap on the chip watches it (frames arrive), with Full screen, a dB share-sound fader and Mute', await a.until(`const v = $('.share video'); return !!v && v.videoWidth > 0 && !!$('.share [aria-label="Full screen"]') && !!$('.share input[type=range]') && !!$('.share [aria-label="Mute the share sound"]')`, 15000), await a.evaluate(WATCHER));
   check("Screen share: the sharer's sheet lists who watches (A's chip)", await b.until(`return $$('.share ul[aria-label="Watching you"] .chip').some((x) => x.textContent.includes('ann'))`, 10000));
   await a.evaluate(`const r = $('.share input[type=range]'); r.value = -12; r.dispatchEvent(new Event('input', { bubbles: true }))`);
   check("Screen share: the fader sets the share sound's volume in dB", await a.until(`return $('.share output').textContent === '-12.0 dB'`));

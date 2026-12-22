@@ -191,6 +191,7 @@ impl Shell {
                     .id("events-saved")
                     .role(Role::Status)
                     .text_color(rgb(pal().muted))
+                    .aria_label(t.clone())
                     .child(t),
             );
         }

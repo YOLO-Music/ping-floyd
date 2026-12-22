@@ -448,6 +448,7 @@ impl Shell {
                     .px_2()
                     .text_size(gpui::rems(12. / 16.))
                     .text_color(rgb(pal().muted))
+                    .aria_label(line.clone())
                     .child(line),
             );
         }
@@ -463,7 +464,7 @@ impl Shell {
                 .h(gpui::rems(18. / 16.))
                 .text_size(gpui::rems(12. / 16.))
                 .text_color(rgb(pal().muted))
-                .children(typing),
+                .when_some(typing, |d, t| d.aria_label(t.clone()).child(t)),
         );
         if let Some(r) = &self.reply {
             col = col.child(

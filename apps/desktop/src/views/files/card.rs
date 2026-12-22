@@ -207,6 +207,7 @@ pub(in crate::views) fn file_card(
                     .role(Role::Status)
                     .text_size(gpui::rems(12. / 16.))
                     .text_color(rgb(p.muted))
+                    .aria_label(status.clone())
                     .child(status),
             )
         });

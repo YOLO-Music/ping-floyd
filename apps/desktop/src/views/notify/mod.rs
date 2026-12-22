@@ -578,6 +578,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .aria_label(platform::how_to_allow(platform::Permission::Notifications))
                     .text_color(rgb(pal().muted))
                     .child(crate::widgets::icon("bell-off", 16., rgb(pal().muted)))
                     .child(
@@ -709,6 +710,7 @@ impl Shell {
                         .id("msg-sound-error")
                         .role(Role::Alert)
                         .text_color(rgb(pal().error))
+                        .aria_label(e.clone())
                         .child(e),
                 )
             })
