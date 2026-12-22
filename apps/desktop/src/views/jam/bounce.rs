@@ -35,6 +35,8 @@ pub(super) struct Bounces {
     /// Regions whose last bounce failed (Retry), and those rendering now.
     pub(super) failed: Vec<Value>,
     pub(super) running: Vec<Value>,
+    /// Regions whose plug-in never finished loading for their last bounce.
+    late: Vec<Value>,
 }
 
 impl JamView {
@@ -99,8 +101,8 @@ impl JamView {
                     let got = render(&dir, &job, rack.as_ref());
                     let clip = job.clip.clone();
                     match got {
-                        Ok((path, end)) => {
-                            let _ = done_tx.send((song, clip, Ok((path, job, end))));
+                        Ok((path, end, late)) => {
+                            let _ = done_tx.send((song, clip, Ok((path, job, end, late))));
                         }
                         Err(e) => {
                             tracing::warn!("jam: bounce of {} failed: {e}", job.name);
@@ -122,13 +124,21 @@ impl JamView {
                             s.bounces.running.remove(i);
                         }
                         s.bounces.failed.retain(|c| *c != clip);
+                        s.bounces.late.retain(|c| *c != clip);
                         if let Err(e) = err {
                             s.bounces.failed.push(clip);
                             s.status = Some(e);
                             cx.notify();
                             return;
                         }
-                        if let Ok((path, job, end)) = err {
+                        if let Ok((path, job, end, late)) = err {
+                            if late {
+                                s.status = Some(format!(
+                                    "{}'s plug-in was still loading its sounds after a minute: listen for missing notes.",
+                                    job.name
+                                ));
+                                s.bounces.late.push(clip);
+                            }
                             s.send(JamCmd::Bounce {
                                 path,
                                 tail: (end - job.length.max(1.0).floor()).max(0.0),
@@ -200,10 +210,13 @@ impl JamView {
         } else if failed {
             "The bounce failed".to_owned()
         } else if blob && !old {
-            if !changed {
+            if changed {
+                "Its sound changed since the bounce".to_owned()
+            } else if self.bounces.late.contains(&c.id) {
+                "Notes may be missing".to_owned()
+            } else {
                 return None;
             }
-            "Its sound changed since the bounce".to_owned()
         } else if c.by != me && !c.by.is_empty() {
             format!("Waiting for {}'s app to bounce", c.by)
         } else if let Some((name, _)) = plugin.filter(|_| !can) {
@@ -242,8 +255,9 @@ impl JamView {
     }
 }
 
-/// Renders `job` into `bounces/<clip>-<v>.wav` under `dir`: its path and length in samples.
-fn render(dir: &Path, job: &BounceJob, rack: Option<&Rack>) -> Result<(PathBuf, f64), String> {
+/// Renders `job` into `bounces/<clip>-<v>.wav` under `dir`: its path, its length in samples, and whether
+/// its plug-in never finished loading.
+fn render(dir: &Path, job: &BounceJob, rack: Option<&Rack>) -> Result<(PathBuf, f64, bool), String> {
     if job.length > pf_core::jam::rules::HOUR {
         return Err("a region past an hour isn't bounced".into());
     }
@@ -260,7 +274,7 @@ fn render(dir: &Path, job: &BounceJob, rack: Option<&Rack>) -> Result<(PathBuf, 
     let stem = format!("{}_{}", safe(&job.track), safe(&job.clip));
     let path = folder.join(format!("{stem}.{}.wav", job.v));
     let length = job.length.max(1.0);
-    let audio = if let Some(rack) = rack {
+    let (audio, late) = if let Some(rack) = rack {
         let files = folder.join(format!("{stem}.{}.tmp", job.v));
         std::fs::create_dir_all(&files).map_err(|e| e.to_string())?;
         // a hung plug-in never answers: it's given up on after [`RENDER_MAX`]
@@ -284,13 +298,14 @@ fn render(dir: &Path, job: &BounceJob, rack: Option<&Rack>) -> Result<(PathBuf, 
         });
         let _ = std::fs::remove_dir_all(&files);
         // shortcut: a plug-in louder than full scale clips in its bounce; float files when the room takes them
-        let audio = got?.ok_or("its plug-in took too long")?;
+        let (audio, late) = got?.ok_or("its plug-in took too long")?;
         if !audio.iter().flatten().any(|s| s.abs() > HEARD) {
             return Err("its plug-in made no sound. Open its window and pick a kit or a sound.".into());
         }
-        audio.to_vec()
+        (audio.to_vec(), late)
     } else {
-        vec![synth::render(&job.notes, &job.kind, (length + synth::TAIL) as usize)]
+        let frames = (length + synth::TAIL) as usize;
+        (vec![synth::render(&job.notes, &job.kind, frames)], false)
     };
     let frames = audio[0].len();
     let bytes = pf_files::wav_bytes(&audio, pf_files::Depth::Int24, 48_000, &mut || 0.0).map_err(|e| e.to_string())?;
@@ -307,7 +322,7 @@ fn render(dir: &Path, job: &BounceJob, rack: Option<&Rack>) -> Result<(PathBuf, 
             }
         }
     }
-    Ok((path, frames as f64))
+    Ok((path, frames as f64, late))
 }
 
 #[cfg(test)]
@@ -328,14 +343,14 @@ mod tests {
             notes: vec![0.0, 24_000.0, 40.0, 100.0],
             length: 48_000.0,
         };
-        let (path, end) = render(&dir, &job, None).unwrap();
+        let (path, end, _) = render(&dir, &job, None).unwrap();
         assert_eq!(path, dir.join("bounces").join("1_c____1.3.wav"));
         assert_eq!(end, 48_000.0 + synth::TAIL);
         let audio = pf_files::decode_48k(std::fs::read(&path).unwrap(), Some("wav")).unwrap();
         assert_eq!(audio[0].len(), end as usize);
         assert!(audio[0][..24_000].iter().any(|s| s.abs() > 0.05));
         let again = BounceJob { v: 4.0, ..job };
-        let (newer, _) = render(&dir, &again, None).unwrap();
+        let (newer, ..) = render(&dir, &again, None).unwrap();
         assert!(!path.exists() && newer.exists(), "only the newest bounce is kept");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -353,7 +368,7 @@ mod tests {
             length: 48_000.0,
         };
         let (_synth, rack) = crate::views::harness::stand_in(&dir.join("synth"), "synth", true);
-        let (path, end) = render(&dir, &job, Some(&rack)).unwrap();
+        let (path, end, _) = render(&dir, &job, Some(&rack)).unwrap();
         let audio = pf_files::decode_48k(std::fs::read(path).unwrap(), Some("wav")).unwrap();
         assert_eq!((audio.len(), audio[0].len() as f64), (2, end));
         assert!((audio[0][0] - 0.5).abs() < 1e-3 && (audio[1][24_000] - 0.5).abs() < 1e-3);

@@ -10,6 +10,9 @@ use std::ptr::NonNull;
 
 use crate::shm::{MAGIC, Shared};
 
+mod load;
+pub(crate) use load::{Load, load};
+
 /// The shared block, mapped. The app creates it (and owns its name); each engine process opens it.
 pub(crate) struct Mapping {
     ptr: NonNull<Shared>,
