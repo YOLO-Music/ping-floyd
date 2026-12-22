@@ -76,6 +76,7 @@ pub struct TextInput {
     on_change: Option<OnChange>,
     on_submit: Option<OnSubmit>,
     secret: bool,
+    tall: bool,
     /// A secret field's focus, blur and window-activation listeners, made on its first render (they need the window).
     secure_watch: Vec<Subscription>,
     /// Whether this field turned on macOS secure keyboard entry.
@@ -99,6 +100,7 @@ impl TextInput {
             on_change: None,
             on_submit: None,
             secret: false,
+            tall: false,
             secure_watch: Vec::new(),
             secure_on: false,
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -124,6 +126,13 @@ impl TextInput {
     #[must_use]
     pub fn on_submit(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_submit = Some(Box::new(f));
+        self
+    }
+
+    /// The larger size, for a screen's own form (the join card).
+    #[must_use]
+    pub fn tall(mut self) -> Self {
+        self.tall = true;
         self
     }
 
@@ -295,12 +304,7 @@ impl TextInput {
         let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref()) else {
             return 0;
         };
-        if position.y < bounds.top() {
-            return 0;
-        }
-        if position.y > bounds.bottom() {
-            return self.content.len();
-        }
+        // one line: a press in the box above or below the words still lands beside the nearest letter
         self.content_index(line.closest_index_for_x(position.x - bounds.left()))
     }
 
@@ -804,10 +808,20 @@ impl Render for TextInput {
             .text_size(gpui::rems(15. / 16.))
             .child(
                 div()
-                    .h(gpui::rems((22. + 4. * 2.) / 16.)) // rems: the text scales with the zoom, so must its box (#1194)
-                    .rounded(gpui::rems(6. / 16.))
+                    // rems: the text scales with the zoom, so must its box (#1194)
+                    .h(gpui::rems(if self.tall { 40. } else { 30. } / 16.))
+                    .rounded(gpui::rems(if self.tall { 8. } else { 6. } / 16.))
                     .w_full()
-                    .p(gpui::rems(4. / 16.))
+                    .px(gpui::rems(if self.tall { 11. } else { 7. } / 16.))
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(rgb(if self.focus_handle.is_focused(window) {
+                        crate::palette::current().focus
+                    } else {
+                        crate::mixer::look::line()
+                    }))
                     .bg(rgb(crate::palette::current().row))
                     .child(TextElement { input: cx.entity() }),
             )
