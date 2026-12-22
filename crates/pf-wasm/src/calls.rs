@@ -44,6 +44,7 @@ const STALE_MS: f64 = 1000.0;
 
 /// What the page holds of the call's media: the mic it opened in a tap, and how friends play.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // switches of their own, not one state
 pub(crate) struct Media {
     mic: Option<MediaStream>,
     /// Friends through Web Audio (the iPhone's loudspeaker) instead of an `<audio>` each (its earpiece).

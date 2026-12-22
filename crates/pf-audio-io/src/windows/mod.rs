@@ -13,7 +13,7 @@ use pf_audio::{AudioCallback, BufferSize, StreamConfig};
 
 pub use asio::Asio;
 pub use default_output::{DefaultOutputWatch, watch_default_output};
-pub use wasapi::{Wasapi, WasapiMode, default_output};
+pub use wasapi::{Wasapi, WasapiMode, default_input, default_output};
 
 use crate::policy::{Attempt, Opened, open_first, try_each};
 use crate::{Backend, DeviceId, Error};

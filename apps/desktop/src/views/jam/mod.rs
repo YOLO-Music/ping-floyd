@@ -43,7 +43,7 @@ use pf_core::Command;
 use pf_core::jam::edit::Edge;
 use pf_core::jam::files::peak_file;
 use pf_core::jam::net::Progress;
-use pf_core::jam::rules::{DRIVE_MAX, EXTS};
+use pf_core::jam::rules::{DRIVE_MAX, EXTS, FILE_MAX, TRACKS};
 use pf_core::jam::state::{JamCmd, JamEvent};
 use pf_core::jam::together::TogetherEvent;
 use pf_core::jam::vm::{JamVm, Layout, TrackSize, TransferVm};
@@ -555,13 +555,14 @@ impl JamView {
         let bar = s.bar();
         let (a, b) = self.cycle.unwrap_or((0.0, 4.0 * bar));
         let me = cx.weak_entity();
+        let room = me.clone();
         let of = ExportFor {
+            room: Box::new(move |cx| room.read_with(cx, |s, _| s.takes_a_track()).unwrap_or(Ok(0.0))),
             heard: Box::new(move |cx| me.read_with(cx, |s, _| s.heard()).unwrap_or_default()),
             bounce: !self.read_only(),
             song,
             cycle: (a / bar + 1.0, b / bar + 1.0),
             loop_on: self.cycle_on && self.cycle.is_some(),
-            solo: self.solo_ids(),
             dir,
         };
         let pop = cx.new(|cx| ExportPopover::new(of, cx));
@@ -570,30 +571,73 @@ impl JamView {
             cx.notify();
         })
         .detach();
-        cx.subscribe(&pop, |s, _, b: &Bounced, cx| {
-            #[allow(clippy::cast_precision_loss)] // samples
-            s.import(std::slice::from_ref(&b.path), b.start as f64, None, cx);
-            s.status = Some(format!(
-                "{}Bounced to a new track, Mixdown. Mute the others to hear it alone.",
-                if b.clipped {
-                    "The mixdown clipped: turn tracks down. "
-                } else {
-                    ""
-                }
-            ));
-            cx.notify();
-        })
-        .detach();
+        let id = self.song_id.clone().unwrap_or_default();
+        cx.subscribe(&pop, move |_, _, b: &Bounced, cx| Self::bounced(id.clone(), b, cx))
+            .detach();
         self.export = Some(pop);
         cx.notify();
     }
 
-    /// Your racks and Dry flips as they play now, for an Export (also a whole track dragged out).
+    /// The mixdown into song `id` as a new track, said only once the import has it.
+    fn bounced(id: String, b: &Bounced, cx: &mut Context<Self>) {
+        let (path, clipped, song) = (b.path.clone(), b.clipped, id.clone());
+        #[allow(clippy::cast_precision_loss)] // samples
+        let start = b.start as f64;
+        Self::off_thread_then(
+            move || read_import(song, path, "flac".into(), "Mixdown".into(), start, None),
+            move |s, got| {
+                let got = got.and_then(|c| {
+                    if s.song_id.as_ref() == Some(&id) {
+                        s.takes_a_track().map(|_| c)
+                    } else {
+                        Err("its song was closed first.".into())
+                    }
+                });
+                s.status = Some(match got {
+                    Ok(c) => {
+                        s.send(c);
+                        let clip = if clipped {
+                            "The mixdown clipped: turn tracks down. "
+                        } else {
+                            ""
+                        };
+                        format!(
+                            "{clip}Bounced to a new track, Mixdown. Mute the others to hear it alone, or delete the track to undo."
+                        )
+                    }
+                    Err(e) => format!("The mixdown wasn't added: {e}"),
+                });
+            },
+            cx,
+        );
+    }
+
+    /// The most bytes a new track's file may have, or why the song takes no new track now.
+    fn takes_a_track(&self) -> Result<f64, String> {
+        let open = self.vm.open.as_ref().filter(|o| !o.offline);
+        let Some(open) = open else {
+            return Err("You're offline, so the song can't take a new track: Export… saves a file instead.".into());
+        };
+        #[allow(clippy::cast_precision_loss)] // 16 at most
+        if self.song.as_ref().is_some_and(|s| s.tracks.len() as f64 >= TRACKS) {
+            return Err(format!(
+                "The song has {TRACKS} tracks, the most it takes: delete one, or Export… to a file instead."
+            ));
+        }
+        if self.vm.drive {
+            return Ok(DRIVE_MAX); // shortcut: a full Drive still refuses it later; the room says so then
+        }
+        let m = &open.meter;
+        Ok(FILE_MAX.min(m.member_max - m.mine).min(m.room_max - m.room).max(0.0))
+    }
+
+    /// Your racks, Dry flips and solo as they play now, for an Export (also a whole track dragged out).
     pub(super) fn heard(&self) -> crate::jam_export::Heard {
         let racks = self.player.racks(self.mix.first);
         crate::jam_export::Heard {
             racks,
             dry: self.mix.dry_sent.clone(),
+            solo: self.solo_ids(),
         }
     }
 
@@ -1286,6 +1330,19 @@ impl JamView {
 
     /// Runs `make` on a thread of its own (it reads and writes audio), then sends what it made, or says why not.
     fn off_thread(make: impl FnOnce() -> Result<JamCmd, String> + Send + 'static, cx: &mut Context<Self>) {
+        let then = |s: &mut Self, got| match got {
+            Ok(c) => s.send(c),
+            Err(e) => s.status = Some(e),
+        };
+        Self::off_thread_then(make, then, cx);
+    }
+
+    /// [`Self::off_thread`], with what it made (or why not) to `then`.
+    fn off_thread_then(
+        make: impl FnOnce() -> Result<JamCmd, String> + Send + 'static,
+        then: impl FnOnce(&mut Self, Result<JamCmd, String>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
             let _ = tx.send(make()); // the view went: nobody waits
@@ -1293,10 +1350,7 @@ impl JamView {
         cx.spawn(async move |this, cx| {
             let got = rx.await.unwrap_or_else(|_| Err("it stopped unexpectedly".into()));
             let _ = this.update(cx, |s, cx| {
-                match got {
-                    Ok(c) => s.send(c),
-                    Err(e) => s.status = Some(e),
-                }
+                then(s, got);
                 cx.notify();
             });
         })
@@ -1369,33 +1423,8 @@ impl JamView {
                 ));
                 continue;
             }
-            let track = track.cloned();
-            Self::off_thread(
-                move || {
-                    let size = std::fs::metadata(&path).map_or(0, |m| m.len());
-                    #[allow(clippy::cast_precision_loss)] // a file size
-                    if size as f64 > DRIVE_MAX {
-                        return Err(format!("{name} is too big for the room."));
-                    }
-                    let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {name}: {e}"))?;
-                    let ch =
-                        pf_files::decode_48k(bytes, Some(&ext)).map_err(|e| format!("Couldn't read {name}: {e}"))?;
-                    #[allow(clippy::cast_precision_loss)] // samples
-                    let length = ch.first().map_or(0, Vec::len) as f64;
-                    if length < 1.0 {
-                        return Err(format!("{name} has no sound in it."));
-                    }
-                    Ok(JamCmd::Import {
-                        path,
-                        ext,
-                        name,
-                        start: start.max(0.0).round(),
-                        length,
-                        track,
-                    })
-                },
-                cx,
-            );
+            let (track, song) = (track.cloned(), self.song_id.clone().unwrap_or_default());
+            Self::off_thread(move || read_import(song, path, ext, name, start, track), cx);
         }
         cx.notify();
     }
@@ -4143,6 +4172,38 @@ fn wave(
         q(a.r(x as f32, y0 - 0.5, 1., (y1 - y0).max(1.)), alpha(0x00ff_ffff, 0.4));
         q(a.r(x as f32, y0, 1., (y1 - y0).max(1.)), alpha(INK, 0.75));
     }
+}
+
+/// The file `path` as an import onto `song`, once it's known to be sound (it decodes all of it: off the UI thread).
+fn read_import(
+    song: String,
+    path: PathBuf,
+    ext: String,
+    name: String,
+    start: f64,
+    track: Option<Value>,
+) -> Result<JamCmd, String> {
+    let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+    #[allow(clippy::cast_precision_loss)] // a file size
+    if size as f64 > DRIVE_MAX {
+        return Err(format!("{name} is too big for the room."));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {name}: {e}"))?;
+    let ch = pf_files::decode_48k(bytes, Some(&ext)).map_err(|e| format!("Couldn't read {name}: {e}"))?;
+    #[allow(clippy::cast_precision_loss)] // samples
+    let length = ch.first().map_or(0, Vec::len) as f64;
+    if length < 1.0 {
+        return Err(format!("{name} has no sound in it."));
+    }
+    Ok(JamCmd::Import {
+        song,
+        path,
+        ext,
+        name,
+        start: start.max(0.0).round(),
+        length,
+        track,
+    })
 }
 
 /// A note a MIDI region plays: when (samples from the region's start), how long, its key and how hard (0 to 1).

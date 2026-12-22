@@ -2,8 +2,8 @@
 //! [`Insert`], wrapped so the crash marker in shared memory names the instance while it runs.
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::{Relaxed, Release};
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 
 use pf_audio::{Insert, Planar, SampleRate};
 use pf_plugins::{Plugin, PluginState, Processor};
@@ -23,6 +23,8 @@ pub(crate) trait Instance {
     fn offline(&mut self) {}
     /// It asked to be set up again (its latency or buses changed) since the last look.
     fn needs_reactivation(&mut self) -> bool;
+    /// Blocks its processors put out as silence because the plug-in failed, since it loaded.
+    fn silenced_blocks(&self) -> u64;
     /// Its state, if it keeps one.
     fn state(&self) -> Option<PluginState>;
     /// Opens its editor window.
@@ -30,16 +32,14 @@ pub(crate) trait Instance {
 }
 
 /// A processor's insert, its latency as the instance reports it now.
-fn insert<P: Run + 'static>(processor: P, latency: u32, token: Arc<()>) -> Box<dyn Insert> {
-    Box::new(PluginInsert::new(
-        processor,
-        Arc::new(AtomicUsize::new(latency as usize)),
-        token,
-    ))
+fn insert<P: Run + 'static>(processor: P, latency: u32, token: Arc<()>, silenced: &Arc<AtomicU64>) -> Box<dyn Insert> {
+    let mut insert = PluginInsert::new(processor, Arc::new(AtomicUsize::new(latency as usize)), token);
+    insert.silenced = Arc::clone(silenced);
+    Box::new(insert)
 }
 
-/// A VST3 plug-in.
-pub(crate) struct Vst3(pub(crate) Plugin);
+/// A VST3 plug-in, and its [`Instance::silenced_blocks`].
+pub(crate) struct Vst3(pub(crate) Plugin, pub(crate) Arc<AtomicU64>);
 
 impl Instance for Vst3 {
     fn offline(&mut self) {
@@ -51,11 +51,15 @@ impl Instance for Vst3 {
             .0
             .activate(f64::from(SampleRate::ENGINE.0), BLOCK)
             .map_err(|e| e.to_string())?;
-        Ok(insert(processor, self.0.latency_frames(), token))
+        Ok(insert(processor, self.0.latency_frames(), token, &self.1))
     }
 
     fn needs_reactivation(&mut self) -> bool {
         self.0.take_restart_flags().needs_reactivation()
+    }
+
+    fn silenced_blocks(&self) -> u64 {
+        self.1.load(Relaxed)
     }
 
     fn state(&self) -> Option<PluginState> {
@@ -69,7 +73,7 @@ impl Instance for Vst3 {
 
 /// An Audio Unit (Mac).
 #[cfg(target_os = "macos")]
-pub(crate) struct Au(pub(crate) pf_plugins::mac::AuPlugin);
+pub(crate) struct Au(pub(crate) pf_plugins::mac::AuPlugin, pub(crate) Arc<AtomicU64>);
 
 #[cfg(target_os = "macos")]
 impl Instance for Au {
@@ -78,11 +82,15 @@ impl Instance for Au {
             .0
             .activate(f64::from(SampleRate::ENGINE.0), BLOCK)
             .map_err(|e| e.to_string())?;
-        Ok(insert(processor, self.0.latency_frames(), token))
+        Ok(insert(processor, self.0.latency_frames(), token, &self.1))
     }
 
     fn needs_reactivation(&mut self) -> bool {
         self.0.take_restart_flags().needs_reactivation()
+    }
+
+    fn silenced_blocks(&self) -> u64 {
+        self.1.load(Relaxed)
     }
 
     fn state(&self) -> Option<PluginState> {
@@ -126,11 +134,19 @@ impl Insert for Marked {
 /// failed block is silence).
 pub(crate) trait Run: Send {
     fn run(&mut self, input: &[&[f32]], output: &mut [&mut [f32]]) -> Result<(), pf_plugins::Error>;
+    /// Blocks it put out as silence because the plug-in failed.
+    fn silenced(&self) -> u64 {
+        0
+    }
 }
 
 impl Run for Processor {
     fn run(&mut self, input: &[&[f32]], output: &mut [&mut [f32]]) -> Result<(), pf_plugins::Error> {
         self.process(input, output)
+    }
+
+    fn silenced(&self) -> u64 {
+        self.silenced_blocks()
     }
 }
 
@@ -138,6 +154,10 @@ impl Run for Processor {
 impl Run for pf_plugins::mac::AuProcessor {
     fn run(&mut self, input: &[&[f32]], output: &mut [&mut [f32]]) -> Result<(), pf_plugins::Error> {
         self.process(input, output)
+    }
+
+    fn silenced(&self) -> u64 {
+        self.silenced_blocks()
     }
 }
 
@@ -156,6 +176,8 @@ pub(crate) struct PluginInsert<P> {
     ring: Vec<f32>,
     pos: usize,
     bypassed: bool,
+    /// Counts the processor's failed blocks.
+    silenced: Arc<AtomicU64>,
     _token: Arc<()>,
 }
 
@@ -168,6 +190,7 @@ impl<P> PluginInsert<P> {
             latency,
             pos: 0,
             bypassed: false,
+            silenced: Arc::default(),
             _token: token,
         }
     }
@@ -188,7 +211,9 @@ impl<P: Run> Insert for PluginInsert<P> {
         r_in[..n].copy_from_slice(r);
         // An error leaves what the plug-in wrote; nothing to log from here (ADR-032).
         let mut outs = [l, r];
+        let before = self.processor.silenced();
         let _ = self.processor.run(&[&l_in[..n], &r_in[..n]], &mut outs);
+        (self.silenced).fetch_add(self.processor.silenced() - before, Relaxed);
         // Soft bypass (pf_audio::Insert): the plug-in still ran, so its tails die out, but the block is the dry
         // input delayed by the plug-in's latency, so bypassing never moves the strip's timing.
         let [l, r] = outs;
@@ -253,6 +278,7 @@ pub(crate) struct TestInstance {
     class: String,
     latency: u32,
     asked: bool,
+    loaded: std::time::Instant,
 }
 
 impl TestInstance {
@@ -270,7 +296,7 @@ impl TestInstance {
                 }
             }
             "slow-load" => std::thread::sleep(std::time::Duration::from_millis(600)), // an amp sim's
-            "abort" | "echo" | "latency" | "hang-audio" | "hang-editor" | "modal" => {}
+            "abort" | "echo" | "latency" | "hiss" | "late" | "fails" | "hang-audio" | "hang-editor" | "modal" => {}
             _ => return Err(format!("no test plug-in {class}")),
         }
         let latency = component
@@ -281,6 +307,7 @@ impl TestInstance {
             class: class.into(),
             latency,
             asked: false,
+            loaded: std::time::Instant::now(),
         })
     }
 }
@@ -290,19 +317,30 @@ impl Instance for TestInstance {
         Ok(match self.class.as_str() {
             "abort" => Box::new(TestAbort),
             "hang-audio" => Box::new(TestHang),
-            "echo" => Box::new(TestEcho {
+            class @ ("echo" | "hiss") => Box::new(TestEcho {
+                hiss: if class == "hiss" { 0.002 } else { 0.0 },
                 line: vec![[0.0; 2]; 4_800],
                 pos: 0,
                 _token: token,
             }),
-            _ => Box::new(TestPass {
+            class => Box::new(TestPass {
                 latency: self.latency as usize,
+                slow: class == "late" && self.latency == 0,
                 _token: token,
             }),
         })
     }
 
+    fn silenced_blocks(&self) -> u64 {
+        u64::from(self.class == "fails") // from its first block
+    }
+
     fn needs_reactivation(&mut self) -> bool {
+        // a model that takes longer to load than an Export waits: its latency comes once the render runs
+        if self.class == "late" && self.latency == 0 && self.loaded.elapsed().as_millis() > 1_200 {
+            self.latency = 64;
+            return true;
+        }
         std::mem::take(&mut self.asked)
     }
 
@@ -335,11 +373,17 @@ impl Instance for TestInstance {
 /// Test-only: passes audio through, reporting a latency.
 struct TestPass {
     latency: usize,
+    /// Takes its time over each block.
+    slow: bool,
     _token: Arc<()>,
 }
 
 impl Insert for TestPass {
-    fn process(&mut self, _audio: &mut Planar<'_>) {}
+    fn process(&mut self, _audio: &mut Planar<'_>) {
+        if self.slow {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
 
     fn latency_frames(&self) -> usize {
         self.latency
@@ -348,8 +392,9 @@ impl Insert for TestPass {
     fn set_bypass(&mut self, _: bool) {}
 }
 
-/// Test-only: the audio, and once more at half level 100 ms later: a tail past the end.
+/// Test-only: the audio, and once more at half level 100 ms later: a tail past the end; and an amp's hiss, for good.
 struct TestEcho {
+    hiss: f32,
     line: Vec<[f32; 2]>,
     pos: usize,
     _token: Arc<()>,
@@ -364,8 +409,10 @@ impl Insert for TestEcho {
         for (l, r) in l.iter_mut().zip(r) {
             let late = std::mem::replace(&mut self.line[self.pos], [*l, *r]);
             self.pos = (self.pos + 1) % self.line.len();
-            *l += 0.5 * late[0];
-            *r += 0.5 * late[1];
+            // noise enough: its level is all that counts
+            let hiss = self.hiss * ((self.pos * 7919 % 2003) as f32 / 1001.5 - 1.0);
+            *l += 0.5 * late[0] + hiss;
+            *r += 0.5 * late[1] + hiss;
         }
     }
 

@@ -137,6 +137,8 @@ pub struct JamVm {
     pub sent: Vec<(String, String)>,
     /// The one status line: a refusal, an edit someone's change undid, "Offline: …".
     pub status: Option<String>,
+    /// The room has a Google Drive linked: files go there, up to 1 GB each.
+    pub drive: bool,
     /// Moving takes to Google Drive: "Moving `at` of `total`…", and whether Cancel was pressed.
     pub moving: Option<MovingVm>,
     /// The room clock, the click and the play for everyone.
