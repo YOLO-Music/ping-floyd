@@ -641,6 +641,8 @@ export function forgetRoom(address, everywhere = true) {
 }
 
 export const me = () => core.people.members.find((m) => m.isMe);
+/** Deafened, in a call or out of one: a Deafen outlasts the call, and the roster says it only of those in one. */
+export const deafened = () => !!core.room.call.deafened;
 /** The voice channel this device is in, or null: our one row is in voice when any device of our account is (#1545). */
 export const myVoice = () => (core.people.elsewhere ? null : me()?.voice || null);
 

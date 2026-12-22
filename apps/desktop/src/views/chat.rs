@@ -3,7 +3,7 @@
 //! replies' quotes, polls, the jump pill and the New bar. Rows are a `gpui::list`: only the visible ones are built.
 mod row;
 use row::render_row;
-pub(super) use row::{message_head, poll_card};
+pub(super) use row::{message_head, poll_card, rainbow};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 

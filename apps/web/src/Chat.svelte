@@ -434,7 +434,7 @@
         class="msg"
         class:mine={m.mine}
         class:mention={m.mentionsMe}
-        class:beth={channel && partied.has(partyKey(m))}
+        class:beth={channel && partied.has(partyKey(m.id))}
         tabindex="-1"
         use:longpress={(el) => open(m, el)}
       >

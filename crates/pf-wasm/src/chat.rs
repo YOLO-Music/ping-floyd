@@ -159,13 +159,3 @@ pub fn emoji_find(search: &str, room: &str) -> String {
 pub fn baby_face(seed: f64, name: &str) -> String {
     beth::baby_face(seed, name)
 }
-
-/// Whether this message is one that set off the party: the room's `phrase`, or the original when none.
-#[wasm_bindgen(js_name = bethSays)]
-#[must_use]
-pub fn beth_says(text: &str, phrase: Option<String>) -> bool {
-    match phrase {
-        Some(p) => beth::ee_hit(text, &[p]).is_some(),
-        None => beth::is_beth(text),
-    }
-}

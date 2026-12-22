@@ -457,6 +457,7 @@ impl Shell {
                     Err(e) => self.not_saved("this room", &e),
                 }
                 self.current = Some(j.address);
+                self.jam_rainbows(cx);
             }
             if let Some(room) = self.current.clone() {
                 self.keep_look(&room, v.name.as_deref(), v.pic.as_deref());
@@ -478,6 +479,7 @@ impl Shell {
             self.riff_drop_recording(); // nothing keeps recording behind the join screen
             self.joining = None;
             self.current = None;
+            self.jam_rainbows(cx);
             // put out of the room: its settings page and its last news don't stay over the join screen
             if self.entered {
                 self.close_settings(cx);
@@ -504,6 +506,12 @@ impl Shell {
         } else {
             self.info = line;
         }
+    }
+
+    /// This room's party messages, to the song chat (message numbers are only unique within a room).
+    fn jam_rainbows(&mut self, cx: &mut Context<Self>) {
+        let ids = self.notify_ui.fx.rainbows(self.current.as_deref());
+        self.jam.update(cx, |j, cx| j.set_rainbows(ids, cx));
     }
 
     fn set_chat(&mut self, v: &ChatVm, cx: &mut Context<Self>) {
@@ -665,6 +673,7 @@ impl Shell {
                 for msg in e.iter().filter_map(pf_core::chat::beth::Effect::party_message) {
                     self.notify_ui.fx.rainbow(self.current.as_deref(), msg.clone());
                 }
+                self.jam_rainbows(cx);
                 if !self.notify_ui.hidden {
                     let sounds = self.notify_ui.fx.play(&e);
                     self.fx_sounds(&sounds, cx);

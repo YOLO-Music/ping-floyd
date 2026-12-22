@@ -353,7 +353,7 @@
         <div class="me-row" class:alone={!side} role="group" aria-label="You">
           <span class="avatar" {@attach baby(self.name)} style:background={colorOf(self.name, self.profile?.color)} style:color={onColor(colorOf(self.name, self.profile?.color))}>{self.name.slice(0, 1).toUpperCase()}</span>
           <span class="me-name">{self.name}</span>
-          {#if !here || side}
+          {#if side}
             <button class="icon" aria-pressed={self.muted} aria-label={self.muted ? 'Unmute' : 'Mute'} onclick={() => mic(!self.muted, self.deafened)}><Icon name={self.muted ? 'mic-off' : 'mic'} /></button>
             <button class="icon" aria-pressed={self.deafened} aria-label={self.deafened ? 'Undeafen' : 'Deafen'} onclick={() => mic(self.muted, !self.deafened)}><Icon name={self.deafened ? 'headphone-off' : 'headphones'} /></button>
           {/if}

@@ -170,3 +170,19 @@ fn mark_unread_in_an_open_channel_stays_unread(cx: &mut TestAppContext) {
     h.window.update(&mut v, |s, _, cx| s.open_channel(0, cx)).unwrap();
     assert_eq!(reads(&sent(&mut h)), 1);
 }
+
+#[gpui::test]
+fn the_partys_message_has_its_rainbow_in_a_songs_chat_too(cx: &mut TestAppContext) {
+    let (h, mut v) = jam_window("jam-chat-rainbow", &json!([]), cx);
+    show(&h, &mut v, channel("jam:s1", 0, &[]));
+    assert!(v.debug_bounds("party-rainbow").is_none());
+    let party = pf_core::chat::beth::Effect::Beth {
+        text: None,
+        msg: Some(MsgId(7)),
+    };
+    h.window
+        .update(&mut v, |s, _, cx| s.event(pf_core::Event::Effects(vec![party]), cx))
+        .unwrap();
+    draw(&mut v);
+    assert!(v.debug_bounds("party-rainbow").is_some());
+}

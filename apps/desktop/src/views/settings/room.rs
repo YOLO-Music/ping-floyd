@@ -1,5 +1,6 @@
 //! Settings for the room: channels, people, looks, emoji, storage, magic words and delete.
 use super::*;
+use serde_json::json;
 
 impl Shell {
     pub(super) fn channels_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
@@ -394,6 +395,14 @@ impl Shell {
         c.into_any_element()
     }
 
+    /// An admin's Preview: the animation and its sound here only, by the same rules as a real one.
+    fn preview_magic(&mut self, marker: &serde_json::Value, cx: &mut Context<Self>) {
+        if let Some(sound) = self.notify_ui.fx.preview(&marker.to_string()) {
+            self.fx_sounds(&[sound], cx);
+        }
+        cx.notify();
+    }
+
     /// Room settings › Magic words: every word switched on or off, your own words (Delete) and the form that adds one.
     #[allow(clippy::too_many_lines)] // one flat element tree
     pub(super) fn magic_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
@@ -451,11 +460,16 @@ impl Shell {
         for (i, c) in m.custom.iter().enumerate() {
             let (word, on) = (c.word.clone(), c.on);
             let (w1, w2) = (word.clone(), word.clone());
+            let marker = json!({ "style": c.style, "emoji": c.emoji, "sound": c.sound });
             mine = mine.child(
                 div()
                     .flex()
                     .gap_2()
                     .items_center()
+                    .child(
+                        tile(("magic-play-mine", i), &c.emoji.join(""), &word, marker, this)
+                            .debug_selector(move || format!("magic-play-mine-{i}")),
+                    )
                     .child(switch(
                         ("magic-mine", i),
                         &format!("{word} {}", c.emoji.join("")),
@@ -520,16 +534,21 @@ impl Shell {
         let (style, sound) = (ui.magic_style, ui.magic_sound);
         let mut styles = div().flex().flex_wrap().gap_1();
         for (i, (_, label)) in MAGIC_STYLES.iter().enumerate() {
-            styles = styles.child(choice(
+            styles = styles.child(div().debug_selector(move || format!("magic-style-{i}")).child(choice(
                 ("magic-style", i),
                 *label,
                 i == style,
-                click(this, move |s, _| {
-                    if let Some(u) = &mut s.settings_ui {
-                        u.magic_style = i;
+                click(this, move |s, cx| {
+                    let Some(u) = &mut s.settings_ui else { return };
+                    u.magic_style = i;
+                    let mut emoji = typed_emoji(u, cx);
+                    if emoji.is_empty() {
+                        emoji.push("✨".into());
                     }
+                    // the style alone, silent
+                    s.preview_magic(&json!({ "style": MAGIC_STYLES[i].0, "emoji": emoji }), cx);
                 }),
-            ));
+            )));
         }
         let mut sounds = div().flex().flex_wrap().gap_1();
         for (i, (_, label)) in MAGIC_SOUNDS.iter().enumerate() {
@@ -547,6 +566,11 @@ impl Shell {
         let editing = ui.magic_was.is_some();
         let add = card(if editing { "Edit magic word" } else { "Add a magic word" })
             .child(ui.magic_word.clone())
+            .child(
+                div()
+                    .text_color(rgb(p.muted))
+                    .child("Style (picking one plays it, for you only)"),
+            )
             .child(styles)
             .child(ui.magic_emoji.clone())
             .child(sounds)
@@ -561,6 +585,21 @@ impl Shell {
                 }))
             }))
             .child(
+                quiet("magic-preview", "Preview")
+                    .aria_label("Preview this magic word")
+                    .debug_selector(|| "magic-preview".into())
+                    .on_click(click(this, |s, cx| {
+                        let Some(u) = &s.settings_ui else { return };
+                        let emoji = typed_emoji(u, cx);
+                        if emoji.is_empty() {
+                            s.notice = Some("Pick an emoji first.".into());
+                            return cx.notify();
+                        }
+                        let (style, sound) = (MAGIC_STYLES[u.magic_style].0, MAGIC_SOUNDS[u.magic_sound].0);
+                        s.preview_magic(&json!({ "style": style, "emoji": emoji, "sound": sound }), cx);
+                    })),
+            )
+            .child(
                 quiet("magic-add", if editing { "Save magic word" } else { "Add magic word" }).on_click(click(
                     this,
                     |s, cx| {
@@ -573,13 +612,7 @@ impl Shell {
                             .collect::<Vec<_>>()
                             .join(" ")
                             .to_lowercase();
-                        let emoji: Vec<String> = u
-                            .magic_emoji
-                            .read(cx)
-                            .text()
-                            .split_whitespace()
-                            .map(str::to_owned)
-                            .collect();
+                        let emoji = typed_emoji(u, cx);
                         if word.chars().count() < 2 {
                             s.notice = Some("A magic word is 2–40 letters, numbers and spaces.".into());
                             return;
@@ -616,20 +649,31 @@ impl Shell {
                 .copied()
                 .filter(|w| w.chars().any(char::is_alphabetic))
                 .collect();
+            let label = shown.join(", ");
+            let marker = json!({ "id": id });
+            let play = tile(("magic-play", i), magic_icon(id), &label, marker, this)
+                .debug_selector(move || format!("magic-play-{i}"));
             let id = (*id).to_owned();
-            built = built.child(switch(
-                ("magic-built", i),
-                &shown.join(", "),
-                "",
-                on,
-                click(this, move |s, _| {
-                    s.admin(AdminReq::Magic(MagicChange {
-                        id: Some(id.clone()),
-                        on: Some(!on),
-                        ..magic(MagicOp::Toggle)
-                    }));
-                }),
-            ));
+            built = built.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(play)
+                    .child(div().flex_1().child(switch(
+                        ("magic-built", i),
+                        &label,
+                        "",
+                        on,
+                        click(this, move |s, _| {
+                            s.admin(AdminReq::Magic(MagicChange {
+                                id: Some(id.clone()),
+                                on: Some(!on),
+                                ..magic(MagicOp::Toggle)
+                            }));
+                        }),
+                    ))),
+            );
         }
         div()
             .flex()
@@ -666,5 +710,69 @@ impl Shell {
                     ),
             )
             .into_any_element()
+    }
+}
+
+/// A word's tile: a click plays it for you only.
+fn tile(
+    id: (&'static str, usize),
+    icon: &str,
+    says: &str,
+    marker: serde_json::Value,
+    this: &WeakEntity<Shell>,
+) -> gpui::Stateful<gpui::Div> {
+    quiet(id, icon.to_owned())
+        .aria_label(format!("Preview {says}"))
+        .on_click(click(this, move |s, cx| s.preview_magic(&marker, cx)))
+}
+
+/// The emoji typed into the add form, apart at the spaces.
+fn typed_emoji(u: &SettingsUi, cx: &gpui::App) -> Vec<String> {
+    let text = u.magic_emoji.read(cx).text();
+    text.split_whitespace().map(str::to_owned).collect()
+}
+
+/// A built-in word's tile (magic.ts `MAGIC`'s `icon`).
+fn magic_icon(id: &str) -> &'static str {
+    match id {
+        "rain" => "🌧️",
+        "storm" => "⛈️",
+        "snow" => "❄️",
+        "pizza" => "🍕",
+        "sun" => "☀️",
+        "rainbow" => "🌈",
+        "fire" => "🔥",
+        "love" => "❤️",
+        "party" => "🎉",
+        "birthday" => "🎂",
+        "money" => "💸",
+        "ghost" => "👻",
+        "space" => "🌌",
+        "bubbles" => "🫧",
+        "earthquake" => "🫨",
+        "disco" => "🪩",
+        "rocket" => "🚀",
+        "boom" => "💥",
+        "taco" => "🌮",
+        "donut" => "🍩",
+        "cookie" => "🍪",
+        "icecream" => "🍦",
+        "coffee" => "☕",
+        "cheers" => "🍻",
+        "cat" => "🐈",
+        "dog" => "🐕",
+        "bees" => "🐝",
+        "gg" => "🏆",
+        _ => "✨",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_built_in_word_has_its_own_tile() {
+        for (id, _) in pf_relay::rules::text::MAGIC_DEFS {
+            assert_ne!(super::magic_icon(id), "✨", "{id}");
+        }
     }
 }

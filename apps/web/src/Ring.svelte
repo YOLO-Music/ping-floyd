@@ -3,7 +3,7 @@
   // Disturb, a muted room or a caller you muted: the dialog only; Deafen: no tone. While the tab is away it also shows a
   // silent system notification (through the service worker); its click shows the tab. It stops on Join, Decline, the time,
   // when the caller leaves that channel or you are in it.
-  import { core, me, myVoice, ringed } from './core.svelte.js';
+  import { core, deafened, me, myVoice, ringed } from './core.svelte.js';
   import { ui, joinVoice } from './page.svelte.js';
   import { playCue, RING_MS } from './cues.svelte.js';
   import { show } from './notify.svelte.js';
@@ -31,7 +31,7 @@
     const quiet = me()?.presence === 'dnd' || core.notifyVm.muted != null || caller.ears?.muted;
     ringing = { from: c.from, channel: c.channel, name: caller.name };
     timer = setTimeout(stop, RING_MS);
-    if (!quiet && !me()?.deafened) tone = playCue('ring');
+    if (!quiet && !deafened()) tone = playCue('ring');
     if (!quiet && (document.hidden || !document.hasFocus())) show({ title: `${caller.name} is ringing you`, body: `Join them in ${c.channel}`, target: null, silent: true });
   });
 

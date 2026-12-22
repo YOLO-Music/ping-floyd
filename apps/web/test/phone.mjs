@@ -4029,6 +4029,12 @@ try {
     await a.until(`return $('.beth-banner')?.textContent.includes('PURPLE B MONKEY') && !$('.beth-banner b') && $$('.msg.beth').length === 2`)
   );
   await tell(a, '/ee remove purple <b>monkey');
+  // the event names the message: one with an older time than another saying the same still gets the rainbow (#1617)
+  await a.evaluate(`const send = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { window.__room = this; WebSocket.prototype.send = send; return send.call(this, d); }`);
+  await tell(a, 'hello room');
+  await a.until(`return !!window.__room`);
+  await a.evaluate(`__room.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ t: 'chat', msg: { id: 999999, channel: 'general', from: 999, name: 'Zed', text: 'beth is gay, said the older clock', ts: 1 } }) }))`);
+  check('party: the rainbow is on the message the room event names, whatever its time', await a.until(`return $$('.msg.beth').some((m) => m.textContent.includes('older clock'))`));
   check(
     "party: the rainbow paints in a song's chat too (not the message list)",
     await a.evaluate(`const s = document.createElement('section'); s.className = 'song-chat'; s.innerHTML = '<ul class="found"><li class="msg beth">x</li></ul>'; document.body.append(s); const on = getComputedStyle(s.querySelector('li')).backgroundImage.startsWith('linear-gradient'); s.remove(); return on`)
@@ -4039,7 +4045,9 @@ try {
   check('chocolate milk: the glass with its straw, and its sounds', (await a.until(`return !!$('.choco .choco-milk') && !!$('.choco .choco-straw') && getComputedStyle($('.choco')).animationName === 'choco-rise'`)) && (await heard(a)) > osc + 8, `${(await heard(a)) - osc}`);
   check('chocolate milk: then it splatters (28 splats, some drip)', await a.until(`return $$('.choco-splat i').length === 28 && $$('.choco-splat i.drip').length === 7`, 4000));
 
-  // Deafen (the room keeps it only in a call, so b joins one) and Do Not Disturb
+  // Deafen and Do Not Disturb. As today: no Mute or Deafen by your name outside a call, and a Deafen outlasts the call
+  const mine = () => b.evaluate(`return $$('.me-row [aria-label="Mute"], .me-row [aria-label="Deafen"], .me-row [aria-label="Undeafen"]').length`);
+  check('deafen: outside a call there is none by your name, nor Mute', (await mine()) === 0, `${await mine()}`);
   await b.evaluate(`$('.sidebar .voice-chan').click()`);
   await b.until(`return !!$('.voice-card.picked .join-voice') || !!$('.voice-bar')`);
   await b.evaluate(`$('.voice-card.picked .join-voice')?.click()`);
@@ -4050,11 +4058,28 @@ try {
   osc = await heard(b);
   await tell(a, 'pizza night');
   check('effects: deafened: the look, no sound', (await b.until(`return $$('.mw-rain i').some((i) => i.textContent === '🍕')`)) && (await heard(b)) === osc, `${(await heard(b)) - osc}`);
-  await click(b, '.voice-bar [aria-label="Leave voice"]');
-  await b.until(`return !$('.voice-bar')`, 10000);
-  await b.evaluate(`$$('.sidebar .chan').find((c) => !c.matches('.voice-chan')).click()`);
-  await b.until(`return !!$('.composer textarea')`);
-  await sleep(1000);
+  const leaveVoice = async () => {
+    await click(b, '.voice-bar [aria-label="Leave voice"]');
+    await b.until(`return !$('.voice-bar')`, 10000);
+    await b.evaluate(`$$('.sidebar .chan').find((c) => !c.matches('.voice-chan')).click()`);
+    await b.until(`return !!$('.composer textarea')`);
+    await sleep(1000);
+  };
+  await leaveVoice();
+  await later(b);
+  osc = await heard(b);
+  await tell(a, 'so very, beth is gay');
+  const looked = await b.until(`return !!$('.beth-party')`);
+  await sleep(500);
+  check('deafen: after leaving the call you are still deafened: the party without its fanfare', looked && (await heard(b)) === osc, `${(await heard(b)) - osc}`);
+  // back in to undeafen
+  await b.evaluate(`$('.sidebar .voice-chan').click()`);
+  await b.until(`return !!$('.voice-card.picked .join-voice') || !!$('.voice-bar')`);
+  await b.evaluate(`$('.voice-card.picked .join-voice')?.click()`);
+  await b.until(`return !!$('.voice-bar [aria-label="Undeafen"]')`, 15000);
+  await click(b, '.voice-bar [aria-label="Undeafen"]');
+  await b.until(`return !!$('.voice-bar [aria-label="Deafen"]')`);
+  await leaveVoice();
   await b.evaluate(`localStorage.presence = 'dnd'`);
   osc = await heard(b);
   await tell(a, 'taco night');

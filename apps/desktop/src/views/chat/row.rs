@@ -92,9 +92,10 @@ pub(in crate::views) fn message_head(by: impl IntoElement, m: &MessageVm) -> gpu
 
 /// The rainbow behind the party's message (`.messages li.beth`: six colours at a fifth, left to right), as five
 /// two-colour parts.
-fn rainbow() -> gpui::Div {
+pub(in crate::views) fn rainbow() -> gpui::Div {
     let colors = [0xe4_0303, 0xff_8c00, 0xff_ed00, 0x00_8026, 0x00_4dff, 0x75_0787];
     div()
+        .debug_selector(|| "party-rainbow".into())
         .absolute()
         .inset_0()
         .flex()
