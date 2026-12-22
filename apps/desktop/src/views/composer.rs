@@ -649,7 +649,7 @@ impl Shell {
         let p = super::pal();
         let clip = box_btn("file-btn", "Send a file", false)
             .child(crate::widgets::icon("paperclip", 20., rgb(p.muted)))
-            .on_click(cx.listener(|_, _, _, cx| Shell::pick_files(cx)));
+            .on_click(cx.listener(|s, _, _, cx| s.pick_files(cx)));
         let gif = box_btn("gif-btn", "GIF", false)
             .font_weight(gpui::FontWeight::BOLD)
             .child("GIF")
