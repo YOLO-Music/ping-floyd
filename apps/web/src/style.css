@@ -233,11 +233,12 @@ input[type='range'] { accent-color: var(--accent); }
 .about { white-space: pre-wrap; color: var(--muted); }
 .card-buttons { display: flex; gap: 8px; width: 100%; }
 .card-buttons button { flex: 1; min-height: var(--tap); }
-.toast { pointer-events: none; position: fixed; z-index: 30; left: 50%; top: calc(8px + env(safe-area-inset-top)); width: max-content; transform: translateX(-50%); background: var(--bg-3); padding: 10px 16px; border-radius: 8px; max-width: 90vw; }
+.toast { pointer-events: auto; display: flex; align-items: center; gap: 8px; max-width: min(560px, 100%); background: var(--bg-3); border: 1px solid #4e5058; padding: 10px 16px; border-radius: 8px; }
+.toast.bad { border-color: var(--red); padding-block: 2px; padding-right: 4px; }
+.toast button { flex: none; min-width: var(--tap); min-height: var(--tap); }
 .web-update { position: fixed; z-index: 30; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); background: var(--green); color: #fff; min-height: var(--tap); }
 
 .top { flex-wrap: wrap; }
-.top > .toast { position: static; transform: none; width: 100%; max-width: none; margin: 0; padding: 6px 12px; text-align: center; }
 
 /* ---------- phones: ≤700 px wide, or a touch screen ≤500 px tall (on its side) ---------- */
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
@@ -276,7 +277,7 @@ input[type='range'] { accent-color: var(--accent); }
 /* a phone on its side: the top bar goes too while typing, and the tabs take less room */
 @media (pointer: coarse) and (max-height: 500px) {
   body.typing-open .top { padding-block: 0; border: 0; }
-  body.typing-open .top > :not(.toast) { display: none; } /* a notice still shows */
+  body.typing-open .top > * { display: none; }
   .tab { min-height: 36px; }
 }
 /* a tablet shows the computer's layout: its side columns clear the status and home bars */
