@@ -53,6 +53,9 @@ pub(super) struct Rec {
     pub(super) click: bool,
     /// Your click's volume (none picked: the usual).
     pub(super) click_level: Option<f64>,
+    /// Upload takes: ask each time (#1515), and the take under way's recording id while it does.
+    pub(super) ask_upload: bool,
+    asking: Option<String>,
     /// The song to open once the take under way has landed (Stop, asked by a click on it).
     then_open: Option<String>,
     /// Bars of count-in: 0, 1 or 2.
@@ -361,6 +364,12 @@ impl JamView {
         cx.notify();
     }
 
+    pub(super) fn set_ask_upload(&mut self, ask: bool, cx: &mut Context<Self>) {
+        self.rec.ask_upload = ask;
+        self.rec_save();
+        cx.notify();
+    }
+
     pub(super) fn toggle_metronome(&mut self, cx: &mut Context<Self>) {
         self.rec.click = !self.rec.click;
         self.rec_save();
@@ -535,6 +544,41 @@ mod tests {
             assert_eq!(opened.is_some_and(|s| s.contains("disk full")), error != "null");
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    /// #1515: what Upload takes said when Record started holds for all of that recording.
+    #[gpui::test]
+    fn a_recordings_takes_are_marked_to_ask_about_as_one(cx: &mut TestAppContext) {
+        let mut h = shell("jam-ask-arm", false, cx);
+        let vm = pf_core::Mixer::load(&pf_core::testing::MemStorage::default()).vm();
+        let key = vm.strips[0].arm.clone();
+        let dir = std::env::temp_dir().join(format!("pf-ask-arm-{}", std::process::id()));
+        sent(&mut h);
+        h.window
+            .update(cx, |s, _, cx| {
+                s.jam.update(cx, |j, _| {
+                    j.player = super::super::play::Player::new(None, None, Some(tokio::sync::watch::channel(vm).1));
+                    j.rec.arms = vec![(key.clone(), None)];
+                    j.rec_arm("s1", &dir, 0, None, &[]);
+                    j.rec.ask_upload = true;
+                    j.rec_arm("s1", &dir, 0, None, &[]);
+                    j.rec.ask_upload = false; // changed mid-take: this recording still asks
+                    j.rec_arm("s1", &dir, 0, None, &[(key.clone(), "first".into())]);
+                });
+            })
+            .unwrap();
+        let asked: Vec<Option<String>> = std::iter::from_fn(|| h.commands.try_recv().ok())
+            .filter_map(|c| match c {
+                Command::Jam(JamCmd::TakeArmed(s)) => Some(s.ask),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        assert!(
+            asked[0].is_none() && asked[1].is_some() && asked[1] == asked[2],
+            "{asked:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

@@ -154,7 +154,9 @@ impl Render for JamView {
             .filter_map(|b| Some((b.clone(), self.peaks(&b)?)))
             .collect();
         self.xfer = self.transfers_now(&shown);
-        if !self.xfer.loading.is_empty() || !self.xfer.ghosts.is_empty() || !self.saved.is_empty() {
+        // a held take's ghost stands still: nothing to animate
+        let moving = self.xfer.ghosts.iter().any(|g| !g.held);
+        if !self.xfer.loading.is_empty() || moving || !self.saved.is_empty() {
             window.request_animation_frame();
         }
         let swipe = match (&self.drag, self.mark) {
@@ -309,6 +311,7 @@ impl Render for JamView {
             .child(strip)
             .children(self.space.clone())
             .children(self.render_ask(cx))
+            .children(self.render_waiting(cx))
             .child(
                 div()
                     .flex_1()
@@ -421,6 +424,7 @@ impl JamView {
                     && s.mark.take().is_none()
                     && s.ask.take().is_none()
                     && !s.close_export(cx)
+                    && !s.put_off()
                 {
                     s.sel.clear();
                     s.lane = None;

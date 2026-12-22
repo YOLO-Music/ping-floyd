@@ -128,7 +128,7 @@ impl Shell {
         cx.subscribe(&jam, |s, jam, e: &jam::questions::Gone, cx| {
             let gone = e.clone();
             let then = move |_: &mut Self, cx: &mut Context<Self>| jam.update(cx, |j, cx| j.delete_gone(gone, cx));
-            s.ask(e.question(), "Delete", then, cx);
+            s.ask(e.question(), e.yes(), then, cx);
             // asked in the song's own window when it's out
             if let Some(c) = s.confirm.as_mut() {
                 c.in_song = s.jam_window.is_some();

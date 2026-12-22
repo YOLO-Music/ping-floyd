@@ -125,6 +125,7 @@ impl JamView {
             self.roll_follow(cx);
         }
         self.arm_new(&v);
+        self.waits.note(&v.waiting);
         if let (Some(Ask::Track(op, seen)), Some(id)) = (&mut self.ask, &self.song_id) {
             note_uploads(seen, &v.transfers, id, &op["track"]);
         }

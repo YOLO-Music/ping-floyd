@@ -289,6 +289,15 @@ mod sql {
             Ok(())
         }
 
+        /// New words for a queued row, and when it's due; its place in the queue stays.
+        pub fn set_out(&self, id: i64, payload: &Value, next_at: u64) -> Result<(), DbError> {
+            self.conn.execute(
+                "UPDATE jam_outbox SET payload = ?2, next_at = ?3 WHERE id = ?1",
+                params![id, payload.to_string(), next_at],
+            )?;
+            Ok(())
+        }
+
         pub fn drop_out(&self, id: i64) -> Result<(), DbError> {
             self.conn.execute("DELETE FROM jam_outbox WHERE id = ?1", params![id])?;
             Ok(())
@@ -424,6 +433,14 @@ mod mem {
         pub fn retry_out(&self, id: i64, tries: u32, next_at: u64) -> Result<(), DbError> {
             if let Some(r) = self.t.borrow_mut().outbox.get_mut(&id) {
                 r.tries = tries;
+                r.next_at = next_at;
+            }
+            Ok(())
+        }
+
+        pub fn set_out(&self, id: i64, payload: &Value, next_at: u64) -> Result<(), DbError> {
+            if let Some(r) = self.t.borrow_mut().outbox.get_mut(&id) {
+                r.payload = payload.clone();
                 r.next_at = next_at;
             }
             Ok(())

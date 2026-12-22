@@ -45,6 +45,7 @@ mod song_list;
 mod state;
 mod status;
 mod transport;
+mod waiting;
 mod zoom;
 use bar::{bar_well, btn, chip};
 use files::note_uploads;
@@ -253,6 +254,8 @@ pub struct JamView {
     snap: bool,
     head_was: Option<f64>,
     ask: Option<Ask>,
+    /// The box asking about takes held for an answer (#1515).
+    waits: waiting::Waits,
     /// What is moving now, as last drawn (#643): regions still loading, your takes going up, tracks with either.
     xfer: Xfer,
     /// The transfers under way: a download's blob or an upload's path → how far its thread is (ADR-026).
@@ -415,6 +418,7 @@ impl JamView {
             snap: true,
             head_was: None,
             ask: None,
+            waits: waiting::Waits::default(),
             xfer: Xfer::default(),
             moving: HashMap::new(),
             saved: Vec::new(),

@@ -41,6 +41,8 @@ pub enum Gone {
     Msg(String, MsgId),
     /// The `marker` op that deletes it.
     Marker(Value),
+    /// A recording's takes, waiting to be uploaded (#1515).
+    Take(String),
 }
 
 impl EventEmitter<Gone> for JamView {}
@@ -50,6 +52,14 @@ impl Gone {
         match self {
             Self::Msg(..) => "Delete this message?",
             Self::Marker(_) => "Delete this marker for everyone?",
+            Self::Take(_) => "Discard this take? It's only on this computer, and it can't be brought back.",
+        }
+    }
+
+    pub(in crate::views) fn yes(&self) -> &'static str {
+        match self {
+            Self::Take(_) => "Discard",
+            Self::Msg(..) | Self::Marker(_) => "Delete",
         }
     }
 }
@@ -63,6 +73,10 @@ impl JamView {
                 self.sc.picked = None;
             }
             Gone::Marker(op) => self.send(JamCmd::Op(op)),
+            Gone::Take(recording) => self.send(JamCmd::Answer {
+                recording,
+                upload: false,
+            }),
         }
         cx.notify();
     }

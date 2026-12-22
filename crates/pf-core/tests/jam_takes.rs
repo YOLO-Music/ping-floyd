@@ -55,6 +55,7 @@ fn sidecar(id: &str, done: bool) -> Sidecar {
         done,
         offline: false,
         join: None,
+        ask: None,
     }
 }
 
@@ -325,6 +326,7 @@ fn a_piece_after_a_reopen_lands_on_the_new_track_the_take_before_it_made() {
     let piece = |id: &str, join: Option<&str>| Sidecar {
         track: Value::Null,
         join: join.map(str::to_owned),
+        ask: None,
         ..sidecar(id, false)
     };
     let pass = |start: f64| {
@@ -624,5 +626,243 @@ fn a_dry_take_uploads_once_and_its_file_stays() {
         2_100,
     );
     assert!(a.vm().transfers.is_empty() && dry.exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+// ---- "Upload takes: ask each time" (#1515) ----
+
+/// A finished take of the recording `rec` on track 1, with a dry copy, its files on disk.
+fn asked(d: &Path, jam: &mut JamState, id: &str, rec: &str, now: u64) -> Effects {
+    let mut s = sidecar(id, false);
+    s.ask = Some(rec.into());
+    s.dry = Some(id.into());
+    jam.command(JamCmd::TakeArmed(s), now);
+    wav(&take_file(d, id, "wav").unwrap(), 96_000);
+    wav(&dry(d, id), 96_000);
+    finished(jam, id, now)
+}
+
+fn finished(jam: &mut JamState, id: &str, now: u64) -> Effects {
+    let passes = vec![Pass {
+        start: 48_000.0,
+        at: 0.0,
+        length: 96_000.0,
+    }];
+    jam.command(JamCmd::TakeDone { id: id.into(), passes }, now)
+}
+
+fn dry(d: &Path, id: &str) -> PathBuf {
+    pf_core::jam::files::dry_file(d, id, "flac").unwrap()
+}
+
+fn open(d: &Path, now: u64, song: &Value) -> JamState {
+    let (mut jam, _) = launch(d, now);
+    jam.command(JamCmd::Open("s1".into()), now);
+    jam.frame(&json!({ "t": "jamSong", "song": song }).to_string(), now);
+    jam
+}
+
+fn answer(jam: &mut JamState, rec: &str, upload: bool, now: u64) -> Effects {
+    let recording = rec.into();
+    jam.command(JamCmd::Answer { recording, upload }, now)
+}
+
+/// The take's file, its dry copy and its sidecar.
+fn files(d: &Path, id: &str) -> [bool; 3] {
+    [
+        take_file(d, id, "wav").unwrap().exists(),
+        dry(d, id).exists(),
+        sidecar_file(d, id).unwrap().exists(),
+    ]
+}
+
+/// The bytes of the upload just asked for land as `blob`; what goes next.
+fn land(jam: &mut JamState, fx: &Effects, blob: &str, now: u64) -> Effects {
+    let ask = fx.send.iter().find(|f| f["do"] == "upload" || f["do"] == "dry");
+    let (out, _) = ticket(jam, &ask.expect("asked")["req"].clone(), now);
+    let result = Ok(blob.into());
+    jam.command(JamCmd::Uploaded { out, result }, now)
+}
+
+/// The room refuses what was just asked for with `error`.
+fn refuse(jam: &mut JamState, fx: &Effects, error: &str, now: u64) -> Effects {
+    let req = uploads(fx)[0]["req"].clone();
+    jam.frame(
+        &json!({ "t": "jamTicket", "req": req, "error": error }).to_string(),
+        now,
+    )
+}
+
+#[test]
+fn an_asked_take_waits_through_a_restart_and_nothing_goes_up() {
+    let d = dir("ask-wait");
+    let mut a = open(&d, 1_000, &song());
+    let fx = asked(&d, &mut a, "t1", "r1", 2_000);
+    assert!(
+        fx.send.iter().all(|f| f["do"] != "upload" && f["do"] != "dry"),
+        "{fx:?}"
+    );
+    let fx = a.command(JamCmd::Unlock, 2_000);
+    assert!(
+        fx.send.iter().any(|f| f["do"] == "unlock"),
+        "the lock is let go: {fx:?}"
+    );
+    assert!(uploads(&a.tick(10_000_000)).is_empty());
+    assert!(a.vm().transfers.is_empty(), "not on its way up");
+    let w = &a.vm().waiting;
+    assert_eq!((w.len(), w[0].id.as_str(), w[0].song.as_str()), (1, "r1", "s1"));
+    let t = &w[0].takes[0];
+    assert_eq!((&t.track, t.start, t.length), (&Some(json!(1)), 48_000.0, 96_000.0));
+    // a second strip of the same recording, cut off by a crash before it was finished: still one question
+    let mut s = sidecar("t2", false);
+    s.ask = Some("r1".into());
+    s.track = json!(null);
+    a.command(JamCmd::TakeArmed(s), 3_000);
+    wav(&take_file(&d, "t2", "wav").unwrap(), 96_000);
+    drop(a);
+
+    let (mut b, fx) = launch(&d, 9_000);
+    assert!(uploads(&fx).is_empty(), "{fx:?}");
+    assert!(uploads(&b.tick(20_000_000)).is_empty());
+    assert_eq!(b.vm().waiting.len(), 1);
+    assert_eq!(b.vm().waiting[0].takes.len(), 2);
+    assert_eq!(files(&d, "t1"), [true, true, true]);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn upload_sends_the_take_and_then_its_dry_copy() {
+    let d = dir("ask-up");
+    let mut a = open(&d, 1_000, &song());
+    asked(&d, &mut a, "t1", "r1", 2_000);
+    drop(a);
+    let mut b = open(&d, 3_000, &song());
+    let fx = answer(&mut b, "r1", true, 4_000);
+    let up = uploads(&fx);
+    assert_eq!(up.len(), 1, "{fx:?}");
+    assert_eq!((&up[0]["track"], &up[0]["dry"]), (&json!(1), &json!({ "key": "t1" })));
+    assert!(b.vm().waiting.is_empty());
+    let fx = land(&mut b, &fx, "blob1", 5_000);
+    let next = fx.send.iter().find(|f| f["do"] == "dry").expect("the dry copy follows");
+    assert_eq!((&next["key"], &next["song"]), (&json!("t1"), &json!("s1")));
+    land(&mut b, &fx, "blob2", 6_000);
+    assert!(b.vm().transfers.is_empty());
+    assert!(cache_file(&d, "blob1", "wav").unwrap().exists());
+    assert_eq!(
+        files(&d, "t1"),
+        [false, true, false],
+        "the local dry file stays, as ever"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn discard_removes_the_recording_and_only_that_one() {
+    let d = dir("ask-discard");
+    let mut a = open(&d, 1_000, &song());
+    asked(&d, &mut a, "t1", "r1", 2_000);
+    asked(&d, &mut a, "t2", "r2", 2_000);
+    assert_eq!(a.vm().waiting.len(), 2);
+    let fx = answer(&mut a, "r1", false, 3_000);
+    assert!(uploads(&fx).is_empty());
+    assert_eq!(files(&d, "t1"), [false, false, false]);
+    assert_eq!(files(&d, "t2"), [true, true, true]);
+    drop(a);
+    let (b, fx) = launch(&d, 9_000);
+    assert!(uploads(&fx).is_empty());
+    assert_eq!(b.vm().waiting.len(), 1);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn an_old_outbox_entry_and_an_old_sidecar_still_upload() {
+    let d = dir("ask-old");
+    drop(launch(&d, 1_000));
+    let path = take_file(&d, "t1", "wav").unwrap();
+    wav(&path, 96_000);
+    wav(&take_file(&d, "t2", "wav").unwrap(), 96_000);
+    let old = json!({ "take": "t1", "song": "s1", "ext": "wav", "path": path,
+        "msg": { "start": 0.0, "in": 0.0, "length": 96000.0, "ext": "wav", "size": 384_044 } });
+    pf_core::jam::db::JamDb::open(Some(&d.join("jam.db")))
+        .unwrap()
+        .push_out(ROOM, "take", &old, 0)
+        .unwrap();
+    let side = json!({ "id": "t2", "room": ROOM, "song": "s1", "track": 1, "start": 0, "punch": null, "strip": "g1",
+        "ext": "wav", "dry": null, "passes": [], "done": false, "offline": false });
+    std::fs::write(sidecar_file(&d, "t2").unwrap(), side.to_string()).unwrap();
+    let (mut a, fx) = launch(&d, 9_000);
+    assert_eq!(uploads(&fx).len(), 1, "{fx:?}");
+    let fx = land(&mut a, &fx, "blob1", 9_100);
+    assert_eq!(uploads(&fx).len(), 1, "{fx:?}");
+    assert!(a.vm().waiting.is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_take_recorded_without_asking_goes_while_an_older_one_still_waits() {
+    let d = dir("ask-back");
+    let mut a = open(&d, 1_000, &song());
+    asked(&d, &mut a, "t1", "r1", 2_000);
+    a.command(JamCmd::TakeArmed(sidecar("t2", false)), 3_000);
+    wav(&take_file(&d, "t2", "wav").unwrap(), 96_000);
+    let fx = finished(&mut a, "t2", 3_000);
+    assert_eq!(uploads(&fx).len(), 1, "{fx:?}");
+    land(&mut a, &fx, "blob2", 3_100);
+    assert_eq!(a.vm().waiting.len(), 1);
+    assert_eq!(files(&d, "t1"), [true, true, true]);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_waiting_take_whose_track_went_lands_on_a_new_one_and_says_so() {
+    let d = dir("ask-track");
+    let mut a = open(&d, 1_000, &song());
+    asked(&d, &mut a, "t1", "r1", 2_000);
+    let fx = answer(&mut a, "r1", true, 3_000);
+    let fx = refuse(&mut a, &fx, "That track is gone.", 3_100);
+    assert_eq!(uploads(&fx).len(), 1, "{fx:?}");
+    assert_eq!(uploads(&fx)[0].get("track"), None);
+    let said = a.vm().status.clone().unwrap();
+    assert!(said.contains("onto a new one"), "{said}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_waiting_take_never_folds_into_what_was_recorded_there_since() {
+    let d = dir("ask-over");
+    let mut a = open(&d, 1_000, &song());
+    asked(&d, &mut a, "t1", "r1", 2_000);
+    let mut since = song();
+    since["tracks"][0]["clips"] =
+        json!([{ "id": 4, "by": "bob", "start": 48_000, "length": 96_000, "in": 0, "blob": "b" }]);
+    a.frame(&json!({ "t": "jamSong", "song": since }).to_string(), 3_000);
+    let fx = answer(&mut a, "r1", true, 4_000);
+    assert_eq!(uploads(&fx)[0].get("into"), None, "a region of its own");
+    // one recorded over a region that was already there joins its folder, unless that's gone
+    let d2 = dir("ask-into");
+    let mut b = open(&d2, 1_000, &since);
+    asked(&d2, &mut b, "t1", "r1", 2_000);
+    let fx = answer(&mut b, "r1", true, 3_000);
+    assert_eq!(uploads(&fx)[0]["into"], json!(4));
+    let fx = refuse(&mut b, &fx, "That take is gone.", 3_100);
+    assert_eq!(uploads(&fx)[0].get("into"), None, "{fx:?}");
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&d2);
+}
+
+#[test]
+fn a_waiting_take_whose_song_went_is_kept_and_says_so() {
+    let d = dir("ask-song");
+    let mut a = open(&d, 1_000, &song());
+    asked(&d, &mut a, "t1", "r1", 2_000);
+    let fx = answer(&mut a, "r1", true, 3_000);
+    refuse(&mut a, &fx, "That song is gone.", 3_100);
+    let said = a.vm().status.clone().unwrap();
+    assert!(said.starts_with("Your take wasn't saved"), "{said}");
+    assert_eq!(a.vm().transfers.len(), 1, "with Retry, Save to a file and Discard");
+    assert_eq!(files(&d, "t1"), [true, true, true]);
+    let id = a.vm().transfers[0].id.parse().unwrap();
+    a.command(JamCmd::Discard(id), 4_000);
+    assert_eq!(files(&d, "t1"), [false, false, false], "its dry copy goes with it");
     let _ = std::fs::remove_dir_all(&d);
 }

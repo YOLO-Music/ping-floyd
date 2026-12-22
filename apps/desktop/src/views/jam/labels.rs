@@ -84,7 +84,9 @@ impl JamView {
                     .top(u(top + 2.))
                     .text_size(u(11.))
                     .text_color(rgb(pal().text))
-                    .child(if gh.wait {
+                    .child(if gh.held {
+                        "Not uploaded · only you".to_owned()
+                    } else if gh.wait {
                         "Your take · Waiting".to_owned()
                     } else {
                         format!("Your take{}", pct(gh.p).replace(' ', " · "))
