@@ -1106,6 +1106,19 @@ async function accountAndDiscord(room) {
   await sleep(6000);
   await restart(e);
   await shows('scenes: ...and no device brings it back', e, 'Two');
+  // Your rooms (#1457): 50 are kept, the oldest one past that is named, and a forgotten one stays forgotten
+  await e2.evaluate(`localStorage.rooms = JSON.stringify(Array.from({ length: 50 }, (_, i) => ({ address: 'made-up-' + (50 - i), password: 'pw', t: 50 - i })))`);
+  await e2.go(SITE);
+  check('your rooms: with 50 here and one more on the account, the oldest goes and is named', await e2.until(`return /made-up-1 was dropped/.test(document.body.textContent) && $$('.join-card .rooms li').length === 50`, 20000), await e2.evaluate(`return $$('.join-card .rooms li').length + ' ' + ($('.toast')?.textContent ?? '')`));
+  await sleep(6000);
+  await click(e2, '[aria-label="Forget made-up-30"]');
+  await sleep(8000);
+  const kept = `return $$('.join-card .rooms li').length === 49 && !localStorage.rooms.includes('made-up-30"') && localStorage.rooms.includes('made-up-31"')`;
+  check('your rooms: one forgotten while signed in is not brought back by the account', await e2.evaluate(kept), await e2.evaluate(`return $$('.join-card .rooms li').length + ' ' + (localStorage.roomsGone ?? '')`));
+  await e2.go(SITE);
+  await e2.until(`return !!$('.join-card button.primary') && !$('.join-card button.primary').disabled`, 15000);
+  await sleep(4000);
+  check('your rooms: ...nor at the next start', await e2.evaluate(kept), await e2.evaluate(`return $$('.join-card .rooms li').length + ''`));
   await e2.close();
   await e.key('Escape');
   await e.until(`return !$('.sheet')`);

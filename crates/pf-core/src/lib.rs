@@ -35,8 +35,8 @@ pub mod testing;
 mod vm;
 
 pub use account::{
-    AccessVm, AccountCommand, AccountCore, AccountEvent, AccountIdentity, AccountVm, DeviceVm, SignedInVm,
-    spawn_account,
+    AccessVm, AccountCommand, AccountCore, AccountEvent, AccountIdentity, AccountVm, DeviceVm, ROOMS_MAX, SignedInVm,
+    http_url, rooms_cut, rooms_kept, spawn_account,
 };
 pub use alerts::{Alert, AlertIn, Badge, Level, alert_of, badge_of, mentions, mute_on};
 pub use call::{AudioQuality, CallEvent, CallVm, Ears, Gains, VoiceBuffer};

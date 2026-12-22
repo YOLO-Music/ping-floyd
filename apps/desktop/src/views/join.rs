@@ -252,6 +252,7 @@ impl Shell {
             }
             AccountEvent::SettingsChanged => self.reload_synced(cx),
             AccountEvent::ListsChanged => self.lists_changed(cx),
+            AccountEvent::RoomsCut(said) => self.rooms_cut(Some(said)),
             AccountEvent::SignedOut => {
                 self.reload_synced(cx); // "remove my rooms" may have emptied them
                 self.account_mode(super::account::Mode::SignIn, cx); // not left on Create account
@@ -274,6 +275,14 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// Says which saved rooms went for room for newer ones, if any did.
+    pub(super) fn rooms_cut(&mut self, said: Option<String>) {
+        if let Some(t) = said {
+            self.announcer.say(&t);
+            self.info = Some(t);
+        }
     }
 
     /// Rooms added elsewhere arrive with the lists.
@@ -815,6 +824,8 @@ impl Shell {
             .aria_label("Your rooms")
             .flex()
             .flex_col()
+            .max_h(gpui::rems(17.)) // about five: the form below stays in sight
+            .overflow_y_scroll()
             .p_1()
             .rounded(gpui::rems(0.5))
             .border_1()
@@ -877,9 +888,17 @@ impl Shell {
                         t2.update(cx, |s, cx| s.forget_room(&addr, cx)).ok();
                     }),
             );
-            list = list.child(div().flex().items_center().gap_1().child(join).child(forget));
+            list = list.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(join)
+                    .child(forget),
+            );
         }
-        list
+        crate::widgets::scroll("recent-scroll", list)
     }
 }
 

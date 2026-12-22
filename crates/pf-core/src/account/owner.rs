@@ -8,7 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use pbkdf2::hmac::{Hmac, KeyInit, Mac};
 
-use super::origin;
+use super::{http_url, origin};
 use crate::Storage;
 
 /// One at a time: two rooms joined at once on a new install must not make two keys.
@@ -29,13 +29,7 @@ fn own(st: &impl Storage) -> Option<String> {
 
 /// The keys as the room at `url` may know them, this install's first; `server`: a URL of our room server.
 pub(super) fn keys(st: &impl Storage, url: &str, server: &str) -> Vec<String> {
-    let http = |u: &str| {
-        let o = origin(u)?;
-        Some(
-            o.strip_prefix("ws")
-                .map_or_else(|| o.clone(), |rest| format!("http{rest}")),
-        )
-    };
+    let http = |u: &str| Some(http_url(&origin(u)?));
     let (Some(room), Some(at)) = (origin(url), http(url)) else {
         return Vec::new();
     };

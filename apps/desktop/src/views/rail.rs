@@ -3,7 +3,7 @@ use gpui::{
     ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
     StatefulInteractiveElement, Styled, div, point, prelude::FluentBuilder as _, px, rgb,
 };
-use pf_core::Command;
+use pf_core::{Command, http_url, rooms_cut};
 use pf_proto::Voice;
 
 use super::{Confirm, Shell, Then, pal, quiet};
@@ -237,7 +237,7 @@ impl Shell {
                 .saved
                 .find(address)
                 .map_or_else(String::new, |r| r.password.clone());
-            let origin = self.server.replacen("ws", "http", 1);
+            let origin = http_url(&self.server);
             cx.write_to_clipboard(ClipboardItem::new_string(invite_link(&origin, &room_id(address), &pw)));
             let name = self.saved.title(address);
             self.info = Some(if name.eq_ignore_ascii_case(address) {
@@ -269,7 +269,7 @@ impl Shell {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
             match self.saved.changed(&a, &p, now) {
-                Ok(()) => self.info = Some("Saved".into()),
+                Ok(cut) => self.info = Some(rooms_cut(&cut).unwrap_or_else(|| "Saved".into())),
                 Err(e) => self.not_saved("the new password", &e),
             }
         }
@@ -341,7 +341,8 @@ impl Shell {
             .items_center()
             .gap_2()
             .py_3()
-            .bg(rgb(p.deep));
+            .bg(rgb(p.deep))
+            .overflow_y_scroll();
         for (i, ((addr, title), icon)) in rooms.iter().zip(titles).zip(icons).enumerate() {
             let pic = self.saved.pic(addr);
             let current = here.as_deref() == Some(room_id(addr).as_str());
@@ -386,6 +387,7 @@ impl Shell {
                     .tooltip(crate::widgets::tooltip::tip(title.clone()))
                     .focusable()
                     .tab_stop(true)
+                    .flex_none()
                     .size(gpui::rems(48. / 16.))
                     .when(current, |d| d.rounded(gpui::rems(1.)))
                     .when(!current, |d| d.rounded_full().hover(|s| s.rounded(gpui::rems(1.))))
@@ -415,13 +417,14 @@ impl Shell {
             );
         }
         let t = this.clone();
-        rail.child(
+        let rail = rail.child(
             div()
                 .id("rail-add")
                 .role(Role::Button)
                 .aria_label("Join another room")
                 .focusable()
                 .tab_stop(true)
+                .flex_none()
                 .size(gpui::rems(48. / 16.))
                 .rounded_full()
                 .hover(|s| s.rounded(gpui::rems(1.)))
@@ -437,7 +440,8 @@ impl Shell {
                     })
                     .ok();
                 }),
-        )
+        );
+        crate::widgets::scroll("rail-scroll", rail)
     }
 
     /// The "are you sure?" over the window: focus goes into it, Escape or Cancel closes it, focus goes back.
