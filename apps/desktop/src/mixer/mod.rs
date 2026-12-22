@@ -604,6 +604,7 @@ impl MixerWindow {
         if !news.is_empty() {
             self.say(news.join(" "), cx);
         }
+        self.adding &= !vm.taking;
         self.vm = vm;
         cx.notify();
     }
@@ -717,7 +718,7 @@ impl MixerWindow {
 
     /// Move a strip to place `to` (a drag, ← →, or its menu), and say so.
     pub(crate) fn move_strip(&mut self, id: StripId, to: usize, cx: &mut Context<Self>) {
-        let Some(s) = self.vm.strips.iter().find(|s| s.id == id) else {
+        let Some(s) = self.vm.strips.iter().find(|s| s.id == id).filter(|_| !self.vm.taking) else {
             return;
         };
         let to = to.min(self.vm.strips.len().saturating_sub(1));
@@ -825,6 +826,18 @@ pub(crate) fn sends(
     let this = this.clone();
     move |_, _, cx| {
         this.update(cx, |m, _| m.send(c.clone())).ok();
+    }
+}
+
+/// `e` with its click, or shown off while a take runs (core refuses then too).
+pub(crate) fn take_locked<E>(e: E, taking: bool, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> E
+where
+    E: StatefulInteractiveElement + Styled,
+{
+    if taking {
+        e.opacity(0.4).aria_disabled(true)
+    } else {
+        e.on_click(click)
     }
 }
 
@@ -1026,10 +1039,11 @@ impl Render for MixerWindow {
             div().id("add-closed").child(
                 icon_chip("add", "Add input".into(), "plus", "Add input")
                     .track_focus(&self.add_focus)
-                    .aria_disabled(!self.vm.can_add)
+                    .aria_disabled(!self.vm.can_add || self.vm.taking)
+                    .when(self.vm.taking, |d| d.opacity(0.4))
                     .on_click(move |_, _, cx| {
                         t.update(cx, |m, cx| {
-                            m.adding = m.vm.can_add;
+                            m.adding = m.vm.can_add && !m.vm.taking;
                             m.apps = None;
                             cx.notify();
                         })
@@ -1145,7 +1159,7 @@ impl MixerWindow {
             devices = devices.child(div().text_color(rgb(pal().muted)).child(text.clone()));
         }
         for (k, d) in self.vm.devices.iter().enumerate() {
-            devices = devices.child(
+            devices = devices.child(take_locked(
                 div()
                     .id(("device", k))
                     .role(Role::RadioButton)
@@ -1160,8 +1174,17 @@ impl MixerWindow {
                     .map(|e| face(e, d.picked).gap_1())
                     .child(d.name.clone())
                     .children(twin_number(&self.vm.devices, &d.id).map(|k| format!("#{k}")))
-                    .child(div().text_size(px(10.)).opacity(0.7).child(d.detail.clone()))
-                    .on_click(sends(&this, MixerCommand::Device(d.id.clone()))),
+                    .child(div().text_size(px(10.)).opacity(0.7).child(d.detail.clone())),
+                self.vm.taking,
+                sends(&this, MixerCommand::Device(d.id.clone())),
+            ));
+        }
+        if self.vm.taking {
+            devices = devices.child(
+                div()
+                    .debug_selector(|| "devices-locked".into())
+                    .text_color(rgb(pal().muted))
+                    .child("Stop the take to change inputs"),
             );
         }
         div()

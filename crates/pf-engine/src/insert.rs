@@ -299,8 +299,8 @@ impl TestInstance {
             }
             "slow-load" => std::thread::sleep(std::time::Duration::from_millis(600)), // an amp sim's
             "slower-load" => std::thread::sleep(std::time::Duration::from_millis(2_500)),
-            "abort" | "echo" | "latency" | "hiss" | "late" | "model" | "restless" | "fails" | "hang-audio"
-            | "hang-editor" | "modal" => {}
+            "abort" | "echo" | "latency" | "hiss" | "late" | "model" | "restless" | "growing" | "fails"
+            | "hang-audio" | "hang-editor" | "modal" => {}
             _ => return Err(format!("no test plug-in {class}")),
         }
         let latency = component
@@ -347,12 +347,15 @@ impl Instance for TestInstance {
             self.latency = 64;
             return true;
         }
-        // the same, but only its sound changes; and one that never settles
+        // the same, but only its sound changes; and two that never settle, one with a new latency each time
         if self.class == "model" && !self.ready && self.loaded.elapsed().as_millis() > 1_200 {
             self.ready = true;
             return true;
         }
-        if self.class == "restless" {
+        if self.class == "growing" {
+            self.latency += 64;
+        }
+        if matches!(self.class.as_str(), "restless" | "growing") {
             return true;
         }
         std::mem::take(&mut self.asked)
