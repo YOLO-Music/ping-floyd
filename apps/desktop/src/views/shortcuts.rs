@@ -108,6 +108,11 @@ enum Recording {
     Midi(&'static str),
 }
 
+/// A section's title in the shortcuts list.
+fn heading(text: &'static str) -> gpui::Div {
+    div().pt_3().font_weight(gpui::FontWeight::SEMIBOLD).child(text)
+}
+
 /// The open Keyboard shortcuts dialog.
 pub(super) struct Shortcuts {
     recording: Option<Recording>,
@@ -833,13 +838,15 @@ impl Shell {
                 let at = e.position();
                 t.update(cx, |s, cx| s.midi_menu(at, w, cx)).ok();
             });
-        let mut body = body.child("MIDI pedal (works with the app in the background)").child(
-            div()
-                .flex()
-                .gap_2()
-                .child(div().w(gpui::rems(160. / 16.)).child("Input"))
-                .child(pick),
-        );
+        let mut body = body
+            .child(heading("MIDI pedal (works with the app in the background)"))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(div().w(gpui::rems(160. / 16.)).child("Input"))
+                    .child(pick),
+            );
         for (action, label) in PEDAL {
             let id = self.keys.midi.get(action).map(String::as_str);
             let text = if id.is_some() { midi_text(id) } else { "Learn".into() };
@@ -921,11 +928,16 @@ impl Shell {
                 div()
                     .flex()
                     .gap_2()
-                    .child(div().w(gpui::rems(160. / 16.)).child(combo_text(Some(acc), MAC)))
-                    .child(what),
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(gpui::rems(160. / 16.))
+                            .child(combo_text(Some(acc), MAC)),
+                    )
+                    .child(div().flex_1().min_w_0().child(what)),
             );
         }
-        body = body.child("Global hotkeys (work in every app; none until you set one)");
+        body = body.child(heading("Global hotkeys (work in every app; none until you set one)"));
         let status_of = self.keys.status(MAC);
         for (action, label) in HOTKEYS {
             let acc = self.keys.global.get(action).map(String::as_str);
