@@ -477,7 +477,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.reset();
             }
             Command::InviteLink => self.ask_invite(),
-            Command::GiveAccess { who } => self.ask_about(who.clone(), &ClientMsg::Grant { who }),
+            Command::GiveAccess { who, later } => self.ask_about(who.clone(), &ClientMsg::Grant { who, later }),
             Command::Invite { who, room } => self.ask_about(who.clone(), &ClientMsg::Invite { who, room }),
             Command::SendChat { channel, text, reply } => self.send_chat(&channel, text, reply),
             Command::SendImage {

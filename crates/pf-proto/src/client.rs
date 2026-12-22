@@ -484,6 +484,10 @@ pub enum ClientMsg {
     },
     Grant {
         who: String,
+        /// They aren't here to be told: the invite waits on the account server until their app looks (worker only, #548).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(optional, as = "Option<bool>")]
+        later: bool,
     },
     /// Worker only: tell the account `who`, in this room too, that it has access to `room` (#547).
     Invite {

@@ -3906,10 +3906,11 @@ test('invite someone away (#548): access and an invite that waits for them, once
   // what became of it is never said: an account nobody has gets the same answer, and nothing waits for anyone else
   assert.deepStrictEqual(await later(ann, 'a:nobody-has-this'), { t: 'grant', who: 'a:nobody-has-this' });
   assert.deepStrictEqual(await waiting(tokens.get('sender548')), []);
-  assert.deepStrictEqual(await waiting(tokens.get('sender548'), { answered: ['later-band'] }), [], "answering someone else's does nothing");
+  assert.deepStrictEqual(await waiting(tokens.get('sender548'), { answered: [{ room: 'later-band' }] }), [], "answering someone else's does nothing");
   assert.equal((await waiting(tokens.get('away548'))).length, 1);
   assert.ok((await joinAs('later-band', 'bob', '10.4.0.2', bobId, '')).id, 'they get in with no password');
-  assert.deepStrictEqual(await waiting(tokens.get('away548'), { answered: [{ a: 1 }, 'later-band'] }), []);
+  assert.deepStrictEqual(await waiting(tokens.get('away548'), { answered: [7, { a: 1 }, 'later-band', { room: 'later-band', by: 'a:someone-else' }] }).then((l) => l.length), 1);
+  assert.deepStrictEqual(await waiting(tokens.get('away548'), { answered: [{ room: 'later-band', by: ann.who }] }), []);
 });
 
 test("invite someone away (#548): only a signed-in sender who may invite, only an account, 20 a day; a plain grant leaves nothing", async () => {

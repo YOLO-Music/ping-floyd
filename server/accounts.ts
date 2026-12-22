@@ -655,11 +655,12 @@ export class Accounts extends DurableObject {
     const over = this.sql('SELECT site, room, by FROM waiting WHERE account = ? ORDER BY at DESC LIMIT -1 OFFSET ?', account, WAITING);
     for (const w of over) this.sql('DELETE FROM waiting WHERE account = ? AND site = ? AND room = ? AND by = ?', account, w.site, w.room, w.by);
   }
-  // The ones waiting for me on this site, oldest first; answered: rooms whose invites go first (accepted, declined or
-  // blocked: nobody is told which). Only reading writes nothing.
+  // The ones waiting for me on this site, oldest first; answered: { room, by? }[] that go first, everyone's to that room or
+  // one sender's (accepted, declined or blocked: nobody is told which). Only reading writes nothing.
   invites(body: Untrusted, ip, me) {
     const answered = Array.isArray(body.answered) ? body.answered.slice(0, WAITING) : [];
-    for (const room of answered) if (typeof room === 'string') this.sql('DELETE FROM waiting WHERE account = ? AND site = ? AND room = ?', me.account, body.site, room);
+    for (const a of answered)
+      if (isObj(a) && typeof a.room === 'string') this.sql('DELETE FROM waiting WHERE account = ?1 AND site = ?2 AND room = ?3 AND (?4 IS NULL OR by = ?4)', me.account, body.site, a.room, typeof a.by === 'string' ? a.by : null);
     return { invites: this.sql('SELECT room, by, name FROM waiting WHERE account = ? AND site = ? AND at > ? ORDER BY at', me.account, body.site, Date.now() - WAITING_MS) };
   }
   // This device (nothing given), another of yours (device: its id), or all of them (all: true)

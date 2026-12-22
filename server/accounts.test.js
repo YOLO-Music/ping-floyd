@@ -1189,10 +1189,10 @@ test('invites waiting (#548): 20 at most, the oldest give way; gone after 30 day
   // no route leaves one, and none without a session
   for (const what of ['leaveInvite', 'leaveinvite', 'waiting']) assert.equal((await call(what, { token: ann.token, account: who.slice(2) }, ip)).status, 404);
   assert.equal((await call('invites', { token: 'x'.repeat(43) }, ip)).status, 401);
-  assert.deepStrictEqual((await call('invites', { token: ann.token, answered: ['waits-5'] }, ip)).invites, []);
-  assert.equal((await waits({ answered: ['waits-5'] })).length, 19);
+  assert.deepStrictEqual((await call('invites', { token: ann.token, answered: [{ room: 'waits-5' }] }, ip)).invites, []);
+  assert.equal((await waits({ answered: [{ room: 'waits-5' }] })).length, 19);
   await call('peek', { user: 'waits548', site: 'next.shittydev.com' }, ip);
-  assert.deepStrictEqual(await waits({ site: 'next.shittydev.com', answered: ['waits-6'] }), []);
+  assert.deepStrictEqual(await waits({ site: 'next.shittydev.com', answered: [{ room: 'waits-6' }] }), []);
   await call('peek', { user: 'waits548', site: '127.0.0.1' }, ip); // this Worker's own (DISCORD_REDIRECT above)
   assert.equal((await waits()).length, 19, 'answering here left the other site alone');
   await call('peek', { user: 'waits548', age: 31 * 864e5 }, ip);
