@@ -772,7 +772,8 @@ const cases = {
       [[song.id, 'Riff']]
     );
     b.send({ t: 'jam', do: 'open', song: song.id });
-    assert.deepEqual(await b.next('jamChat'), { t: 'jamChat', channel: `jam:${song.id}`, msgs: [], mine: [] });
+    const chat = await b.next('jamChat');
+    assert.deepEqual([chat.channel, chat.msgs, chat.mine], [`jam:${song.id}`, [], []]); // its system lines come beside msgs (#637)
     assert.deepEqual(await b.next('jamSong'), { t: 'jamSong', song: { ...song, mine: [] } }); // mine: per member (bob made nothing)
     b.send({ t: 'jam', do: 'open', song: 'nope' });
     assert.deepEqual(await b.next('jamSong'), { t: 'jamSong', song: { id: 'nope', deleted: true } });
@@ -1166,6 +1167,51 @@ const cases = {
     assert.equal((await memberIn(b, a.id, (m) => m.rec)).rec, song.id);
     a.send({ t: 'jam', do: 'unlock' });
     await memberIn(b, a.id, (m) => !m.rec);
+  },
+  // #637: the lines have their own frame and jamChat field, so an app from before them shows and counts nothing
+  "jam events (#637): a song's creation, someone joining its jam voice (once per 10 minutes) and a take are system lines in its chat; nobody can send or change one": async (s) => {
+    const [a, b] = await adminAndMember(s);
+    a.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const { song } = await a.next('jamSong');
+    const channel = `jam:${song.id}`;
+    const line = async (c) => {
+      const { msg } = await c.next('system');
+      return [msg.channel, msg.system, msg.text];
+    };
+    const made = (await b.next('system')).msg;
+    assert.deepEqual([made.channel, made.system, made.name, made.text], [channel, 'song', 'alice', 'alice made this song']);
+    await a.next('system');
+    b.send({ t: 'voice', joined: true, channel });
+    assert.deepEqual(await line(a), [channel, 'voice', 'bob started jamming']);
+    b.send({ t: 'voice', joined: false });
+    b.send({ t: 'voice', joined: true, channel });
+    await nothing(a, 'system'); // once per 10 minutes per song, whoever joins
+    a.send({ t: 'jam', do: 'upload', song: song.id, ext: 'mp3', size: 2000, start: 0, in: 0, length: 48000, req: 1 });
+    const { ticket } = await a.next('jamTicket');
+    const bytes = Buffer.alloc(2000, 7);
+    bytes.write('\xff\xfb\x90\x64', 0, 'latin1');
+    const posted = await fetch(`http://127.0.0.1:${s.port}/room/${s.room}/jam/${ticket}`, { method: 'POST', body: bytes });
+    assert.equal(posted.status, 200);
+    assert.deepEqual(await line(b), [channel, 'voice', 'bob started jamming']); // (b's own, sent before the take's)
+    assert.deepEqual(await line(b), [channel, 'take', 'alice added a take']);
+    b.send({ t: 'jam', do: 'open', song: song.id });
+    const chat = await b.next('jamChat');
+    assert.deepEqual([chat.msgs, chat.system.map((m) => m.system)], [[], ['song', 'voice', 'take']]);
+    // a person's message never carries the flag
+    a.inbox.length = 0;
+    a.send({ t: 'chat', channel: 'general', text: 'mine', system: 'take' });
+    assert.equal((await a.next('chat')).msg.system, undefined);
+    for (const f of [
+      { t: 'react', channel, id: made.id, emoji: '👍' },
+      { t: 'delete', channel, id: made.id },
+      { t: 'pin', channel, id: made.id, pinned: true },
+      { t: 'forward', channel: 'general', src: { channel, id: made.id } }
+    ]) {
+      a.send(f);
+      assert.equal((await a.next('notice'))?.text, 'That message is gone.', f.t);
+    }
+    a.send({ t: 'search', q: 'this song' });
+    assert.deepEqual((await a.next('search')).results, []);
   },
   // ---------- declared differences: each backend's own answer
   'link previews: what each server says for a link with none (DIFFERENT: the room server fetches them)': async (s, D) => {
