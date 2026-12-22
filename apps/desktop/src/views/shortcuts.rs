@@ -686,6 +686,7 @@ impl Shell {
                     .id("shortcuts-status")
                     .role(Role::Status)
                     .text_color(rgb(pal().error))
+                    .aria_label(status.clone())
                     .child(status),
             );
         }

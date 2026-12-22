@@ -584,6 +584,7 @@ pub(super) fn clip_view(
                         .role(Role::Status)
                         .text_size(gpui::rems(12. / 16.))
                         .text_color(rgb(p.muted))
+                        .aria_label(place.clone())
                         .child(place),
                 )
                 .child(mute),
