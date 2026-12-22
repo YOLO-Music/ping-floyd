@@ -79,6 +79,22 @@ impl Rack {
         Self { program, slots }
     }
 
+    /// Whether an instrument is on: it plays notes ([`Self::render_notes`]).
+    #[must_use]
+    pub fn plays_notes(&self) -> bool {
+        self.slots.iter().any(|s| s.insert.is_instrument())
+    }
+
+    /// Its instrument alone, or its effects alone; `None` with none on.
+    #[must_use]
+    pub fn only(&self, instrument: bool) -> Option<Self> {
+        let slots: Vec<_> = (self.slots.iter())
+            .filter(|s| s.insert.is_instrument() == instrument)
+            .cloned()
+            .collect();
+        (!slots.is_empty()).then(|| Self::new(Arc::clone(&self.program), slots))
+    }
+
     /// Runs `audio` ([left, right] at 48 kHz) through the inserts, in time (their latency taken off), and on for up
     /// to `tail` frames until they fall silent: at least as long as it came. `dir`: a folder for its files, there
     /// already. Blocks until done, `Ok(None)` once `cancel` is set; the process is gone when this returns.
@@ -89,7 +105,7 @@ impl Rack {
         dir: &Path,
         cancel: &AtomicBool,
     ) -> Result<Option<[Vec<f32>; 2]>, String> {
-        if self.slots.iter().any(|s| s.insert.is_instrument()) {
+        if self.plays_notes() {
             return Err("an instrument plays notes, not audio".into()); // its render would be silence
         }
         self.start(Some(audio), None, tail, dir, cancel)
@@ -105,7 +121,7 @@ impl Rack {
         dir: &Path,
         cancel: &AtomicBool,
     ) -> Result<Option<[Vec<f32>; 2]>, String> {
-        if !self.slots.iter().any(|s| s.insert.is_instrument()) {
+        if !self.plays_notes() {
             return Err("no instrument is on".into());
         }
         if frames > MAX_FRAMES {

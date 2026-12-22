@@ -90,14 +90,20 @@ fn heard(play: &[Played], from: u64, to: u64) -> impl Iterator<Item = &Played> {
         .filter(move |c| c.start < to as f64 && c.start + c.length > from as f64)
 }
 
+/// Whether `t` is one of the `live` tracks with a region in [from, to).
+fn plays_live(t: &Value, live: &[Value], from: u64, to: u64) -> bool {
+    let inside = |c: &Value| nan(c, "start") < to as f64 && nan(c, "start") + nan(c, "length") > from as f64;
+    live.iter().any(|l| same(get(t, "id"), Some(l))) && list(t, "clips").iter().any(inside)
+}
+
 /// The files an Export of [from, to) makes, or why none: one mixdown, or a stem per track with audio there (mute and
-/// solo aside).
-pub fn jobs(song: &Value, stems: bool, from: u64, to: u64) -> Result<Vec<Job>, ExportError> {
+/// solo aside). `live`: the tracks (ids) whose instrument plays their notes here, bounced or not.
+pub fn jobs(song: &Value, stems: bool, from: u64, to: u64, live: &[Value]) -> Result<Vec<Job>, ExportError> {
     let play = playable(song, &[]);
     let filled: Vec<&Value> = list(song, "tracks")
         .iter()
         .zip(&play)
-        .filter(|(_, p)| heard(p, from, to).next().is_some())
+        .filter(|(t, p)| heard(p, from, to).next().is_some() || plays_live(t, live, from, to))
         .map(|(t, _)| t)
         .collect();
     if filled.is_empty() {
@@ -126,15 +132,16 @@ pub fn jobs(song: &Value, stems: bool, from: u64, to: u64) -> Result<Vec<Job>, E
 /// What a job mixes: per track that plays (an index into the song's tracks), its pieces in [from, to). The mixdown
 /// plays as you hear it (mute, and your `solo`: track ids); a stem only its track.
 pub fn parts(song: &Value, only: Option<&Value>, solo: &[Value], from: u64, to: u64) -> Vec<(usize, Vec<Played>)> {
-    parts_dry(song, only, solo, &[], from, to)
+    parts_dry(song, only, solo, (&[], &[]), from, to)
 }
 
 /// [`parts`] with the clips in `dry` (ids) flipped to Dry: their pieces say which dry take they play (`dry_take`).
+/// A track in `live` (ids) is there with a region and no piece too.
 pub fn parts_dry(
     song: &Value,
     only: Option<&Value>,
     solo: &[Value],
-    dry: &[Value],
+    (dry, live): (&[Value], &[Value]),
     from: u64,
     to: u64,
 ) -> Vec<(usize, Vec<Played>)> {
@@ -148,8 +155,9 @@ pub fn parts_dry(
         .zip(&play)
         .enumerate()
         .filter(|(_, (t, _))| on(t))
-        .map(|(i, (_, p))| (i, heard(p, from, to).cloned().collect::<Vec<_>>()))
-        .filter(|(_, p)| !p.is_empty())
+        .map(|(i, (t, p))| (i, t, heard(p, from, to).cloned().collect::<Vec<_>>()))
+        .filter(|(_, t, p)| !p.is_empty() || plays_live(t, live, from, to))
+        .map(|(i, _, p)| (i, p))
         .collect()
 }
 

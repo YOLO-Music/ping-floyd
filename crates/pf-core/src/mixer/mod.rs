@@ -136,6 +136,8 @@ pub struct Plugin {
     pub vendor: String,
     /// The uids today's app gave it (its scan's, and `amp` for TONE3000): a slot saved with one becomes this one.
     pub aliases: Vec<String>,
+    /// It plays notes: a track's sound in the jam room, never an insert.
+    pub instrument: bool,
 }
 
 /// What the engine said of the device, for its strip.
@@ -240,6 +242,8 @@ struct Slot {
     saved: Saved,
     /// The engine couldn't load it.
     failed: Option<String>,
+    /// How often its state changed here (never saved).
+    turns: u32,
 }
 
 #[derive(Clone, Debug)]

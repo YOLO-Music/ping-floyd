@@ -283,6 +283,8 @@ impl JamView {
                 q
             } else if let Some(input) = self.track_input(t) {
                 input.into_any_element() // armed: what it records, in the maker's place
+            } else if t.instrument {
+                self.instrument_name(t)
             } else {
                 div()
                     .flex_none()
@@ -290,11 +292,7 @@ impl JamView {
                     .text_size(u(11.))
                     .truncate()
                     .text_color(rgb(pal().muted))
-                    .child(if t.instrument {
-                        "instrument".to_owned()
-                    } else {
-                        t.by.clone()
-                    })
+                    .child(t.by.clone())
                     .into_any_element()
             };
             let name_line = div()

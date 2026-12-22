@@ -343,9 +343,7 @@ impl JamView {
         }
         let Some(r) = self.roll_region() else { return };
         let Some(sound) = r.sound else {
-            self.status = Some("A plug-in instrument can't be played from the roll yet.".into());
-            cx.notify();
-            return;
+            return self.play_key(&r.track, key, vel, cx);
         };
         let (held, frames) = AUDITION;
         let mut s = synth::render(&[0.0, held, f64::from(key), f64::from(vel)], &sound, frames);

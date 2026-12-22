@@ -32,6 +32,44 @@ pub(crate) fn engine_exe() -> std::path::PathBuf {
         .expect("build the engine first: cargo build -p pf-engine")
 }
 
+/// An engine with one of its stand-ins (`--test-inserts`) in its only strip, and that strip's rack.
+pub(crate) fn stand_in(dir: &std::path::Path, class: &str, instrument: bool) -> (pf_engine::Client, pf_engine::Rack) {
+    use pf_engine::{Client, Config, InputSpec, InsertSpec, MixSpec, Request, SlotSpec, StripSpec};
+    let (engine, _) = Client::start(Config {
+        exe: engine_exe(),
+        state_dir: dir.into(),
+        args: vec!["--test-inserts".into()],
+    })
+    .unwrap();
+    let insert = InsertSpec::Vst3 {
+        bundle: "pf-engine:test".into(),
+        class: class.into(),
+        component: Vec::new(),
+        controller: Vec::new(),
+        instrument,
+    };
+    let strip = StripSpec {
+        id: 0,
+        input: if instrument {
+            InputSpec::Jam(0)
+        } else {
+            InputSpec::Mono(0)
+        },
+        mix: MixSpec::default(),
+        slots: vec![Some(SlotSpec {
+            uid: class.into(),
+            name: class.into(),
+            insert,
+            bypass: false,
+        })],
+        instrument: false,
+        gate: None,
+    };
+    engine.send(&Request::Strips { strips: vec![strip] });
+    let rack = engine.jam().rack(0).unwrap();
+    (engine, rack)
+}
+
 pub(super) fn harness_dir(name: &str) -> std::path::PathBuf {
     // the time too: Windows reuses process ids, and a dir left by an earlier run holds its settings
     static RUN: std::sync::LazyLock<u128> =
