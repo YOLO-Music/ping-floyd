@@ -25,9 +25,8 @@ pub(super) struct GroupLift {
     pub moved: bool,
 }
 
-/// An open group's header, and a folded one's row.
-pub const HEAD_H: f32 = 28.0;
-pub const FOLD_H: f32 = 56.0;
+/// A group's header: two lines (name, then M S R and the fader); folded, it is also the group's lane.
+pub const HEAD_H: f32 = 52.0;
 /// The room's most and least a fader goes (dB); the least stops short of silence, which would lose the balance.
 const TOP_DB: f64 = 6.0;
 const LOW_DB: f64 = -59.5;
@@ -43,10 +42,6 @@ pub struct TrackGroup {
 }
 
 impl TrackGroup {
-    pub fn head_h(&self) -> f32 {
-        if self.folded { FOLD_H } else { HEAD_H }
-    }
-
     pub fn hex(&self) -> u32 {
         COLORS[self.color % COLORS.len()]
     }
@@ -85,8 +80,7 @@ impl Song {
                 if i > 0 && self.group_at(i - 1) == Some(k) {
                     return None;
                 }
-                let h = self.groups[k].head_h();
-                Some((k, rows[i].y - h, h))
+                Some((k, rows[i].y - HEAD_H, HEAD_H))
             })
             .collect()
     }
@@ -538,6 +532,6 @@ mod tests {
         s.groups[0].folded = true;
         let shut = rows_of(&s);
         assert_eq!((shut[1].h, shut[2].h), (0.0, 0.0));
-        assert_eq!(shut[2].y, shut[0].h + FOLD_H);
+        assert_eq!(shut[2].y, shut[0].h + HEAD_H);
     }
 }

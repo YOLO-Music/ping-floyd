@@ -8,7 +8,7 @@ use super::super::bar::chip;
 use super::super::model::{RULER_H, Song, volume_db};
 use super::super::track::Naming;
 use super::super::{JamView, u};
-use super::TrackGroup;
+use super::{HEAD_H, TrackGroup};
 use crate::mixer::look::{LED_AMBER, shadow};
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
@@ -189,23 +189,13 @@ impl JamView {
             .child(fold)
             .child(div().flex_1().min_w(u(0.)).flex().child(name));
         let controls = line().h(u(22.)).child(m).child(so).child(r).child(fader);
-        let body = if g.folded {
-            div()
-                .flex()
-                .flex_col()
-                .justify_center()
-                .gap(u(2.))
-                .child(title.children(more))
-                .child(controls)
-        } else {
-            // one line: the fader takes what the name leaves
-            div()
-                .flex()
-                .items_center()
-                .child(title.flex_1().min_w(u(0.)))
-                .child(controls.flex_1().min_w(u(0.)))
-                .children(more)
-        };
+        let body = div()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(u(2.))
+            .child(title.children(more))
+            .child(controls);
         let id = gid.clone();
         div()
             .id(SharedString::from(format!("jam-group-{key}")))
@@ -213,7 +203,7 @@ impl JamView {
             .left_0()
             .top(u(top))
             .w_full()
-            .h(u(g.head_h()))
+            .h(u(HEAD_H))
             .flex()
             .items_center()
             .gap_2()
