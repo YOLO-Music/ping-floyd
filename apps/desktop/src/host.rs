@@ -51,6 +51,12 @@ impl Host {
         slot(&self.relay).as_ref().map(|r| r.addr.port())
     }
 
+    /// Whether the running host can't save its chat just now; it changes as saving fails and works again.
+    #[must_use]
+    pub fn save_failed(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        slot(&self.relay).as_ref().map(Relay::save_failed)
+    }
+
     /// Starting or stopping, until `settled` is called (the dialog shows it and ignores the switch).
     #[must_use]
     pub fn busy(&self) -> Option<Busy> {
