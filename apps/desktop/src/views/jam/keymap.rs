@@ -346,9 +346,13 @@ pub(super) fn bind(cx: &mut App) {
             ctx.push_str(" && !KeyMap");
         }
         for k in keys {
-            // Space and Enter press the control Tab is on (the room says so with `Tabbed`)
+            // Space and Enter press the control Tab is on (the room says so with `Tabbed`); one that only slides or
+            // steps (`Slider`) has nothing to press, so there they do the room's thing
             let ctx = match k.as_str() {
-                "Space" | "Enter" => format!("{ctx} && !Tabbed"),
+                "Space" | "Enter" => {
+                    room.extend(binding(&gpui_key(&k, MAC), (d.action)(), "Jam > Slider"));
+                    format!("{ctx} && !Tabbed")
+                }
                 _ => ctx.clone(),
             };
             room.extend(binding(&gpui_key(&k, MAC), (d.action)(), &ctx));

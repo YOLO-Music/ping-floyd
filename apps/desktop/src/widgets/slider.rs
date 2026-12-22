@@ -170,6 +170,7 @@ fn build(
     let (up, down, set, keys) = (cb.clone(), cb.clone(), cb.clone(), cb.clone());
     div()
         .id(id)
+        .key_context("Slider")
         .role(Role::Slider)
         .aria_label(label.to_string())
         .aria_numeric_value(value)

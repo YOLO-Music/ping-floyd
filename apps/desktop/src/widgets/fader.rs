@@ -116,6 +116,7 @@ pub fn fader(
     let held = dragging.get();
     div()
         .id(id)
+        .key_context("Slider")
         .role(Role::Slider)
         .aria_label(label.to_string())
         .aria_numeric_value(value)

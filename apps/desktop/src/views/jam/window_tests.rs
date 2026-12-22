@@ -1632,4 +1632,18 @@ mod key_map {
         });
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// A slider has nothing to press, so Space plays with Tab on it too.
+    #[gpui::test]
+    fn space_plays_with_tab_on_a_slider(cx: &mut TestAppContext) {
+        let (h, mut v) = room("jam-keys-slider", cx);
+        let on_slider = (1..60).any(|_| {
+            v.simulate_keystrokes("shift-tab");
+            draw(&mut v);
+            v.update(|w, _| w.context_stack().iter().any(|c| c.contains("Slider")))
+        });
+        assert!(on_slider);
+        hit(&mut v, "space");
+        assert!(jam(&h, &mut v, |j, _, _| j.transport.playing()));
+    }
 }

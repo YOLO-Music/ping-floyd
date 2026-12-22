@@ -3606,6 +3606,7 @@ impl JamView {
             let grip = (!ro && s.tracks.len() > 1).then(|| {
                 let (id, key_id) = (t.id.to_string(), t.id.to_string());
                 focus_ring(div().id(SharedString::from(format!("jam-grip-{tid}"))))
+                    .key_context("Slider") // nothing to press: it steps with Up and Down
                     .role(Role::Button)
                     .aria_label(SharedString::from(format!("Move {} (drag, or Up and Down)", t.name)))
                     .debug_selector({
@@ -3771,6 +3772,7 @@ impl JamView {
             let typed = key.clone();
             col = col.child(
                 focus_ring(div().id(SharedString::from(format!("jam-edge-{tid}"))))
+                    .key_context("Slider")
                     .role(Role::Slider)
                     .aria_label(SharedString::from(format!(
                         "{} height (drag, or Up and Down; double-click resets)",
@@ -4921,6 +4923,7 @@ impl Render for JamView {
             .child({
                 let (bar, beat, _) = shown.bar_beat(pos);
                 focus_ring(div().id("jam-ruler"))
+                    .key_context("Slider")
                     .role(Role::Slider)
                     .aria_label(SharedString::from(format!(
                         "Playhead: bar {bar}, beat {beat}. Left and Right move a beat, with Shift a bar, Home the start"
