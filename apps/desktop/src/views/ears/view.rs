@@ -68,7 +68,8 @@ pub fn fader_row(
         window,
         cx,
         pal().accent,
-    );
+    )
+    .w_full();
     let mute = lamp(
         SharedString::from(format!("{id}-mute")),
         // the name holds the words it shows (WCAG 2.5.3)
@@ -123,7 +124,7 @@ pub fn fader_row(
 }
 
 /// A delay graph, `w` × `h`: hover for one sample, otherwise its low/avg/high.
-fn graph(key: &str, g: &GraphVm, w: f32, h: f32, window: &mut Window, cx: &mut App) -> gpui::Div {
+fn graph(key: &str, g: &GraphVm, h: f32, window: &mut Window, cx: &mut App) -> gpui::Div {
     let id = ElementId::Name(SharedString::from(format!("{key}-graph")));
     let hover = window
         .use_keyed_state(id.clone(), cx, |_, _| Rc::new(Cell::new(None::<f32>)))
@@ -165,7 +166,7 @@ fn graph(key: &str, g: &GraphVm, w: f32, h: f32, window: &mut Window, cx: &mut A
                 .id(id)
                 .role(Role::Image)
                 .aria_label(g.summary.clone())
-                .w(px(w))
+                .w_full()
                 .h(px(h))
                 .bg(rgb(TILE))
                 .rounded_sm()
@@ -249,7 +250,7 @@ fn ears_popover(
         ));
     }
     if let Some(g) = &vm.graph {
-        rows = rows.child(graph("ears", g, 224.0, 40.0, window, cx));
+        rows = rows.child(graph("ears", g, 40.0, window, cx));
     }
     body = body.child(rows);
     deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(body)).with_priority(1)
@@ -310,7 +311,7 @@ pub fn card_voice(
         out = out.child(div().text_color(rgb(pal().muted)).child(d.clone()));
     }
     if let Some(g) = &vm.graph {
-        out = out.child(graph("card", g, 280.0, 56.0, window, cx));
+        out = out.child(graph("card", g, 56.0, window, cx));
     }
     if vm.jam_tip {
         out = out.child(div().text_xs().text_color(rgb(pal().muted)).child(JAM_TIP));

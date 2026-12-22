@@ -13,7 +13,7 @@ use pf_core::{PlaysFor, Storage as _};
 use pf_engine::Request;
 
 use super::meter::Meter;
-use super::{LIT, MixerWindow, chip, lamp, lamp_look, look, strip, x_chip};
+use super::{GREEN, MixerWindow, icon_chip, lamp, lamp_look, look, strip, x_chip};
 use crate::palette::pal;
 use crate::widgets::fader::{FLOOR_DB, fader, scale};
 use crate::widgets::{Slider, slider};
@@ -139,10 +139,10 @@ impl MixerWindow {
         }
         let this = cx.weak_entity();
         let b = self.song.now;
-        let mut col = strip::frame("song-strip", LIT)
+        let mut col = strip::frame("song-strip", GREEN)
             .role(Role::Group)
             .aria_label("Song")
-            .w(px(strip::WIDTH))
+            .w(px(strip::WIDTH * strip::zoom(window)))
             .child(strip::head_name(div()).flex_none().child("Song"));
         // Plays for: who hears the backing track and the jam song (main #733), not saved
         let t = this.clone();
@@ -164,7 +164,7 @@ impl MixerWindow {
         let Some(s) = self.song.saved.clone() else {
             return Some(
                 col.child(
-                    chip("backing-add", "Load a backing track".into(), "＋ Backing track".into())
+                    icon_chip("backing-add", "Load a backing track".into(), "plus", "Backing track")
                         .on_click(cx.listener(|_, _, _, cx| Self::pick_backing(cx))),
                 )
                 .child(send)
@@ -207,7 +207,7 @@ impl MixerWindow {
             .justify_center()
             .rounded(px(6.))
             .bg(rgb(look::well_color()))
-            .hover(|d| d.border_color(rgb(LIT)))
+            .hover(|d| d.border_color(rgb(GREEN)))
             .border_1()
             .border_color(rgb(look::line()))
             .child(crate::widgets::icon(
@@ -223,7 +223,7 @@ impl MixerWindow {
                     cx.notify();
                 }
             }));
-        let lp = lamp("backing-loop", "Loop the backing track".into(), "Loop", looped, LIT).on_click(cx.listener(
+        let lp = lamp("backing-loop", "Loop the backing track".into(), "Loop", looped, GREEN).on_click(cx.listener(
             move |m, _, _, cx| {
                 if let Some(s) = m.song.saved.as_mut() {
                     s.looped = !looped;
@@ -281,7 +281,7 @@ impl MixerWindow {
                 TOP_DB,
                 &text,
                 None,
-                LIT,
+                GREEN,
                 move |v, _, cx| {
                     t.update(cx, |m, cx| {
                         if let Some(s) = m.song.saved.as_mut() {

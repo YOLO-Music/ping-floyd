@@ -187,7 +187,7 @@ pub fn meter(
             gpui::canvas(
                 |_, _, _| (),
                 move |b, (), window, _| {
-                    let gap = rgb(mix(well_color(), 0x00_0000, 0.4));
+                    let gap = rgb(mix(well_color(), 0x00_0000, if light() { 0. } else { 0.4 }));
                     let size = gpui::size(b.size.width - px(2.), px(2.));
                     let mut y = b.bottom() - px(4.);
                     while y > b.top() {
