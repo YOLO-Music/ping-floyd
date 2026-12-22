@@ -729,7 +729,12 @@ fn scan_all(st: &impl Storage, stamps: &mut Stamps, now: u64) -> bool {
             continue;
         }
         // past the value it replaces, so a slow clock here still counts as newer
-        let t = now.max(stamps.get(&k).map_or(0, |s| s.t + 1));
+        let t = match stamps.get(&k) {
+            Some(s) => now.max(s.t + 1),
+            // made here because this device had none: the account's, if it has one, stays
+            None if k == "ownerKey" => 1,
+            None => now,
+        };
         stamps.insert(k, Stamp { t, hash: h, up: true });
         changed = true;
     }
@@ -959,6 +964,22 @@ mod tests {
         assert_eq!(apply(&st, &mut stamps, &remote, false, 100), Some(true));
         assert_eq!(st.get("name").as_deref(), Some("here"));
         assert_eq!(st.get("theme"), None);
+    }
+
+    #[test]
+    fn a_jam_key_made_while_the_accounts_was_out_of_reach_gives_way_to_it() {
+        let st = MemStorage::default();
+        st.set("accountKey", &seal::sync_key("pw", "c2FsdA"));
+        let mut stamps = Stamps::new();
+        st.set("ownerKey", "made-here");
+        assert!(scan(&st, &mut stamps, 100));
+        assert!(stamps["ownerKey"].up, "it goes up, for an account with none");
+        assert_eq!(
+            apply(&st, &mut stamps, &doc(&[("ownerKey", Some("account"), 5)]), false, 200),
+            Some(true)
+        );
+        assert_eq!(st.get("ownerKey").as_deref(), Some("account"));
+        assert_eq!(st.get("ownerKeysOld").as_deref(), Some(r#"["made-here"]"#));
     }
 
     #[test]

@@ -22,8 +22,6 @@ pub struct JoinRequest {
     pub password: String,
     /// This room's admin key, if we have one.
     pub key: Option<String>,
-    pub owner_key: Option<String>,
-    pub owner_keys_old: Vec<String>,
     /// A signed identity (worker only), used for the first connect only; later ones ask the `Identity`.
     pub identity: Option<String>,
     pub lite: Option<BTreeMap<String, u64>>,

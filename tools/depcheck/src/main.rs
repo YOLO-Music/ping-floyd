@@ -71,22 +71,6 @@ const LONG_FILES: &[(&str, &str)] = &[
         "#1452: a UI file, split after its controls move to the library",
     ),
     (
-        "apps/desktop/src/views/jam/mix.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
-        "apps/desktop/src/views/jam/model.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
-        "apps/desktop/src/views/jam/notes.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
-        "apps/desktop/src/views/jam/rec.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
         "apps/desktop/src/views/join.rs",
         "#1452: a UI file, split after its controls move to the library",
     ),
