@@ -17,7 +17,7 @@ import { rules } from './rules.mjs';
 const ROOT = path.resolve(import.meta.dirname, '../../..');
 const DIST = path.join(ROOT, 'apps/web/dist');
 const OFF = Number(process.env.PF_PORT_OFFSET ?? 0);
-const [WR, INSP, CDP, KLIPY, NWR, NINSP, GOOG, CDP2, CDP3, AWR, AINSP] = [8987, 8988, 9581, 8989, 8993, 8994, 8992, 9582, 9583, 8995, 8996].map((p) => p + OFF);
+const [WR, INSP, CDP, KLIPY, NWR, NINSP, GOOG, CDP2, CDP3, AWR, AINSP, IWR, IINSP] = [8987, 8988, 9581, 8989, 8993, 8994, 8992, 9582, 9583, 8995, 8996, 8997, 8998].map((p) => p + OFF);
 const SITE = `http://127.0.0.1:${WR}`;
 const CHROME = process.env.CHROME ?? { darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe' }[process.platform] ?? 'google-chrome';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1677,8 +1677,8 @@ async function inboxAcross() {
   const { browser } = chromes[2];
   const fresh = async () => ({ ...chromes[2], ctx: (await browser('Target.createBrowserContext')).result.browserContextId });
   // a server of its own: a room believes a signed-in account only when it sees the address the app dialled
-  const at = `http://127.0.0.1:${AWR}`;
-  wrangler(AWR, AINSP, 'accounts', ['--local-upstream', `127.0.0.1:${AWR}`]);
+  const at = `http://127.0.0.1:${IWR}`;
+  wrangler(IWR, IINSP, 'inbox', ['--local-upstream', `127.0.0.1:${IWR}`]); // its own state: an address makes only so many accounts a day
   if (!(await up(at))) throw new Error('the second wrangler dev did not start');
   const inRoom = (p, room) => p.until(`return $('.room-name .room-title')?.textContent === '${room}'`, 15000);
   const enter = async (p, room, name) => {
