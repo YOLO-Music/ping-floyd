@@ -28,6 +28,7 @@ pub mod people;
 mod platform;
 pub mod presets;
 mod room_space;
+mod rooms;
 pub mod saved;
 pub mod schedule;
 mod share;
@@ -58,6 +59,7 @@ pub use platform::{
     Clock, Conn, Http, HttpAnswer, Identity, KeepPeople, MaybeSend, NoIdentity, NoReads, ReadStore, Socket, Storage,
 };
 pub use room_space::{RoomSpace, Usage};
+pub use rooms::{Apart, Rooms, spawn_rooms};
 pub use share::{
     Allow, CameraDevice, CameraDialogVm, CameraId, CameraRes, Capture, CaptureError, LiveCameraVm, LiveShareVm,
     PickerVm, ShareCommand, ShareCore, ShareFps, ShareOptions, ShareRes, ShareVm, SourceId, SourceKind, SourceVm,
@@ -66,5 +68,5 @@ pub use share::{
 pub use store::{Core, spawn, spawn_with, spawn_with_reads};
 pub use vm::{
     ChannelVm, ChatVm, Delivery, DmVm, Event, FileVm, GifsVm, ImageVm, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase,
-    PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, RiffVm, RoomVm, SearchVm, SoundsVm,
+    PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, RiffVm, RoomVm, SearchVm, SoundsVm, StickerVm,
 };

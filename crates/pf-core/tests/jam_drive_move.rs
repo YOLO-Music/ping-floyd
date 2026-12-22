@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pf_core::jam::files::cache_file;
+use pf_core::jam::files::{cache_file, dry_file};
 use pf_core::jam::state::{Effects, JamCmd, JamEvent, JamState};
 use pf_core::jam::vm::Layout;
 use pf_proto::{Member, MemberId};
@@ -180,6 +180,30 @@ fn moves_the_stored_takes_one_at_a_time_skipping_a_locked_track() {
     assert!(jam.vm().moving.is_none() && jam.vm().transfers.is_empty());
     assert_eq!(jam.vm().status, None);
     let _ = std::fs::remove_dir_all(&d); // Windows refuses while the jam still holds a file open
+}
+
+/// #476's leftover: an uploaded dry take is offered too, from the copy this computer recorded, which stays.
+#[test]
+fn an_uploaded_dry_take_moves_and_its_own_file_stays() {
+    let d = dir("dry");
+    let mut one = clip(1, "b1");
+    one["dry"] = json!({ "key": "k1", "blob": "dd", "ext": "flac", "size": 3, "by": "ann" });
+    let own = dry_file(&d, "k1", "flac").unwrap();
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::write(&own, b"dry").unwrap();
+    let mut jam = open(&d, &song(vec![one]));
+    assert_eq!(jam.vm().open.as_ref().unwrap().movable, 2, "the take and its dry take");
+
+    let fx = jam.command(JamCmd::MoveToDrive, 2);
+    let (out, _) = drive_ticket(&mut jam, &move_asks(&fx)[0]["req"]);
+    let fx = put_and_confirm(&mut jam, out, "D1");
+    let next = move_asks(&fx);
+    assert_eq!(next[0]["blob"].as_str(), Some("dd"));
+    let (out, path) = drive_ticket(&mut jam, &next[0]["req"]);
+    assert_eq!(path, cache_file(&d, "dd", "flac").unwrap());
+    put_and_confirm(&mut jam, out, "D2");
+    assert!(own.exists() && cache_file(&d, "D2", "flac").unwrap().exists());
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]

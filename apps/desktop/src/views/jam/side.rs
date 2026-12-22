@@ -9,6 +9,8 @@ use pf_core::Command;
 use pf_core::{ChannelVm, ChatVm, MessageVm};
 use pf_proto::{MsgId, Reply};
 
+use super::questions::Gone;
+
 use super::{JamView, btn, u};
 use crate::palette::pal;
 use crate::widgets::button::tool_btn;
@@ -185,7 +187,7 @@ impl JamView {
         self.song_id.as_ref().map(|id| format!("jam:{id}"))
     }
 
-    fn chat_cmd(&self, c: Command) {
+    pub(super) fn chat_cmd(&self, c: Command) {
         let _ = self.commands.send(c); // the Store ends only when the app closes
     }
 
@@ -247,6 +249,17 @@ impl JamView {
         cx.defer(move |cx| input.update(cx, |t, cx| t.set_text("", cx)));
         self.sc.scrolled = None;
         cx.notify();
+    }
+
+    /// The × over the box, and Escape: the reply or edit is dropped. False when there was none.
+    pub(super) fn compose_cancel(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.side != Side::Chat || matches!(self.sc.compose, Compose::New) {
+            return false;
+        }
+        self.sc.compose = Compose::New;
+        self.sc.input.update(cx, |t, cx| t.set_text("", cx));
+        cx.notify();
+        true
     }
 
     #[allow(clippy::too_many_lines)] // one message: its reply, reactions and the tools it opens
@@ -412,16 +425,10 @@ impl JamView {
                 }
                 if m.mine {
                     let (ch, did) = (channel.clone(), id.clone());
-                    tools = tools.child(btn(("jam-del-msg", i), "Delete", "Delete your message").on_click(
-                        cx.listener(move |s, _, _, cx| {
-                            s.chat_cmd(Command::Delete {
-                                channel: ch.clone(),
-                                id: did.clone(),
-                            });
-                            s.sc.picked = None;
-                            cx.notify();
-                        }),
-                    ));
+                    tools = tools.child(
+                        btn(("jam-del-msg", i), "Delete", "Delete your message")
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(Gone::Msg(ch.clone(), did.clone())))),
+                    );
                 }
                 row = row.child(tools);
             }
@@ -464,9 +471,7 @@ impl JamView {
                         _ => "Editing your message".to_owned(),
                     })
                     .child(btn("jam-compose-x", "×", "Cancel").on_click(cx.listener(|s, _, _, cx| {
-                        s.sc.compose = Compose::New;
-                        s.sc.input.update(cx, |t, cx| t.set_text("", cx));
-                        cx.notify();
+                        s.compose_cancel(cx);
                     }))),
             ),
         };

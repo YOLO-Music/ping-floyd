@@ -55,13 +55,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: jam rules fixtures match main's rules
+      # Next's rules go further than main's (#676). main.txt: main's versions already ported; when main's change, port the
+      # change, then update it (git rev-parse origin/main:shared/rules.ts origin/main:renderer/jam-pass.ts)
+      - name: jam rules fixtures match our rules, and main's haven't changed
         run: |
-          git fetch --depth=1 origin main
-          mkdir -p "$RUNNER_TEMP/main"
-          git archive FETCH_HEAD shared renderer | tar -x -C "$RUNNER_TEMP/main"
-          JAM_SRC="$RUNNER_TEMP/main" node tools/jam-fixtures/gen.ts
+          node tools/jam-fixtures/gen.ts
           git diff --exit-code --stat crates/pf-core/tests/fixtures/jam-rules
+          git fetch --depth=1 origin main
+          git rev-parse FETCH_HEAD:shared/rules.ts FETCH_HEAD:renderer/jam-pass.ts | diff tools/jam-fixtures/main.txt -
 
       # advisories: a new RustSec entry must not turn a required check red with no code change
       - uses: EmbarkStudios/cargo-deny-action@v2

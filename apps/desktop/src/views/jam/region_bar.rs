@@ -111,9 +111,11 @@ impl JamView {
             _ => None,
         };
         // one row that scrolls sideways when the pane is narrower: never a second row eating the lanes (#1321)
+        // it shrinks as far as the bounce's words give way, then scrolls
         let tools = div()
             .flex()
-            .flex_none()
+            .min_w(u(0.))
+            .whitespace_nowrap()
             .items_center()
             .gap(u(6.))
             .px_2()

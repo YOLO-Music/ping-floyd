@@ -125,6 +125,16 @@ impl Shell {
             }
         })
         .detach();
+        cx.subscribe(&jam, |s, jam, e: &jam::questions::Gone, cx| {
+            let gone = e.clone();
+            let then = move |_: &mut Self, cx: &mut Context<Self>| jam.update(cx, |j, cx| j.delete_gone(gone, cx));
+            s.ask(e.question(), "Delete", then, cx);
+            // asked in the song's own window when it's out
+            if let Some(c) = s.confirm.as_mut() {
+                c.in_song = s.jam_window.is_some();
+            }
+        })
+        .detach();
         cx.subscribe(&jam, |s, _, e: &jam::rec::StopAsk, cx| {
             s.ask_stop_take(e.0.clone(), cx);
             // the song's ← asked: in its own window when it's out
@@ -181,6 +191,7 @@ impl Shell {
             }
         })
         .detach();
+        Shell::start_voice_room(cx, w.apart.clone());
         let mut cue_out = None;
         if let Some(crate::call::CallView {
             mut speaking,
@@ -219,8 +230,8 @@ impl Shell {
             .detach();
         }
         cx.spawn(async move |this, cx| {
-            while let Some(e) = events.recv().await {
-                if this.update(cx, |s, cx| s.event(e, cx)).is_err() {
+            while let Some((room, e)) = events.recv().await {
+                if this.update(cx, |s, cx| s.room_event(room.as_ref(), e, cx)).is_err() {
                     break;
                 }
             }
@@ -241,6 +252,7 @@ impl Shell {
             people: Rc::default(),
             share,
             voice_ui: call_view::VoiceUi::default(),
+            voice_room: voice_room::VoiceRoom::new(w.apart),
             player: player::Player::default(),
             joining: None,
             current: None,

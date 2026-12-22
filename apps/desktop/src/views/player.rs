@@ -272,7 +272,7 @@ impl Shell {
                 }
             }
             // a sound that came in while we left voice or deafened is skipped (pf-core checked when it arrived)
-            Want::Board if !super::in_voice(&self.people) || self.room.call.deafened => {}
+            Want::Board if !super::in_voice(self.voice_people()) || self.room.call.deafened => {}
             Want::Board => {
                 self.player.board.retain(|(s, _)| out.state(*s).is_some());
                 let mut live: Vec<Sound> = self.player.board.iter().map(|(s, _)| *s).collect();
