@@ -46,7 +46,7 @@ async fn play_for_everyone_reaches_a_room_hosted_by_pf_relay() {
         .unwrap();
     send(Command::Jam(JamCmd::PlayEveryone {
         from: 1000.4,
-        loop_: Some((1.0, 3.0)),
+        loop_: Some((0.0, 2.0)), // from the first bar (the app counts from 0, the wire from 1)
     }));
     tokio::time::timeout(wait, jam.wait_for(|j| j.together.play.is_some()))
         .await

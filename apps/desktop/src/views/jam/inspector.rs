@@ -46,8 +46,13 @@ impl JamView {
     pub(super) fn pick_head(&mut self, id: &str) {
         self.track = Some(id.to_owned());
         if let Some(s) = self.song.clone() {
-            self.sel
-                .retain(|k| s.find(k).is_some_and(|(t, _)| s.tracks[t].id == id));
+            self.sel.retain(|k| {
+                // the song's id is a JSON number: compared as text, as `follow_selection` does
+                s.find(k).is_some_and(|(t, _)| {
+                    let own = s.tracks[t].id.to_string();
+                    own == id
+                })
+            });
         }
     }
 

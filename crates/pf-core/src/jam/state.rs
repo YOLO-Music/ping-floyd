@@ -240,7 +240,7 @@ pub enum JamCmd {
     },
     /// Anyone stops the click.
     StopClick,
-    /// Play the open song for everyone in the voice channel, from sample `from`, cycling `loop_` (bars) if set.
+    /// Play the open song for everyone in the voice channel, from sample `from`, cycling `loop_` (bars from 0, `to` not /// in it) if set.
     PlayEveryone {
         from: f64,
         loop_: Option<(f64, f64)>,
@@ -1702,7 +1702,11 @@ impl JamState {
                     fx.events.extend(self.together.end().map(JamEvent::Together));
                     self.engine_click(fx);
                 }
-                Got::New => {
+                Got::New(over) => {
+                    if let Some(over) = over {
+                        fx.events.push(JamEvent::Together(over));
+                        self.engine_click(fx); // not joined any more: the click's grid is back
+                    }
                     if let Some(p) = self.together.play() {
                         let mine = p.id.is_some() && p.id == self.me.as_ref().map(|m| u64::from(m.0));
                         let by = p.id.and_then(|i| self.names.get(&i).cloned()).unwrap_or_default();
