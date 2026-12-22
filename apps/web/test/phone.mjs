@@ -3225,6 +3225,8 @@ try {
   await b.evaluate(`$$('.sidebar .chan')[0].click()`);
   await sleep(400); // the drawer slides in (0.2 s)
   check('a DM to A counts on the Direct messages button and in the tab title', await a.until(dmUnread, 10000) && /^\(\d+\) /.test(await a.evaluate(`return document.title`)));
+  await a.evaluate(`$('.toast button')?.click()`); // an error notice stays until dismissed and lies over the rail
+  await a.until(`return !$('.toast, .toast-card')`, 15000);
   await hold('.room-icon.here');
   check('phone: every row of a long-press menu is 44 px or more', await a.until(`return !!$('.sheet .rows button') && ${rowsTall}`));
   check('phone: a long press on a room opens its menu (Mark as read, Copy invite link, Leave, Forget)', await a.until(`return $$('.sheet .rows button').map((b) => b.textContent).join() === 'Mark as read,Copy invite link,Leave room,Forget room'`));
