@@ -22,6 +22,7 @@ use crate::jam::rules::{EXTS, LANES};
 use crate::jam::take::{Refusal, Sidecar, classify, placement};
 use crate::jam::vm::TransferVm;
 
+mod ask;
 mod drive;
 
 /// A take shorter than this (samples at 48 kHz: 0.1 s) was stopped during the count-in.
@@ -339,6 +340,9 @@ impl JamState {
                 payload["joinBlob"] = json!(b);
             }
         }
+        if let Some(recording) = &s.ask {
+            return self.hold(&s.room, payload, recording);
+        }
         let r = self.db.0.as_ref().map(|d| d.push_out(&s.room, "take", &payload, 0));
         self.db_ok(r);
     }
@@ -376,16 +380,32 @@ impl JamState {
             self.status = Some("That dry take isn't on this computer.".into());
             return;
         };
+        let room = self.room.clone();
+        if !self.queue_dry(&room, &song, key, (size, &path)) {
+            self.status = Some("That dry take is already on its way.".into());
+        }
+    }
+
+    /// The dry copy of a take that just landed, if this computer has it.
+    fn push_dry(&mut self, room: &str, song: &str, key: &str) {
+        let file = self.dir.as_ref().and_then(|d| dry_file(d, key, "flac"));
+        if let Some((size, path)) = file.and_then(|p| Some((disk::size(&p)?, p))) {
+            self.queue_dry(room, song, key, (size, &path));
+        }
+    }
+
+    /// False: one for this key is queued already.
+    fn queue_dry(&mut self, room: &str, song: &str, key: &str, (size, path): (u64, &std::path::Path)) -> bool {
         let rows = self.db.0.as_ref().map(JamDb::outbox);
         let rows = self.db_ok(rows).unwrap_or_default();
         if rows.iter().any(|r| r.kind == "dry" && r.payload["msg"]["key"] == key) {
-            self.status = Some("That dry take is already on its way.".into());
-            return;
+            return false;
         }
         let msg = json!({ "do": "dry", "key": key, "ext": "flac", "size": size, "name": "Dry take" });
         let payload = json!({ "song": song, "ext": "flac", "path": path.to_string_lossy(), "msg": msg });
-        let r = self.db.0.as_ref().map(|d| d.push_out(&self.room, "dry", &payload, 0));
+        let r = self.db.0.as_ref().map(|d| d.push_out(room, "dry", &payload, 0));
         self.db_ok(r);
+        true
     }
 
     /// A MIDI region's bounce into the outbox: the room's `upload` with `bounce`, cached like an import once it lands.
@@ -454,7 +474,7 @@ impl JamState {
         }
         let mine = rows
             .iter()
-            .filter(|r| r.room == self.room && !self.stuck.contains_key(&r.id));
+            .filter(|r| r.room == self.room && !self.stuck.contains_key(&r.id) && ask::held(r).is_none());
         self.retry_at = mine.clone().filter(|r| r.next_at > now).map(|r| r.next_at).min();
         let ready: Vec<_> = mine.filter(|r| r.next_at <= now).collect();
         let Some((r, track)) = ready
@@ -475,7 +495,11 @@ impl JamState {
             });
             return self.send_bytes(&ticket, drive, fx);
         }
-        let into = self.over_take(r, track.as_ref());
+        // a take that waited for its answer settled this when it was recorded
+        let into = match r.payload.get("into") {
+            Some(v) => (!v.is_null()).then(|| v.clone()),
+            None => self.over_take(r, track.as_ref()),
+        };
         let mut f = json!({ "t": "jam", "do": "upload", "song": r.payload["song"], "req": self.req });
         if let (Some(f), Some(m)) = (f.as_object_mut(), r.payload["msg"].as_object()) {
             f.extend(m.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -638,6 +662,8 @@ impl JamState {
             return;
         }
         if let (Some(dir), Some(r)) = (self.dir.clone(), row) {
+            // first, so a crash after it still has it queued
+            self.dry_follows(&r);
             let ext = str_of(&r.payload, "ext").unwrap_or("wav");
             // moved first: a crash after it finds the row's file gone and drops the row, never uploading twice
             if let (Some(from), Some(to)) = (str_of(&r.payload, "path"), cache_file(&dir, blob, ext))
@@ -789,6 +815,9 @@ impl JamState {
             self.status = Some(format!("The dry take wasn't uploaded: {text}"));
             return;
         }
+        if self.changed_while_waiting(&r, text, now) {
+            return;
+        }
         let d = match classify(text) {
             Refusal::Retry => return self.later(&r, text, now),
             Refusal::TrackGone => {
@@ -829,7 +858,7 @@ impl JamState {
             path: None,
         });
         rows.iter()
-            .filter(|r| r.room == self.room)
+            .filter(|r| r.room == self.room && ask::held(r).is_none())
             .map(|r| TransferVm {
                 id: r.id.to_string(),
                 song: str_of(&r.payload, "song").unwrap_or("").to_owned(),
@@ -872,6 +901,7 @@ impl JamState {
                 disk::drop_sidecar(&dir, take);
             }
         }
+        self.discard_dry(&r);
         let d = self.db.0.as_ref().map(|d| d.drop_out(out));
         if self.db_ok(d).is_none() {
             return;

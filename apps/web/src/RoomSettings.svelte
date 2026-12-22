@@ -29,15 +29,20 @@
   const access = (c) => (admin(c), admin({ do: 'access' }));
   const confirm = (text, label, run) => (ask = { text, label, run });
   const room = $derived(core.room);
+  const keeps = $derived(room.fileMax != null); // a room server's room keeps who has access; a host or an older server has only its password
   const members = $derived(core.people.members);
-  // someone here by that id is named; else the account's name, or a guest with the id's start to tell them apart
-  const who = (g) => members.find((m) => m.who === g.who)?.name ?? (g.who.startsWith('a:') ? g.who.slice(2) : `Guest ${g.who.slice(2, 6)}`);
+  // as pf-core's `access_name`: who is here or was seen here, else the account's name or the start of a guest's id
+  const who = (g) => {
+    const here = members.find((m) => m.who === g.who);
+    if (here) return here.name + (g.who.startsWith('g:') ? ' (guest)' : '');
+    return core.people.offline.find((o) => o.who === g.who)?.name ?? (g.who.startsWith('a:') ? g.who.slice(2) : `Guest ${g.who.slice(2, 6)}`);
+  };
   let roomName = $state('');
   const go = (k) => {
     page = k;
     if (k === 'room') roomName = core.room.name ?? '';
     ask = null;
-    if (k === 'access') admin({ do: 'access' });
+    if (k === 'access' && keeps) admin({ do: 'access' });
     if (k === 'drive') (driveSignIn.url = ''), send('drive', { do: 'status' });
     if (k === 'effects') admin({ do: 'magic', op: 'get' });
   };
@@ -210,25 +215,27 @@
       <input type="password" bind:value={pw} aria-label="New password" placeholder="New password" autocomplete="new-password" />
       <input type="password" bind:value={pw2} aria-label="New password again" placeholder="New password again" autocomplete="new-password" />
       <p class="hint">People here stay; people with access still get in.</p>
-      <button class="primary" type="submit">Change password</button>
+      <div class="chips-row"><button class="primary" type="submit">Change password</button>{#if keeps}<button class="danger" type="button" onclick={() => confirm('Remove the room password? People without access will need an invite.', 'Remove password', () => admin({ do: 'password', password: '' }))}>Remove password</button>{/if}</div>
     </form>
     <button class="switch-row" role="switch" aria-checked={room.open} onclick={() => (room.open ? admin({ do: 'open', open: false }) : confirm('Let anyone join without a password?', 'Open the room', () => admin({ do: 'open', open: true })))}
       ><span>Anyone can join without a password<br /><small class="hint">Off again brings the password back.</small></span><i class="knob"></i></button
     >
+    {#if keeps}
     <h3>Who can invite</h3>
     <div class="segment" role="group" aria-label="Who can invite">
-      {#each [['members', 'Members'], ['admins', 'Admins']] as [k, words] (k)}
-        <button aria-pressed={(room.invites ?? 'members') === k} onclick={() => access({ do: 'invites', invites: k })}>{words}</button>
+      {#each [['members', 'Members'], ['admins', 'Only admins']] as [k, words] (k)}
+        <button aria-pressed={room.invites === k} onclick={() => access({ do: 'invites', invites: k })}>{words}</button>
       {/each}
     </div>
-    <h3>Remembered access</h3>
-    <p class="hint">Once you've joined with the password you get back in without it.</p>
+    <h3>People with access</h3>
+    <p class="hint">They get in without the password.</p>
     <ul class="rs-list">
       {#each room.grants as g (g.who)}
-        <li><span>{who(g)}<small class="hint">{g.by === 'password' ? 'joined with the password' : g.by === 'admin' ? 'admin' : 'invited'}, {new Date(g.at).toLocaleDateString([], { month: 'short', day: 'numeric' })}</small></span><button class="icon" aria-label={`Remove access for ${who(g)}`} onclick={() => access({ do: 'revoke', who: g.who })}><Icon name="x" /></button></li>
-      {:else}<li class="empty">Nobody has remembered access.</li>{/each}
+        <li class="grant"><span>{who(g)}<small class="hint">{g.by === 'password' ? 'joined with the password' : g.by === 'admin' ? 'admin' : 'invited'}, {new Date(g.at).toLocaleDateString([], { month: 'short', day: 'numeric' })}</small></span><button class="icon" aria-label={`Remove access for ${who(g)}`} onclick={() => confirm(`Remove ${who(g)}'s access? They'll need the password or a new invite to come back.`, 'Remove access', () => access({ do: 'revoke', who: g.who }))}><Icon name="x" /></button></li>
+      {:else}{#if room.invites}<li class="empty">Nobody yet.</li>{/if}{/each}
     </ul>
-    <div class="chips-row"><button class="chip" onclick={() => confirm("Remove everyone's remembered access? They'll need the password again.", 'Remove access', () => access({ do: 'revokeall' }))}>Remove everyone's access</button></div>
+    <div class="chips-row"><button class="chip" onclick={() => confirm("Remove everyone's access? They'll need the password or a new invite, and open invite links stop working.", 'Remove access', () => access({ do: 'revokeall' }))}>Remove everyone's access</button></div>
+    {/if}
   {:else if page === 'emoji'}
     <p class="hint rs-pad">Use one as <b>:name:</b> in a message. A picture up to 8 KB.</p>
     <ul class="rs-list emoji-list">
@@ -290,6 +297,8 @@
   .rs-list li > span:first-child { display: inline-flex; flex: 1; min-width: 8em; flex-wrap: wrap; align-items: center; gap: 6px; }
   .rs-list li > :last-child:not(:first-child) { flex: none; margin-left: auto; }
   .rs-list .chips-row { padding: 0; }
+  .rs-list li.grant > span:first-child { flex-direction: column; align-items: flex-start; gap: 0; }
+  .grant small { padding: 0; }
   .rs-form { display: grid; gap: 8px; padding: 8px; }
   .rs-pad { padding: 0 8px; }
   .sections button { justify-content: space-between; }
