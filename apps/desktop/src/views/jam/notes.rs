@@ -13,8 +13,9 @@ use serde_json::{Value, json};
 
 use super::model::{Marker, Note, Song};
 use super::side::Side;
-use super::{JamView, LIT, MARK_H, RATE, RULER_H, btn, ibtn, u};
+use super::{JamView, MARK_H, RATE, RULER_H, btn, u};
 use crate::palette::pal;
+use crate::widgets::button::tool_btn;
 use crate::widgets::{Editor, MenuItem, TextInput};
 
 /// Which notes the panel lists.
@@ -452,8 +453,14 @@ impl JamView {
                     .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Notes"))
                     .child(
                         div().flex().child(Self::bell_button(cx)).child(
-                            ibtn("jam-notes-x", "x", "Close the notes", false, LIT)
-                                .on_click(cx.listener(|s, _, window, cx| s.toggle_notes(window, cx))),
+                            tool_btn(
+                                "jam-notes-x",
+                                "x",
+                                "Close the notes",
+                                false,
+                                crate::palette::pal().accent,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| s.toggle_notes(window, cx))),
                         ),
                     ),
             )
@@ -592,7 +599,8 @@ impl JamView {
         } else {
             format!("Notes and markers, {open} open")
         };
-        ibtn("jam-notes", "flag", &tip, on, LIT).on_click(cx.listener(|s, _, window, cx| s.toggle_notes(window, cx)))
+        tool_btn("jam-notes", "flag", &tip, on, crate::palette::pal().accent)
+            .on_click(cx.listener(|s, _, window, cx| s.toggle_notes(window, cx)))
     }
 
     /// Flags for the notes (in the ruler) and the markers (just under it), over the tracks' canvas.
@@ -692,12 +700,12 @@ impl JamView {
 impl JamView {
     /// The ⋯ button of a narrow window: the right-hand controls as one menu (#1194).
     pub(super) fn more_button(cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        ibtn(
+        tool_btn(
             "jam-more",
             "ellipsis",
             "More: undo, redo, punch, follow, snap, zoom, height, files, chat, notes, window",
             false,
-            LIT,
+            crate::palette::pal().accent,
         )
         .on_click(cx.listener(|s, e: &gpui::ClickEvent, window, cx| {
             let me = cx.weak_entity();

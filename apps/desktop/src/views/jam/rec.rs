@@ -22,9 +22,10 @@ use pf_engine::{DeviceState, JamArmTake, JamTakeDone};
 use serde_json::Value;
 
 use super::model::Track;
-use super::{JamView, btn, ibtn, u};
+use super::{JamView, btn, u};
 use crate::mixer::meter::Meter;
 use crate::palette::pal;
+use crate::widgets::button::tool_btn;
 use crate::widgets::{MenuItem, TextInput};
 
 const REC: u32 = 0x00f3_8ba8;
@@ -822,11 +823,11 @@ impl JamView {
         };
         let on = self.rec.busy();
         let mut out = vec![
-            ibtn("jam-rec", "circle", tip, on, REC)
+            tool_btn("jam-rec", "circle", tip, on, REC)
                 .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
                 .on_click(cx.listener(|s, _, _, cx| s.record(cx)))
                 .into_any_element(),
-            ibtn("jam-click", "metronome", "The metronome", self.rec.click, REC)
+            tool_btn("jam-click", "metronome", "The metronome", self.rec.click, REC)
                 .aria_toggled(if self.rec.click {
                     gpui::Toggled::True
                 } else {
@@ -841,7 +842,7 @@ impl JamView {
         ];
         let n = self.rec.count_in;
         out.push(
-            ibtn(
+            tool_btn(
                 "jam-count-in",
                 "timer",
                 "Bars counted in before a take (none, 1, 2)",
@@ -867,7 +868,7 @@ impl JamView {
             .into_any_element(),
         );
         out.push(
-            ibtn(
+            tool_btn(
                 "jam-punch",
                 "arrow-right-to-line",
                 "Punch: record only inside the red punch brace under the cycle's, after a bar of pre-roll",
@@ -1030,7 +1031,7 @@ impl JamView {
             let n = strips.iter().find(|s| &s.0 == k)?.1.clone();
             self.rec_quiet(k, cx).then_some(n)
         });
-        let r = crate::mixer::lamp(
+        let r = crate::widgets::lamp::lamp(
             ("jam-track-arm", i),
             format!("Record on {track}…"),
             "R",
@@ -1184,7 +1185,7 @@ fn late_bang(track: &str, i: usize, why: String, s: &StripVm, cx: &mut Context<J
         .flex_none()
         .py_0()
         .text_size(u(11.))
-        .text_color(rgb(pal().caution))
+        .text_color(rgb(crate::mixer::look::ink(crate::palette::AMBER)))
         .tooltip(crate::views::people::tip(why.clone()))
         .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
             s.status = Some(why.clone());

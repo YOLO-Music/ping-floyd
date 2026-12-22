@@ -91,7 +91,7 @@ impl JamView {
     pub(super) fn track_stereo(&self, t: &Track, i: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let op = json!({ "do": "track", "track": t.id, "stereo": !t.stereo });
         let ro = self.read_only();
-        crate::mixer::lamp(
+        crate::widgets::lamp::lamp(
             ("jam-stereo", i),
             format!("Mono {} (for everyone)", t.name),
             if t.stereo { "ST" } else { "MO" },
