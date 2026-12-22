@@ -3,7 +3,7 @@
   // Message and Ring.
   import { core, send, me, myVoice, notice, camera, cameraOf } from './core.svelte.js';
   import { ui, message } from './page.svelte.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
   import Delay from './Delay.svelte';
   import DelayGraph from './DelayGraph.svelte';

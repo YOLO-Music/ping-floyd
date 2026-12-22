@@ -1,10 +1,11 @@
 <script>
+  import Question from './ui/Question.svelte';
   // The record strip of an open song (#868): Record for the armed track, the count-in, the latency, and takes the room
   // doesn't have yet.
   import { onMount } from 'svelte';
   import { core } from './core.svelte.js';
   import { rec, arm, record, stop, cycleCountIn, measure, unmeasure, upload, save, discard, refresh, phonesSeen } from './record.svelte.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
 
   let { open } = $props();
@@ -12,7 +13,7 @@
   const name = $derived(open.song.tracks.find((t) => t.id === armed?.track)?.name ?? 'a new track');
   const mine = $derived(rec.pending.filter((p) => p.song === open.id));
   const recording = $derived(rec.state === 'recording');
-  let sure = $state(null); // the take whose Discard was tapped once
+  let sure = $state(null); // the take asked about
   onMount(refresh);
 </script>
 
@@ -38,7 +39,7 @@
       <span class="chips-row">
         <button class="chip" disabled={p.busy || core.jam.drive} onclick={() => upload($state.snapshot(p))}>Try again</button>
         <button class="chip" onclick={() => save(p)}>Save file</button>
-        <button class="chip" disabled={p.busy} onclick={() => (sure === p.id ? discard(p) : (sure = p.id))}>{sure === p.id ? 'Discard for good?' : 'Discard'}</button>
+        <button class="chip" disabled={p.busy} onclick={() => (sure = p)}>Discard</button>
       </span>
     </div>
   {/each}
@@ -50,6 +51,10 @@
     <p>The mic hears your speakers, so the song would be in your take twice. Wired headphones are best: Bluetooth adds 100 to 300 ms.</p>
     <button class="primary" onclick={phonesSeen}>Got it</button>
   </Sheet>
+{/if}
+
+{#if sure}
+  <Question text="Discard this take for good?" action="Discard" onaction={() => (discard(sure), (sure = null))} oncancel={() => (sure = null)} />
 {/if}
 
 <style>

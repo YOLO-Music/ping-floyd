@@ -4,7 +4,7 @@
   import { launchNote, notesSince, version } from './whats-new.js';
   import { ui } from './page.svelte.js';
   import { core, put } from './core.svelte.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
 
   const build = document.querySelector('meta[name="build"]')?.content;

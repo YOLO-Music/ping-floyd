@@ -3,7 +3,7 @@
   // click on a computer, a bottom sheet on a phone. It closes when they leave voice.
   import { core } from './core.svelte.js';
   import { ui } from './page.svelte.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Faders from './Faders.svelte';
   import DelayGraph from './DelayGraph.svelte';
 

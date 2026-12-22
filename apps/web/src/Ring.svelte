@@ -7,7 +7,7 @@
   import { ui, joinVoice } from './page.svelte.js';
   import { playCue, RING_MS } from './cues.svelte.js';
   import { show } from './notify.svelte.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
 
   let ringing = $state(null); // { from, channel, name }
   let tone = null;

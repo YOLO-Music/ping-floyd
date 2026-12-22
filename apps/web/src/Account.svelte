@@ -6,7 +6,7 @@
   // key comes from the password in the browser and is never sent, so the page only hands the core what was typed.
   import { core, signin, account, discordSignIn, settled, notice } from './core.svelte.js';
   import { copyText } from './clip.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
 
   const acct = $derived(core.account);

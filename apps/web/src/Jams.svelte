@@ -7,7 +7,7 @@
   import Song from './Song.svelte';
   import { ui } from './page.svelte.js';
   import { longpress } from './longpress.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
   import SpaceBanner from './ui/SpaceBanner.svelte';
 

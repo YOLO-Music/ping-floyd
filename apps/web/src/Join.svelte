@@ -1,4 +1,6 @@
 <script>
+  import FormLine from './ui/FormLine.svelte';
+  import Question from './ui/Question.svelte';
   // The join card: a room name, your name and the room's password, and the rooms joined on this device as rows. On a
   // private server, signed out, Sign in with Discord leads and the rest folds under "Join a room another way" (today's #who,
   // #694); signed in, "Signed in as" with Sign out. Names are text, never markup.
@@ -43,6 +45,9 @@
                 ? phase.message
                 : error || signin.error
   );
+
+  const bad = $derived(core.ready && !acct.discordWaiting && phase.kind !== 'connecting' && !relink && !!status);
+  let forgetting = $state(null); // the saved room asked about
 
   // a new account's name, to change as you like
   $effect(() => {
@@ -138,16 +143,18 @@
                 <span class="face" aria-hidden="true"><RoomFace address={r.address} /></span>
                 <span class="row-name">{titleOf(r.address)}{#if looks[r.address]?.name}<small>{r.address}</small>{/if}</span>
               </button>
-              <button type="button" class="icon" aria-label={`Forget ${titleOf(r.address)}`} onclick={() => forgetRoom(r.address)}><Icon name="x" /></button>
+              <button type="button" class="icon" aria-label={`Forget ${titleOf(r.address)}`} onclick={() => (forgetting = r.address)}><Icon name="x" /></button>
             </li>
           {/each}
         </ul>
       {/if}
       <label>Room <input bind:value={address} autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="a room name" /></label>
       <label>Room password <input type="password" bind:value={password} autocomplete="current-password" placeholder="a new room: pick one" /></label>
+      {@render line()}
       <button class="primary" type="submit" disabled={!core.ready || !acct.ready || phase.kind === 'connecting' || acct.discordWaiting}>{core.ready && acct.ready ? 'Join' : 'Loading…'}</button>
+    {:else}
+      {@render line()}
     {/if}
-    <p class="join-status" role="status">{status}</p>
     {#if relink}{@render discordButton(true, true)}{/if}
     {#if !me && core.ready}
       {#if acct.discordOn && !acct.private}
@@ -159,6 +166,12 @@
     {#if version()}<p class="hint foot">Version {version()}</p>{/if}
   </form>
 </main>
+
+{#if forgetting}
+  <Question text={`Forget ${titleOf(forgetting)}? Its saved password goes too.`} action="Forget room" onaction={() => (forgetRoom(forgetting), (forgetting = null))} oncancel={() => (forgetting = null)} />
+{/if}
+
+{#snippet line()}<FormLine class="join-status" text={status} {bad} />{/snippet}
 
 <style>
   /* the desktop app's join screen (#1478): a soft accent backdrop, one card, one main button, the rest quiet */
@@ -178,7 +191,6 @@
   .row-name { min-width: 0; overflow-wrap: anywhere; }
   .row-name small { display: block; color: var(--muted); font-size: 12px; }
   .join-card button.primary, .quiet { min-height: var(--tap); }
-  .join-status:empty { min-height: 0; margin-top: -12px; } /* no gap, but still there for a screen reader to watch */
   /* Discord's blurple, the card's one main button on a private server (today's .discord-btn) */
   .discord-btn { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 52px; background: #5865f2; color: #fff; font-weight: 600; font-size: 16px; }
   .discord-btn .mark { width: 24px; height: 24px; color: #fff; }

@@ -1,7 +1,7 @@
 <script module>
   // Sheets share one history entry: one that replaces another (⋯ → Pinned messages) must not take Back's entry away
-  // from the new one.
-  let open = 0;
+  // from the new one. Back takes only the one on top (a question over Settings leaves Settings open).
+  const stack = [];
 </script>
 
 <script>
@@ -10,7 +10,8 @@
   // opened it (a long press) picks nothing as it lifts; the focus goes back where it was.
   import { onMount } from 'svelte';
 
-  let { label, onclose, children, at = null, keep = false } = $props(); // at: a computer opens it beside this rect; keep: only its own buttons close it
+  // at: a computer opens it beside this rect; keep: only its own buttons close it; firm: a tap outside or a swipe doesn't
+  let { label, onclose, children, at = null, keep = false, firm = false } = $props();
   let dialog = $state();
   let body = $state();
   let armed = false; // a press went down on the sheet itself: only then does a click inside count
@@ -20,11 +21,14 @@
   onMount(() => {
     const back = document.activeElement;
     let popped = false;
-    if (open++ === 0 && !history.state?.sheet) history.pushState({ sheet: true }, '');
+    const me = {};
+    if (stack.push(me) === 1 && !history.state?.sheet) history.pushState({ sheet: true }, '');
     const onPop = () => {
+      if (stack.at(-1) !== me) return;
       if (keep) return history.pushState({ sheet: true }, ''); // Back again must not leave the page
       popped = true;
       onclose();
+      if (stack.length > 1) history.pushState({ sheet: true }, ''); // the ones under it still want Back
     };
     addEventListener('popstate', onPop);
     dialog.showModal();
@@ -38,9 +42,9 @@
     }
     return () => {
       removeEventListener('popstate', onPop);
-      open--;
+      stack.splice(stack.indexOf(me), 1);
       // later: a sheet that replaces this one mounts first and keeps the entry
-      queueMicrotask(() => !open && !popped && history.state?.sheet && history.back());
+      queueMicrotask(() => !stack.length && !popped && history.state?.sheet && history.back());
       // only if nothing took it meanwhile (Reply focuses the message box)
       const now = document.activeElement;
       if (back?.isConnected && (!now || now === document.body || dialog?.contains(now))) back.focus({ preventScroll: true });
@@ -57,7 +61,7 @@
   }
   function onclickcapture(e) {
     if (e.target === dialog) {
-      if (outside) onclose();
+      if (outside && !firm) onclose();
       return;
     }
     if (armed || e.detail === 0) return; // a key press (Enter, Space) on a focused row counts
@@ -75,7 +79,7 @@
   {onpointerdown}
   {onclickcapture}
   ontouchstart={(e) => (startY = body.scrollTop > 0 ? null : e.touches[0].clientY)}
-  ontouchmove={(e) => startY !== null && e.touches[0].clientY - startY > 60 && ((startY = null), onclose())}
+  ontouchmove={(e) => startY !== null && !firm && e.touches[0].clientY - startY > 60 && ((startY = null), onclose())}
 >
   <div class="sheet-body" bind:this={body}>
     <div class="grip" aria-hidden="true"></div>

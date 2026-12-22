@@ -3,7 +3,7 @@
   import { later, session, removeSaved, remindSaved } from './core.svelte.js';
   import { ui } from './page.svelte.js';
   import { refreshLater } from './core.svelte.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
 
   let { onclose } = $props();

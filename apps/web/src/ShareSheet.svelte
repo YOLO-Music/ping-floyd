@@ -3,7 +3,7 @@
   // and the share sound's volume). Sharing: resolution and framerate chips, the share's sound and Stop share (the browser's
   // own picker chooses the screen; none on an iPhone). The mesh sends a share only to friends who watch it.
   import { core, send, me, share, canShare, setShare, startShare, stopShare, watching, watch, myShare, shareOf, shareWatchers } from './core.svelte.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
 
   let { onclose } = $props();

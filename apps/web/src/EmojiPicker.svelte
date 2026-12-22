@@ -2,7 +2,7 @@
   // The emoji picker (pf-core's list and search): this room's emoji first, then Unicode's by group (a chip each) or a
   // search. A pick inserts the emoji itself, or `:name:` for a room's. Room pictures draw only as PNG or GIF data URLs.
   import { core, emojiGroups, emojiFind } from './core.svelte.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
 
   let { onpick, onclose } = $props();
   let q = $state('');

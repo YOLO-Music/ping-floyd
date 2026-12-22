@@ -8,7 +8,7 @@
   import { player, seek, setLoop, toggleLoop, toggleSolo, piecesOf, peaksOf } from './jam-play.svelte.js';
   import { ui } from './page.svelte.js';
   import { dbText } from './db.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import NoteCard from './NoteCard.svelte';
   import { songNotes, drawn, barOf, showSide } from './jam-notes.svelte.js';
   import { colorOf } from './tint.js';
@@ -129,7 +129,7 @@
     if (!next) return;
     if (!ui.phone) showSide('notes');
     await tick();
-    const box = document.querySelector(next === 'box' ? '.notes form input' : '.notes .confirm-bar button');
+    const box = document.querySelector(next === 'box' ? '.notes form input' : '.question button');
     box?.scrollIntoView({ block: 'center' });
     box?.focus({ preventScroll: true });
   }

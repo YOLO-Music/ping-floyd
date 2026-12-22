@@ -3,7 +3,7 @@
   // page (a button, not endless scrolling: each page is a rationed KLIPY search). A pick sends its link with the size
   // and search as hints (?ww= &hh= &gq=), which Chat draws as the GIF.
   import { core, send } from './core.svelte.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
 
   let { onpick, onclose } = $props();
   let q = $state('');

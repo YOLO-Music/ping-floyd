@@ -3,7 +3,7 @@
   // phone (a camera by name on a computer), and Turn on, which sends the preview (the camera opens once). Live, a choice
   // switches the camera in place (friends keep the tile) and a refusal puts the last one back.
   import { camera, me, openCameraStream, sendCamera, switchCamera, stopCamera, setCameraChoice, myCamera, phoneCamera, CAM_SIZES, notice } from './core.svelte.js';
-  import Sheet from './Sheet.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
 
   let { onclose } = $props();
