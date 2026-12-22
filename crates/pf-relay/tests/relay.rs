@@ -335,3 +335,49 @@ async fn the_host_knows_how_many_are_in_the_room() {
     assert_eq!(r.people(), 1);
     r.close().await;
 }
+
+/// #1608: the newest messages' channel deleted, then a restart: their numbers are not given out again. A stored
+/// `!nextMsg` that is junk or too low falls back to one past the highest stored message.
+#[tokio::test]
+async fn a_message_number_is_never_given_out_twice_across_a_restart() {
+    let data = dir("numbers").join("chat.json");
+    let send = |v: Value| Message::text(v.to_string());
+    let say = |c: &str| send(json!({"t": "chat", "channel": c, "text": "hi"}));
+    let id = |v: Value| v["msg"]["id"].as_i64().unwrap();
+    let r = start(&data).await;
+    let mut a = open(&r).await;
+    join(&mut a, "alice", "pw").await;
+    next_t(&mut a, "welcome").await.unwrap();
+    a.send(say("general")).await.unwrap();
+    next_t(&mut a, "chat").await.unwrap();
+    a.send(send(json!({"t": "admin", "do": "newchannel", "name": "doomed"})))
+        .await
+        .unwrap();
+    a.send(say("doomed")).await.unwrap();
+    let newest = id(next_t(&mut a, "chat").await.unwrap());
+    a.send(send(json!({"t": "admin", "do": "deletechannel", "name": "doomed"})))
+        .await
+        .unwrap();
+    next_t(&mut a, "channels").await.unwrap();
+    r.close().await;
+
+    let mut last = newest;
+    for stored in [None, Some("1"), Some("\"junk\""), Some("9223372036854775807")] {
+        if let Some(v) = stored {
+            let db = rusqlite::Connection::open(data.with_extension("db")).unwrap();
+            let n = db
+                .execute("UPDATE meta SET value = ? WHERE key = '!nextMsg'", [v])
+                .unwrap();
+            assert_eq!(n, 1);
+        }
+        let r = start(&data).await;
+        let mut a = open(&r).await;
+        join(&mut a, "alice", "pw").await;
+        next_t(&mut a, "welcome").await.unwrap();
+        a.send(say("general")).await.unwrap();
+        let got = id(next_t(&mut a, "chat").await.unwrap());
+        assert_eq!(got, last + 1, "stored {stored:?}");
+        last = got;
+        r.close().await;
+    }
+}

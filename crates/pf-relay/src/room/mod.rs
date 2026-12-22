@@ -295,6 +295,8 @@ impl Room {
         let next_id = take(l, "!nextId")
             .and_then(|v| v.as_u64())
             .and_then(|v| u32::try_from(v).ok());
+        // the next message's number; past 2^53 (JSON's exact integers) it is junk
+        let next_msg = take(l, "!nextMsg").and_then(|v| v.as_i64()).filter(|n| *n < 1 << 53);
         // a key this version doesn't know (a newer one's "!…" meta key, or not a message list) is no channel
         l.retain(|k, v| !k.starts_with('!') && v.is_array());
         self.history = l
@@ -320,6 +322,7 @@ impl Room {
             .max()
             .unwrap_or(0)
             .max(0);
+        self.next_msg = self.next_msg.max(next_msg.unwrap_or(0));
     }
 
     /// The whole state in chat.json's shape.
@@ -354,6 +357,8 @@ impl Room {
         // as the room server's `resumes` and `nextId`: a restart still knows who may come back, and gives no id twice
         o.insert("!resumes".into(), json!(self.resumes)); // hashes only
         o.insert("!nextId".into(), json!(self.next_id));
+        // as the room server's `lastMsg`: a deleted channel's or song's message numbers are not given out again (#1608)
+        o.insert("!nextMsg".into(), json!(self.next_msg));
         // used tickets with their blobs, saved with the takes: a retry after a restart adds nothing (#1589)
         // shortcut: the newest LANDED_MAX; an older retry uploads again
         let landed: Vec<(&String, &String)> = (self.landed_order.iter())

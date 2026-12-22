@@ -439,6 +439,7 @@ export class Room extends DurableObject {
           this.sql('UPDATE reads SET channel = ? WHERE channel = ?', to, from);
         },
         drop: (c) => {
+          this.keepLast();
           if (this.freeRiffs(this.sql(`DELETE FROM chat WHERE channel = ? RETURNING ${BLOB} AS blob, json_extract(msg, '$.drive') AS drive`, c))) return this.jamReport();
         },
         // a deleted riff's audio, and a deleted file kept in the Drive to its trash (keepFile)
@@ -613,11 +614,12 @@ export class Room extends DurableObject {
     }
   }
 
-  // A new chat message: stored (the row's n is its id, stored in it too; deletes leave a tombstone row, so the newest n is
-  // never reused), the channel trimmed now and then (the core sends it); done: the ledger's report of freed audio
+  // A new chat message: stored (the row's n is its id, stored in it too; no n is given out twice: a deleted message
+  // leaves a tombstone row, and keepLast covers rows that go), the channel trimmed now and then (the core sends it); done: the ledger's report of freed audio
   saveChat(entry) {
     const { channel } = entry;
-    const [{ n }] = this.sql('SELECT COALESCE(MAX(n), 0) + 1 AS n FROM chat');
+    const [{ top }] = this.sql('SELECT COALESCE(MAX(n), 0) AS top FROM chat');
+    const n = Math.max(top, this.ctx.storage.kv.get<number>('lastMsg') ?? 0) + 1;
     entry = { ...entry, id: n };
     this.sql('INSERT INTO chat (n, channel, msg) VALUES (?, ?, ?)', n, channel, JSON.stringify(entry));
     if (entry.image)
@@ -644,6 +646,12 @@ export class Room extends DurableObject {
         )
       );
     return { entry, done: freed ? this.jamReport() : undefined };
+  }
+  // Before a channel's or song's rows go: the highest number yet, so theirs are not given out again (#1608). A row
+  // written per delete, none per message. (The history trim keeps each channel's newest, so it needs no call.)
+  keepLast() {
+    const [{ top }] = this.sql('SELECT COALESCE(MAX(n), 0) AS top FROM chat');
+    if (top > (this.ctx.storage.kv.get<number>('lastMsg') ?? 0)) this.ctx.storage.kv.put('lastMsg', top);
   }
   // The stored message a forward copies, or null: only from a channel that exists (a song's chat while the song does)
   source(src) {
@@ -1123,6 +1131,7 @@ export class Room extends DurableObject {
     if (removed) {
       // its chat goes with it: messages, pins and riffs' audio, as a deleted channel's
       this.sql('DELETE FROM jam_songs WHERE id = ?', removed);
+      this.keepLast();
       n = this.freeRiffs(this.sql(`DELETE FROM chat WHERE channel = ? RETURNING ${BLOB} AS blob, json_extract(msg, '$.drive') AS drive`, `jam:${removed}`));
     } else this.sql('INSERT OR REPLACE INTO jam_songs VALUES (?, ?)', song.id, JSON.stringify(song));
     for (const blob of freed) this.sql('DELETE FROM jam_chunks WHERE blob = ?', blob);
