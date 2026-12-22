@@ -20,7 +20,7 @@ use super::{JamView, RULER_H, rows};
 use crate::views::Pane;
 use crate::views::harness::{Harness, shell};
 
-fn open(tracks: &Value) -> JamVm {
+pub(super) fn open(tracks: &Value) -> JamVm {
     JamVm {
         open: Some(SongVm {
             coming: std::collections::BTreeSet::new(),

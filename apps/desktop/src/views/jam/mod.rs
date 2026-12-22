@@ -761,6 +761,9 @@ impl JamView {
             self.menu = None;
             let id = self.song_id.clone();
             self.rec_load(id.as_deref());
+            if id.is_some() {
+                cx.emit(popout::Opened);
+            }
         }
         // another song opened than the one waited for: we no longer mean to join
         if id_changed && self.song_id.is_some() && self.join_wait != self.song_id {
