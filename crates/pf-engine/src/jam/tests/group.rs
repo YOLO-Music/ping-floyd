@@ -43,7 +43,7 @@ fn delay(frames: usize) -> Box<dyn Insert> {
 
 /// Track `i`'s sound at frame `n`: no two shifts of it alike.
 fn source(i: usize, n: usize) -> f32 {
-    let x = (n as u32 + 1).wrapping_mul(2_654_435_761 ^ (i as u32) << 7);
+    let x = (n as u32 + 1).wrapping_mul(0x9E37_79B1 ^ (i as u32) << 7);
     ((x >> 8) as f32 / (1 << 24) as f32 - 0.5) * 0.2
 }
 
@@ -156,8 +156,7 @@ impl Rig {
     #[track_caller]
     fn settles(&mut self, want: impl Fn(usize) -> f32) {
         self.run(40);
-        for n in self.heard.len() - 10 * BLOCK..self.heard.len() {
-            let got = self.heard[n];
+        for (n, &got) in self.heard.iter().enumerate().skip(self.heard.len() - 10 * BLOCK) {
             assert!((got - want(n)).abs() < 1e-5, "frame {n}: {got}, not {}", want(n));
         }
     }
