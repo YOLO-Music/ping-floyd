@@ -121,6 +121,7 @@ fn racks(
                 gain_db: db(gain),
                 pan: pan as f32,
                 instrument,
+                unplaced: false,
             }
         })
         .collect()
@@ -271,7 +272,12 @@ impl JamView {
                         self.instrument_uid(&t.id),
                     )
                 });
-                Some((song, racks(tracks, self.mix.on, adding)))
+                let mut racks = racks(tracks, self.mix.on, adding);
+                for r in &mut racks {
+                    let id = serde_json::from_str(&r.track).unwrap_or_default();
+                    r.unplaced = r.instrument.is_none() && self.sound(&id).is_some();
+                }
+                Some((song, racks))
             }
             _ => None,
         };
