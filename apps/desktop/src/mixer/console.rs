@@ -124,10 +124,10 @@ pub(super) fn lane(compact: bool) -> gpui::Stateful<gpui::Div> {
 }
 
 impl MixerWindow {
-    /// A slot's menu or picker is open in a strip, which grows with it. (Settings and the mic list lie over the
-    /// console.)
-    pub(super) fn grows(&self) -> bool {
-        matches!(self.open, Some(Open::Actions(_) | Open::Picker(_)))
+    /// A slot's menu or plug-in list is open in a window too short to show the racks (it was opened from a strip's
+    /// settings): the strip grows to show its rack. The menu and list themselves lie over the console.
+    pub(super) fn grows(&self, window: &Window) -> bool {
+        matches!(self.open, Some(Open::Actions(_) | Open::Picker(_))) && self.fit(window).0 <= 2
     }
 
     /// The top of the strips' scale: +6 dB, or +18 with a Low latency strip.
@@ -137,8 +137,8 @@ impl MixerWindow {
 
     /// Every fader's height in this window, so strips with more rows don't get shorter faders than their neighbours.
     pub(super) fn fader_height(&self, window: &Window) -> f32 {
-        // with a slot's menu open the console grows past the window and scrolls instead
-        if self.grows() {
+        // a rack opened past what fits: the console grows past the window and scrolls instead
+        if self.grows(window) {
             return fader::FADER_H;
         }
         // the window less everything else a strip shows. Never so short that the scale loses a number that matters.

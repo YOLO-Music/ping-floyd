@@ -9,8 +9,6 @@ use pf_core::Command;
 use pf_core::{ChannelVm, ChatVm, MessageVm};
 use pf_proto::{MsgId, Reply};
 
-use super::questions::Gone;
-
 use super::{JamView, btn, u};
 use crate::palette::pal;
 use crate::widgets::button::tool_btn;
@@ -425,10 +423,10 @@ impl JamView {
                 }
                 if m.mine {
                     let (ch, did) = (channel.clone(), id.clone());
-                    tools = tools.child(
-                        btn(("jam-del-msg", i), "Delete", "Delete your message")
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(Gone::Msg(ch.clone(), did.clone())))),
-                    );
+                    tools =
+                        tools.child(btn(("jam-del-msg", i), "Delete", "Delete your message").on_click(
+                            cx.listener(move |s, _, _, cx| s.ask(super::Ask::Msg(ch.clone(), did.clone()), cx)),
+                        ));
                 }
                 row = row.child(tools);
             }

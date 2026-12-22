@@ -85,8 +85,7 @@ impl JamView {
                 )
                 .child(
                     btn("jam-del-song", "Delete…", "Delete song").on_click(cx.listener(move |s, _, _, cx| {
-                        s.ask = Some(Ask::Song(b.clone()));
-                        cx.notify();
+                        s.ask(Ask::Song(b.clone()), cx);
                     })),
                 );
         }
@@ -107,7 +106,6 @@ impl JamView {
             } else {
                 songs.into_any_element()
             })
-            .children(self.render_ask(cx))
             .children(self.render_status())
     }
 }

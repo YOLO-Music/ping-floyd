@@ -238,8 +238,7 @@ impl JamView {
                     if let Some(song) = &s.song_id {
                         super::note_uploads(&mut seen, &s.vm.transfers, song, &id);
                     }
-                    s.ask = Some(Ask::Track(op, seen));
-                    cx.notify();
+                    s.ask(Ask::Track(op, seen), cx);
                 })
                 .ok();
             })
