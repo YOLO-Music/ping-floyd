@@ -667,6 +667,21 @@ async fn our_other_device_back_first_does_not_end_our_call() {
     assert!(held(&mut core, 7));
 }
 
+/// The next signal we send; fails rather than waits for ever.
+async fn next_signal(s: &mut ServerEnd) -> Value {
+    let found = async {
+        loop {
+            let sent = next_json(s).await;
+            if sent["t"] == "signal" {
+                break sent;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), found)
+        .await
+        .unwrap() // timed out: the Watch was lost
+}
+
 /// #1589: "Watch" pressed while the room connection, ours or the sharer's, is away goes out once everyone is back.
 #[tokio::test(start_paused = true)]
 async fn watch_pressed_while_a_connection_is_away_goes_out_when_everyone_is_back() {
@@ -681,20 +696,6 @@ async fn watch_pressed_while_a_connection_is_away_goes_out_when_everyone_is_back
         data: Signal::Watch { watch: on },
     };
     let wanted = json!({"t":"signal","to":6,"data":{"watch":true}});
-    async fn next_signal(s: &mut ServerEnd) -> Value {
-        let found = async {
-            loop {
-                let sent = next_json(s).await;
-                if sent["t"] == "signal" {
-                    break sent;
-                }
-            }
-        };
-        tokio::time::timeout(std::time::Duration::from_secs(5), found)
-            .await
-            .expect("the Watch was lost")
-    }
-
     // ours is away
     drop(s);
     let mut room = core.room.clone();

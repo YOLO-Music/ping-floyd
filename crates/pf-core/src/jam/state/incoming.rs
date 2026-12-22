@@ -9,7 +9,7 @@ use crate::jam::news::{self};
 
 use crate::jam::rules::over_limits;
 
-use super::{Effects, JamEvent, JamState, Pending, RATION_MS, SLOW, SLOW_MS, forget, same_change};
+use super::{Effects, JamEvent, JamState, Open, Pending, RATION_MS, SLOW, SLOW_MS, forget, same_change};
 
 /// How the room's refusals of a jam change begin (rules.ts jamChange and jamBatch, `LIMITS.jamEdit`, the worker's write
 /// budget; each up to its first variable part). Before the room echoes `req`, only a notice saying one of these is an
@@ -245,6 +245,15 @@ impl JamState {
             self.kept.entry(id).or_insert(None);
         }
         self.refresh(now, fx);
+    }
+
+    /// Closing `o` with ops on it still waiting: its song is kept, to tell an older room's answer to them.
+    pub(super) fn keep_left(&mut self, o: &Open) {
+        if let Some(c) = &o.confirmed
+            && self.pending.iter().any(|p| p.song == o.id)
+        {
+            self.left.insert(o.id.clone(), c.clone());
+        }
     }
 
     /// An older room's song from me is the in-flight op's ack only if it is that op's change on the song we had (a song
