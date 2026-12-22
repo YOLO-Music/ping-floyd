@@ -7,6 +7,7 @@ pub fn ice_ufrag(sdp: &str) -> Option<&str> {
 }
 
 /// The mids of the slots in which an SDP's writer sends.
+#[cfg(any(windows, target_os = "macos"))] // as `call`, its only user
 pub(crate) fn sending(sdp: &str) -> Vec<&str> {
     let sections = sdp.split("\nm=").skip(1);
     let sends = sections.filter(|s| !s.lines().any(|l| matches!(l.trim_end(), "a=recvonly" | "a=inactive")));
@@ -112,6 +113,7 @@ mod tests {
         assert_eq!(munge_opus("v=0\r\n"), "v=0\r\n");
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn sending_lists_the_slots_that_send() {
         let slot = |mid: &str, way: &str| format!("m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:{mid}\r\na={way}\r\n");
