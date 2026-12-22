@@ -934,7 +934,8 @@ impl MixerWindow {
         };
         let this = cx.weak_entity();
         let field = cx.new(|cx| {
-            TextInput::new("Strip name", "Voice, Instrument…", cx).on_submit(move |text: &str, _, cx| {
+            // as typed, so closing the settings by a click elsewhere loses nothing
+            TextInput::new("Strip name", "Voice, Instrument…", cx).on_change(move |text: &str, _, cx| {
                 let name = text.to_owned();
                 this.update(cx, |m, _| m.send(C::Name { strip: id, name })).ok();
             })
