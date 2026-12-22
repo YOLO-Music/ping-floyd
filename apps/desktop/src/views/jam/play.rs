@@ -14,6 +14,9 @@ use tokio::sync::watch;
 /// The song as the engine has it, and where its commands go (`None`: no engine, the playhead runs on the clock).
 #[derive(Default)]
 pub struct Player {
+    /// What the engine was asked, for the tests.
+    #[cfg(test)]
+    pub(super) log: std::cell::RefCell<Vec<String>>,
     engine: Option<JamHandle>,
     /// The mixer, which opens the device while a song is open.
     mixer: Option<UnboundedSender<MixerCommand>>,
@@ -291,6 +294,8 @@ impl Player {
     }
 
     fn send(&self, r: &Request) {
+        #[cfg(test)]
+        self.log.borrow_mut().push(format!("{r:?}"));
         if let Some(e) = &self.engine {
             e.send(r);
         }
