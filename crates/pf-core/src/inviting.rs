@@ -188,7 +188,7 @@ pub fn suggestions(rest: &str, near: &[Near]) -> Vec<(String, String)> {
     names.dedup();
     let typed = rest.to_lowercase();
     let mut out: Vec<(String, String)> = (names.iter())
-        .filter(|n| n.to_lowercase().starts_with(&typed))
+        .filter(|n| n.to_lowercase().starts_with(&typed) && n.to_lowercase() != typed)
         .map(|n| (format!("{n} "), (*n).to_owned()))
         .collect();
     for n in names {
@@ -196,12 +196,14 @@ pub fn suggestions(rest: &str, near: &[Near]) -> Vec<(String, String)> {
             continue;
         };
         out.extend(
-            (near.iter().filter(|r| r.may))
-                .filter(|r| r.room.starts_with(room) || r.title.to_lowercase().starts_with(room))
-                .map(|r| (format!("{n} {}", r.room), r.title.clone())),
+            (near
+                .iter()
+                .filter(|r| r.may && !r.people.iter().any(|p| same(&p.name, n))))
+            .filter(|r| r.room.starts_with(room) || r.title.to_lowercase().starts_with(room))
+            .map(|r| (format!("{n} {}", r.room), r.title.clone())),
         );
     }
-    out.retain(|(text, _)| text != rest);
+    out.retain(|(text, _)| !same(text, rest)); // all typed: Enter sends it
     out
 }
 
@@ -353,9 +355,11 @@ mod tests {
     fn suggests_accounts_then_rooms() {
         let of = |t: &str| suggestions(t, &rooms()).into_iter().map(|s| s.0).collect::<Vec<_>>();
         assert_eq!(of("b"), ["Bob ", "bobby "]);
+        assert_eq!(of("bob"), ["bobby "], "typed whole: Enter sends it");
         assert_eq!(of("g"), [""; 0], "guests get a link");
         assert_eq!(of("Mary Ann a"), ["Mary Ann attic"]);
-        assert_eq!(of("Mary Ann the"), ["Mary Ann den"], "by its title");
+        assert_eq!(of("Cat the"), ["Cat den"], "by its title");
+        assert_eq!(of("Mary Ann the"), [""; 0], "they're in it");
         assert_eq!(of("bob clu"), [""; 0], "only where you may");
     }
 

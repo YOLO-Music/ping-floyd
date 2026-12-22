@@ -102,8 +102,7 @@ impl Shell {
     }
 
     fn invite(&mut self, plan: Plan, cx: &mut Context<Self>) {
-        self.notice = None;
-        self.info = Some(format!("Inviting {} to {}…", plan.name, plan.title));
+        self.notice = Some(format!("Inviting {} to {}…", plan.name, plan.title));
         let step = self.inviting.inviter.start(plan);
         self.invite_step(step, cx);
     }
@@ -116,10 +115,9 @@ impl Shell {
             Step::Send(room, c) => self.lite_send(&room, *c),
             Step::Done(text) => {
                 self.announcer.say(&text);
-                self.info = Some(text);
+                self.notice = Some(text);
             }
             Step::Failed(why) => {
-                self.info = None;
                 self.announcer.say(&why);
                 self.notice = Some(why);
             }
@@ -231,7 +229,7 @@ impl Shell {
                 .aria_label("Invite")
                 .occlude()
                 .absolute()
-                .bottom_4()
+                .bottom(gpui::rems(88. / 16.)) // over the message box, not on it
                 .right_4()
                 .w(gpui::rems(300. / 16.))
                 .p_3()

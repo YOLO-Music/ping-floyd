@@ -349,10 +349,11 @@ impl App {
             commands,
             mut room,
             mut chat,
+            mut people,
+            mut events,
             calls,
             files,
             jam,
-            ..
         } = core;
         let _ = commands.send(c);
         let mut notify = self.notify.lite(req_url);
@@ -366,14 +367,57 @@ impl App {
                 tell(&cb, "lite", &v);
             }
         });
+        // who you could invite elsewhere, and what it says of invites (#547)
+        let (cb, roster) = (on_update.clone(), people.clone());
+        spawn_local(async move {
+            while people.changed().await.is_ok() {
+                let near = pf_core::inviting::near_people(&people.borrow_and_update());
+                tell(&cb, "lite", &serde_json::json!({ "people": near }));
+            }
+        });
+        let cb = on_update.clone();
+        spawn_local(async move {
+            while let Some(e) = events.recv().await {
+                match e {
+                    pf_core::Event::InviteAnswer { who, error } => {
+                        tell(
+                            &cb,
+                            "lite",
+                            &serde_json::json!({ "answer": { "who": who, "error": error } }),
+                        );
+                    }
+                    pf_core::Event::Invited { from, room } => {
+                        let by = (roster.borrow().members.iter())
+                            .find(|p| p.id == from && !p.is_me)
+                            .map(|p| (p.who.clone(), p.name.clone()));
+                        if let Some((who, name)) = by {
+                            tell(
+                                &cb,
+                                "lite",
+                                &serde_json::json!({ "invited": { "who": who, "name": name, "room": room } }),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
         // its name and picture, for the rail; and a room that refused a lite join (a changed password, a ban) goes back
         // to being a plain saved room
         spawn_local(async move {
             while room.changed().await.is_ok() {
                 let (phase, look) = {
                     let v = room.borrow_and_update();
-                    (v.phase.clone(), serde_json::json!({ "name": v.name, "pic": v.pic }))
+                    (
+                        v.phase.clone(),
+                        serde_json::json!({ "name": v.name, "pic": v.pic, "may": v.may_invite }),
+                    )
                 };
+                tell(
+                    &on_update,
+                    "lite",
+                    &serde_json::json!({ "joined": matches!(phase, pf_core::Phase::Joined), "may": look["may"] }),
+                );
                 if matches!(phase, pf_core::Phase::Joined) {
                     tell(&on_update, "lite", &serde_json::json!({ "look": look }));
                 }
@@ -684,6 +728,13 @@ impl Lite {
     /// Leaves the room.
     pub fn leave(&self) {
         let _ = self.commands.send(Command::Leave);
+    }
+
+    /// Sends it a command, as the page's `send` does.
+    pub fn send(&self, command: &str) -> Result<(), JsError> {
+        let c: Command = serde_json::from_str(command).map_err(|e| JsError::new(&e.to_string()))?;
+        let _ = self.commands.send(c);
+        Ok(())
     }
 
     /// Marks every channel and conversation with unread read (the rail's Mark as read for a room in the background).

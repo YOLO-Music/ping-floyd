@@ -13,7 +13,7 @@ pub enum Tone {
 
 #[must_use]
 pub fn tone(text: &str) -> Tone {
-    const INFO_STARTS: [&str; 7] = [
+    const INFO_STARTS: [&str; 10] = [
         "Reminder: ",
         "Saved for later",
         "Reconnected to a new session",
@@ -21,6 +21,9 @@ pub fn tone(text: &str) -> Tone {
         "Everyone banned can join again",
         "Access given.",
         "Their access is removed.",
+        "Invite link copied.",
+        "Invite link to ",
+        "Inviting ",
     ];
     // how the room's own announcements end
     const INFO_ENDS: [&str; 8] = [
@@ -55,6 +58,7 @@ pub fn tone(text: &str) -> Tone {
         || INFO_ENDS.iter().any(|p| text.ends_with(p))
         // a scheduled jam's reminder
         || text.contains(" starts in ") && text.contains(" min")
+        || text.contains(" is invited to ")
         || announced
     {
         Tone::Info
@@ -79,6 +83,10 @@ mod tests {
             "Ada banned Bea.",
             "Ada let only admins give access to the room.",
             "Access given.",
+            "Invite link copied. It works once, for a week.",
+            "Invite link to The den copied (address: den).",
+            "Inviting Bea to den…",
+            "Bea is invited to den.",
             "Ada added #riffs.",
             "Ada deleted 🔊 lounge.",
             "Ada cleared the topic of #general.",

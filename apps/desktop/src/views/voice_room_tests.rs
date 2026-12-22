@@ -315,7 +315,12 @@ fn an_invite_to_the_calls_room_is_that_rooms_whatever_is_on_screen(cx: &mut Test
             s.saved.set_look("room-b", Some("Studio B"), None).unwrap();
             s.back_to_voice(cx);
             s.room_event(Some(&url("room-b")), Event::InviteLink(link.into()), cx);
-            assert!(s.info.as_deref().unwrap().starts_with("Invite link to Studio B copied"));
+            assert!(
+                s.notice
+                    .as_deref()
+                    .unwrap()
+                    .starts_with("Invite link to Studio B copied")
+            );
         })
         .unwrap();
 }
@@ -462,7 +467,7 @@ fn an_invite_asks_the_room_first_then_tells_them_where_you_see_them(cx: &mut Tes
     h.window
         .update(cx, |s, _, cx| {
             s.room_event(Some(&url("room-b")), answer(None), cx);
-            assert_eq!(s.info.as_deref(), Some("cat is invited to room-a."));
+            assert_eq!(s.notice.as_deref(), Some("cat is invited to room-a."));
             // refused: the reason, and no invite
             s.run_slash("/invite cat room-a", None, cx);
             s.room_event(

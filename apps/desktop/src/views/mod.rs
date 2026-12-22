@@ -376,7 +376,7 @@ pub struct Shell {
     adding: bool,
     /// The room we are leaving for, while it connects (the room view's "Connecting to …" pill).
     switching: Option<String>,
-    /// A line that is not a problem ("Invite link copied").
+    /// A line that is not a problem, for the join screen and Settings (a room shows `notice`).
     info: Option<String>,
     /// A password we asked the room to change to, kept once it says it did.
     new_password: Option<String>,

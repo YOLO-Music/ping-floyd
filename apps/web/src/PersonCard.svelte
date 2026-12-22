@@ -8,6 +8,7 @@
   import Delay from './Delay.svelte';
   import DelayGraph from './DelayGraph.svelte';
   import Faders from './Faders.svelte';
+  import { inviting, roomsFor, inviteTo, setBlocked } from './inviting.svelte.js';
 
   const card = $derived(ui.card);
   const live = $derived(core.people.members.find((m) => m.id === card.id) ?? card); // the roster is replaced on every update
@@ -34,6 +35,7 @@
     notice(`Ringing ${card.name}…`, true);
   }
   const close = () => (ui.card = null);
+  const rooms = $derived(roomsFor(live)); // Invite to… (#547): where you may invite and they aren't
 </script>
 
 {#if card}
@@ -56,8 +58,20 @@
         {#if !card.isMe}<button class="primary" onclick={() => message(card)}>Message</button>{/if}
         {#if canRing}<button class="ring-btn" disabled={waiting} onclick={ring}><Icon name="bell" /> {waiting ? 'Ringing…' : 'Ring'}</button>{/if}
         {#if me()?.admin && inVoice}<button onclick={() => (send('admin', { do: 'disconnect', id: card.id }), close())}>Disconnect from voice</button>{/if}
+        {#if inviting.blocked[live.who]}<button onclick={() => setBlocked(live.who, live.name, false)}>Unblock invites</button>{/if}
         <button onclick={close}>Close</button>
       </div>
+      {#if rooms.length}
+        <div class="chips-row invite-to" role="group" aria-label="Invite to">
+          <span class="hint">Invite to</span>
+          {#each rooms as [room, title] (room)}<button class="chip" title={room} onclick={() => (inviteTo(live, room), close())}>{title}</button>{/each}
+        </div>
+      {/if}
     </div>
   </Sheet>
 {/if}
+
+<style>
+  .invite-to { align-items: center; justify-content: center; }
+  .invite-to .hint { padding: 0; }
+</style>
