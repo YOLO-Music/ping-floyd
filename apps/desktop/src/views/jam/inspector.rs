@@ -304,7 +304,7 @@ impl JamView {
                     .flex_1() // never below its buttons: a short window takes from the fader
                     .gap_1()
                     .child(muted("Plays for"))
-                    .children(picker.map(|p| p.w_full()))
+                    .children(picker.map(Styled::w_full))
                     .child(muted(says)),
             )
             .child(pan_row())
