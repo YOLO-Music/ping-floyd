@@ -143,6 +143,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.invite_asked = false;
         self.ghost_timer = None;
         self.signals_lost = false;
+        self.watch_again.clear();
         self.lost_dms.clear();
         self.voice_back = None;
         self.jam_voice_timer = None;

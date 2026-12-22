@@ -197,7 +197,7 @@ pub struct TileVm {
     pub initial: String,
     pub color: u32,
     /// Their profile picture (a `data:` URL), drawn instead of the letter when it decodes.
-    pub pic: Option<String>,
+    pub pic: Option<std::sync::Arc<str>>,
     pub speaking: bool,
     /// Their status dot on the avatar (Online, Idle, Do Not Disturb).
     pub shown: Shown,

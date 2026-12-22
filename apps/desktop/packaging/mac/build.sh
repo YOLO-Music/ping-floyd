@@ -4,7 +4,8 @@
 # Usage: apps/desktop/packaging/mac/build.sh <version> [extra cargo build args]
 #   ARCHS=aarch64 for a quick one-arch local build. Without Xcode's Metal toolchain, pass
 #   --features gpui_platform/runtime_shaders (CI's runners have the toolchain).
-# Needs: the rustup targets for each arch, and vpk (`dotnet tool install -g vpk`). Output: target/pkg-mac/
+# Needs: the rustup targets for each arch, vpk (`dotnet tool install -g vpk`) and cargo-about (../notices.sh).
+# Output: target/pkg-mac/
 # With MAC_SIGN_P12 (base64 .p12 from scripts/mac-sign-cert.sh) and MAC_SIGN_PASSWORD, it signs with today's self-signed
 # "Ping Floyd Signing" certificate: one designated requirement for every build, so macOS keeps the mic/camera/screen
 # grants across updates, and the app takes only updates signed alike (src/update/velopack.rs). Without them: ad-hoc.
@@ -12,26 +13,30 @@ set -euo pipefail
 version=${1:?usage: build.sh <version, e.g. 0.0.1> [cargo args]}; shift
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../../.." && pwd)
-out=$root/target/pkg-mac
-rm -rf "$out" && mkdir -p "$out/bin" "$out/dmg"
+out=$root/target/pkg-mac built=${CARGO_TARGET_DIR:-target}
+# vpk takes this half-made .app as it is: what isn't a program must be in Resources, or an update breaks the signature
+bundle=$out/in/PingFloydNext.app
+rm -rf "$out" && mkdir -p "$out/dmg" "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 # The key reaches no child process (cargo's build scripts, vpk): unexported, only `security` gets it.
 p12=${MAC_SIGN_P12:-} p12pw=${MAC_SIGN_PASSWORD:-}
 unset MAC_SIGN_P12 MAC_SIGN_PASSWORD
 cd "$root"
 
 archs=${ARCHS:-aarch64 x86_64}
-bins=() engines=()
+bins=() engines=() triples=()
 for arch in $archs; do
   cargo build --release --locked -p pf-desktop --target "$arch-apple-darwin" "$@"
   # The audio engine's own process (#947), beside the app in Contents/MacOS: its child, so macOS counts its mic use
   # as the app's (NSMicrophoneUsageDescription), and vpk signs it with the app's identity and entitlements.
   cargo build --release --locked -p pf-engine --target "$arch-apple-darwin"
-  bins+=("target/$arch-apple-darwin/release/pf-desktop")
-  engines+=("target/$arch-apple-darwin/release/pf-engine")
+  bins+=("$built/$arch-apple-darwin/release/pf-desktop")
+  engines+=("$built/$arch-apple-darwin/release/pf-engine")
+  case $arch in aarch64) triples+=(mac-arm64-release) ;; x86_64) triples+=(mac-x64-release) ;; esac
 done
-lipo -create -output "$out/bin/pf-desktop" "${bins[@]}"
-lipo -create -output "$out/bin/pf-engine" "${engines[@]}"
-sed "s/VERSION/$version/g" "$here/Info.plist" > "$out/Info.plist"
+lipo -create -output "$bundle/Contents/MacOS/pf-desktop" "${bins[@]}"
+lipo -create -output "$bundle/Contents/MacOS/pf-engine" "${engines[@]}"
+sed "s/VERSION/$version/g" "$here/Info.plist" > "$bundle/Contents/Info.plist"
+"$here/../notices.sh" "$bundle/Contents/Resources/THIRD-PARTY-NOTICES.txt" "${triples[@]}"
 
 # The certificate goes into a temp keychain of our own, kept off the search list.
 identity=- keychain=()
@@ -58,8 +63,8 @@ fi
 # Identity "-" is ad-hoc (codesign -s -). Either way the hardened runtime, as today's app; vpk signs its UpdateMac helper
 # and the whole .app (--deep), so helpers inside get the same identity. The bundle id comes from Info.plist.
 vpk pack --packId PingFloydNext --packVersion "$version" --packTitle "Ping Floyd Next" \
-  --plist "$out/Info.plist" --mainExe pf-desktop --signAppIdentity "$identity" ${keychain[@]+"${keychain[@]}"} \
-  --signEntitlements "$here/next.entitlements" --noInst --packDir "$out/bin" --outputDir "$out/releases"
+  --mainExe pf-desktop --signAppIdentity "$identity" ${keychain[@]+"${keychain[@]}"} \
+  --signEntitlements "$here/next.entitlements" --noInst --packDir "$bundle" --outputDir "$out/releases"
 
 # The DMG holds the same .app vpk packed (with its updater inside), plus an Applications link to drag onto.
 ditto -x -k "$out/releases/PingFloydNext-osx-Portable.zip" "$out/dmg"
@@ -81,6 +86,9 @@ for code in "$app" "$app/Contents/MacOS/pf-engine"; do # the engine opens the de
   if grep -q allow-dyld <<<"$ents"; then echo "DYLD variables must stay blocked" >&2; exit 1; fi
   if [ "$identity" != - ]; then grep -q 'certificate leaf = H"' <<<"$(codesign -d -r- "$code" 2>&1)"; fi
 done
+# The third-party notices (#983), in the DMG's app and the update package alike.
+grep -q '^FFmpeg (LGPL' "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+grep -q 'Resources/THIRD-PARTY-NOTICES.txt' <<<"$(unzip -Z1 "$out/releases/"*-full.nupkg)"
 # It starts from the bundle: no arguments is a usage error, not a crash or a missing library.
 started=$("$app/Contents/MacOS/pf-engine" 2>&1 || true)
 grep -q -- '--shm is required' <<<"$started" || { echo "pf-engine didn't start: $started" >&2; exit 1; }

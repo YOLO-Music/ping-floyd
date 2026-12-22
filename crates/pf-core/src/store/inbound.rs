@@ -63,12 +63,13 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.event(Event::Key(key));
             }
             ServerMsg::Offline { who, name, pic, seen } => {
+                let pic = pic.map(Into::into);
                 self.offline.insert(who.clone(), OfflineVm { who, name, pic, seen });
                 self.paint_people();
             }
             ServerMsg::Avatar { id, pic } => {
                 match pic {
-                    Some(p) => self.pics.insert(id, p),
+                    Some(p) => self.pics.insert(id, p.into()),
                     None => self.pics.remove(&id),
                 };
                 self.paint_people();
@@ -304,6 +305,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             let unsent = self.unsent(&id);
             let (key, lite) = (self.room.key.clone(), self.room.lite);
             self.raw.clear();
+            self.watch_again.clear();
             self.mine.clear();
             self.pics.clear();
             self.profiles.clear();
@@ -460,7 +462,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         // ids are the welcome's keys; one that isn't a number is no member of ours
         let by_id = |k: String| k.parse().ok().map(MemberId);
         self.pics
-            .extend(f.pics.into_iter().filter_map(|(k, v)| Some((by_id(k)?, v))));
+            .extend(f.pics.into_iter().filter_map(|(k, v)| Some((by_id(k)?, v.into()))));
         self.profiles
             .extend(f.profiles.into_iter().filter_map(|(k, v)| Some((by_id(k)?, v))));
         self.accounts = f.offline.is_some();
@@ -472,7 +474,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 let vm = OfflineVm {
                     who: o.who,
                     name: o.name,
-                    pic: o.pic,
+                    pic: o.pic.map(Into::into),
                     seen: o.seen,
                 };
                 (vm.who.clone(), vm)
@@ -501,7 +503,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 ch
             })
             .collect();
-        self.typing.retain(|((_, c), _)| names.contains(c));
+        // a song's chat isn't in the room's list
+        self.typing
+            .retain(|((_, c), _)| names.contains(c) || c.starts_with("jam:"));
         for n in names {
             self.recount(n);
         }
