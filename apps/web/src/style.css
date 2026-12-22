@@ -212,7 +212,7 @@ input[type='range'] { accent-color: var(--accent); }
 .sheet::backdrop { background: rgba(0, 0, 0, 0.5); }
 .sheet-body { max-height: inherit; overflow-y: auto; padding: 8px; }
 .grip { display: none; }
-.jams .empty, .schedule .empty, .songs .empty { padding: 0 8px; }
+.jams .empty, .schedule .empty, .songs .empty, .search ~ .empty { padding: 0 8px; }
 .rows { display: grid; }
 .rows button { text-align: left; background: none; min-height: var(--tap); }
 .rows button:hover { background: var(--raised); }
@@ -227,6 +227,7 @@ input[type='range'] { accent-color: var(--accent); }
 .gif-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px; padding: 4px 8px; }
 .gif-pick { padding: 0; overflow: hidden; aspect-ratio: 1; background: var(--bg-3); }
 .gif-pick img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.gif-pick .sticker { margin: 0 auto; }
 .more-gifs { width: 100%; margin-top: 8px; min-height: var(--tap); }
 .pic.gif { margin-top: 2px; }
 .person-card { display: grid; justify-items: center; gap: 8px; padding: 8px; text-align: center; }
