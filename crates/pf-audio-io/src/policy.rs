@@ -114,9 +114,15 @@ fn named<'a>(label: &str, names: impl Iterator<Item = &'a str>) -> Option<&'a st
         .strip_prefix("Default - ")
         .or_else(|| label.strip_prefix("Communications - "))
         .unwrap_or(label);
-    names
-        .filter(|n| !n.is_empty() && label.contains(n))
-        .max_by_key(|n| n.len())
+    // the browser adds only a " (046d:0ab7)" after it: a longer name is another device's
+    let is = |n: &str| (label.strip_prefix(n)).is_some_and(|rest| rest.is_empty() || rest.starts_with(" ("));
+    names.filter(|n| !n.is_empty() && is(n)).max_by_key(|n| n.len())
+}
+
+/// An input saved as the system's default ("Default - Microphone (Yeti)", "default"): it follows the default.
+#[must_use]
+pub fn is_default(label: &str) -> bool {
+    label == "default" || label.starts_with("Default - ")
 }
 
 /// Which device a Low latency strip opens.
@@ -129,9 +135,10 @@ pub enum Pick<'a> {
 }
 
 /// The device for a strip whose input is `label` (Windows): an ASIO driver matching it, else that
-/// very input through Windows audio, else an ASIO driver matching one of `others`, else the first;
-/// with no driver at all, another input's endpoint, else the first. `windows` is Windows audio's
-/// capture endpoints.
+/// very input through Windows audio, else nothing: friends never get another mic than the one named.
+/// An empty label (nothing picked yet) or the system's default ([`is_default`]; pass the default's own name
+/// where it's known) takes an ASIO driver matching one of `others`, else the first; with no driver at all,
+/// another input's endpoint, else the first. `windows` is Windows audio's capture endpoints.
 #[must_use]
 pub fn device_for<'a>(
     label: &str,
@@ -148,6 +155,9 @@ pub fn device_for<'a>(
     }
     if let Some(d) = own(label) {
         return Some(Pick::WindowsAudio(d));
+    }
+    if !label.is_empty() && !is_default(label) {
+        return None;
     }
     if !asio.is_empty() {
         return asio_for(label, asio, others).map(Pick::Asio);

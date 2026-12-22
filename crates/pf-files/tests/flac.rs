@@ -1,6 +1,6 @@
 //! The FLAC writer, read back by another decoder (claxon, which checks both CRCs): the 24-bit samples it was given,
 //! clamped and rounded, for every subframe kind and block size code.
-use pf_files::{Error, flac_bytes};
+use pf_files::{Error, dither, flac_bytes, flac_bytes_16};
 
 /// What the file should hold: clamped, NaN as 0, rounded half up as the WAV writer does.
 fn pcm24(x: f32) -> i32 {
@@ -58,6 +58,29 @@ fn flac_reads_back_as_24_bit() {
     for n in [1, 17, 200, 256, 257, 4096] {
         read_back(&[sine(n, 0.03), sine(n, 0.07)], 48000);
     }
+}
+
+#[test]
+fn a_16_bit_flac_is_within_its_dither_and_about_half_the_size() {
+    let mut s = 1u32;
+    let music: Vec<f32> = (0..48_000)
+        .map(|i| {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (i as f32 * 0.02).sin() * 0.5 + (s >> 8) as f32 / 8_388_608.0 * 0.01
+        })
+        .collect();
+    let two = [music.clone(), vec![1.0; 48_000]];
+    let bytes = flac_bytes_16(&two, 48_000, &mut dither()).unwrap();
+    let mut flac = claxon::FlacReader::new(&bytes[..]).unwrap();
+    assert_eq!(flac.streaminfo().bits_per_sample, 16);
+    let got: Vec<i32> = flac.samples().map(Result::unwrap).collect();
+    for (pair, x) in got.chunks(2).zip(&music) {
+        assert!((f64::from(pair[0]) - f64::from(*x) * 32_767.0).abs() <= 1.5);
+        assert!((32_766..=32_767).contains(&pair[1]), "full scale never wraps");
+    }
+    let whole = flac_bytes(&[&music, &music], 48_000).unwrap().len();
+    let half = flac_bytes_16(&[&music, &music], 48_000, &mut dither()).unwrap().len();
+    assert!(half * 100 < whole * 65, "{half} of {whole}");
 }
 
 #[test]

@@ -983,6 +983,33 @@ fn a_driver_reset_reopens_by_itself() {
     assert!((call_peak(&mut reader, Duration::from_millis(300)) - TONE).abs() < 0.01);
 }
 
+/// #1375's review: a named input that isn't plugged in is refused, whatever the app believes; never another mic.
+#[test]
+fn a_named_input_that_isnt_there_is_refused() {
+    let (client, notices, mut reader) = start("gone", &[]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    client.send(&Request::OpenInput {
+        input: InputPick {
+            label: "Microphone (Yeti)".into(),
+            others: vec!["Null (test)".into()],
+            backend: BackendKind::Null,
+            output: None,
+            shared: true,
+            browser_mics: Vec::new(),
+            friends_output: String::new(),
+            sample_rate: 48_000,
+            buffer: 128,
+            inputs: 2,
+            outputs: 2,
+        },
+    });
+    let refused = |n: &Notice| matches!(n, Notice::Engine(EngineEvent::Failed { what, reason, .. }) if what == "open" && reason.contains("isn't plugged in"));
+    wait_for(&notices, Duration::from_secs(10), refused);
+    assert_eq!(call_peak(&mut reader, Duration::from_millis(300)), 0.0);
+}
+
 /// A Low latency strip's input opened by the policy: the null list stands in for Windows audio's endpoints, and
 /// the label names the input as the app lists it.
 #[test]
@@ -2146,8 +2173,41 @@ fn a_send_turned_off_while_a_strip_loads_never_reaches_friends() {
         ],
     });
     std::thread::sleep(Duration::from_millis(100));
-    client.send(&Request::Mix { strip: 1, mix: off });
+    for mix in [off, strip(vec![]).mix, off] {
+        client.send(&Request::Mix { strip: 1, mix });
+    }
     assert_eq!(call_peak(&mut reader, Duration::from_millis(1_200)), 0.0);
+}
+
+/// #1375's review: a Mute pressed while another strip's plug-in loads takes the strip off the call at once, also when
+/// the new layout moved it.
+#[test]
+fn a_mute_while_a_strip_loads_is_heard_at_once() {
+    let (client, notices, mut reader) = start("mutenow", &["--test-inserts"]);
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), opened);
+    let mut other = strip(vec![Some(test_plugin("slow-load", &[]))]);
+    other.input = InputSpec::Mono(1);
+    client.send(&Request::Strips {
+        strips: vec![other, strip(vec![])],
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    let _ = call_peak(&mut reader, Duration::from_millis(20));
+    assert!(
+        call_peak(&mut reader, Duration::from_millis(50)) > 0.2,
+        "the running layout plays on"
+    );
+    let mut mute = strip(vec![]).mix;
+    mute.mute = true;
+    client.send(&Request::Mix { strip: 1, mix: mute });
+    std::thread::sleep(Duration::from_millis(60));
+    let _ = call_peak(&mut reader, Duration::from_millis(20));
+    // 250 of the load's 600 ms are gone: silent before it ends, and after
+    assert_eq!(call_peak(&mut reader, Duration::from_millis(150)), 0.0);
+    assert_eq!(call_peak(&mut reader, Duration::from_millis(1_000)), 0.0);
 }
 
 /// "In sync (+N ms)": the app hears how late the song goes into the call, on opening and again once measured.
@@ -2216,7 +2276,16 @@ fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
     let mut off = one("abort");
     off.slots[0].as_mut().unwrap().bypass = true;
     client.send(&Request::Strips {
-        strips: vec![one("echo"), one("abort"), one("hang-audio"), one("no-such"), off],
+        strips: vec![
+            one("echo"),
+            one("abort"),
+            one("hang-audio"),
+            one("no-such"),
+            off,
+            one("late"),
+            one("fails"),
+            one("hiss"),
+        ],
     });
     let pid = client.engine_pid();
     let jam = client.jam();
@@ -2225,16 +2294,27 @@ fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
     let never = AtomicBool::new(false);
     // 1.5 loud: raw floats, so nothing clips on the way
     let audio = [vec![1.5f32; 10_000], vec![-0.5f32; 10_000]];
-    let run = |k: usize, tail: u64, cancel: &AtomicBool| jam.rack(k).unwrap().render(&audio, tail, &dir, cancel);
+    let run = |k: usize, tail: u64, cancel: &AtomicBool| jam.rack(k).unwrap().render(audio.clone(), tail, &dir, cancel);
 
     let [l, r] = run(0, 480_000, &never).unwrap().unwrap();
     assert_eq!(l.len(), 14_800, "the echo's 100 ms, not the silence after it");
     assert_eq!((l[0], r[0]), (1.5, -0.5));
     assert_eq!((l[9_999], r[9_999]), (2.25, -0.75));
     assert_eq!((l[14_799], r[14_799]), (0.75, -0.25));
+    let [l, _] = run(7, 480_000, &never).unwrap().unwrap();
+    assert_eq!(l.len(), 34_000, "the echo's half second, not 10 s of the amp's hiss");
     let [l, _] = run(0, 0, &never).unwrap().unwrap();
     assert_eq!(l.len(), 10_000, "no tail (a Cycle)");
 
+    // its latency came only while it ran: set up again and run again, in time from the start
+    let step = [(0..10_000).map(|i| i as f32).collect::<Vec<f32>>(), vec![0.0; 10_000]];
+    let [l, _] = (jam.rack(5).unwrap().render(step, 0, &dir, &never)).unwrap().unwrap();
+    assert_eq!((l.len(), l[0], l[100]), (10_000, 64.0, 164.0));
+
+    assert_eq!(
+        run(6, 0, &never).unwrap_err(),
+        "fails stopped working partway, so part of it is silent"
+    );
     assert_eq!(run(1, 0, &never).unwrap_err(), "a plug-in crashed");
     assert!(run(3, 0, &never).unwrap_err().starts_with("no-such won't load"));
 

@@ -251,6 +251,29 @@ fn a_refusal_stops_the_move_and_puts_the_file_back() {
 }
 
 #[test]
+fn an_import_for_a_song_closed_since_is_never_put_on_another() {
+    let d = dir("other-song");
+    let mut jam = open(&d, &song(stored()));
+    let fx = jam.command(
+        JamCmd::Import {
+            song: "s0".into(),
+            path: d.join("Mixdown.flac"),
+            ext: "flac".into(),
+            name: "Mixdown".into(),
+            start: 0.0,
+            length: 4800.0,
+            track: None,
+        },
+        2,
+    );
+    assert!(move_asks(&fx).is_empty());
+    assert_eq!(
+        jam.vm().status.as_deref(),
+        Some("Mixdown wasn't added: its song was closed first.")
+    );
+}
+
+#[test]
 fn a_refused_take_offers_its_file_then_goes_on_discard() {
     let d = dir("discard");
     let mut jam = open(&d, &song(stored()));
@@ -259,6 +282,7 @@ fn a_refused_take_offers_its_file_then_goes_on_discard() {
     std::fs::write(&take, b"RIFF").unwrap();
     let fx = jam.command(
         JamCmd::Import {
+            song: "s1".into(),
             path: take.clone(),
             ext: "wav".into(),
             name: "t1".into(),

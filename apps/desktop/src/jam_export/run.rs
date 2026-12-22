@@ -15,13 +15,15 @@ use tokio::sync::mpsc;
 
 use super::decode::load;
 
-/// What you hear beside the song itself: your racks and your Dry flips.
+/// What you hear beside the song itself: your racks, your Dry flips and your solo.
 #[derive(Clone, Default)]
 pub struct Heard {
     /// The inserts each track plays through (its id as JSON text).
     pub racks: Vec<(String, Rack)>,
     /// The regions playing their dry copy (ids).
     pub dry: Vec<Value>,
+    /// Your solo (track ids): the mixdown plays only those.
+    pub solo: Vec<Value>,
 }
 
 /// What an Export was asked to do.
@@ -30,7 +32,6 @@ pub struct Ask {
     pub jobs: Vec<Job>,
     pub from: u64,
     pub to: u64,
-    pub solo: Vec<Value>,
     pub heard: Heard,
     /// The inserts' tails ring on past `to`, up to 10 s (the song); a Cycle is cut at its end.
     pub tail: bool,
@@ -82,22 +83,42 @@ pub fn start(ask: Ask, dest: Dest, tx: mpsc::UnboundedSender<Note>) {
     });
 }
 
-/// A folder for the inserts' files, gone with it.
-struct Scratch(PathBuf);
+/// A folder for the inserts' files (`<jam>/export/<n>`), gone with it. `<n>.lock` beside it is locked meanwhile, so
+/// another copy of the app never clears it.
+struct Scratch {
+    dir: PathBuf,
+    _lock: std::fs::File,
+}
 
 impl Scratch {
-    fn new() -> std::io::Result<Self> {
+    fn new(jam: &Path) -> std::io::Result<Self> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let n = NEXT.fetch_add(1, Relaxed);
-        let dir = std::env::temp_dir().join(format!("pf-export-{}-{n}", std::process::id()));
+        let base = jam.join("export");
+        std::fs::create_dir_all(&base)?;
+        let dir = base.join(format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed)));
+        let lock = std::fs::File::create(dir.with_extension("lock"))?;
+        lock.lock()?;
         std::fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
+        Ok(Self { dir, _lock: lock })
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0); // the system's temp folder: swept in time if it can't go now
+        let _ = std::fs::remove_dir_all(&self.dir); // what can't go now goes at the next launch
+        let _ = std::fs::remove_file(self.dir.with_extension("lock"));
+    }
+}
+
+/// At launch: what an Export left when the app quit under it goes; one that runs in another copy of the app stays.
+pub(super) fn clear_scratch(jam: &Path) {
+    for f in std::fs::read_dir(jam.join("export")).into_iter().flatten().flatten() {
+        let lock = f.path();
+        let ours = lock.extension().is_some_and(|e| e == "lock");
+        if ours && std::fs::File::open(&lock).is_ok_and(|f| f.try_lock().is_ok()) {
+            let _ = std::fs::remove_dir_all(lock.with_extension(""));
+            let _ = std::fs::remove_file(&lock);
+        }
     }
 }
 
@@ -108,95 +129,29 @@ fn work(
     tx: &mpsc::UnboundedSender<Note>,
     saved: &mut Vec<PathBuf>,
 ) -> anyhow::Result<Option<bool>> {
-    let scratch = Scratch::new()?;
-    let mut audio: HashMap<String, Vec<Vec<f32>>> = HashMap::new();
+    let scratch = Scratch::new(&ask.dir)?;
     let mut clipped = false;
     let n = ask.jobs.len();
     for (k, job) in ask.jobs.iter().enumerate() {
-        audio.clear(); // a stem decodes only its own track's files: not every track's held to the last stem
         let of = if n > 1 {
             format!("stem {} of {n}: ", k + 1)
         } else {
             String::new()
         };
-        let _ = tx.send(Note::Doing(format!("Exporting {of}mixing…")));
-        let mut p = parts_dry(
-            &ask.song,
-            job.only.as_ref(),
-            &ask.solo,
-            &ask.heard.dry,
-            ask.from,
-            ask.to,
-        );
-        for piece in p.iter_mut().flat_map(|(_, v)| v) {
-            if ask.cancel.load(Relaxed) {
-                return Ok(None);
-            }
-            // flipped to Dry: its dry copy, where this computer has one (else the take, as it plays)
-            let dry = (piece.dry_take.as_deref())
-                .and_then(|k| dry_file(&ask.dir, k, "flac"))
-                .filter(|f| f.exists());
-            if dry.is_some() {
-                piece.blob = format!("dry/{}", piece.dry_take.as_deref().unwrap_or_default());
-            }
-            if !audio.contains_key(&piece.blob) {
-                let ext = piece.ext.as_deref().unwrap_or("flac");
-                let file = dry
-                    .or_else(|| cache_file(&ask.dir, &piece.blob, ext))
-                    .ok_or_else(|| anyhow::anyhow!("a take has a bad name"))?;
-                let a = load(&file).map_err(|e| anyhow::anyhow!("a take couldn't load ({e})"))?;
-                audio.insert(piece.blob.clone(), a);
-            }
-        }
-        let (mut song, mut to) = (Arc::clone(&ask.song), ask.to);
-        for (i, pieces) in &mut p {
-            let track = &ask.song["tracks"][*i];
-            let id = track["id"].to_string();
-            let Some((_, rack)) = ask.heard.racks.iter().find(|r| r.0 == id) else {
-                continue;
-            };
-            let name = track["name"].as_str().unwrap_or("a track");
-            let _ = tx.send(Note::Doing(format!("Exporting {of}{name}'s effects…")));
-            // the track alone into its inserts, before its volume and pan, as the engine plays it
-            let mut alone = track.clone();
-            (alone["gain"], alone["pan"]) = (json!(1), json!(0));
-            let alone = json!({ "tracks": [alone] });
-            let into = render(&alone, &[(0, std::mem::take(pieces))], ask.from, ask.to, |x| {
-                audio.get(&x.blob).map(Vec::as_slice)
-            })?;
-            let tail = if ask.tail {
-                MAX_TAIL.min(MAX.saturating_sub(ask.to - ask.from))
-            } else {
-                0
-            };
-            let wet = (rack.render(&into, tail, &scratch.0, &ask.cancel))
-                .map_err(|e| anyhow::anyhow!("{name}'s effects: {e}"))?;
-            let Some(wet) = wet else { return Ok(None) };
-            let length = wet[0].len() as u64;
-            to = to.max(ask.from + length);
-            let blob = format!("wet/{i}");
-            audio.insert(blob.clone(), wet.into());
-            *pieces = vec![Played {
-                blob,
-                ext: None,
-                start: ask.from as f64,
-                at: 0.0,
-                length: length as f64,
-                gain: 1.0,
-                fade_in: 0.0,
-                fade_out: 0.0,
-                dry_take: None,
-            }];
-            Arc::make_mut(&mut song)["tracks"][*i]["stereo"] = json!(true); // what the inserts gave
-        }
-        let channels = render(&song, &p, ask.from, to, |x| audio.get(&x.blob).map(Vec::as_slice))?;
-        let _ = tx.send(Note::Doing(format!("Exporting {of}saving…")));
+        let say = |t: String| {
+            let _ = tx.send(Note::Doing(format!("Exporting {of}{t}")));
+        };
+        say("mixing…".into());
+        let Some(channels) = mix(ask, job, &scratch, &say)? else {
+            return Ok(None);
+        };
+        say("saving…".into());
         let mut pc = None;
         let (bytes, c) = encode(channels, ask.format, ask.normalize, &mut |f| {
             let now = (f * 10.0).floor() as u32 * 10; // every 10%
             if pc != Some(now) {
                 pc = Some(now);
-                let _ = tx.send(Note::Doing(format!("Exporting {of}encoding MP3… {now}%")));
+                say(format!("encoding MP3… {now}%"));
             }
         })?;
         if ask.cancel.load(Relaxed) {
@@ -206,6 +161,130 @@ fn work(
         saved.push(write(dest, &job.name, ask.format.ext(), &bytes)?);
     }
     Ok(Some(clipped))
+}
+
+/// One job's sound, a track at a time into the sum, so a long song's tracks are never all in memory; `None` once
+/// canceled.
+fn mix(ask: &Ask, job: &Job, scratch: &Scratch, say: &dyn Fn(String)) -> anyhow::Result<Option<[Vec<f32>; 2]>> {
+    let mut parts = parts_dry(
+        &ask.song,
+        job.only.as_ref(),
+        &ask.heard.solo,
+        &ask.heard.dry,
+        ask.from,
+        ask.to,
+    );
+    for piece in parts.iter_mut().flat_map(|(_, v)| v) {
+        // flipped to Dry: its dry copy, where this computer has one (else the take, as it plays)
+        if let Some(key) = &piece.dry_take
+            && dry_file(&ask.dir, key, "flac").is_some_and(|f| f.exists())
+        {
+            piece.blob = format!("{DRY}{key}");
+        }
+    }
+    let mut audio: Audio = HashMap::new();
+    let mut sum: Option<[Vec<f32>; 2]> = None;
+    let mut parts = parts.into_iter();
+    while let Some((i, pieces)) = parts.next() {
+        let Some(got) = track(ask, i, pieces, parts.as_slice(), &mut audio, scratch, say)? else {
+            return Ok(None);
+        };
+        let Some(sum) = &mut sum else {
+            sum = Some(got);
+            continue;
+        };
+        for (sum, got) in sum.iter_mut().zip(got) {
+            sum.resize(sum.len().max(got.len()), 0.0); // the longest tail
+            for (s, x) in sum.iter_mut().zip(got) {
+                *s += x;
+            }
+        }
+    }
+    Ok(Some(match sum {
+        Some(s) => s,
+        None => render(&ask.song, &[], ask.from, ask.to, |_| None)?, // all muted: silence
+    }))
+}
+
+/// A blob that is a take's dry copy, by its key.
+const DRY: &str = "dry/";
+
+/// Decoded files, by blob.
+type Audio = HashMap<String, Vec<Vec<f32>>>;
+
+/// Track `i` as it sounds in the mix, through its inserts, at its volume and pan; `None` once canceled. `audio` keeps
+/// only the files the tracks in `later` play too.
+fn track(
+    ask: &Ask,
+    i: usize,
+    pieces: Vec<Played>,
+    later: &[(usize, Vec<Played>)],
+    audio: &mut Audio,
+    scratch: &Scratch,
+    say: &dyn Fn(String),
+) -> anyhow::Result<Option<[Vec<f32>; 2]>> {
+    for piece in &pieces {
+        if ask.cancel.load(Relaxed) {
+            return Ok(None);
+        }
+        if !audio.contains_key(&piece.blob) {
+            let file = match piece.blob.strip_prefix(DRY) {
+                Some(key) => dry_file(&ask.dir, key, "flac"),
+                None => cache_file(&ask.dir, &piece.blob, piece.ext.as_deref().unwrap_or("flac")),
+            }
+            .ok_or_else(|| anyhow::anyhow!("a take has a bad name"))?;
+            let a = load(&file).map_err(|e| anyhow::anyhow!("a take couldn't load ({e})"))?;
+            audio.insert(piece.blob.clone(), a);
+        }
+    }
+    let track = &ask.song["tracks"][i];
+    let id = track["id"].to_string();
+    let rack = ask.heard.racks.iter().find(|r| r.0 == id).map(|r| &r.1);
+    // through inserts: the track alone into them, before its volume and pan, as the engine plays it
+    let mut alone = track.clone();
+    if rack.is_some() {
+        (alone["gain"], alone["pan"]) = (json!(1), json!(0));
+    }
+    let alone = json!({ "tracks": [alone] });
+    let out = render(&alone, &[(0, pieces)], ask.from, ask.to, |x| {
+        audio.get(&x.blob).map(Vec::as_slice)
+    })?;
+    audio.retain(|blob, _| later.iter().flat_map(|(_, v)| v).any(|p| p.blob == *blob));
+    let Some(rack) = rack else {
+        return Ok(Some(out));
+    };
+    let name = track["name"].as_str().unwrap_or("a track");
+    say(format!("{name}'s effects…"));
+    let tail = if ask.tail {
+        MAX_TAIL.min(MAX.saturating_sub(ask.to - ask.from))
+    } else {
+        0
+    };
+    let wet =
+        (rack.render(out, tail, &scratch.dir, &ask.cancel)).map_err(|e| anyhow::anyhow!("{name}'s effects: {e}"))?;
+    let Some(wet) = wet else { return Ok(None) };
+    let mut after = track.clone();
+    after["stereo"] = json!(true); // what the inserts gave
+    let length = wet[0].len() as u64;
+    let piece = Played {
+        blob: String::new(),
+        ext: None,
+        start: ask.from as f64,
+        at: 0.0,
+        length: length as f64,
+        gain: 1.0,
+        fade_in: 0.0,
+        fade_out: 0.0,
+        dry_take: None,
+    };
+    let after = json!({ "tracks": [after] });
+    Ok(Some(render(
+        &after,
+        &[(0, vec![piece])],
+        ask.from,
+        ask.from + length,
+        |_| Some(&wet),
+    )?))
 }
 
 /// The save dialog's file replaces what's there (it asked) only once whole; a stem never replaces a file.
@@ -292,7 +371,6 @@ mod tests {
             song,
             from: 0,
             to: 7200,
-            solo: vec![],
             heard: Heard::default(),
             tail: true,
             format: Format::Wav16,
@@ -349,6 +427,101 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn a_quit_exports_folder_goes_at_launch_but_never_one_in_use() {
+        let jam = std::env::temp_dir().join(format!("pf-export-scratch-{}", std::process::id()));
+        let left = jam.join("export/1-0");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join("rack-in.f32"), b"x").unwrap();
+        std::fs::write(left.with_extension("lock"), b"").unwrap();
+        let running = Scratch::new(&jam).unwrap();
+        clear_scratch(&jam);
+        assert!(!left.exists() && !left.with_extension("lock").exists());
+        assert!(running.dir.exists(), "another copy's");
+        drop(running);
+        assert_eq!(std::fs::read_dir(jam.join("export")).unwrap().count(), 0);
+        clear_scratch(&jam.join("none"));
+        std::fs::remove_dir_all(&jam).unwrap();
+    }
+
+    /// For measuring an Export's memory (#1377's review): 12 stereo tracks of 5 minutes, each with an insert.
+    #[test]
+    #[ignore = "minutes long: run it alone and watch the process's peak memory"]
+    fn twelve_tracks_of_five_minutes_with_inserts() {
+        use pf_engine::{Client, Config, InputSpec, InsertSpec, MixSpec, Request, SlotSpec, StripSpec};
+        let dir = std::env::temp_dir().join(format!("pf-export-memory-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("cache")).unwrap();
+        let n = 48_000 * 300;
+        {
+            let side: Vec<f32> = (0..n).map(|i| (i as f32 * 0.03).sin() * 0.05).collect();
+            let wav = wav_bytes(&[side.clone(), side], Depth::Int16, 48_000, &mut || 0.0).unwrap();
+            for k in 0..12 {
+                std::fs::write(dir.join(format!("cache/b{k}.wav")), &wav).unwrap();
+            }
+        }
+        let (engine, _notices) = Client::start(Config {
+            exe: crate::views::harness::engine_exe(),
+            state_dir: dir.join("engine"),
+            args: vec!["--test-inserts".into()],
+        })
+        .unwrap();
+        let strip = StripSpec {
+            input: InputSpec::Mono(0),
+            mix: MixSpec::default(),
+            slots: vec![Some(SlotSpec {
+                uid: "echo".into(),
+                name: "echo".into(),
+                insert: InsertSpec::Vst3 {
+                    bundle: "pf-engine:test".into(),
+                    class: "echo".into(),
+                    component: Vec::new(),
+                    controller: Vec::new(),
+                },
+                bypass: false,
+            })],
+            instrument: false,
+            gate: None,
+        };
+        engine.send(&Request::Strips { strips: vec![strip] });
+        let rack = engine.jam().rack(0).unwrap();
+        let tracks: Vec<Value> = (0..12)
+            .map(|k| {
+                json!({ "id": k, "name": format!("T{k}"), "gain": 1, "pan": 0, "stereo": true, "clips": [
+                    { "id": 100 + k, "blob": format!("b{k}"), "ext": "wav", "start": 0, "length": n }] })
+            })
+            .collect();
+        let song = Arc::new(json!({ "name": "Long", "tracks": tracks }));
+        for stems in [false, true] {
+            let ask = Ask {
+                jobs: jobs(&song, stems, 0, n as u64).unwrap(),
+                song: song.clone(),
+                from: 0,
+                to: n as u64,
+                heard: Heard {
+                    racks: (0..12).map(|k| (k.to_string(), rack.clone())).collect(),
+                    ..Heard::default()
+                },
+                tail: true,
+                format: Format::Flac,
+                normalize: false,
+                dir: dir.clone(),
+                cancel: Arc::default(),
+            };
+            if stems != std::env::var_os("PF_STEMS").is_some() {
+                continue;
+            }
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let mut saved = Vec::new();
+            work(&ask, &Dest::Folder(dir.clone()), &tx, &mut saved)
+                .unwrap()
+                .unwrap();
+            let sizes: Vec<_> = saved.iter().map(|f| std::fs::metadata(f).unwrap().len()).collect();
+            assert!(sizes.iter().all(|s| *s > 0));
+        }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// #1346: an Export sounds as you hear the song: a track's inserts (its volume and pan after them) and Dry flips.
     #[test]
     fn a_track_goes_through_its_inserts_with_their_tail_and_a_cycle_ends_on_time() {
@@ -402,7 +575,6 @@ mod tests {
                 song: song.clone(),
                 from: 0,
                 to: 4800,
-                solo: vec![],
                 heard,
                 tail,
                 format: Format::Flac,
@@ -418,6 +590,7 @@ mod tests {
         let echo = |dry: Vec<Value>| Heard {
             racks: vec![("1".into(), rack(0))],
             dry,
+            solo: vec![],
         };
 
         let song_out = export(echo(vec![]), true).unwrap();
@@ -433,9 +606,15 @@ mod tests {
         );
         near(export(echo(vec![json!(7)]), false).unwrap()[0][100], 0.625); // its dry copy
 
+        let solo = Heard {
+            solo: vec![json!(2)],
+            ..echo(vec![])
+        };
+        near(export(solo, true).unwrap()[0][100], 0.5); // only the plain one
+
         let crash = Heard {
             racks: vec![("1".into(), rack(1))],
-            dry: vec![],
+            ..Heard::default()
         };
         assert_eq!(
             export(crash, true).unwrap_err().to_string(),

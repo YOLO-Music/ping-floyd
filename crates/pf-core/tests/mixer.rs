@@ -870,6 +870,7 @@ fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
         outputs: 2,
         loopback: None,
         default_output: false,
+        default_input: false,
     };
     m.apply(
         C::Devices(vec![
@@ -981,6 +982,7 @@ fn a_daw_strips_pair_stays_on_the_device() {
         outputs: 2,
         loopback: None,
         default_output: false,
+        default_input: false,
     };
     m.apply(C::Devices(vec![dev("Big", 4), dev("Three", 3)]), &st);
     m.apply(C::Device("Big".into()), &st);
@@ -1229,6 +1231,7 @@ fn friends_and_hear_play_on_the_output_pair_picked_and_back_on_out_1_2_when_its_
         outputs,
         loopback: None,
         default_output: false,
+        default_input: false,
     };
     m.apply(C::Devices(vec![dev("18i20", 10), dev("2i2", 2)]), &st);
     m.apply(C::Device("2i2".into()), &st);
@@ -1326,6 +1329,7 @@ fn a_daw_strip_is_a_stereo_pair_without_a_gate_on_the_device_in_use() {
         outputs: 2,
         loopback: None,
         default_output: false,
+        default_input: false,
     };
     m.apply(C::Devices(vec![dev]), &st);
     m.apply(C::Device("2i2".into()), &st);
@@ -1364,6 +1368,7 @@ fn device(id: &str, inputs: u16, outputs: u16, loopback: Option<u16>) -> pf_core
         outputs,
         loopback,
         default_output: false,
+        default_input: false,
     }
 }
 
@@ -1634,6 +1639,7 @@ fn friends_follow_the_system_default_output_and_an_explicit_pick_wins() {
         ["mic", "speakers", "airpods"]
             .map(|id| pf_core::AudioDevice {
                 default_output: id == default,
+                default_input: false,
                 ..device(id, u16::from(id == "mic"), u16::from(id != "mic") * 2, None)
             })
             .to_vec()
@@ -2222,6 +2228,7 @@ fn listed(m: &mut Mixer, st: &MemStorage, name: &str) {
             outputs: 2,
             loopback: None,
             default_output: true,
+            default_input: false,
         }]),
         st,
     );
@@ -2375,6 +2382,7 @@ fn hear_on_a_daw_strip_warns_of_feedback_into_its_cable_or_of_hearing_twice() {
         outputs: 2,
         loopback: None,
         default_output,
+        default_input: false,
     };
     let cable = device("c", "CABLE Output (VB-Audio Virtual Cable)", false);
     for (output, warning) in [
@@ -2557,6 +2565,10 @@ fn an_unplugged_mic_keeps_its_place_and_comes_back() {
     // both gone: the output alone, so friends are still heard
     let out = m.apply(C::Devices(vec![mic("web", "Webcam")]), &st);
     assert_eq!(opened(&out), Some((String::new(), 0)), "{out:?}");
+    // the same with no other mic at all, only speakers
+    m.apply(C::Devices(vec![mic("y1", yeti)]), &st);
+    let out = m.apply(C::Devices(vec![device("spk", 0, 2, None)]), &st);
+    assert_eq!(opened(&out), Some((String::new(), 0)), "{out:?}");
     // back on another port
     let again = "Analogue 1 + 2 (2- Scarlett Solo USB)";
     let out = m.apply(C::Devices(vec![mic("s2", again), mic("y2", yeti)]), &st);
@@ -2564,11 +2576,175 @@ fn an_unplugged_mic_keeps_its_place_and_comes_back() {
     assert_eq!(opened(&out), Some((again.into(), 2)));
     assert!(out.contains(&other("y2")), "{out:?}");
     assert_eq!(m.vm().strips[0].note, None);
-    // an empty list says nothing: nobody goes silent
+    // a failed listing says nothing: nobody goes silent
+    assert_eq!(m.apply(C::DevicesFailed, &st), []);
+}
+
+/// #1375's review: before the first list (or when it fails) a strip on another device than the lead's is silent, never
+/// on the lead's In 1 + 2; and a listing that fails later leaves an unplugged mic silent.
+#[test]
+fn a_strip_whose_device_isnt_known_never_plays_another_one() {
+    let st = MemStorage::default();
+    let mic = |id: &str, name: &str| pf_core::AudioDevice {
+        name: name.into(),
+        ..device(id, 2, 2, None)
+    };
+    let (yeti, solo) = ("Microphone (Yeti)", "Analogue 1 + 2 (Scarlett Solo USB)");
+    st.set(
+        "inputs",
+        &json!([{ "id": "s1", "label": solo, "type": "guitar", "key": "g" }, { "id": "y1", "label": yeti }])
+            .to_string(),
+    );
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    let inputs = |m: &mut Mixer| {
+        let out = m.apply(C::AddVocal, &st); // anything that sends a layout
+        strips(&out).iter().take(2).map(|s| s.input).collect::<Vec<_>>()
+    };
+    assert_eq!(inputs(&mut m), [EngineInput::Stereo(0), EngineInput::Aux(4)]);
+    m.apply(C::Devices(vec![mic("y1", yeti)]), &st);
+    assert_eq!(inputs(&mut m), [EngineInput::Aux(4), EngineInput::Stereo(0)]);
+    m.apply(C::DevicesFailed, &st);
+    assert_eq!(
+        inputs(&mut m),
+        [EngineInput::Aux(4), EngineInput::Stereo(0)],
+        "a failed listing keeps the last good one"
+    );
+}
+
+/// An input saved as today's "default" follows the system's default input.
+#[test]
+fn a_strip_on_the_default_input_follows_it() {
+    let st = MemStorage::default();
+    let list = |default: &str| {
+        let mics = ["Microphone (Yeti)", "Microphone (Brio)"].map(|n| pf_core::AudioDevice {
+            default_input: n == default,
+            ..device(n, 2, 2, None)
+        });
+        C::Devices(mics.to_vec())
+    };
+    st.set(
+        "inputs",
+        &json!([{ "id": "default", "label": "Default - Microphone (Yeti)" }]).to_string(),
+    );
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    m.apply(list("Microphone (Yeti)"), &st);
+    let out = m.apply(list("Microphone (Brio)"), &st);
+    let to_brio = |c: &EngineChange| matches!(c, EngineChange::Open(o) if o.label == "Microphone (Brio)");
+    assert!(out.iter().any(to_brio), "{out:?}");
+    assert_eq!(m.vm().strips[0].note, None);
+}
+
+/// #1375's review: a device plugged in (or the running one stopping) during a take changes nothing until the take ends.
+#[test]
+fn a_device_list_waits_for_the_takes_end() {
+    let st = MemStorage::default();
+    let mic = |id: &str, name: &str| pf_core::AudioDevice {
+        name: name.into(),
+        ..device(id, 2, 2, None)
+    };
+    let (yeti, solo) = ("Microphone (Yeti)", "Analogue 1 + 2 (Scarlett Solo USB)");
+    st.set(
+        "inputs",
+        &json!([{ "id": "s1", "label": solo, "type": "guitar", "key": "g" }, { "id": "y1", "label": yeti }])
+            .to_string(),
+    );
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    m.apply(C::Devices(vec![mic("y1", yeti)]), &st);
+    m.sync();
+    m.apply(C::Taking(true), &st);
+    let both = vec![mic("y1", yeti), mic("s1", solo)];
+    assert_eq!(
+        m.apply(C::Devices(both.clone()), &st),
+        [],
+        "the guitar's strip never gets the Yeti"
+    );
+    assert_eq!(m.sync(), []);
+    let out = m.apply(C::Taking(false), &st);
+    assert_eq!(strips(&out)[0].input, EngineInput::Stereo(0), "{out:?}");
     assert!(
-        m.apply(C::Devices(vec![]), &st)
-            .iter()
-            .all(|c| !matches!(c, EngineChange::Strips(s) if s.iter().any(|s| s.input == EngineInput::Aux(4))))
+        out.iter()
+            .any(|c| matches!(c, EngineChange::Open(o) if o.label == solo))
+    );
+    // the device stopped: nothing opens under the take, so the jam room sees it closed and stops the take
+    m.apply(C::Taking(true), &st);
+    m.apply(C::DeviceProblem("It was unplugged".into()), &st);
+    assert_eq!(m.apply(C::Devices(both), &st), []);
+    let out = m.apply(C::Taking(false), &st);
+    assert!(out.iter().any(|c| matches!(c, EngineChange::Open(_))), "{out:?}");
+}
+
+/// #1375's review: of two mics alike, "2- …" is the other one, not the first come back.
+#[test]
+fn two_mics_alike_are_told_apart() {
+    let st = MemStorage::default();
+    let mic = |id: &str, name: &str| pf_core::AudioDevice {
+        name: name.into(),
+        ..device(id, 2, 2, None)
+    };
+    let (one, two) = ("Microphone (USB Audio Device)", "Microphone (2- USB Audio Device)");
+    let load = |id: &str| {
+        st.set("inputs", &json!([{ "id": id, "label": one }]).to_string());
+        let mut m = Mixer::load(&st);
+        m.apply(C::Shown, &st);
+        m
+    };
+    // the first is unplugged: the second was beside it, so it isn't it
+    let mut m = load("a");
+    m.apply(C::Devices(vec![mic("a", one), mic("b", two)]), &st);
+    m.apply(C::Devices(vec![mic("b", two)]), &st);
+    assert!(m.vm().strips[0].note.as_ref().unwrap().contains("isn't plugged in"));
+    // two could be it: neither is taken
+    let three = "Microphone (3- USB Audio Device)";
+    m.apply(C::Devices(vec![mic("b", two), mic("c", three)]), &st);
+    assert!(m.vm().strips[0].note.is_some());
+    // an unknown id (another computer's settings): its exact name, though "2- …" is longer
+    let mut m = load("gone");
+    m.apply(C::Devices(vec![mic("b", two), mic("a", one)]), &st);
+    let vm = m.vm();
+    assert_eq!(vm.strips[0].note, None);
+    assert_eq!(vm.devices.iter().find(|d| d.picked).map(|d| d.id.as_str()), Some("a"));
+    // alone under a new number: it came back
+    let mut m = load("gone");
+    let out = m.apply(C::Devices(vec![mic("b", two)]), &st);
+    assert!(
+        out.iter().any(|c| matches!(c, EngineChange::Open(o) if o.label == two)),
+        "{out:?}"
+    );
+}
+
+/// #1375's review: with every mic unplugged, friends stay on the output picked for them.
+#[test]
+fn friends_stay_on_their_output_with_no_mic_left() {
+    let st = MemStorage::default();
+    st.set(
+        "inputs",
+        &json!([{ "id": "y1", "label": "Microphone (Yeti)" }]).to_string(),
+    );
+    let speakers = pf_core::AudioDevice {
+        default_output: true,
+        ..device("spk", 0, 2, None)
+    };
+    let phones = device("hp", 0, 2, None);
+    let yeti = pf_core::AudioDevice {
+        name: "Microphone (Yeti)".into(),
+        ..device("y1", 2, 0, None)
+    };
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    m.apply(C::Devices(vec![yeti, speakers.clone(), phones.clone()]), &st);
+    let out = m.apply(C::OutputDevice(Some("hp".into())), &st);
+    let phones_on = EngineChange::Output(Some(("hp".into(), 0)));
+    assert!(out.contains(&phones_on), "{out:?}");
+    let moved = m.apply(C::Devices(vec![speakers, phones]), &st);
+
+    assert!(!moved.iter().any(|c| matches!(c, EngineChange::Output(_))), "{moved:?}");
+    let out = m.apply(C::OutputDevice(None), &st);
+    assert!(
+        out.contains(&EngineChange::Output(None)),
+        "the system's, which runs already"
     );
 }
 

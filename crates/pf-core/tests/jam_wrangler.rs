@@ -217,6 +217,7 @@ async fn next_and_todays_app_edit_one_song() {
     jam(
         &a,
         JamCmd::Import {
+            song: song.clone(),
             path: file,
             ext: "wav".into(),
             name: "Gtr".into(),

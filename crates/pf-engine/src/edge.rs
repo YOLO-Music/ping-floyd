@@ -23,6 +23,8 @@ const MAX_STEER: f64 = 0.002;
 const SMOOTH: f64 = 24_000.0;
 /// A side ring's room, in frames: far past any target, so a writer never waits.
 const RING_FRAMES: usize = 32_768;
+/// The ramp over a jump in a source's sound (its start, a gap, a skip), in frames (1.3 ms): a click otherwise.
+const FADE: u16 = 64;
 /// Plugs on their way to the callback at once.
 const PLUGS: usize = 16;
 /// A process loopback's packets: 10 ms at 48 kHz.
@@ -30,7 +32,7 @@ const LOOPBACK_BLOCK: usize = 480;
 
 /// Reads interleaved stereo from another clock's ring at a rate steered to hold its fill at a target: twice the
 /// larger of the writer's and the reader's blocks. Silent until the ring holds the target, and again after it runs
-/// dry; a backlog past four targets (a stall) is skipped back to the target.
+/// dry; a backlog past four targets (a stall) is skipped back to the target. Each such jump is ramped over ([`FADE`]).
 pub(crate) struct Steer {
     ring: Consumer<f32>,
     /// The writer's block, in frames.
@@ -43,6 +45,10 @@ pub(crate) struct Steer {
     frac: f64,
     hist: [[f32; 2]; 4],
     primed: bool,
+    /// The last frame it gave, and the one a jump ramps away from, for `ramp` more frames.
+    last: [f32; 2],
+    hold: [f32; 2],
+    ramp: u16,
     /// Blocks it ran dry, for the tests.
     dry: u64,
 }
@@ -59,12 +65,33 @@ impl Steer {
             frac: 0.0,
             hist: [[0.0; 2]; 4],
             primed: false,
+            last: [0.0; 2],
+            hold: [0.0; 2],
+            ramp: 0,
             dry: 0,
         }
     }
 
     /// Fills `left` and `right` (the same length) with the next frames.
     pub(crate) fn read(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.steer(left, right);
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            if self.ramp > 0 {
+                let old = f32::from(self.ramp) / f32::from(FADE);
+                *l += old * (self.hold[0] - *l);
+                *r += old * (self.hold[1] - *r);
+                self.ramp -= 1;
+            }
+            self.last = [*l, *r];
+        }
+    }
+
+    /// The sound jumps from here: ramped from the last frame given.
+    fn jump(&mut self) {
+        (self.hold, self.ramp) = (self.last, FADE);
+    }
+
+    fn steer(&mut self, left: &mut [f32], right: &mut [f32]) {
         let frames = left.len().min(right.len());
         self.target = self.target.max(2 * self.writes.max(frames));
         let mut avail = self.ring.slots() / 2;
@@ -76,6 +103,7 @@ impl Steer {
             }
             avail = self.target;
             self.fill = avail as f64;
+            self.jump();
         }
         if !self.primed {
             if avail < self.target {
@@ -84,6 +112,7 @@ impl Steer {
                 return;
             }
             self.primed = true;
+            self.jump();
             self.fill = avail as f64;
         }
         self.fill += (frames as f64 / SMOOTH).min(1.0) * (avail as f64 - self.fill);
@@ -94,6 +123,7 @@ impl Steer {
             left.fill(0.0);
             right.fill(0.0);
             self.primed = false;
+            self.jump();
             self.dry += 1;
             return;
         }
@@ -642,7 +672,9 @@ mod tests {
             }
             assert_no_alloc(|| steer.read(&mut l, &mut rr));
             for &s in &l {
-                worst = worst.max((s - last).abs());
+                if read > 4_800.0 {
+                    worst = worst.max((s - last).abs()); // past the ramp it starts with
+                }
                 last = s;
             }
             read += reads as f64;
@@ -660,6 +692,51 @@ mod tests {
         }
         let (dry, ..) = drift(100.0, 128, 480, 60.0);
         assert_eq!(dry, 0, "a smaller writer than reader");
+    }
+
+    /// #1377's review (a Mac run's 0.25 tone peaked at 0.2815): a source that starts, runs dry or skips a backlog in the
+    /// middle of its sound never clicks: no overshoot, no jump past what the sound itself makes.
+    #[test]
+    fn a_tone_never_clicks_at_its_start_a_gap_or_a_skip() {
+        const N: usize = 128;
+        let (mut w, r) = RingBuffer::new(2 * 32_768);
+        let mut steer = Steer::new(r, N);
+        let (mut l, mut rr) = (vec![0.0; N], vec![0.0; N]);
+        let (mut at, mut last) = (27, 0.0_f32); // from its crest
+        // how many blocks are written, then read: the tone runs, stops coming, comes back, then piles up
+        for (what, rounds, writes, reads) in [
+            ("its start", 20, 1, 1),
+            ("the middle", 200, 1, 1),
+            ("a gap", 1, 0, 9),
+            ("after the gap", 20, 1, 1),
+            ("a backlog", 1, 37, 1),
+            ("after the backlog", 20, 1, 1),
+        ] {
+            let (mut peak, mut step) = (0.0_f32, 0.0_f32);
+            for _ in 0..rounds {
+                for _ in 0..writes {
+                    let tone: Vec<f32> = (at..at + N)
+                        .map(|i| 0.25 * (i as f64 * 440.0 / 48_000.0 * std::f64::consts::TAU).sin() as f32)
+                        .collect();
+                    push(&mut w, Some(&tone), Some(&tone), N);
+                    at += N;
+                }
+                for _ in 0..reads {
+                    steer.frac = 0.5; // the worst place between two samples
+                    assert_no_alloc(|| steer.read(&mut l, &mut rr));
+                    for &s in &l {
+                        peak = peak.max(s.abs());
+                        step = step.max((s - last).abs());
+                        last = s;
+                    }
+                }
+            }
+            // the tone's own steps are 0.0144; a ramp's at most half of the tone's height over FADE beside them
+            assert!(
+                peak < 0.2505 && step < 0.025,
+                "{what}: peak {peak}, largest step {step}"
+            );
+        }
     }
 
     #[test]
@@ -730,9 +807,9 @@ mod tests {
         );
         let right: Vec<f32> = got.iter().skip(1).step_by(2).copied().collect();
         assert!(
-            right[4..].iter().all(|&s| (s - 0.5).abs() < 1e-3),
-            "aux slot 1 on the right, two frames late: {:?}",
-            &right[..8]
+            right[64..].iter().all(|&s| (s - 0.5).abs() < 1e-3),
+            "aux slot 1 on the right, once ramped in: {:?}",
+            &right[56..]
         );
         // back on the device: unplugged, handed back, dropped here
         assert!(plugs.plug(Plug::Out(None)));

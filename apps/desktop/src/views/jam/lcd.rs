@@ -1,5 +1,8 @@
-//! The control bar's LCD fields (#1194): drag the tempo or the meter up and down to scrub it, click it to type a value.
-//! A scrub sends one `edit` op when the button goes up; the display follows the pointer meanwhile.
+//! Draggable values: the LCD's tempo and meter (#1194) and the region inspector's gain and fades. Drag up or down (or
+//! the arrow keys) to change one, click it to type a value. A drag is one edit, sent when the button goes up; the value
+//! follows the pointer meanwhile.
+
+use std::collections::BTreeSet;
 
 use gpui::{
     AppContext as _, Context, CursorStyle, Entity, Focusable as _, InteractiveElement, IntoElement, KeyDownEvent,
@@ -8,16 +11,19 @@ use gpui::{
 };
 use pf_core::jam::state::JamCmd;
 
-use super::model::Song;
+use super::model::{self, Song, fade_ops, gain_ops};
 use super::{JamView, LCD_TEXT, u, un};
 use crate::mixer::look::tint;
 use crate::widgets::TextInput;
 
-/// A field of the LCD that can be edited.
+/// A value that can be dragged: the song's tempo or meter, or the selected regions' gain (dB) or fades (beats).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Field {
     Bpm,
     Beats,
+    Gain,
+    FadeIn,
+    FadeOut,
 }
 
 impl Field {
@@ -25,6 +31,17 @@ impl Field {
         match self {
             Self::Bpm => (30.0, 300.0),
             Self::Beats => (1.0, 12.0),
+            Self::Gain => (-60.0, 20.0 * pf_core::jam::rules::GAIN_MAX.log10()),
+            Self::FadeIn | Self::FadeOut => (0.0, 64.0), // the region's length clamps it further
+        }
+    }
+
+    /// One drag or arrow-key step.
+    fn step(self) -> f64 {
+        match self {
+            Self::Bpm | Self::Beats => 1.0,
+            Self::Gain => 0.5,
+            Self::FadeIn | Self::FadeOut => 0.25,
         }
     }
 
@@ -32,15 +49,32 @@ impl Field {
         match self {
             Self::Bpm => "bpm",
             Self::Beats => "beats",
+            Self::Gain => "gain",
+            Self::FadeIn => "fade in",
+            Self::FadeOut => "fade out",
         }
     }
 
-    fn of(self, s: &Song) -> f64 {
+    /// Its value now; a region's is the first selected one's.
+    fn of(self, s: &Song, sel: &BTreeSet<String>) -> f64 {
+        let first = || model::picked(s, sel).first().map(|p| p.1);
         match self {
-            Self::Bpm => s.bpm,
-            Self::Beats => s.beats,
+            Self::Bpm => s.bpm.round(),
+            Self::Beats => s.beats.round(),
+            Self::Gain => first().map_or(0.0, |c| (c.db() * 10.0).round() / 10.0),
+            Self::FadeIn => first().map_or(0.0, |c| (c.fade_in / s.beat() * 100.0).round() / 100.0),
+            Self::FadeOut => first().map_or(0.0, |c| (c.fade_out / s.beat() * 100.0).round() / 100.0),
         }
-        .round()
+    }
+
+    /// How a region's value reads.
+    pub(super) fn text(self, v: f64) -> String {
+        match self {
+            Self::Bpm | Self::Beats => format!("{v}"),
+            Self::Gain if v <= -59.9 => "−∞".to_owned(),
+            Self::Gain => format!("{v:+.1} dB").replace('-', "−"),
+            Self::FadeIn | Self::FadeOut => format!("{v} bt"),
+        }
     }
 }
 
@@ -80,7 +114,7 @@ impl Lcd {
 /// `v` scrubbed by `dy` pixels (up is more: one step for every 4 px), kept in the field's range.
 fn scrubbed(field: Field, v0: f64, dy: f32) -> f64 {
     let (lo, hi) = field.range();
-    (v0 + f64::from(dy / 4.0).round()).clamp(lo, hi)
+    (v0 + f64::from(dy / 4.0).round() * field.step()).clamp(lo, hi)
 }
 
 impl JamView {
@@ -88,7 +122,7 @@ impl JamView {
     pub(super) fn lcd_value(&self, f: Field, s: &Song) -> f64 {
         match &self.lcd.scrub {
             Some(sc) if sc.field == f => sc.now,
-            _ => f.of(s),
+            _ => f.of(s, &self.sel),
         }
     }
 
@@ -120,13 +154,28 @@ impl JamView {
                 "{}: drag up or down to change, click to type",
                 f.key()
             )))
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(|d| d.shadow(vec![crate::mixer::look::ring()]))
+            .on_key_down(cx.listener(move |s, e: &KeyDownEvent, _, cx| {
+                let by = match e.keystroke.key.as_str() {
+                    "up" => f.step(),
+                    "down" => -f.step(),
+                    _ => return,
+                };
+                if let Some(song) = s.song.clone() {
+                    let (lo, hi) = f.range();
+                    s.lcd_send(f, (f.of(&song, &s.sel) + by).clamp(lo, hi), cx);
+                }
+                cx.stop_propagation();
+            }))
             .cursor(CursorStyle::ResizeUpDown)
             .rounded(u(4.))
             .hover(|d| d.bg(tint(LCD_TEXT, 0.08)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, _, cx| {
-                    let v0 = s.song.as_ref().map_or(0.0, |song| f.of(song));
+                    let v0 = s.song.as_ref().map_or(0.0, |song| f.of(song, &s.sel));
                     s.lcd.scrub = Some(Scrub {
                         field: f,
                         y0: un(e.position.y),
@@ -148,7 +197,7 @@ impl JamView {
             // the button went up where no mouse-up reaches us (over the title bar): finish the scrub here
             if let Some(sc) = self.lcd.scrub.take() {
                 if sc.moved {
-                    self.lcd_send(sc.field, sc.now);
+                    self.lcd_send(sc.field, sc.now, cx);
                 }
                 cx.notify();
                 return true;
@@ -170,7 +219,7 @@ impl JamView {
     pub(super) fn lcd_up(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(sc) = self.lcd.scrub.take() else { return false };
         if sc.moved {
-            self.lcd_send(sc.field, sc.now);
+            self.lcd_send(sc.field, sc.now, cx);
         } else {
             self.lcd.typing = Some(sc.field);
             self.lcd.input.update(cx, |t, cx| t.set_text(&format!("{}", sc.v0), cx));
@@ -181,10 +230,18 @@ impl JamView {
         true
     }
 
-    fn lcd_send(&mut self, f: Field, to: f64) {
+    fn lcd_send(&mut self, f: Field, to: f64, cx: &mut Context<Self>) {
         let Some(s) = self.song.clone() else { return };
-        if to != f.of(&s) && !self.read_only() {
-            self.send(JamCmd::Op(serde_json::json!({ "do": "edit", f.key(): to })));
+        if to == f.of(&s, &self.sel) || self.read_only() {
+            return;
+        }
+        match f {
+            Field::Bpm | Field::Beats => self.send(JamCmd::Op(serde_json::json!({ "do": "edit", f.key(): to }))),
+            Field::Gain => self.with_song(|s, sel, _| gain_ops(s, sel, Some(to - f.of(s, sel))), cx),
+            Field::FadeIn | Field::FadeOut => self.with_song(
+                |s, sel, _| fade_ops(s, sel, f == Field::FadeOut, (to - f.of(s, sel)) * s.beat()),
+                cx,
+            ),
         }
     }
 
@@ -192,8 +249,20 @@ impl JamView {
     pub(super) fn lcd_submit(&mut self, text: &str, cx: &mut Context<Self>) {
         if let Some(f) = self.lcd.typing.take() {
             let (lo, hi) = f.range();
-            match text.trim().parse::<f64>() {
-                Ok(v) if v.is_finite() => self.lcd_send(f, v.round().clamp(lo, hi)),
+            let typed = text
+                .trim()
+                .trim_end_matches(|c: char| c.is_alphabetic())
+                .trim()
+                .replace('−', "-");
+            match typed.parse::<f64>() {
+                Ok(v) if v.is_finite() => {
+                    let v = if matches!(f, Field::Bpm | Field::Beats) {
+                        v.round()
+                    } else {
+                        v
+                    };
+                    self.lcd_send(f, v.clamp(lo, hi), cx);
+                }
                 _ => self.status = Some(format!("Type a number from {lo} to {hi}.")),
             }
         }

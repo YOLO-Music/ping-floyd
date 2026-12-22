@@ -273,10 +273,11 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
                     inputs: d.inputs,
                     outputs: d.outputs,
                     default_output: d.default_output,
+                    default_input: d.default_input,
                 })
                 .collect(),
         )),
-        Notice::Engine(EngineEvent::Failed { what, .. }) if what == "devices" => Some(MixerCommand::Devices(vec![])),
+        Notice::Engine(EngineEvent::Failed { what, .. }) if what == "devices" => Some(MixerCommand::DevicesFailed),
         Notice::Engine(EngineEvent::Opened {
             reported_latency_frames,
             sample_rate,
@@ -435,6 +436,7 @@ impl Engine {
             #[cfg(any(target_os = "macos", windows))]
             _default_output: watch_default_output(client.as_ref().filter(|_| !mute_audio)),
         };
+        engine.list_devices(); // before anything can open one: an unplugged mic is known to be
         (engine, taps)
     }
 
@@ -749,6 +751,7 @@ mod tests {
                 buffer_sizes: vec![128],
                 input_names: vec!["Mic".into(), "Loopback L".into(), "Loopback R".into()],
                 default_output: true,
+                default_input: false,
             }],
         });
         assert_eq!(
@@ -760,6 +763,7 @@ mod tests {
                 outputs: 2,
                 loopback: Some(1),
                 default_output: true,
+                default_input: false,
             }]))
         );
         let trip = Notice::Engine(EngineEvent::RoundTrip { frames: Some(300) });

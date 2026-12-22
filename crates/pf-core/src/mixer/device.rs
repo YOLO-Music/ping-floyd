@@ -20,6 +20,8 @@ pub struct AudioDevice {
     pub loopback: Option<u16>,
     /// The system's default output device.
     pub default_output: bool,
+    /// The system's default input device: where a strip saved on "default" goes.
+    pub default_input: bool,
 }
 
 /// One device in the picker.
@@ -45,24 +47,49 @@ pub struct InputChoiceVm {
 }
 
 impl Mixer {
+    /// The devices plugged in now: the strips find theirs in them.
+    fn devices_listed(&mut self, list: Vec<AudioDevice>, st: &impl Storage) -> Vec<EngineChange> {
+        let was: Vec<_> = self.strips.iter().map(|s| self.engine_strip(s).input).collect();
+        let inputs: Vec<_> = list.iter().filter(|d| d.inputs > 0).collect();
+        for (a, b) in inputs.iter().flat_map(|a| inputs.iter().map(move |b| (a, b))) {
+            if a.id != b.id && unnumbered(&a.name) == unnumbered(&b.name) {
+                self.twins.insert((a.name.clone(), b.id.clone()));
+            }
+        }
+        self.devices = Some(list);
+        self.aux_back(st);
+        // one unplugged, or back
+        let now = self.strips.iter().map(|s| self.engine_strip(s).input);
+        let mut out = if now.eq(was) { vec![] } else { vec![self.layout()] };
+        out.extend(self.reopen()); // and the device's channel counts are known now: open them
+        out
+    }
+
     /// The device picker's commands.
     pub(super) fn picker_command(&mut self, cmd: MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
         match cmd {
             // every device: the strips' are the ones with inputs, friends can play on any with outputs
-            MixerCommand::Devices(list) => {
-                let was: Vec<_> = self.strips.iter().map(|s| self.engine_strip(s).input).collect();
-                self.devices = Some(list);
-                self.aux_back(st);
-                // one unplugged, or back
-                let now = self.strips.iter().map(|s| self.engine_strip(s).input);
-                let mut out = if now.eq(was) { vec![] } else { vec![self.layout()] };
-                if self.taking.0 && self.device.asked.is_some() {
-                    self.taking.1 = true; // a take under way keeps its device
-                } else {
-                    out.extend(self.reopen()); // and the device's channel counts are known now: open them
-                }
-                out
+            MixerCommand::DevicesFailed => {
+                self.devices.get_or_insert_default();
+                vec![]
             }
+            MixerCommand::Taking(on) => {
+                self.taking.0 = on;
+                if on {
+                    return vec![];
+                }
+                let held = std::mem::take(&mut self.taking.1);
+                match self.held_list.take() {
+                    Some(list) => self.picker_command(MixerCommand::Devices(list), st), // it reopens too
+                    None if held => self.reopen(),
+                    None => vec![],
+                }
+            }
+            MixerCommand::Devices(list) if self.taking.0 => {
+                self.held_list = Some(list);
+                vec![]
+            }
+            MixerCommand::Devices(list) => self.devices_listed(list, st),
             MixerCommand::StripDevice { strip, id } => self.pick_strip_device(strip, &id, st),
             MixerCommand::Device(id) => self.pick_device(&id, st),
             MixerCommand::AddDaw => {
@@ -141,7 +168,7 @@ impl Mixer {
     /// for a device without an output pair (a built-in mic), the system's default output, else (a platform that
     /// can't say) the first listed one with a pair.
     pub(super) fn output_device(&self) -> Option<String> {
-        let own = self.lead_device()?.id.clone();
+        let own = self.own_device()?.id.clone();
         let list = self.listed();
         let picked =
             (self.output_pick.as_ref()).filter(|id| **id != own && list.iter().any(|d| d.id == **id && d.outputs > 0));
@@ -159,9 +186,17 @@ impl Mixer {
             .map(|d| d.id.clone())
     }
 
+    /// The device the strips run on: the lead's, or with no input to run on the system's output, which then clocks them.
+    fn own_device(&self) -> Option<&AudioDevice> {
+        match self.lead() {
+            Some(_) => self.lead_device(),
+            None => self.listed().iter().find(|d| d.default_output),
+        }
+    }
+
     /// The devices friends can play on, as chips: the strips' own (when it has an output pair), then the others.
     pub(super) fn output_devices_vm(&self) -> Vec<DeviceChoiceVm> {
-        let Some(own) = self.lead_device() else {
+        let Some(own) = self.own_device() else {
             return vec![];
         };
         let elsewhere = self.output_device();
@@ -223,29 +258,49 @@ impl Mixer {
         out
     }
 
-    /// The listed input device `id` or `label` names: by id, else by the longest name in the label (a browser's label
-    /// adds to it, and a replugged one can come back as "2- …" on a new id).
+    /// The listed input device `id` or `label` names: by id, else by its name, else the only one named so but for the
+    /// number Windows gives a replugged one ("2- …", on a new id), unless it was connected beside the missing one.
     fn find_input(&self, id: &str, label: &str) -> Option<&AudioDevice> {
-        let inputs = || self.listed().iter().filter(|d| d.inputs > 0);
-        let label = plain(label);
-        inputs().find(|d| !id.is_empty() && d.id == id).or_else(|| {
-            inputs()
-                .filter(|d| !d.name.is_empty() && label.contains(&plain(&d.name)))
-                .max_by_key(|d| d.name.len())
-        })
+        let inputs = || self.listed().iter().filter(|d| d.inputs > 0 && !d.name.is_empty());
+        let exact = || inputs().filter(|d| names(label, &d.name)).max_by_key(|d| d.name.len());
+        let again = || {
+            let bare = unnumbered(label);
+            let mut like = inputs().filter(|d| names(&bare, &unnumbered(&d.name)));
+            let beside = |d: &AudioDevice| (self.twins.iter()).any(|(name, id)| *id == d.id && names(label, name));
+            like.next().filter(|d| like.next().is_none() && !beside(d))
+        };
+        (self.listed().iter())
+            .find(|d| d.inputs > 0 && !id.is_empty() && d.id == id)
+            .or_else(exact)
+            .or_else(again)
     }
 
     /// The listed device a strip on a device asks for.
     pub(super) fn strip_device(&self, s: &super::Strip) -> Option<&AudioDevice> {
+        if follows_default(&s.input)
+            && let Some(d) = self.listed().iter().find(|d| d.default_input && d.inputs > 0)
+        {
+            return Some(d);
+        }
         self.find_input(&s.input.id, s.input.label.as_deref().unwrap_or_default())
     }
 
-    /// Its device isn't connected: known by name, and not in the list (an empty one says nothing).
+    /// Its device isn't connected: known by name, and not in the list (an empty one says nothing). One on the
+    /// system's default, or not picked yet, is only while there's no input at all.
     pub(super) fn missing(&self, s: &super::Strip) -> bool {
+        let named = s.input.label.as_ref().is_some_and(|l| !l.is_empty()) && !follows_default(&s.input);
         s.aux().is_none()
-            && s.input.label.as_ref().is_some_and(|l| !l.is_empty())
-            && self.listed().iter().any(|d| d.inputs > 0)
+            && !self.listed().is_empty()
+            && (named || !self.listed().iter().any(|d| d.inputs > 0))
             && self.strip_device(s).is_none()
+    }
+
+    /// Nothing is listed yet and it names another device than the lead's: silent until the list says where it is,
+    /// never the lead's input.
+    pub(super) fn not_found_yet(&self, s: &super::Strip) -> bool {
+        let named = |s: &super::Strip| s.input.label.clone().filter(|l| !l.is_empty());
+        let lead = self.lead().and_then(|i| named(&self.strips[i]));
+        self.listed().is_empty() && s.aux().is_none() && named(s).is_some_and(|l| lead.is_some_and(|lead| lead != l))
     }
 
     /// What a strip plays through an aux slot: its app or cable, or a device beside the one the strips run on.
@@ -434,18 +489,29 @@ impl Mixer {
     }
 }
 
-/// A device's name to compare: without case, a browser's "Default - " and the number Windows puts before a device it
-/// saw on another port ("Microphone (2- Scarlett Solo USB)").
-fn plain(name: &str) -> String {
-    let n = name.to_lowercase();
-    let n = n
-        .trim_start_matches("default - ")
-        .trim_start_matches("communications - ");
-    let numbered = n.split_once('(').and_then(|(kind, own)| {
+/// A device's name without the number Windows puts before a device it saw on another port ("Microphone (2- Scarlett Solo
+/// USB)").
+fn unnumbered(name: &str) -> String {
+    let numbered = name.split_once('(').and_then(|(kind, own)| {
         let (digits, rest) = own.split_once("- ")?;
         (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| format!("{kind}({rest}"))
     });
-    numbered.unwrap_or_else(|| n.to_owned())
+    numbered.unwrap_or_else(|| name.to_owned())
+}
+
+/// Saved on the system's default input (today's "default"), so it follows it.
+pub(super) fn follows_default(i: &super::Input) -> bool {
+    let label = i.label.as_deref().unwrap_or_default().to_lowercase();
+    i.id == "default" || label == "default" || label.starts_with("default - ")
+}
+
+/// A saved label is device `name`'s: that name, with a browser's "Default - " before it or " (046d:0ab7)" after (the
+/// engine's own rule, `pf_audio_io::policy`).
+pub(super) fn names(label: &str, name: &str) -> bool {
+    let label = (label.strip_prefix("Default - "))
+        .or_else(|| label.strip_prefix("Communications - "))
+        .unwrap_or(label);
+    (label.strip_prefix(name)).is_some_and(|rest| rest.is_empty() || rest.starts_with(" ("))
 }
 
 /// A DAW (music) strip holds a pair from its channel, as today's.

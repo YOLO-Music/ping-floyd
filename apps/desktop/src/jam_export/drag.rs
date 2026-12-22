@@ -116,6 +116,7 @@ impl DragOut {
     /// For the jam folder `dir`: what an earlier run left in `drag/` goes.
     pub fn new(dir: PathBuf) -> Self {
         let _ = std::fs::remove_dir_all(dir.join("drag")); // absent the first time
+        super::run::clear_scratch(&dir);
         prune(&dir.join("dragged"), DRAGGED_DAYS);
         prune(&dir.join("paste"), PASTE_DAYS);
         Self {
@@ -236,8 +237,10 @@ pub(crate) fn make(dir: &Path, base: &Path, r: &Region) -> anyhow::Result<PathBu
             jobs: vec![Job { only, name }],
             from: 0,
             to: length,
-            solo: Vec::new(),
-            heard: r.heard.clone(),
+            heard: Heard {
+                solo: Vec::new(), // the track dragged, whatever is soloed
+                ..r.heard.clone()
+            },
             tail: true,
             format: Format::Wav24,
             normalize: false,
