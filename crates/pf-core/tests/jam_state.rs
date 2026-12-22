@@ -774,3 +774,45 @@ fn a_track_move_is_one_undo_step() {
     r.cmd(JamCmd::Redo);
     assert_eq!(ids(&r.shown()), moved);
 }
+
+#[test]
+fn a_friends_drag_is_drawn_until_they_let_go_leave_or_go_quiet() {
+    let (mut r, _) = Room::new();
+    let ann: pf_proto::Member =
+        serde_json::from_value(json!({ "id": 2, "name": "bob", "admin": false, "voice": false })).unwrap();
+    r.jam.roster(std::slice::from_ref(&ann), 100);
+    let at = json!([{ "track": 1, "start": 48_000, "length": 96_000 }]);
+    let drag = |r: &mut Room, song: &str, at: &Value, now: u64| {
+        let f = json!({ "t": "jamDrag", "id": 2, "song": song, "at": at });
+        r.jam.frame(&f.to_string(), now);
+        r.jam
+            .vm()
+            .drags
+            .iter()
+            .map(|d| (d.name.clone(), d.at.len()))
+            .collect::<Vec<_>>()
+    };
+    let one = vec![("bob".to_owned(), 1)];
+    assert_eq!(drag(&mut r, "s2", &at, 1_000), [], "another song's");
+    assert_eq!(drag(&mut r, "s1", &at, 1_000), one);
+    assert_eq!(drag(&mut r, "s1", &json!([]), 1_100), [], "let go");
+    assert_eq!(drag(&mut r, "s1", &at, 2_000), one);
+    assert!(r.jam.wake_at().is_some_and(|t| t <= 4_000));
+    r.jam.tick(3_999);
+    assert_eq!(r.jam.vm().drags.len(), 1);
+    r.jam.tick(4_000);
+    assert!(r.jam.vm().drags.is_empty(), "2 s of silence");
+    drag(&mut r, "s1", &at, 5_000);
+    r.jam.roster(&[], 5_100);
+    assert!(r.jam.vm().drags.is_empty(), "they left");
+    // ours go out for the open song
+    let fx = r.cmd(JamCmd::Drag(vec![pf_proto::JamDragAt {
+        track: 1,
+        start: 0,
+        length: 5,
+    }]));
+    assert_eq!(
+        fx.send,
+        [json!({ "t": "jamDrag", "song": "s1", "at": [{ "track": 1, "start": 0, "length": 5 }] })]
+    );
+}

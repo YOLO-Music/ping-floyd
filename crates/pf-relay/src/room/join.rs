@@ -144,6 +144,7 @@ impl Room {
             by_key,
             by_keys,
             lite: lite.is_some(),
+            song: None,
             st: chat::Obj::new(),
             admin: loopback(&ip),
             who,

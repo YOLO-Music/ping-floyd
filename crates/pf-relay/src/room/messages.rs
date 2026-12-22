@@ -26,6 +26,7 @@ impl Room {
             }
             "signal" => self.signal(id, msg),
             "typing" => self.typing(id, msg),
+            "jamDrag" => self.jam_drag(id, msg),
             "ring" => self.ring(id, msg),
             "click" | "play" => self.together(id, msg),
             "mic" => self.mic(id, msg),
@@ -103,6 +104,18 @@ impl Room {
         }
         for m in self.members.keys().filter(|m| **m != id) {
             self.send(*m, &json!({"t": "typing", "id": id, "channel": c}));
+        }
+    }
+
+    /// rules.ts `dragOf`: relayed within a song both have open, never stored.
+    fn jam_drag(&mut self, id: u32, msg: &Value) {
+        let Some((song, at)) = drag_of(msg) else { return };
+        let has = |m: &Member| m.song.as_deref() == Some(song);
+        if !self.me(id).is_some_and(has) || self.ration("jamDrag", &id.to_string(), LIM_DRAG).is_some() {
+            return;
+        }
+        for (m, _) in self.members.iter().filter(|(m, them)| **m != id && has(them)) {
+            self.send(*m, &json!({"t": "jamDrag", "id": id, "song": song, "at": at}));
         }
     }
 
@@ -543,4 +556,20 @@ impl Room {
             }
         }
     }
+}
+
+/// The song and the outlines of a `jamDrag`, checked and stripped; None: the whole message is dropped.
+fn drag_of(msg: &Value) -> Option<(&str, Vec<Value>)> {
+    // an hour at 48 kHz: the timeline's end
+    const HOUR: i64 = 48_000 * 3600;
+    let song = msg.get("song")?.as_str().filter(|s| s.encode_utf16().count() <= 40)?;
+    let at = match msg.get("at") {
+        None | Some(Value::Null) => &[][..],
+        Some(at) => at.as_array().filter(|a| a.len() <= 16)?,
+    };
+    let at = at.iter().map(|r| {
+        let n = |k: &str, lo: i64, hi: i64| int_of(r.get(k)).filter(|n| (lo..=hi).contains(n));
+        Some(json!({"track": n("track", 1, 1 << 31)?, "start": n("start", 0, HOUR)?, "length": n("length", 1, HOUR)?}))
+    });
+    Some((song, at.collect::<Option<_>>()?))
 }
