@@ -27,16 +27,22 @@ const NOT_KEPT: &str = "This browser won't keep your direct messages (its storag
 /// The inbox's history in localStorage (`inbox:<user>`). A write that doesn't stick is said, never swallowed: what was
 /// waiting would be gone on reload.
 #[derive(Clone)]
-pub(crate) struct InboxStore(js_sys::Function);
+pub(crate) struct InboxStore {
+    cb: js_sys::Function,
+    /// The history as this tab last read or wrote it: anything else there is another tab's.
+    last: Rc<RefCell<Option<String>>>,
+}
 
 impl pf_core::Storage for InboxStore {
     fn get(&self, key: &str) -> Option<String> {
-        LocalStore.get(key)
+        let v = LocalStore.get(key);
+        self.last.borrow_mut().clone_from(&v);
+        v
     }
     fn set(&self, key: &str, value: &str) {
         LocalStore.set(key, value);
-        if LocalStore.get(key).as_deref() != Some(value) {
-            tell(&self.0, "event", &json!({"t": "notice", "c": NOT_KEPT}));
+        if self.get(key).as_deref() != Some(value) {
+            tell(&self.cb, "event", &json!({"t": "notice", "c": NOT_KEPT}));
         }
     }
     fn remove(&self, key: &str) {
@@ -125,7 +131,10 @@ impl Host {
         notify: crate::notify::Host,
         shown: watch::Sender<ChatVm>,
     ) -> Host {
-        let st = InboxStore(cb.clone());
+        let st = InboxStore {
+            cb: cb.clone(),
+            last: Rc::default(),
+        };
         let host = Host {
             s: Rc::new(RefCell::new(State {
                 core: Inbox::new(st.clone()),
@@ -175,6 +184,23 @@ impl Host {
         }
     }
 
+    /// Another tab wrote the history: read it again before acting on ours, or our write would drop what it saved.
+    fn sync(&self) {
+        let now = LocalStore.get(&format!("inbox:{}", self.s.borrow().owner));
+        if now == *self.st.last.borrow() {
+            return;
+        }
+        {
+            // shortcut: pf-core can't re-read in place, so a fresh one forgets what's on its way; sending again at once
+            // notes it (`claim` stops a second copy). Give `Inbox` a reload if tabs ever need more.
+            let mut s = self.s.borrow_mut();
+            s.core = Inbox::new(self.st.clone());
+            let owner = s.owner.clone();
+            s.core.set_owner(&owner);
+        }
+        self.send_due();
+    }
+
     fn key(&self, url: &str, p: &PersonVm) -> String {
         let ours = pf_core::is_ours(url, &self.origin);
         key_of(room_id(url), ours, p.who.as_deref(), &p.name)
@@ -203,6 +229,7 @@ impl Host {
             Some(u) if chat.room.as_ref() == Some(u) && self.roster(&u.0, people) => u.0.clone(),
             _ => return chat.dms.clear(),
         };
+        self.sync();
         chat.dms.retain(|d| {
             let mut s = self.s.borrow_mut();
             let Some((key, name)) = s.seen.get(&(url.clone(), d.with.clone())).cloned() else {
@@ -213,6 +240,7 @@ impl Host {
                 let (h, key) = (self.clone(), key.clone());
                 spawn_local(async move {
                     WebClock.sleep(RETRY).await;
+                    h.sync();
                     h.s.borrow_mut().core.retry(&key);
                     h.flush();
                 });
@@ -260,6 +288,12 @@ impl Host {
 
     /// Sends what was waiting for whoever is reachable now, then tells the page.
     pub(crate) fn flush(&self) {
+        self.sync();
+        self.send_due();
+        self.emit();
+    }
+
+    fn send_due(&self) {
         let rooms = self.rooms();
         let mine = (rooms.iter())
             .flat_map(|(p, _)| p.members.iter())
@@ -285,7 +319,6 @@ impl Host {
                 self.transmit(commands.clone(), send);
             }
         }
-        self.emit();
     }
 
     fn transmit(&self, commands: mpsc::UnboundedSender<Command>, send: Send) {
@@ -305,6 +338,7 @@ impl Host {
         let h = self.clone();
         spawn_local(async move {
             WebClock.sleep(Duration::from_millis(CLAIMED)).await;
+            h.sync();
             let waiting = {
                 let s = h.s.borrow();
                 let words = |k: &str| {
@@ -386,6 +420,7 @@ impl Host {
     pub(crate) fn ask(&self, json: &str) -> Result<Option<String>, JsError> {
         let ask: Ask = serde_json::from_str(json).map_err(|e| JsError::new(&e.to_string()))?;
         self.set_owner();
+        self.sync();
         let person = |id: &MemberId| {
             let people = self.main.0.borrow();
             let url = &people.room.as_ref()?.0;
@@ -426,14 +461,7 @@ impl Host {
             Ask::Block { key, name } => self.s.borrow_mut().core.block(&key, &name),
             Ask::Unblock(key) => self.s.borrow_mut().core.unblock(&key),
             Ask::Off(off) => self.s.borrow_mut().core.set_off(off),
-            Ask::Reload => {
-                // shortcut: pf-core can't re-read in place, so a fresh one forgets what's on its way (`claim` stops the
-                // second send); give `Inbox` a reload if tabs ever need more.
-                let mut s = self.s.borrow_mut();
-                s.core = Inbox::new(self.st.clone());
-                let owner = s.owner.clone();
-                s.core.set_owner(&owner);
-            }
+            Ask::Reload => {} // `sync` above read it
         }
         self.flush();
         Ok(out)

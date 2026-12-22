@@ -1541,7 +1541,11 @@ async function inboxAcross() {
   // otto goes: what ivy writes waits, survives a reload, and goes when they next share a room
   await o.close();
   await sleep(1500);
+  // what another tab saved since (written here without its `storage` event, so only the re-read before a write sees it)
+  await ivy.evaluate(`const d = JSON.parse(localStorage['inbox:']); d.blocked['another tab'] = 'zed'; localStorage['inbox:'] = JSON.stringify(d)`);
   await say(ivy, 'see you <b id=y>later</b>');
+  check("inbox: a write keeps what another tab saved", await ivy.until(`return JSON.parse(localStorage['inbox:']).blocked['another tab'] === 'zed' && localStorage['inbox:'].includes('see you')`));
+  await ivy.evaluate(`const d = JSON.parse(localStorage['inbox:']); delete d.blocked['another tab']; localStorage['inbox:'] = JSON.stringify(d)`);
   const waiting = `return $$('.inbox .msg').at(-1)?.textContent.includes('Waiting to send')`;
   check('inbox: nobody to send it to, so it says Waiting to send', await ivy.until(waiting), await ivy.evaluate(`return $('.inbox')?.textContent.slice(-200)`));
   const shots = async (p, name) => {
