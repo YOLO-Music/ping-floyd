@@ -26,6 +26,7 @@ pub mod notify;
 pub mod people;
 mod platform;
 pub mod presets;
+mod room_space;
 pub mod saved;
 pub mod schedule;
 mod share;
@@ -55,6 +56,7 @@ pub use native::{TokioClock, UreqHttp, WsSocket};
 pub use platform::{
     Clock, Conn, Http, HttpAnswer, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket, Storage,
 };
+pub use room_space::{RoomSpace, Usage};
 pub use share::{
     Allow, CameraDevice, CameraDialogVm, CameraId, CameraRes, Capture, CaptureError, LiveCameraVm, LiveShareVm,
     PickerVm, ShareCommand, ShareCore, ShareFps, ShareOptions, ShareRes, ShareVm, SourceId, SourceKind, SourceVm,

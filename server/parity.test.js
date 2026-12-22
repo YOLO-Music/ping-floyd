@@ -1351,7 +1351,8 @@ const cases = {
     a.send({ t: 'drive', do: 'status' });
     const d = await a.next('drive', 500);
     assert.equal(!!d, D.drive);
-    if (d) assert.equal(d.linked, false);
+    // #644: how full the room is rides along; no Google set up here, so nothing is offered
+    if (d) assert.deepEqual([d.linked, d.used, d.max > 0, d.unset], [false, 0, true, true]);
   },
   // #421: junk behind a valid gate (a real do, id, reply.id, song): the String()/.slice() past the gate is what throws.
   // worker.js logs an uncaught throw; host.ts's guard logs "message dropped": neither may appear.
