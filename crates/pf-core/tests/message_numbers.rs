@@ -1,4 +1,4 @@
-//! The room gives a deleted newest message's number out again (#1608): what a number was says nothing about who wrote
+//! A room gives the newest numbers out again once their rows are gone (a deleted channel's or song's chat; #1608): what a number was says nothing about who wrote
 //! the message that holds it now.
 #![allow(clippy::unwrap_used)]
 
@@ -12,7 +12,7 @@ fn msg(id: u32, channel: &str, from: u32) -> Value {
     json!({"id":id,"channel":channel,"from":from,"name":name,"text":format!("from {from}"),"ts":1000 * id + from})
 }
 
-fn welcome(resumed: bool, history: Value, mine: &[u32]) -> String {
+fn welcome(resumed: bool, history: &Value, mine: &[u32]) -> String {
     json!({"t":"welcome","v":2,"id":5,"resume":"s","resumed":resumed,"channels":["general","side"],"topics":{},
         "voiceChannels":[],"history":history,"mine":mine,"pics":{},"profiles":{},"board":[],"emoji":[],
         "jams":[{"id":"s1","name":"Song","bpm":120,"beats":4,"by":"bob","ts":1,"changed":1,"trackCount":0}]})
@@ -30,7 +30,7 @@ async fn joined(history: Value, mine: &[u32]) -> (Core, FakeNet, ServerEnd) {
     };
     core.commands.send(Command::Join(Box::new(req))).unwrap();
     let s = net.accept().await.unwrap();
-    s.to_client.send(welcome(false, history, mine)).unwrap();
+    s.to_client.send(welcome(false, &history, mine)).unwrap();
     core.chat.wait_for(|c| !c.channels.is_empty()).await.unwrap();
     (core, net, s)
 }
@@ -60,12 +60,20 @@ async fn reused_after(channel: &str, gone: &[Value]) {
         send(&s, frame);
     }
     send(&s, &json!({"t":"chat","msg":msg(7, "general", 2)}));
-    assert_eq!(seven(&mut core, "general", "from 2").await, (false, 1), "after {gone:?}");
+    assert_eq!(
+        seven(&mut core, "general", "from 2").await,
+        (false, 1),
+        "after {gone:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_deleted_messages_number_is_not_yours() {
-    reused_after("general", &[json!({"t":"update","msg":{"id":7,"channel":"general","deleted":true}})]).await;
+    reused_after(
+        "general",
+        &[json!({"t":"update","msg":{"id":7,"channel":"general","deleted":true}})],
+    )
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -86,7 +94,7 @@ async fn a_number_reused_while_we_were_away_is_not_yours_and_an_earlier_ids_mess
     drop(s);
     let s = net.accept().await.unwrap();
     let history = json!({"general":[msg(6, "general", 1), msg(7, "general", 2)]});
-    s.to_client.send(welcome(true, history, &[6])).unwrap();
+    s.to_client.send(welcome(true, &history, &[6])).unwrap();
     assert!(!seven(&mut core, "general", "from 2").await.0);
     assert!(seven(&mut core, "general", "from 1").await.0);
 }

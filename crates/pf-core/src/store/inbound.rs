@@ -215,7 +215,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.chat.previews.insert(a.url, v);
             }
             ServerMsg::JamChat(c) => self.song_chat(&c),
-            ServerMsg::SongNews { history, mine } => self.song_news(history, mine),
+            ServerMsg::SongNews { history, mine } => self.song_news(history, &mine),
             ServerMsg::Jams { jams } => {
                 // a deleted song takes its chat with it
                 self.chat.songs.retain(|c| {

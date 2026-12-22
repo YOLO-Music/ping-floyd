@@ -239,8 +239,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
     }
 
     /// The song chats' newer messages, asked at the join: counted now, replaced by the chat itself when a song opens.
-    pub(super) fn song_news(&mut self, history: BTreeMap<String, Vec<ChatMessage>>, mine: Vec<MsgId>) {
-        self.take_mine(history.values().flatten(), &mine);
+    pub(super) fn song_news(&mut self, history: BTreeMap<String, Vec<ChatMessage>>, mine: &[MsgId]) {
+        self.take_mine(history.values().flatten(), mine);
         for (channel, msgs) in history {
             self.song_stored(&channel, &stored(&msgs));
             self.recount(&channel);
@@ -316,7 +316,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         }
     }
 
-    /// The room gives a deleted newest number out again (#1608), so for a batch of its messages what we knew of their
+    /// The room gives the newest numbers out again once their rows are gone (#1608), so for a batch of its messages what we knew of their
     /// numbers is dropped for what it says now: `mine`, ours among them (under whichever member id we sent them).
     pub(super) fn take_mine<'a>(&mut self, msgs: impl IntoIterator<Item = &'a ChatMessage>, mine: &[MsgId]) {
         for m in msgs {
