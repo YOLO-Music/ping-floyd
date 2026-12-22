@@ -1182,7 +1182,13 @@ impl Render for MixerWindow {
                 compact,
                 crate::widgets::scroll_tracked("lane-bar", &self.lane, lane),
                 Some(self.render_output(compact, cx)),
-                self.render_master(self.fader_height(window), compact, cx),
+                self.render_master(
+                    self.fader_height(window),
+                    compact,
+                    // To call's help: gone before it would be cut off (a small or zoomed window)
+                    f32::from(window.viewport_size().height) / strip::zoom(window) >= 560.,
+                    cx,
+                ),
             ))
         };
         div()
@@ -1438,7 +1444,13 @@ impl MixerWindow {
     }
 
     #[allow(clippy::too_many_lines)] // one strip's element tree
-    fn render_master(&self, height: f32, compact: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn render_master(
+        &self,
+        height: f32,
+        compact: bool,
+        help: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let this = &cx.weak_entity();
         let m = &self.vm.master;
         let now = Instant::now();
@@ -1456,7 +1468,7 @@ impl MixerWindow {
                         div()
                             .text_color(rgb(pal().muted))
                             .text_size(gpui::rems(11. / 16.))
-                            .when(compact, gpui::Styled::hidden) // the notes fold away with the strips' rows
+                            .when(!help, gpui::Styled::hidden) // the notes fold away with the strips' rows
                             .child(m.protect_text.clone()),
                     )
                     // a quiet warning, as the dropouts chip
@@ -1470,7 +1482,7 @@ impl MixerWindow {
                             .flex()
                             .flex_wrap()
                             .gap_1()
-                            .when(compact, gpui::Styled::hidden)
+                            .when(!help, gpui::Styled::hidden)
                             .child(track_chip("Voice track", m.voice_strips))
                             .child(track_chip("Instrument track", m.instrument_strips)),
                     )
@@ -1478,13 +1490,13 @@ impl MixerWindow {
                         div()
                             .text_color(rgb(pal().muted))
                             .text_size(gpui::rems(11. / 16.))
-                            .when(compact, gpui::Styled::hidden)
+                            .when(!help, gpui::Styled::hidden)
                             .child(m.fader_note.clone()),
                     ),
             )
             .child(
                 div()
-                    .h(px(look::READOUT_H))
+                    .h(gpui::rems(look::READOUT_H / 16.))
                     .flex_none()
                     .text_color(rgb(readout_color(tone)))
                     .child(peak),
@@ -1602,9 +1614,9 @@ fn pinned(id: &'static str, title: &'static str, compact: bool, bar: (u32, u32))
 /// A pinned strip's lamps, at the strips' lamp rows.
 fn pinned_foot(compact: bool) -> gpui::Div {
     div()
-        .h(px(if compact { look::FOOT_C } else { look::FOOT_H }))
+        .h(gpui::rems(if compact { look::FOOT_C } else { look::FOOT_H } / 16.))
         .flex_none()
-        .pt(px(look::READOUT_H + if compact { 4. } else { 8. }))
+        .pt(gpui::rems((look::READOUT_H + if compact { 4. } else { 8. }) / 16.))
         .flex()
         .flex_col()
         .gap_1()
