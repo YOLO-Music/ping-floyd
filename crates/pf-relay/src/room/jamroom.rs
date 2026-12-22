@@ -142,7 +142,7 @@ impl Room {
             };
             return self.send(id, &json!({"t": "jamSong", "song": body}));
         }
-        let upload = matches!(d.as_str(), "upload" | "riff" | "file");
+        let upload = matches!(d.as_str(), "upload" | "dry" | "riff" | "file");
         let req = int_of(msg.get("req")).and_then(|r| u32::try_from(r).ok()).unwrap_or(0);
         let fail = |s: &Self, e: &str| {
             s.send(
@@ -386,6 +386,11 @@ impl Room {
         }
         if let Some(entry) = change.get("entry").and_then(Value::as_object) {
             self.post(entry.clone(), None, None, &[]); // a riff: its chat message
+        } else if let Some(songs) = change.get("songs").and_then(Value::as_array) {
+            // an uploaded dry take lands on every song that names it
+            for song in songs {
+                self.jam_done(&json!({ "song": song }), id, &me.name, false);
+            }
         } else {
             self.jam_done(&change, id, &me.name, false);
         }

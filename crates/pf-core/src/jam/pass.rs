@@ -515,6 +515,28 @@ pub struct FileRef {
     pub drive: bool,
 }
 
+/// A song's dry takes uploaded to the room (#476), each with its key. `files_of` leaves them out: they download only when
+/// someone asks for one (Mix: Dry).
+pub fn uploaded_dry(song: &Value) -> Vec<(String, FileRef)> {
+    let clips = super::rules::clips_of(song);
+    clips
+        .flat_map(|c| std::iter::once(c).chain(list(c, "lanes")))
+        .filter_map(|x| {
+            let d = get(x, "dry")?;
+            Some((
+                str_of(d, "key")?.to_owned(),
+                FileRef {
+                    blob: str_of(d, "blob").filter(|b| !b.is_empty())?.to_owned(),
+                    ext: string(get(d, "ext")),
+                    by: string(get(d, "by")),
+                    start: nan(x, "start"),
+                    drive: truthy(get(d, "drive")),
+                },
+            ))
+        })
+        .collect()
+}
+
 /// Every file a clip plays, one per blob: its window's, and a take folder's retake lanes' own.
 pub fn files_of(c: &Value) -> Vec<FileRef> {
     let mut out: Vec<FileRef> = Vec::new();

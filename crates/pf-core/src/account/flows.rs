@@ -226,7 +226,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
     fn unite_rooms(&mut self, remote: &Doc, now: u64) -> bool {
         let key = self.api.st.get("accountKey");
         let (doc, _) = sync::open_secrets(key.as_deref(), remote);
-        let changed = sync::unite_rooms(&self.api.st, &mut self.stamps, &doc, now);
+        let changed = sync::unite_rooms(&self.api.st, &mut self.stamps, &doc, false, now);
         for k in ["rooms", "roomsGone"] {
             if !doc.contains_key(k)
                 && remote.get(k).is_some_and(|e| e.v.is_some())

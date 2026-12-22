@@ -5,11 +5,13 @@
 
 mod api;
 mod flows;
+mod kept;
 mod owner;
 mod person;
 pub(crate) mod seal;
 mod sync;
 
+pub use kept::{ROOMS_MAX, rooms_cut, rooms_kept};
 pub use owner::is_ours;
 
 pub(crate) use sync::as_kept;
@@ -118,6 +120,8 @@ pub enum AccountEvent {
     SettingsChanged,
     /// A sync changed the saved scenes or strip presets: the mixer reads them again.
     ListsChanged,
+    /// Your rooms was full, so a sync dropped the rooms this names (`rooms_cut`'s words).
+    RoomsCut(String),
     /// A sign-out you asked for is done: the join screen, nothing auto-joins.
     SignedOut,
     /// Discord's page: desktop opens it in the browser and waits for the code; web goes there (keeping `flow` for
@@ -215,11 +219,7 @@ pub fn spawn_account<H: Http, St: Storage, C: Clock>(
     AccountIdentity<H, St, C>,
     impl Future<Output = ()> + MaybeSend + use<H, St, C>,
 ) {
-    let base = format!("{}/account", {
-        let s = server.trim_end_matches('/');
-        s.strip_prefix("ws")
-            .map_or_else(|| s.to_owned(), |r| format!("http{r}"))
-    });
+    let base = format!("{}/account", { http_url(server.trim_end_matches('/')) });
     let api = Api {
         http,
         st: storage,
@@ -291,6 +291,13 @@ impl<H: Http, St: Storage, C: Clock> Identity for AccountIdentity<H, St, C> {
     fn owner_keys(&self, url: &RoomUrl) -> Vec<String> {
         owner::keys(&self.api.st, &url.0, &self.api.base)
     }
+}
+
+/// A socket's address as the HTTP one beside it (`wss://h` → `https://h`); any other URL as it is.
+#[must_use]
+pub fn http_url(url: &str) -> String {
+    url.strip_prefix("ws")
+        .map_or_else(|| url.to_owned(), |rest| format!("http{rest}"))
 }
 
 /// A URL's origin as a browser gives it: scheme, host and a port that isn't the scheme's default.
@@ -437,6 +444,11 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             }
             return;
         }
+        // kept until now: past a sign-in's own toast, and the reload the web app does after it
+        if let Some(said) = self.api.st.get("roomsCut") {
+            self.api.st.remove("roomsCut");
+            self.event(AccountEvent::RoomsCut(said));
+        }
         let waited = self.stamps.values().any(|s| s.up);
         if self.wait > 0 {
             self.wait -= 1;
@@ -491,6 +503,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             "racksTaken",
             "racksSaving",
             "racksPull",
+            "roomsCut",
             "accountChanging",
         ] {
             self.api.st.remove(k);
