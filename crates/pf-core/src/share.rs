@@ -174,12 +174,15 @@ pub trait Capture: MaybeSend + 'static {
     /// The cameras plugged in.
     fn cameras(&mut self) -> impl Future<Output = Result<Vec<CameraDevice>, CaptureError>> + MaybeSend;
     /// Opens a camera, once the one before has closed; the task never asks while it keeps another. Dropping the future
-    /// gives the camera up, also one that hangs while it opens.
+    /// gives the camera up, also one that hangs while it opens. It feeds your own preview only: the calls get nothing of
+    /// it until `send_camera`.
     fn start_camera(
         &mut self,
         id: &CameraId,
         res: CameraRes,
     ) -> impl Future<Output = Result<Started<Self::Live>, CaptureError>> + MaybeSend + use<Self>;
+    /// Puts an open camera into the calls, for friends to see (#1612).
+    fn send_camera(&mut self, camera: &mut Self::Live);
 }
 
 /// An OS permission whose notice carries an "Open settings" button (macOS).
@@ -204,7 +207,8 @@ pub struct PickerVm {
     pub allow: Option<Allow>,
 }
 
-/// The camera dialog (Camera). Its preview is the camera Turn on sends, so the camera opens once.
+/// The camera dialog (Camera). Its preview is the camera Turn on sends, so the camera opens once. Until Turn on the
+/// picture is yours alone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CameraDialogVm {
     pub cameras: Vec<CameraDevice>,
@@ -651,6 +655,7 @@ impl<C: Capture> Task<C> {
             }
             (What::Flip(next), Ok(started)) => {
                 self.cam = Some(started);
+                self.send_camera();
                 self.last_camera = Some(next.camera.id.clone());
                 self.vm.camera = Some(next);
             }
@@ -664,6 +669,7 @@ impl<C: Capture> Task<C> {
             }
             (What::Back { notice, .. }, Ok(started)) => {
                 self.cam = Some(started);
+                self.send_camera();
                 self.vm.notice = Some(notice);
             }
             (What::Back { why, .. }, Err(_)) => {
@@ -719,6 +725,14 @@ impl<C: Capture> Task<C> {
             can_flip: d.cameras.len() > 1,
         });
         self.vm.camera_dialog = None;
+        self.send_camera();
+    }
+
+    /// Friends see the open camera from here on. Only a live one: the dialog's preview never gets here (#1612).
+    fn send_camera(&mut self) {
+        if let Some(c) = &mut self.cam {
+            self.capture.send_camera(&mut c.live);
+        }
     }
 
     async fn flip_camera(&mut self) {
