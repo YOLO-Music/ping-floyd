@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{
-    AtomicBool, AtomicU64, AtomicUsize,
+    AtomicBool, AtomicU32, AtomicU64, AtomicUsize,
     Ordering::{Acquire, Relaxed, Release},
 };
 
@@ -104,6 +104,9 @@ pub(crate) struct Callback {
     line_at: usize,
     track_send: Arc<TrackSend>,
     track_gain: f32,
+    /// The song's level (f32 bits: its pair and its racks, never the click or the backing track), and where it is now.
+    song_out: Arc<AtomicU32>,
+    song_gain: f32,
 }
 
 impl Callback {
@@ -137,12 +140,21 @@ impl Callback {
             line_at: 0,
             track_send: Arc::default(),
             track_gain: 0.0,
+            song_out: Arc::new(AtomicU32::new(1f32.to_bits())),
+            song_gain: 1.0,
         }
     }
 
     /// Sends the track bus as `send` says.
     pub(crate) fn with_track_send(mut self, send: Arc<TrackSend>) -> Self {
         self.track_send = send;
+        self
+    }
+
+    /// Plays the song at the level `gain` (f32 bits) holds, from the first block.
+    pub(crate) fn with_song_out(mut self, gain: Arc<AtomicU32>) -> Self {
+        self.song_gain = f32::from_bits(gain.load(Relaxed));
+        self.song_out = gain;
         self
     }
 
@@ -233,6 +245,9 @@ impl AudioCallback for Callback {
             self.jam_played = played;
             stems = s;
         }
+        // the song's level glides over the first piece, on its pair (below) and on its racks alike
+        let song_to = f32::from_bits(self.song_out.load(Relaxed));
+        self.engine.glide_jam(self.song_gain, song_to);
         self.engine.process(stems.as_ref().unwrap_or(input), output);
         self.round_trip(input, output);
         forward(&mut self.call, &self.shared.call);
@@ -296,20 +311,31 @@ impl AudioCallback for Callback {
             tl.fill(0.0);
             tr.fill(0.0);
             let mut heard = [None, None];
-            if early {
-                let pair = (&self.jam_pair[at..at + n], &self.jam_pair[block + at..block + at + n]);
-                if private {
-                    heard[0] = Some(pair);
-                } else {
-                    tl.copy_from_slice(pair.0);
-                    tr.copy_from_slice(pair.1);
+            // the song's piece in its pair: at `from` of `span` frames a side
+            let (from, span) = if early { (at, block) } else { (0, n) };
+            if let Some(jam) = &mut self.jam {
+                let (sl, sr) = self.jam_pair[..2 * span].split_at_mut(span);
+                if !early {
+                    sl.fill(0.0);
+                    sr.fill(0.0);
+                    self.jam_played = jam.render(Some(&mut *sl), Some(&mut *sr), None, n);
                 }
-                let clicks = self.jam.as_ref().and_then(|j| j.clicks(block));
-                heard[1] = clicks.map(|(a, b)| (&a[at..at + n], &b[at..at + n]));
-            } else if let Some(jam) = &mut self.jam {
-                self.jam_played = jam.render(Some(&mut *tl), Some(&mut *tr), None, n);
-                heard[1] = jam.clicks(n);
+                let (sl, sr) = (&mut sl[from..from + n], &mut sr[from..from + n]);
+                let step = (song_to - self.song_gain) / n as f32;
+                for side in [&mut *sl, &mut *sr] {
+                    for (i, x) in side.iter_mut().enumerate() {
+                        *x *= self.song_gain + step * (i + 1) as f32;
+                    }
+                }
+                if private {
+                    heard[0] = Some((&*sl, &*sr));
+                } else {
+                    tl.copy_from_slice(sl);
+                    tr.copy_from_slice(sr);
+                }
+                heard[1] = (jam.clicks(span)).map(|(a, b)| (&a[from..from + n], &b[from..from + n]));
             }
+            self.song_gain = song_to;
             if let Some(b) = &mut self.backing {
                 b.render(Some(&mut *tl), Some(&mut *tr), n, &self.shared);
             }
@@ -338,15 +364,20 @@ impl AudioCallback for Callback {
             // the song's tracks with a rack are heard through their strips: here for friends only
             if let Ok(chunk) = self.racks.read_chunk(self.racks.slots().min(2 * n)) {
                 let parts = chunk.as_slices();
-                let (tl, tr) = self.track[..2 * n].split_at_mut(n);
-                for (i, s) in parts.0.iter().chain(parts.1).enumerate().filter(|_| !private) {
-                    if i % 2 == 0 {
-                        tl[i / 2] += s;
-                    } else {
-                        tr[i / 2] += s;
+                for (i, s) in parts.0.iter().chain(parts.1).enumerate() {
+                    if !private {
+                        self.track[i % 2 * n + i / 2] += s;
+                    }
+                    if let Some(x) = self.jam_pair.get_mut(i % 2 * span + from + i / 2) {
+                        *x += s; // the pair has been heard: only the level below reads it now
                     }
                 }
                 chunk.commit_all();
+            }
+            if self.jam.is_some() {
+                let (l, r) = self.jam_pair[..2 * span].split_at(span);
+                let sides = l[from..from + n].iter().chain(&r[from..from + n]);
+                self.shared.meters.put_song(sides.fold(0.0, |p, x| p.max(x.abs())));
             }
             self.send_track(n);
             at += n;
@@ -438,7 +469,7 @@ impl Callback {
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{
-        AtomicUsize,
+        AtomicU32, AtomicUsize,
         Ordering::{Acquire, Relaxed},
     };
 
@@ -750,6 +781,113 @@ mod tests {
             sent.iter().all(|&s| (s - 0.5).abs() < 1e-6),
             "the guitar and the rack, once: {}",
             sent[0]
+        );
+    }
+
+    /// The song's own level: its pair and its racks, heard and Into the call, gliding over a block, its peak after it.
+    /// The guitar, the backing track and the click stay as they are.
+    #[test]
+    fn the_songs_level_moves_the_song_alone_and_its_peak_is_read_after_it() {
+        let (_, shared) = crate::os::create_fresh().unwrap();
+        let shared = Arc::new(shared);
+        let (engine, mut controller) = Engine::new();
+        let outs = [controller.take_call_out(), controller.take_instrument_out()];
+        let (backing, player) = crate::backing::loaded_player(vec![0.05; 48_000], &shared);
+        backing.set(true, true, 1.0);
+        let send = Arc::new(TrackSend::default());
+        send.on.store(true, Relaxed);
+        let level = Arc::new(AtomicU32::new(1f32.to_bits()));
+        let (_ends, song) = crate::jam::song_player(0.2, false);
+        let mut cb = Callback::new(
+            engine,
+            outs,
+            Arc::clone(&shared),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::default(),
+        )
+        .with_jam(song)
+        .with_racks(controller.take_jam_out())
+        .with_backing(player)
+        .with_track_send(send)
+        .with_song_out(Arc::clone(&level));
+        let heard = Mix {
+            listen: true,
+            ..Mix::default()
+        };
+        let guitar = Strip::new(InputRoute::Mono(0), Mix::default()).on_instrument_track();
+        let rack = Strip::new(InputRoute::Mono(1), heard).on_jam_track();
+        let graph = Graph::try_new(vec![guitar, rack]).unwrap();
+        assert!(controller.send(Command::Graph(Box::new(graph))).is_ok());
+        let mut run = |blocks: usize, n: usize| {
+            let mut input = [vec![0.3_f32; n], vec![0.1_f32; n]].concat();
+            let (mut output, mut sent) = (vec![0.0_f32; 2 * n], vec![0.0_f32; 2 * n]);
+            for _ in 0..blocks {
+                output.fill(0.0);
+                assert_no_alloc(|| {
+                    let input = Planar::try_new(&mut input, n).unwrap();
+                    let mut output = Planar::try_new(&mut output, n).unwrap();
+                    cb.process(&input, &mut output);
+                });
+                assert_eq!(shared.instrument.pop(&mut sent), 2 * n);
+            }
+            (output, sent)
+        };
+        let is = |x: f32, want: f32, what: &str| assert!((x - want).abs() < 1e-5, "{what}: {x}, not {want}");
+        run(6, N);
+        shared.meters.song_peak();
+        // N, and a block in more than one piece
+        for n in [N, 3_000] {
+            for (gain, song) in [(1.0_f32, 0.3), (0.5, 0.15), (2.0, 0.6), (0.0, 0.0)] {
+                let was = 0.3 * f32::from_bits(level.swap(gain.to_bits(), Relaxed));
+                let (glide, _) = run(1, n);
+                let piece = n.min(pf_audio::MAX_BLOCK);
+                is(
+                    glide[piece / 2 - 1],
+                    (was + song) / 2.0 + 0.05,
+                    "halfway through the glide",
+                );
+                is(glide[piece - 1], song + 0.05, "there at its end");
+                shared.meters.song_peak();
+                let (output, sent) = run(2, n);
+                for i in 0..n {
+                    is(output[i], song + 0.05, "heard");
+                    is(output[n + i], song + 0.05, "heard, right");
+                    is(sent[2 * i], 0.3 + song + 0.05, "sent, with the guitar");
+                }
+                is(shared.meters.song_peak(), song, "its peak");
+                is(shared.meters.song_peak(), 0.0, "read once");
+            }
+            level.store(1f32.to_bits(), Relaxed);
+            run(1, n);
+        }
+    }
+
+    #[test]
+    fn a_muted_songs_click_is_still_heard_and_a_new_device_starts_muted() {
+        let (_, shared) = crate::os::create_fresh().unwrap();
+        let shared = Arc::new(shared);
+        let (engine, mut controller) = Engine::new();
+        let outs = [controller.take_call_out(), controller.take_instrument_out()];
+        let (_ends, song) = crate::jam::song_player(0.2, true);
+        let mut cb = Callback::new(
+            engine,
+            outs,
+            Arc::clone(&shared),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::default(),
+        )
+        .with_jam(song)
+        .with_song_out(Arc::new(AtomicU32::new(0)));
+        let mut output = vec![0.0_f32; 2 * N];
+        cb.process(
+            &Planar::try_new(&mut [], N).unwrap(),
+            &mut Planar::try_new(&mut output, N).unwrap(),
+        );
+        assert!(output.iter().any(|x| x.abs() > 0.1), "the click");
+        assert_eq!(
+            shared.meters.song_peak(),
+            0.0,
+            "none of the song from the first block on"
         );
     }
 

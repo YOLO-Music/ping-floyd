@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{
-    AtomicBool, AtomicUsize,
+    AtomicBool, AtomicU32, AtomicUsize,
     Ordering::{Acquire, Relaxed, Release},
 };
 use std::sync::{Arc, mpsc};
@@ -128,6 +128,8 @@ struct Host {
     measuring: bool,
     /// The track bus's Send and its delay, shared with each callback.
     track_send: Arc<TrackSend>,
+    /// The jam song's level (f32 bits), shared with each callback.
+    song_out: Arc<AtomicU32>,
     /// The open asked last (`Open` or `OpenInput`), for a driver reset to reopen it.
     opening: Option<Request>,
     /// The app's requests: an open that blocks looks for a close or another open sent meanwhile.
@@ -251,6 +253,7 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         opening: None,
         probe: Arc::default(),
         track_send: Arc::default(),
+        song_out: Arc::new(AtomicU32::new(1f32.to_bits())),
         measuring: false,
         rx: Rc::clone(&rx),
         cuts: Vec::new(),
@@ -314,6 +317,7 @@ impl Host {
                     | Request::Monitor { .. }
                     | Request::Protect { .. }
                     | Request::TrackSend { .. }
+                    | Request::SongOut { .. }
                     | Request::Direct { .. }
                     | Request::JamSong { .. }
                     | Request::JamPlay { .. }
@@ -386,6 +390,10 @@ impl Host {
                 self.send(Command::Protect { on });
             }
             Request::TrackSend { on } => self.track_send.on.store(on, Relaxed),
+            Request::SongOut { gain } => {
+                let gain = if gain.is_finite() { gain.clamp(0.0, 2.0) } else { 1.0 };
+                self.song_out.store(gain.to_bits(), Relaxed);
+            }
             Request::Direct { on } => {
                 self.direct = on;
                 self.send(Command::Direct { on });
@@ -679,7 +687,7 @@ impl Host {
         let mut plugs = None;
         let opened = {
             let (shared, first_output, probe, jam) = (&self.shared, &self.first_output, &self.probe, &self.jam);
-            let track_send = &self.track_send;
+            let (track_send, song_out) = (&self.track_send, &self.song_out);
             let backing = &mut self.backing;
             let mut make = || -> Box<dyn AudioCallback> {
                 let (engine, mut c) = Engine::new();
@@ -698,7 +706,8 @@ impl Host {
                 .with_jam(player)
                 .with_racks(racks)
                 .with_backing(backing.player(shared))
-                .with_track_send(Arc::clone(track_send));
+                .with_track_send(Arc::clone(track_send))
+                .with_song_out(Arc::clone(song_out));
                 let (edge, p) = edge::edge(Box::new(callback));
                 plugs = Some(p);
                 Box::new(edge)

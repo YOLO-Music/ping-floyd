@@ -88,6 +88,23 @@ fn call_peak(reader: &mut CallReader, time: Duration) -> f32 {
     peak
 }
 
+/// How long until the call has been silent for 100 ms of frames in a row (no frames at all isn't silence), if within
+/// `time`.
+fn hushed(reader: &mut CallReader, time: Duration) -> Option<Duration> {
+    let (mut buf, mut quiet, start) = (vec![0.0; 4_096], 0, Instant::now());
+    while start.elapsed() < time {
+        let n = reader.read(&mut buf);
+        for s in &buf[..n] {
+            quiet = if *s == 0.0 { quiet + 1 } else { 0 };
+        }
+        if quiet >= 9_600 {
+            return Some(start.elapsed());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    None
+}
+
 /// Waits for a notice `want` accepts, failing on a give-up; returns the notices seen on the way.
 fn wait_for(notices: &Receiver<Notice>, time: Duration, want: impl Fn(&Notice) -> bool) -> Vec<Notice> {
     let (mut seen, end) = (Vec::new(), Instant::now() + time);
@@ -2107,6 +2124,17 @@ fn into_the_call_carries_a_song_with_one_racked_track_and_mix_mode_none_of_it() 
     assert!(client.monitor_peak() > 0.2, "and still heard");
     jam.send(&song(false));
     assert!(level(0.375), "back in Jam mode");
+    // the song's own level is on both tracks, and a new engine is told it
+    client.send(&Request::SongOut { gain: 0.5 });
+    assert!(level(0.1875), "half");
+    jam.song_peak();
+    std::thread::sleep(Duration::from_millis(100));
+    let peak = jam.song_peak();
+    assert!((peak - 0.1875).abs() < 0.01, "its meter: {peak}");
+    kill(client.engine_pid().unwrap());
+    wait_for(&notices, Duration::from_secs(20), opened);
+    jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
+    assert!(level(0.1875), "still half after an engine restart");
 }
 
 /// Parity: strips added, removed and moved leave no gap in what friends hear of the ones that stay.
@@ -2195,7 +2223,7 @@ fn a_mute_while_a_strip_loads_is_heard_at_once() {
     });
     open_null(&client);
     wait_for(&notices, Duration::from_secs(10), opened);
-    let mut other = strip(vec![Some(test_plugin("slow-load", &[]))]);
+    let mut other = strip(vec![Some(test_plugin("slower-load", &[]))]);
     other.id = 1;
     other.input = InputSpec::Mono(1);
     let mut moved = strip(vec![]);
@@ -2213,11 +2241,13 @@ fn a_mute_while_a_strip_loads_is_heard_at_once() {
     let mut mute = strip(vec![]).mix;
     mute.mute = true;
     client.send(&Request::Mix { strip: 1, mix: mute });
-    std::thread::sleep(Duration::from_millis(60));
-    let _ = call_peak(&mut reader, Duration::from_millis(20));
-    // 250 of the load's 600 ms are gone: silent before it ends, and after
-    assert_eq!(call_peak(&mut reader, Duration::from_millis(150)), 0.0);
-    assert_eq!(call_peak(&mut reader, Duration::from_millis(1_000)), 0.0);
+    let after = hushed(&mut reader, Duration::from_millis(1_500));
+    // its place in the new layout has no level yet: silent while the plug-in still loads
+    let mut in_place = || client.strip_level(1).is_some_and(|l| l.input_peak > 0.0);
+    assert!(!in_place(), "the load ended first: {after:?}");
+    assert!(after.is_some(), "still heard 1.5 s after Mute");
+    assert!(until(10, &mut in_place), "the new layout runs");
+    assert_eq!(call_peak(&mut reader, Duration::from_millis(300)), 0.0, "and after it");
 }
 
 /// #1386's review: a strip taken out while another's plug-in loads is off the call at once, not when that has loaded.
@@ -2229,17 +2259,18 @@ fn a_strip_removed_while_another_loads_is_off_at_once() {
     });
     open_null(&client);
     wait_for(&notices, Duration::from_secs(10), opened);
-    let mut other = strip(vec![Some(test_plugin("slow-load", &[]))]);
+    let mut other = strip(vec![Some(test_plugin("slower-load", &[]))]);
     other.id = 1;
     other.mix.mute = true;
     client.send(&Request::Strips { strips: vec![other] });
-    std::thread::sleep(Duration::from_millis(160));
-    let _ = call_peak(&mut reader, Duration::from_millis(20));
-    assert_eq!(
-        call_peak(&mut reader, Duration::from_millis(150)),
-        0.0,
-        "of the load's 600 ms"
-    );
+    let after = hushed(&mut reader, Duration::from_millis(1_500));
+    // the meters stand still while the plug-in loads, and move again with the new layout
+    client.strip_level(0);
+    std::thread::sleep(Duration::from_millis(100));
+    let mut in_place = || client.strip_level(0).is_some_and(|l| l.input_peak > 0.0);
+    assert!(!in_place(), "the load ended first: {after:?}");
+    assert!(after.is_some(), "still heard 1.5 s after it was removed");
+    assert!(until(10, &mut in_place), "the new layout runs");
 }
 
 /// "In sync (+N ms)": the app hears how late the song goes into the call, on opening and again once measured.

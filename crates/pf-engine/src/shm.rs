@@ -28,7 +28,7 @@ pub const PRIME_FRAMES: usize = 720;
 /// (pf-rtc's `STALL`, checked the same way).
 pub const STALL_FRAMES: usize = 4_800;
 /// Layout version and size, so an engine from another build refuses the mapping instead of misreading it.
-pub(crate) const MAGIC: u32 = 0x7066_0004 ^ (size_of::<Shared>() as u32);
+pub(crate) const MAGIC: u32 = 0x7066_0005 ^ (size_of::<Shared>() as u32);
 
 /// The shared block. All-zero is its valid empty state (a fresh mapping is zeroed).
 #[repr(C)]
@@ -126,6 +126,8 @@ pub(crate) struct SharedMeters {
     /// rings (`call_peak`) would otherwise take what the meter should show, and the other way round.
     call_view: AtomicU32,
     monitor_peak: AtomicU32,
+    /// The jam song's peak after its own level (`Request::SongOut`), its click and the backing track left out.
+    song_peak: AtomicU32,
     /// Protect's largest gain reduction, as a positive dB figure (bits order like the float).
     protect_reduction: AtomicU32,
     /// The device stream's dropouts since it opened (the engine writes it; the mixer's warning reads it).
@@ -275,6 +277,14 @@ impl SharedMeters {
         f32::from_bits(self.monitor_peak.swap(0, Relaxed))
     }
 
+    pub(crate) fn put_song(&self, peak: f32) {
+        self.song_peak.fetch_max(peak.to_bits(), Relaxed);
+    }
+
+    pub(crate) fn song_peak(&self) -> f32 {
+        f32::from_bits(self.song_peak.swap(0, Relaxed))
+    }
+
     /// Protect's gain reduction (dB, ≤ 0), the most since the last call.
     pub(crate) fn put_protect(&self, reduction_db: f32) {
         self.protect_reduction
@@ -317,6 +327,7 @@ mod tests {
             call_peak: 0.into(),
             call_view: 0.into(),
             monitor_peak: 0.into(),
+            song_peak: 0.into(),
             protect_reduction: 0.into(),
             dropouts: 0.into(),
         }

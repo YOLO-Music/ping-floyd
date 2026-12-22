@@ -41,6 +41,8 @@ pub enum PlaysFor {
 pub const SLOTS: usize = 15;
 /// The fader's bottom, dB: shown as −∞, sent as silence (fader.ts `FLOOR`).
 pub const FLOOR_DB: f32 = -60.0;
+/// The top of the jam song's own volume, dB.
+pub const SONG_MAX_DB: f32 = 6.0;
 /// A mic strip's noise suppression (today's `ns`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoiseMode {
@@ -218,6 +220,11 @@ pub enum MixerCommand {
     /// The Song's Plays for pick (the Song strip's and the jam bar's, today's `playsFor`). Not saved. Ignored
     /// during a play for everyone (the jam bar ends the play first: `Together(false)`).
     PlaysFor(PlaysFor),
+    /// The jam song's own volume on this computer, dB ([`FLOOR_DB`] is −∞, at most [`SONG_MAX_DB`]): what you hear of it
+    /// and what goes Into the call. Saved. Never its click, the backing track, takes or exports.
+    SongVolume(f32),
+    /// The same for its Mute. Saved.
+    SongMute(bool),
     /// A play for everyone runs (or ended): the song plays for Everyone meanwhile (friends play their own copy: no
     /// track send), and back to the pick before after, unless another was picked meanwhile.
     Together(bool),
@@ -481,6 +488,10 @@ pub enum EngineChange {
     /// The track bus (the backing track and the jam song) onto the instrument track to friends.
     TrackSend {
         on: bool,
+    },
+    /// The jam song's level, heard and sent: linear, 0 while muted.
+    SongOut {
+        gain: f32,
     },
     Gate {
         strip: usize,
@@ -780,6 +791,8 @@ pub struct Mixer {
     plays_for: PlaysFor,
     /// While a play for everyone runs: the pick it replaced, put back after.
     plays_was: Option<PlaysFor>,
+    /// The jam song's own volume (dB) and Mute. Saved under `songVolume` and `songMute`.
+    song: (f32, bool),
 }
 
 /// The aux slots' apps and the output device, as the engine was told.
@@ -789,6 +802,7 @@ struct Sent {
     output: Option<(String, u16)>,
     direct: bool,
     track_send: bool,
+    song: (f32, bool),
 }
 
 /// Today's saved `type` for a Low latency strip: the current app reads this file too, so the value stays.
@@ -806,6 +820,15 @@ fn to_db(gain: f64) -> f32 {
         FLOOR_DB
     } else {
         20.0 * gain.log10() as f32
+    }
+}
+
+/// A song volume within its fader; 0 dB for one that isn't a number.
+fn song_db(db: f32) -> f32 {
+    if db.is_finite() {
+        db.clamp(FLOOR_DB, SONG_MAX_DB)
+    } else {
+        0.0
     }
 }
 
@@ -868,6 +891,10 @@ impl Mixer {
             scene_status: None,
             plays_for: PlaysFor::Me,
             plays_was: None,
+            song: (
+                (st.get("songVolume").and_then(|t| t.parse().ok())).map_or(0.0, song_db),
+                st.get("songMute").as_deref() == Some("on"),
+            ),
         };
         m.reread(st);
         let unnamed = inputs.is_empty() || inputs.iter().any(|i| !i.rest.contains_key("arm"));
@@ -1164,6 +1191,12 @@ impl Mixer {
             self.sent.track_send = track;
             out.push(EngineChange::TrackSend { on: track });
         }
+        if self.song != self.sent.song {
+            self.sent.song = self.song;
+            let (db, muted) = self.song;
+            let gain = if muted { 0.0 } else { from_db(db) as f32 };
+            out.push(EngineChange::SongOut { gain });
+        }
         out
     }
 
@@ -1322,6 +1355,16 @@ impl Mixer {
                 if self.plays_was.is_none() || p == PlaysFor::Everyone {
                     self.plays_for = p;
                 }
+                return vec![];
+            }
+            C::SongVolume(db) => {
+                self.song.0 = song_db(db);
+                st.set("songVolume", &self.song.0.to_string());
+                return vec![];
+            }
+            C::SongMute(on) => {
+                self.song.1 = on;
+                st.set("songMute", if on { "on" } else { "off" });
                 return vec![];
             }
             C::Together(true) => {

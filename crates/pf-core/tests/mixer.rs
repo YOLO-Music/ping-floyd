@@ -394,6 +394,33 @@ fn plays_for_sends_the_track_only_into_the_call_and_a_play_for_everyone_holds_it
     assert!(m.apply(C::Resync, &st).contains(&track(true)));
 }
 
+/// The jam song's own volume and Mute: one gain to the engine, live, kept for the next launch and told to a new engine.
+#[test]
+fn the_songs_own_volume_and_mute_reach_the_engine_and_are_kept() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let gain = |out: &[EngineChange]| match out {
+        [EngineChange::SongOut { gain }] => *gain,
+        other => panic!("only the song's level: {other:?}"),
+    };
+    assert_eq!((m.vm().song_db, m.vm().song_muted), (0.0, false), "the default");
+    assert!((gain(&m.apply(C::SongVolume(-6.0), &st)) - 0.501).abs() < 0.001);
+    assert_eq!(gain(&m.apply(C::SongMute(true), &st)), 0.0);
+    assert_eq!(gain(&m.apply(C::SongVolume(99.0), &st)), 0.0, "still muted");
+    assert_eq!((m.vm().song_db, m.vm().song_muted), (6.0, true), "at most +6");
+    let mut again = Mixer::load(&st);
+    assert_eq!((again.vm().song_db, again.vm().song_muted), (6.0, true), "kept");
+    let told = |out: Vec<EngineChange>, g: f32| {
+        out.iter()
+            .any(|c| matches!(c, EngineChange::SongOut { gain } if (gain - g).abs() < 0.001))
+    };
+    assert!(told(again.apply(C::Resync, &st), 0.0), "a new engine hears it");
+    assert!((gain(&again.apply(C::SongMute(false), &st)) - 1.995).abs() < 0.001);
+    assert_eq!(gain(&again.apply(C::SongVolume(-60.0), &st)), 0.0, "the bottom is −∞");
+    again.apply(C::SongVolume(f32::NAN), &st);
+    assert_eq!(again.vm().song_db, 0.0);
+}
+
 fn fx(uid: &str, name: &str, vendor: &str) -> Plugin {
     Plugin {
         aliases: vec![],

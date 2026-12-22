@@ -97,6 +97,7 @@ struct State {
     protect: Option<bool>,
     direct: Option<bool>,
     track_send: Option<bool>,
+    song_out: Option<f32>,
     /// The jam room's last `JamSong` and `JamLoop` (the transport itself isn't resent: a restart stops it).
     jam_song: Option<Request>,
     jam_loop: Option<Request>,
@@ -329,6 +330,11 @@ impl JamHandle {
     /// Console and the mixer don't take each other's.
     pub fn strip_level(&self, strip: usize) -> Option<Level> {
         self.shared.meters.jam_strip(strip)
+    }
+
+    /// The jam song's peak after its own level ([`Request::SongOut`]) since the last read, linear (for one meter).
+    pub fn song_peak(&self) -> f32 {
+        self.shared.meters.song_peak()
     }
 
     /// A strip's RMS after its fader, its peaks left to the meters (the jam room's No signal).
@@ -638,6 +644,7 @@ impl State {
             Request::Protect { on } => self.protect = Some(*on),
             Request::Direct { on } => self.direct = Some(*on),
             Request::TrackSend { on } => self.track_send = Some(*on),
+            Request::SongOut { gain } => self.song_out = Some(*gain),
             Request::Gate { strip, gate } => {
                 if let Some(s) = self.strips.get_mut(*strip) {
                     s.gate = Some(*gate);
@@ -738,6 +745,9 @@ impl State {
         }
         if let Some(on) = self.track_send {
             all.push(Request::TrackSend { on });
+        }
+        if let Some(gain) = self.song_out {
+            all.push(Request::SongOut { gain });
         }
         for (slot, source) in self.aux.iter().enumerate().filter(|(_, s)| s.is_some()) {
             all.push(Request::Aux {

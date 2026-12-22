@@ -298,6 +298,7 @@ impl TestInstance {
                 }
             }
             "slow-load" => std::thread::sleep(std::time::Duration::from_millis(600)), // an amp sim's
+            "slower-load" => std::thread::sleep(std::time::Duration::from_millis(2_500)),
             "abort" | "echo" | "latency" | "hiss" | "late" | "model" | "restless" | "fails" | "hang-audio"
             | "hang-editor" | "modal" => {}
             _ => return Err(format!("no test plug-in {class}")),

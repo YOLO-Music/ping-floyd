@@ -181,6 +181,7 @@ pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>, backen
         EngineChange::Close => Request::Close,
         EngineChange::Direct(on) => Request::Direct { on: *on },
         EngineChange::TrackSend { on } => Request::TrackSend { on: *on },
+        EngineChange::SongOut { gain } => Request::SongOut { gain: *gain },
         EngineChange::Aux { slot, source } => Request::Aux {
             slot: *slot,
             source: source.clone().map(|s| match s {

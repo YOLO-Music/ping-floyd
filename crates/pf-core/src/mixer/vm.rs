@@ -220,6 +220,10 @@ pub struct MixerVm {
     pub engine_problem: Option<String>,
     /// Who the Song plays for (the Song strip's and the jam bar's pick).
     pub plays_for: super::PlaysFor,
+    /// The jam song's own volume, dB (−60 is −∞, at most +6), as text, and its Mute. Its level: `Client::jam().song_peak()`.
+    pub song_db: f32,
+    pub song_text: String,
+    pub song_muted: bool,
     /// "In sync (+N ms)", while the song plays Into the call: it goes that much later, in line with your playing.
     pub in_sync: Option<String>,
     /// Into the call needs a Low latency strip (the engine delays the song by its round trip).
@@ -390,6 +394,9 @@ impl Mixer {
             mute_the_call: self.mute_the_call(),
             engine_problem: self.engine_problem.clone(),
             plays_for: self.plays_for,
+            song_db: self.song.0,
+            song_text: db_text(self.song.0),
+            song_muted: self.song.1,
             in_sync: (self.track_delay.filter(|_| self.plays_for == super::PlaysFor::Call))
                 .map(|f| format!("In sync (+{:.0} ms)", f64::from(f) / 48.0)),
             can_play_call: self.strips.iter().any(super::Strip::low_latency),

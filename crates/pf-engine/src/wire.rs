@@ -74,6 +74,12 @@ pub enum Request {
         /// On.
         on: bool,
     },
+    /// The jam song's level on this computer, heard and Into the call (1 by default; 0 is its Mute). Not its click,
+    /// the backing track, takes or exports.
+    SongOut {
+        /// Linear, at most 2 (+6 dB).
+        gain: f32,
+    },
     /// A lone plain mic goes to friends as it is: no Protect, no soft clip on the voice track (off by default).
     Direct {
         /// On.
@@ -901,6 +907,7 @@ mod tests {
             },
             Request::Protect { on: false },
             Request::TrackSend { on: true },
+            Request::SongOut { gain: 0.5 },
             Request::OpenInput {
                 input: super::InputPick {
                     label: "Default - Microphone (Yeti)".into(),
