@@ -1296,6 +1296,10 @@ impl Mixer {
     #[allow(clippy::too_many_lines)] // one arm per command
     fn apply_one(&mut self, cmd: MixerCommand, st: &impl Storage) -> Vec<EngineChange> {
         use MixerCommand as C;
+        // during a take nothing changes what is recorded: the inputs, the strips and the open device stay
+        if self.taking.0 && self.changes_a_take(&cmd) {
+            return vec![];
+        }
         let out = match cmd {
             C::Buffer(b) => {
                 if !BUFFERS.contains(&b) || b == self.buffer {
@@ -1316,10 +1320,6 @@ impl Mixer {
                     "shared",
                     &serde_json::to_string(&self.shared_inputs).unwrap_or_default(),
                 );
-                if self.taking.0 {
-                    self.taking.1 = true;
-                    return vec![];
-                }
                 return self.reopen();
             }
             C::Dropouts => {
@@ -1575,6 +1575,26 @@ impl Mixer {
         out
     }
 
+    /// Refused during a take. Measure clicks out loud; Retry only matters to a device that runs.
+    fn changes_a_take(&self, cmd: &MixerCommand) -> bool {
+        use MixerCommand as C;
+        matches!(
+            cmd,
+            C::Channel { .. }
+                | C::LowLatency { .. }
+                | C::Device(_)
+                | C::StripDevice { .. }
+                | C::Buffer(_)
+                | C::Measure
+                | C::Remove(_)
+                | C::Move { .. }
+                | C::AddInput { .. }
+                | C::AddVocal
+                | C::AddDaw
+                | C::AddApp(_)
+        ) || (matches!(cmd, C::Retry) && self.device.running.is_some())
+    }
+
     /// Add input, on the device the strips run on (the engine runs one) unless one is named; false at the limit.
     fn add(&mut self, mut id: String, mut label: String, low_latency: bool, st: &impl Storage) -> bool {
         if self.strips.len() >= MAX_STRIPS {
@@ -1757,6 +1777,15 @@ impl Mixer {
             id: String::new(),
             ..o.clone()
         };
+        // an open device is never swapped or reconfigured under a take: it reopens when that ends
+        if self.taking.0
+            && self.device.asked.is_some()
+            && want.is_some()
+            && want.as_ref().map(alone) != self.device.asked.as_ref().map(alone)
+        {
+            self.taking.1 = true;
+            return vec![];
+        }
         if want.as_ref().map(alone) == self.device.asked.as_ref().map(alone) {
             let id = want.as_ref().map_or_default(|o| o.id.clone());
             match &mut self.device.asked {

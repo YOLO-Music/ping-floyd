@@ -103,6 +103,8 @@ pub struct StripVm {
     pub note: Option<String>,
     /// Its mic isn't there, but one alike is: silent until the user picks which (its `note` says so).
     pub pick_mic: bool,
+    /// Its device isn't connected: it keeps its place and stays silent.
+    pub unplugged: bool,
     /// Its rack at a glance: `2 plug-ins · 3.1 ms` (the ones on, and the delay they add); `None` while empty.
     pub status: Option<String>,
     /// A lone plain mic: sent to friends as captured (the Direct chip).
@@ -622,6 +624,7 @@ impl Mixer {
                 })
             },
             pick_mic: self.pick_mic(s),
+            unplugged: self.missing(s),
             direct: self.direct(),
             record_dry: s.input.app.is_none().then(|| s.input.rest.get("recordDry") == Some(&serde_json::Value::Bool(true))),
             device: self.device_vm(i),

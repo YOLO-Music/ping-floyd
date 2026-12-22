@@ -7,12 +7,12 @@ use gpui::{
     AnyElement, AppContext as _, Context, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
 };
-use pf_core::{AudioDeviceVm, COLORS, DeviceChoiceVm, MixerCommand as C, NoiseMode, SlotAt, SlotVm, StripVm};
+use pf_core::{AudioDeviceVm, COLORS, MixerCommand as C, NoiseMode, SlotAt, SlotVm, StripVm};
 
 use super::look;
 use super::{
     AMBER, DragSlot, DragStrip, GREEN, Ghost, MixerWindow, Open, RED, chip, face, hex, icon_chip, lamp, menu_face,
-    menu_row, sends, twin_number, x_chip,
+    menu_row, sends, take_locked, twin_number, x_chip,
 };
 use crate::palette::pal;
 use crate::views::{FocusNext, FocusPrev};
@@ -96,8 +96,14 @@ impl MixerWindow {
             .map(focus_ring)
             .text_color(rgb(pal().muted))
             .child(icon("grip-vertical", 14., rgb(pal().muted)))
-            .on_drag(DragStrip(id, s.name.clone().into(), i, hex(&s.color)), |d, _, _, cx| {
-                cx.new(|_| Ghost(d.1.clone(), d.3))
+            .map(|d| {
+                if self.vm.taking {
+                    d.opacity(0.4).aria_disabled(true)
+                } else {
+                    d.on_drag(DragStrip(id, s.name.clone().into(), i, hex(&s.color)), |d, _, _, cx| {
+                        cx.new(|_| Ghost(d.1.clone(), d.3))
+                    })
+                }
             })
             .on_key_down(move |e, _, cx| {
                 let to = match e.keystroke.key.as_str() {
@@ -141,7 +147,7 @@ impl MixerWindow {
         head = head.child(disclosure(name, self.open == Some(Open::Settings(id)), move |_, cx| {
             t.update(cx, |m, cx| m.open_settings(id, cx)).ok();
         }));
-        if s.removable && full {
+        if s.removable && full && !self.vm.taking {
             head = head.child(
                 x_chip(("remove", id.0), format!("Remove input {n}"))
                     // shows when the strip is pointed at, or it has the keyboard's focus
@@ -183,29 +189,28 @@ impl MixerWindow {
             mid = mid.child(self.source_list(&s, this));
         }
         if !s.channels.is_empty() {
-            mid = mid.child(channel_chips(&s, this));
+            mid = mid.child(channel_chips(&s, self.vm.taking, this));
         }
         if s.daw {
             mid = mid.child(self.daw_help(&s, i));
         }
         if s.can_low_latency {
-            mid = mid.child(
-                lamp(
-                    ("ll", id.0),
-                    format!("Input {n} low latency"),
-                    "Low latency",
-                    s.low_latency,
-                    pal().accent,
-                )
-                .flex_none()
-                .on_click(sends(
-                    this,
-                    C::LowLatency {
-                        strip: id,
-                        on: !s.low_latency,
-                    },
-                )),
+            let lamp = lamp(
+                ("ll", id.0),
+                format!("Input {n} low latency"),
+                "Low latency",
+                s.low_latency,
+                pal().accent,
+            )
+            .flex_none();
+            let click = sends(
+                this,
+                C::LowLatency {
+                    strip: id,
+                    on: !s.low_latency,
+                },
             );
+            mid = mid.child(take_locked(lamp, self.vm.taking, click));
         }
         // its track, and Direct for a lone plain mic (today's chip where the readout was)
         mid = mid.child(
@@ -370,7 +375,7 @@ impl MixerWindow {
         if self.open == Some(Open::Settings(id)) {
             mid = mid.child(self.settings(&s, i, this, window, cx));
             if let Some(d) = s.device.as_ref().filter(|_| s.low_latency) {
-                mid = mid.child(device_tools(d, n, this, self.help_low));
+                mid = mid.child(device_tools(d, n, self.vm.taking, this, self.help_low));
             }
         }
 
@@ -718,7 +723,8 @@ impl MixerWindow {
                         "chevron-left",
                         "Move left",
                     )
-                    .aria_disabled(i == 0)
+                    .aria_disabled(i == 0 || self.vm.taking)
+                    .when(self.vm.taking, |d| d.opacity(0.4))
                     .on_click({
                         let t = t.clone();
                         move |_, _, cx| {
@@ -736,7 +742,8 @@ impl MixerWindow {
                     )
                     .gap_1()
                     .child(icon("chevron-right", 12., rgb(pal().text)))
-                    .aria_disabled(i + 1 >= count)
+                    .aria_disabled(i + 1 >= count || self.vm.taking)
+                    .when(self.vm.taking, |d| d.opacity(0.4))
                     .on_click(move |_, _, cx| {
                         if i + 1 < count {
                             t.update(cx, |m, cx| m.move_strip(id, i + 1, cx)).ok();
@@ -991,7 +998,7 @@ impl MixerWindow {
         let state = if s.pick_mic {
             Some("Pick your mic")
         } else {
-            unplugged(s, &self.vm.devices).then_some("Unplugged")
+            s.unplugged.then_some("Unplugged")
         };
         let number = s.source_id.as_deref().and_then(|d| twin_number(&self.vm.devices, d));
         let full_name = match number {
@@ -1072,8 +1079,9 @@ impl MixerWindow {
             .gap(gpui::rems(2. / 16.))
             .p_1()
             .bg(rgb(pal().bg));
-        let row = |key: usize, label: String, name: String, note: String, picked: bool| {
-            menu_face((gpui::ElementId::from(("source-row", id.0)), key.to_string()), label)
+        // keyed by device, so a relist never moves the focus to another one
+        let row = |key: &str, label: String, name: String, note: String, picked: bool| {
+            menu_face((gpui::ElementId::from(("source-row", id.0)), key.to_owned()), label)
                 .role(Role::RadioButton)
                 .aria_toggled(if picked {
                     accesskit::Toggled::True
@@ -1095,16 +1103,16 @@ impl MixerWindow {
                         .child(note),
                 )
         };
-        if unplugged(s, &self.vm.devices) {
+        if s.unplugged {
             p = p.child(row(
-                self.vm.devices.len(),
+                "",
                 format!("{}, unplugged", s.source),
                 s.source.clone(),
                 "Unplugged".into(),
                 true,
             ));
         }
-        for (k, d) in self.vm.devices.iter().enumerate() {
+        for d in &self.vm.devices {
             // a cable has no `source_id`: it's known by its name
             let picked = s.source_id.as_deref() == Some(d.id.as_str()) || (s.cable && s.source == d.name);
             let name = match twin_number(&self.vm.devices, &d.id) {
@@ -1121,7 +1129,7 @@ impl MixerWindow {
             let device = d.id.clone();
             p = p.child(
                 row(
-                    k,
+                    &d.id,
                     format!("Input {n}: use {name}"),
                     name,
                     format!("{}{used}", d.detail),
@@ -1450,14 +1458,8 @@ impl MixerWindow {
     }
 }
 
-/// Its own device (not an app's or a cable) isn't among those listed.
-fn unplugged(s: &StripVm, devices: &[DeviceChoiceVm]) -> bool {
-    // "Default mic" is a strip that hasn't been given one: there is nothing of its own to miss
-    s.source_id.is_none() && !s.cable && s.record_dry.is_some() && !devices.is_empty() && s.source != "Default mic"
-}
-
 /// The strip's input on the device, one chip each: the picked one lit, on the surface.
-fn channel_chips(s: &StripVm, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
+fn channel_chips(s: &StripVm, taking: bool, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
     let (id, n) = (s.id, s.number);
     let mut row = div()
         .id(("channels", id.0))
@@ -1467,7 +1469,7 @@ fn channel_chips(s: &StripVm, this: &WeakEntity<MixerWindow>) -> impl IntoElemen
         .flex_wrap()
         .gap(px(2.));
     for (k, c) in s.channels.iter().enumerate() {
-        row = row.child(
+        row = row.child(take_locked(
             div()
                 .id(SharedId::channel(id.0, k))
                 .role(Role::RadioButton)
@@ -1480,15 +1482,16 @@ fn channel_chips(s: &StripVm, this: &WeakEntity<MixerWindow>) -> impl IntoElemen
                 .focusable()
                 .tab_stop(true)
                 .map(|e| face(e, c.picked).px_1())
-                .child(c.text.clone())
-                .on_click(sends(
-                    this,
-                    C::Channel {
-                        strip: id,
-                        channel: c.channel,
-                    },
-                )),
-        );
+                .child(c.text.clone()),
+            taking,
+            sends(
+                this,
+                C::Channel {
+                    strip: id,
+                    channel: c.channel,
+                },
+            ),
+        ));
     }
     row
 }
@@ -1541,7 +1544,13 @@ fn device_line(d: &AudioDeviceVm, id: pf_core::StripId, n: usize, this: &WeakEnt
 
 /// A Low latency strip's device settings, in its settings under the well (its Buffer and Late slots open them):
 /// how late you hear yourself, the buffer chips, What is Low latency?, Measure and the round trip.
-fn device_tools(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, help: bool) -> impl IntoElement {
+fn device_tools(
+    d: &AudioDeviceVm,
+    n: usize,
+    taking: bool,
+    this: &WeakEntity<MixerWindow>,
+    help: bool,
+) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -1557,7 +1566,7 @@ fn device_tools(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, hel
                 .aria_label(format!("Input {n} buffer size in frames"))
                 .children(pf_core::BUFFERS.iter().map(|&b| {
                     let on = d.buffer == b;
-                    div()
+                    let chip = div()
                         .id(("buffer", n * 1000 + b as usize))
                         .role(Role::RadioButton)
                         .aria_label(format!("Input {n} buffer {b} frames"))
@@ -1565,8 +1574,8 @@ fn device_tools(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, hel
                         .focusable()
                         .tab_stop(true)
                         .map(|e| face(e, on).px_1())
-                        .child(b.to_string())
-                        .on_click(sends(this, C::Buffer(b)))
+                        .child(b.to_string());
+                    take_locked(chip, taking, sends(this, C::Buffer(b)))
                 }))
                 .child(
                     chip(("low-help", n), "What is Low latency?".into(), "?".into()).on_click({
@@ -1600,16 +1609,17 @@ fn device_tools(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, hel
             )
         })
         .when(d.can_measure, |c| {
-            c.child(
+            c.child(take_locked(
                 chip(
                     ("measure", n),
                     format!(
                         "Input {n} measure the round trip: a loud click on Out 1, for a cable back into this input"
                     ),
                     "Measure".into(),
-                )
-                .on_click(sends(this, C::Measure)),
-            )
+                ),
+                taking,
+                sends(this, C::Measure),
+            ))
         })
         .when_some(d.round_trip.clone(), |c, r| c.child(notice(("round-trip", n), pal().text, r)))
 }

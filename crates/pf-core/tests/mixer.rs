@@ -3140,3 +3140,88 @@ fn a_strips_device_is_not_changed_during_a_take() {
     m.apply(C::StripDevice { strip, id: "b".into() }, &st);
     assert_eq!(m.vm().strips[0].source_id.as_deref(), Some("b"));
 }
+
+#[test]
+fn nothing_changes_what_is_recorded_during_a_take() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Devices(vec![device("a", 2, 2, None), device("b", 2, 2, None)]), &st);
+    m.apply(C::Shown, &st);
+    let first = m.vm().strips[0].id;
+    m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: String::new(),
+            low_latency: false,
+        },
+        &st,
+    );
+    let second = m.vm().strips[1].id;
+    m.apply(C::Taking(true), &st);
+    let before = m.vm().strips;
+    for cmd in [
+        C::Channel {
+            strip: first,
+            channel: Some(1),
+        },
+        C::LowLatency { strip: first, on: true },
+        C::Device("b".into()),
+        C::StripDevice {
+            strip: first,
+            id: "b".into(),
+        },
+        C::Buffer(64),
+        C::Measure,
+        C::Remove(second),
+        C::Move { strip: second, to: 0 },
+        C::AddInput {
+            id: String::new(),
+            label: String::new(),
+            low_latency: true,
+        },
+        C::AddVocal,
+        C::AddDaw,
+        C::AddApp("Player".into()),
+    ] {
+        assert_eq!(m.apply(cmd.clone(), &st), [], "{cmd:?}");
+        assert_eq!(m.vm().strips, before, "{cmd:?}");
+    }
+    // the engine's own buffer step waits too, whatever asks for the device meanwhile
+    let opens = |out: &[EngineChange]| out.iter().filter(|c| matches!(c, EngineChange::Open(_))).count();
+    assert_eq!(opens(&m.apply(C::Dropouts, &st)), 0);
+    assert_eq!(opens(&m.apply(C::InCall(true), &st)), 0);
+    assert_eq!(opens(&m.apply(C::Taking(false), &st)), 1);
+}
+
+#[test]
+fn a_daw_strip_stays_on_a_cable_when_another_cable_is_picked_on_it() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let cables = vec![
+        device("mic", 2, 2, None),
+        device("CABLE Output (VB-Audio Virtual Cable)", 2, 0, None),
+        device("BlackHole 16ch", 2, 0, None),
+    ];
+    m.apply(C::Devices(cables), &st);
+    m.apply(C::AddDaw, &st);
+    let daw = m.vm().strips[1].id;
+    assert!(m.vm().strips[1].cable);
+    m.apply(
+        C::StripDevice {
+            strip: daw,
+            id: "BlackHole 16ch".into(),
+        },
+        &st,
+    );
+    let v = &m.vm().strips[1];
+    assert_eq!((v.cable, v.source.as_str()), (true, "BlackHole 16ch"));
+    // and off a cable it is on the device again
+    m.apply(
+        C::StripDevice {
+            strip: daw,
+            id: "mic".into(),
+        },
+        &st,
+    );
+    assert!(!m.vm().strips[1].cable);
+}

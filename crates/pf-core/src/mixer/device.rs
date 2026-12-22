@@ -272,19 +272,20 @@ impl Mixer {
     }
 
     /// Strip `strip` alone on the device `id`, In 1 + 2 of it: another one than the others' plays in an aux slot,
-    /// unless it's the lead (then the engine moves to it). Refused during a take: its input is being recorded.
+    /// unless it's the lead (then the engine moves to it). A DAW strip on a cable stays on one.
     fn pick_strip_device(&mut self, strip: StripId, id: &str, st: &impl Storage) -> Vec<EngineChange> {
-        if self.taking.0 {
-            return vec![];
-        }
         let d = self.listed().iter().find(|d| d.id == id && d.inputs > 0).cloned();
         let i = self.at(strip).filter(|&i| self.strips[i].input.app.is_none());
         let (Some(d), Some(i)) = (d, i) else {
             return vec![];
         };
+        let cable = self.strips[i].daw() && is_cable(&d.name);
         let input = &mut self.strips[i].input;
         input.rest.remove("cable");
-        input.channel = (d.inputs == 1).then_some(0.0);
+        if cable {
+            input.rest.insert("cable".into(), d.id.clone().into());
+        }
+        input.channel = (d.inputs == 1 && !cable).then_some(0.0);
         input.id = d.id;
         input.label = Some(d.name);
         self.save_inputs(st);

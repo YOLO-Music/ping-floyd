@@ -448,6 +448,17 @@ fn a_strips_device_is_picked_on_it_says_when_its_unplugged_and_is_locked_during_
     v.run_until_parked();
     assert!(v.debug_bounds("source-state-0: Unplugged").is_some());
 
+    // only speakers are left: still said
+    let mut speakers = mic("s", "Speakers");
+    (speakers.inputs, speakers.outputs) = (0, 2);
+    m.apply(C::Devices(vec![speakers]), &st);
+    tx.send(m.vm()).unwrap();
+    v.run_until_parked();
+    assert!(v.debug_bounds("source-state-0: Unplugged").is_some());
+    m.apply(C::Devices(vec![mic("w", "Webcam")]), &st);
+    tx.send(m.vm()).unwrap();
+    v.run_until_parked();
+
     // during a take: an open list closes, and it doesn't open
     click(&mut v, "source-0");
     m.apply(C::Taking(true), &st);
@@ -468,4 +479,87 @@ fn a_strips_device_is_picked_on_it_says_when_its_unplugged_and_is_locked_during_
     click(&mut v, "source-0");
     click(&mut v, "Input 1: use Webcam");
     assert_eq!(picks(), [C::StripDevice { strip, id: "w".into() }]);
+}
+
+#[gpui::test]
+fn a_focused_row_of_the_device_list_never_turns_into_another_device(cx: &mut TestAppContext) {
+    let h = shell("mixer-rows", false, cx);
+    cx.update(super::bind_keys);
+    let (commands, mut sent) = mpsc::unbounded_channel();
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let strip = m.vm().strips[0].id;
+    m.apply(
+        C::Devices(vec![mic("a", "One"), mic("b", "Two"), mic("c", "Three")]),
+        &st,
+    );
+    m.apply(C::StripDevice { strip, id: "a".into() }, &st);
+    let (tx, rx) = watch::channel(m.vm());
+    h.window
+        .update(cx, |s, _, cx| {
+            s.mixer.commands = commands;
+            s.mixer.vm = rx;
+            s.toggle_mixer(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    click(&mut v, "source-0");
+    v.simulate_keystrokes("tab tab"); // on Two
+    m.apply(C::Devices(vec![mic("a", "One"), mic("c", "Three")]), &st);
+    tx.send(m.vm()).unwrap();
+    v.run_until_parked();
+    v.simulate_keystrokes("enter");
+    v.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    v.run_until_parked();
+    let picks: Vec<C> = std::iter::from_fn(|| sent.try_recv().ok())
+        .filter(|c| matches!(c, C::StripDevice { .. }))
+        .collect();
+    assert_eq!(picks, []);
+}
+
+#[gpui::test]
+fn during_a_take_the_mixers_inputs_are_off(cx: &mut TestAppContext) {
+    let h = shell("mixer-locked", false, cx);
+    let (commands, mut sent) = mpsc::unbounded_channel();
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Devices(vec![mic("a", "One")]), &st);
+    m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: String::new(),
+            low_latency: false,
+        },
+        &st,
+    );
+    m.apply(C::Taking(true), &st);
+    let (_tx, rx) = watch::channel(m.vm());
+    h.window
+        .update(cx, |s, _, cx| {
+            s.mixer.commands = commands;
+            s.mixer.vm = rx;
+            s.toggle_mixer(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    assert!(v.debug_bounds("devices-locked").is_some());
+    assert!(
+        v.debug_bounds("Remove input 2").is_none(),
+        "no × while its track records"
+    );
+    click(&mut v, "Input 1 low latency");
+    click(&mut v, "grip-0");
+    v.simulate_keystrokes("right");
+    click(&mut v, "Add input");
+    assert!(v.debug_bounds("add-voice").is_none());
+    let got: Vec<C> = std::iter::from_fn(|| sent.try_recv().ok())
+        .filter(|c| matches!(c, C::LowLatency { .. } | C::Move { .. }))
+        .collect();
+    assert_eq!(got, []);
 }
