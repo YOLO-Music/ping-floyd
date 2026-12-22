@@ -31,6 +31,8 @@ pub struct Player {
     solo: Vec<serde_json::Value>,
     /// Mix mode: each track (its id as JSON text) with a rack plays into this stem.
     stems: Vec<(String, usize)>,
+    /// Track groups (#672): each grouped track (its id as JSON text) and its group's rack.
+    grouped: Vec<(String, String)>,
     /// Mix mode: the song never goes to friends.
     private: bool,
     /// The song the plan is of (its id).
@@ -81,7 +83,10 @@ impl Player {
                 let mut j = track(t);
                 j.mute |= !self.solo.is_empty() && !self.solo.contains(&t.id);
                 let id = t.id.to_string();
-                j.stem = self.stems.iter().find(|(k, _)| *k == id).map(|&(_, n)| n);
+                let stem = |key: &str| self.stems.iter().find(|(k, _)| k == key).map(|&(_, n)| n);
+                // without a rack of its own, into its group's
+                let group = || self.grouped.iter().find(|(t, _)| *t == id).and_then(|(_, g)| stem(g));
+                j.stem = stem(&id).or_else(group);
                 j
             })
             .collect();
@@ -107,7 +112,15 @@ impl Player {
         }
     }
 
-    /// The inserts on for each track with a rack (its id as JSON text); stem 0's strip is the engine's `first`.
+    /// The groups' tracks: the song goes again when they changed.
+    pub fn grouped(&mut self, grouped: Vec<(String, String)>) {
+        if grouped != self.grouped {
+            self.grouped = grouped;
+            self.send_song();
+        }
+    }
+
+    /// The inserts on for each track or group with a rack (its id as JSON text); stem 0's strip is the engine's `first`.
     pub fn racks(&self, first: usize) -> Vec<(String, pf_engine::Rack)> {
         let Some(engine) = &self.engine else { return Vec::new() };
         (self.stems.iter())
@@ -450,5 +463,21 @@ mod tests {
                 eq: None
             }
         );
+    }
+
+    /// A group changes what's sent only once its rack runs: then a track without one plays into it.
+    #[test]
+    fn a_track_without_a_rack_plays_into_its_groups_once_that_runs() {
+        let mut p = Player::default();
+        p.plan(EngineCmd::SongLoad {
+            key: "s".into(),
+            tracks: plan(&song(0, 1.0, false), &[], |_| Some("a.wav".into())),
+        });
+        let last = |p: &Player| p.log.borrow().last().cloned().unwrap();
+        let plain = last(&p);
+        p.grouped(vec![("1".into(), "group9".into())]);
+        assert_eq!(last(&p), plain, "no rack on the group: the same song");
+        p.stems(vec![("group9".into(), 2)]);
+        assert_eq!(last(&p).matches("stem: Some(2)").count(), 1, "{}", last(&p));
     }
 }

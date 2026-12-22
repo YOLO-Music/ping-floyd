@@ -104,7 +104,13 @@ impl JamView {
         }
         let src = v.open.as_ref().and_then(|o| o.song.clone());
         if src.as_ref().map(Arc::as_ptr) != self.src.as_ref().map(Arc::as_ptr) {
+            let was = self.song.take();
             self.song = src.as_deref().map(|s| self.parsed(s));
+            // a group's tracks or name change its racks, with nothing new for the engine to play
+            let groups = |s: &Option<std::rc::Rc<super::model::Song>>| s.as_ref().map(|s| s.groups.clone());
+            if groups(&was) != groups(&self.song) {
+                self.mix_sync();
+            }
             if let (Some(p), Some(s)) = (&self.export, &src) {
                 let s = s.clone();
                 p.update(cx, |p, cx| p.set_song(s, cx));

@@ -13,9 +13,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*, px, rgb};
 use pf_core::MAX_STRIPS;
-use pf_core::{JamRack, JamStripVm, MixerCommand, MixerVm, Plugin, SlotAt};
+use pf_core::{JamRack, JamRoute, JamStripVm, MixerCommand, MixerVm, Plugin, SlotAt};
 use serde_json::Value;
 
+use super::groups::TrackGroup;
 use super::{JamView, bar_well, btn, u};
 use crate::mixer::meter::Meter;
 use crate::palette::pal;
@@ -47,7 +48,7 @@ pub(super) struct Mix {
     /// The racks running, stem `n` the `n`th.
     pub(super) racks: Vec<JamStripVm>,
     /// Tracks whose rack is off: every strip is taken.
-    over: Vec<String>,
+    pub(super) over: Vec<String>,
     /// A header's insert waiting for its track's rack to load: (track, plug-in).
     pub(super) adding: Option<(String, String)>,
     plugins: Vec<Plugin>,
@@ -93,26 +94,50 @@ fn db(gain: f64) -> f32 {
 /// What a full mixer means for a track's inserts.
 const FULL: &str = "Every strip is taken (the mixer runs 16 in all): this track's inserts are off";
 
-/// The racks for `tracks` (id, name, gain, pan): every track with regions, in the song's order. In Jam the mixer
-/// runs only those with inserts, and `adding`'s, which is about to get one.
+/// A track group's rack among the jam racks (no track's id reads like it).
+pub(super) fn rack_key(group: &Value) -> String {
+    format!("group{group}")
+}
+
+/// The racks for `tracks` (id, name, gain, pan, has regions): every track with regions, in the song's order, and
+/// every group with such a track (or `adding`'s). In Jam the mixer runs only those with inserts, and `adding`'s,
+/// which is about to get one; a group's only ever those.
 fn racks(
     tracks: impl Iterator<Item = (Value, String, f64, f64, bool)>,
+    groups: &[TrackGroup],
     mix: bool,
     adding: Option<&str>,
 ) -> Vec<JamRack> {
-    tracks
+    let group_of = |id: &Value| groups.iter().find(|g| g.tracks.contains(id));
+    let mut buses: Vec<Value> = Vec::new();
+    let mut out: Vec<JamRack> = tracks
         .filter(|t| t.4)
         .map(|(id, name, gain, pan, _)| {
             let track = id.to_string();
+            let route = group_of(&id).map_or(JamRoute::Own, |g| {
+                buses.push(g.id.clone());
+                JamRoute::Into(rack_key(&g.id))
+            });
             JamRack {
                 keep: mix || adding == Some(track.as_str()),
                 track,
                 name,
                 gain_db: db(gain),
                 pan: pan as f32,
+                route,
             }
         })
-        .collect()
+        .collect();
+    let bus = |g: &&TrackGroup| buses.contains(&g.id) || adding == Some(rack_key(&g.id).as_str());
+    out.extend(groups.iter().filter(bus).map(|g| JamRack {
+        keep: adding == Some(rack_key(&g.id).as_str()),
+        track: rack_key(&g.id),
+        name: g.name.clone(),
+        gain_db: 0.0,
+        pan: 0.0,
+        route: JamRoute::Bus,
+    }));
+    out
 }
 
 impl JamView {
@@ -173,6 +198,18 @@ impl JamView {
             cx.notify();
         }
         if v.jam != self.mix.racks || v.plugins != self.mix.plugins || v.jam_over != self.mix.over {
+            // never silently: say which rack has no strip
+            if let Some(key) = v.jam_over.iter().find(|k| !self.mix.over.contains(k)) {
+                let name = self.song.as_ref().and_then(|s| {
+                    let group = s.groups.iter().find(|g| rack_key(&g.id) == *key).map(|g| &g.name);
+                    let id: Option<Value> = serde_json::from_str(key).ok();
+                    group.or_else(|| s.tracks.iter().find(|t| Some(&t.id) == id.as_ref()).map(|t| &t.name))
+                });
+                let name = name.map_or("a track", String::as_str);
+                self.status = Some(format!(
+                    "No free strip for the rack of {name} ({MAX_STRIPS} in use): it plays without it."
+                ));
+            }
             self.mix.over.clone_from(&v.jam_over);
             if let Some((track, uid)) = self.mix.adding.clone() {
                 let rack = v.jam.iter().find(|r| r.track == track);
@@ -247,10 +284,18 @@ impl JamView {
                         !t.pieces.is_empty(),
                     )
                 });
-                Some((song, racks(tracks, self.mix.on, adding)))
+                let groups = self.song.as_ref().map_or_else(Vec::new, |s| s.groups.clone());
+                Some((song, racks(tracks, &groups, self.mix.on, adding)))
             }
             _ => None,
         };
+        let grouped = (want.iter().flat_map(|(_, racks)| racks))
+            .filter_map(|r| match &r.route {
+                JamRoute::Into(g) => Some((r.track.clone(), g.clone())),
+                _ => None,
+            })
+            .collect();
+        self.player.grouped(grouped);
         let was_on = self.mix.sent.is_some();
         if want == self.mix.sent || (want.is_none() && !was_on) {
             return;
@@ -576,7 +621,11 @@ impl JamView {
                 "All {MAX_STRIPS} strips are taken: remove an input, or another track's inserts, first."
             ));
         } else {
-            if !(self.player.tracks().iter()).any(|t| t.id.to_string().as_str() == track && !t.pieces.is_empty()) {
+            let groups = self.song.as_ref().map_or(&[][..], |s| &s.groups[..]);
+            let group = groups.iter().find(|g| rack_key(&g.id) == track);
+            let one: Option<Value> = serde_json::from_str(track).ok();
+            let mine = |id: &Value| Some(id) == one.as_ref() || group.is_some_and(|g| g.tracks.contains(id));
+            if !(self.player.tracks().iter()).any(|t| mine(&t.id) && !t.pieces.is_empty()) {
                 self.status = Some("The insert goes on once the track's takes have loaded.".into());
             }
             self.mix.adding = Some((track.to_owned(), uid));
@@ -590,7 +639,8 @@ impl JamView {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{db, dry_take, racks};
+    use super::{JamRoute, db, dry_take, racks};
+    use crate::views::jam::groups::groups_of;
 
     #[test]
     fn only_a_dry_copy_names_a_dry_take() {
@@ -612,6 +662,7 @@ mod tests {
                 (json!(2), "Empty".to_owned(), 1.0, 0.0, false),
             ]
             .into_iter(),
+            &[],
             false,
             None,
         );
@@ -621,5 +672,19 @@ mod tests {
         assert!((got[0].gain_db + 6.02).abs() < 0.01);
         assert_eq!(got[0].pan, -0.25);
         assert_eq!(db(0.0), -100.0);
+    }
+
+    #[test]
+    fn a_groups_tracks_go_into_its_rack_which_runs_only_with_inserts_of_its_own() {
+        let groups = groups_of(&json!({ "groups": [{ "id": 9, "name": "Drums", "tracks": [1, 2] }] }));
+        let tracks = [1, 3].map(|id| (json!(id), String::new(), 1.0, 0.0, true));
+        let got = racks(tracks.clone().into_iter(), &groups, true, None);
+        assert_eq!(got[0].route, JamRoute::Into("group9".into()));
+        assert_eq!(got[1].route, JamRoute::Own);
+        // Mix shows every track, but a group's rack waits for an insert
+        assert_eq!((got[2].track.as_str(), got[2].keep), ("group9", false));
+        assert_eq!(got[2].route, JamRoute::Bus);
+        let adding = racks(tracks.into_iter(), &groups, false, Some("group9"));
+        assert!(adding[2].keep && !adding[0].keep);
     }
 }

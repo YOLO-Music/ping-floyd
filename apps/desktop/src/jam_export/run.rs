@@ -174,14 +174,32 @@ fn work(
 /// One job's sound, a track at a time into the sum, so a long song's tracks are never all in memory; `None` once
 /// canceled.
 fn mix(ask: &Ask, job: &Job, scratch: &Scratch, say: &dyn Fn(String)) -> anyhow::Result<Option<[Vec<f32>; 2]>> {
-    let mut parts = parts_dry(
-        &ask.song,
-        job.only.as_ref(),
-        &ask.heard.solo,
-        &ask.heard.dry,
-        ask.from,
-        ask.to,
-    );
+    // a group's mix-down is its tracks as they're heard, your solo aside
+    let (only, solo) = if job.group {
+        (None, &[][..])
+    } else {
+        (job.only.as_ref(), &ask.heard.solo[..])
+    };
+    let mut parts = parts_dry(&ask.song, only, solo, &ask.heard.dry, ask.from, ask.to);
+    let groups = ask.song["groups"].as_array().map_or(&[][..], Vec::as_slice);
+    let id_of = |i: usize| &ask.song["tracks"][i]["id"];
+    let holds = |g: &Value, i: usize| g["tracks"].as_array().is_some_and(|t| t.contains(id_of(i)));
+    if job.group {
+        parts.retain(|p| {
+            groups
+                .iter()
+                .any(|g| Some(&g["id"]) == job.only.as_ref() && holds(g, p.0))
+        });
+    }
+    // the groups with a rack of yours: their tracks are summed apart and go through it, as live. A track's own stem
+    // goes through its own rack only.
+    let racked: Vec<(&Value, &Rack)> = (groups.iter())
+        .filter(|_| job.only.is_none() || job.group)
+        .filter_map(|g| {
+            let key = format!("group{}", g["id"]);
+            Some((g, &ask.heard.racks.iter().find(|r| r.0 == key)?.1))
+        })
+        .collect();
     let stored = uploaded_dry(&ask.song);
     for piece in parts.iter_mut().flat_map(|(_, v)| v) {
         // flipped to Dry: its dry copy, where this computer has one, else the uploaded one once downloaded (#476),
@@ -198,26 +216,59 @@ fn mix(ask: &Ask, job: &Job, scratch: &Scratch, say: &dyn Fn(String)) -> anyhow:
     }
     let mut audio: Audio = HashMap::new();
     let mut sum: Option<[Vec<f32>; 2]> = None;
+    let mut buses: Vec<Option<[Vec<f32>; 2]>> = vec![None; racked.len()];
     let mut parts = parts.into_iter();
     while let Some((i, pieces)) = parts.next() {
         let Some(got) = track(ask, i, pieces, parts.as_slice(), &mut audio, scratch, say)? else {
             return Ok(None);
         };
-        let Some(sum) = &mut sum else {
-            sum = Some(got);
-            continue;
+        let group = racked.iter().position(|(g, _)| holds(g, i));
+        add(group.map_or(&mut sum, |g| &mut buses[g]), got);
+    }
+    for ((g, rack), bus) in racked.iter().zip(buses) {
+        let Some(bus) = bus else { continue };
+        let name = g["name"].as_str().unwrap_or("a group");
+        let Some(wet) = through(ask, rack, name, bus, scratch, say)? else {
+            return Ok(None);
         };
-        for (sum, got) in sum.iter_mut().zip(got) {
-            sum.resize(sum.len().max(got.len()), 0.0); // the longest tail
-            for (s, x) in sum.iter_mut().zip(got) {
-                *s += x;
-            }
-        }
+        add(&mut sum, wet);
     }
     Ok(Some(match sum {
         Some(s) => s,
         None => render(&ask.song, &[], ask.from, ask.to, |_| None)?, // all muted: silence
     }))
+}
+
+/// `got` onto `sum`, the longer of the two kept (a tail).
+fn add(sum: &mut Option<[Vec<f32>; 2]>, got: [Vec<f32>; 2]) {
+    let Some(sum) = sum else {
+        *sum = Some(got);
+        return;
+    };
+    for (sum, got) in sum.iter_mut().zip(got) {
+        sum.resize(sum.len().max(got.len()), 0.0);
+        for (s, x) in sum.iter_mut().zip(got) {
+            *s += x;
+        }
+    }
+}
+
+/// `dry` through `name`'s rack, with its tail; `None` once canceled.
+fn through(
+    ask: &Ask,
+    rack: &Rack,
+    name: &str,
+    dry: [Vec<f32>; 2],
+    scratch: &Scratch,
+    say: &dyn Fn(String),
+) -> anyhow::Result<Option<[Vec<f32>; 2]>> {
+    say(format!("{name}'s effects…"));
+    let tail = if ask.tail {
+        MAX_TAIL.min(MAX.saturating_sub(ask.to - ask.from))
+    } else {
+        0
+    };
+    (rack.render(dry, tail, &scratch.dir, &ask.cancel)).map_err(|e| anyhow::anyhow!("{name}'s effects: {e}"))
 }
 
 /// A blob that is a take's dry copy, by its key.
@@ -268,15 +319,9 @@ fn track(
         return Ok(Some(out));
     };
     let name = track["name"].as_str().unwrap_or("a track");
-    say(format!("{name}'s effects…"));
-    let tail = if ask.tail {
-        MAX_TAIL.min(MAX.saturating_sub(ask.to - ask.from))
-    } else {
-        0
+    let Some(wet) = through(ask, rack, name, out, scratch, say)? else {
+        return Ok(None);
     };
-    let wet =
-        (rack.render(out, tail, &scratch.dir, &ask.cancel)).map_err(|e| anyhow::anyhow!("{name}'s effects: {e}"))?;
-    let Some(wet) = wet else { return Ok(None) };
     let mut after = track.clone();
     after["stereo"] = json!(true); // what the inserts gave
     let length = wet[0].len() as u64;
@@ -558,6 +603,7 @@ mod tests {
 
     /// #1346: an Export sounds as you hear the song: a track's inserts (its volume and pan after them) and Dry flips.
     #[test]
+    #[allow(clippy::too_many_lines)] // one engine, one song, each way to export it
     fn a_track_goes_through_its_inserts_with_their_tail_and_a_cycle_ends_on_time() {
         use pf_engine::{Client, Config, InputSpec, InsertSpec, MixSpec, Request, SlotSpec, StripSpec};
         let dir = std::env::temp_dir().join(format!("pf-export-rack-{}", std::process::id()));
@@ -647,6 +693,44 @@ mod tests {
             ..echo(vec![])
         };
         near(export(solo, true).unwrap()[0][100], 0.5); // only the plain one
+
+        // both in a group whose rack echoes: the sum goes through it once, as live
+        let mut grouped = (*song).clone();
+        grouped["groups"] = json!([{ "id": 9, "name": "Both", "tracks": [1, 2] }]);
+        let ask = |stems: bool, racks| Ask {
+            jobs: jobs(&grouped, stems, 0, 4800).unwrap(),
+            song: Arc::new(grouped.clone()),
+            from: 0,
+            to: 4800,
+            heard: Heard {
+                racks,
+                ..Heard::default()
+            },
+            tail: true,
+            format: Format::Flac,
+            normalize: false,
+            dir: dir.clone(),
+            cancel: Arc::default(),
+        };
+        let saved = |ask: Ask| {
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let mut saved = Vec::new();
+            work(&ask, &Dest::Folder(out.clone()), &tx, &mut saved).unwrap();
+            saved
+        };
+        let dry = load(&saved(ask(false, vec![]))[0]).unwrap();
+        let wet = load(&saved(ask(false, vec![("group9".into(), rack(0))]))[0]).unwrap();
+        assert_eq!((dry[0].len(), wet[0].len()), (4_800, 9_600));
+        for side in 0..2 {
+            near(wet[side][100], dry[side][100]);
+            near(wet[side][4_900], dry[side][100] * 0.5); // the test echo, of the two together
+        }
+        // stems: a file per track, without the group's rack, and the group's mix-down through it
+        let files = saved(ask(true, vec![("group9".into(), rack(0))]));
+        assert_eq!(files.len(), 3);
+        assert!(files[2].to_string_lossy().contains("Tune - Both"), "{files:?}");
+        assert_eq!(load(&files[0]).unwrap()[0].len(), 4_800);
+        assert_eq!(load(&files[2]).unwrap(), wet);
 
         let crash = Heard {
             racks: vec![("1".into(), rack(1))],

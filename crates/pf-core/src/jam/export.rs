@@ -54,8 +54,10 @@ pub enum ExportError {
 pub struct Job {
     /// Its name, without the extension: the song's, or "<song> - <track>" for a stem.
     pub name: String,
-    /// The track a stem plays (its id); `None`: the mixdown.
+    /// The track or group a stem plays (its id); `None`: the mixdown.
     pub only: Option<Value>,
+    /// `only` is a track group: its tracks together, through its rack (#672).
+    pub group: bool,
 }
 
 /// The song's name, or "Song".
@@ -91,7 +93,7 @@ fn heard(play: &[Played], from: u64, to: u64) -> impl Iterator<Item = &Played> {
 }
 
 /// The files an Export of [from, to) makes, or why none: one mixdown, or a stem per track with audio there (mute and
-/// solo aside).
+/// solo aside) and a mix-down per group of those.
 pub fn jobs(song: &Value, stems: bool, from: u64, to: u64) -> Result<Vec<Job>, ExportError> {
     let play = playable(song, &[]);
     let filled: Vec<&Value> = list(song, "tracks")
@@ -107,18 +109,27 @@ pub fn jobs(song: &Value, stems: bool, from: u64, to: u64) -> Result<Vec<Job>, E
         return Err(ExportError::TooLong);
     }
     let name = song_name(song);
+    let stem = |x: &Value, group| Job {
+        name: format!("{name} - {}", str_of(x, "name").unwrap_or("")),
+        only: get(x, "id").cloned(),
+        group,
+    };
     Ok(if stems {
+        let groups = list(song, "groups").iter().filter(|g| {
+            filled
+                .iter()
+                .any(|t| list(g, "tracks").iter().any(|id| same(get(t, "id"), Some(id))))
+        });
         filled
             .iter()
-            .map(|t| Job {
-                name: format!("{name} - {}", str_of(t, "name").unwrap_or("")),
-                only: get(t, "id").cloned(),
-            })
+            .map(|t| stem(t, false))
+            .chain(groups.map(|g| stem(g, true)))
             .collect()
     } else {
         vec![Job {
             name: name.to_owned(),
             only: None,
+            group: false,
         }]
     })
 }

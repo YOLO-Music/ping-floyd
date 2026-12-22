@@ -34,7 +34,7 @@ mod slots;
 mod task;
 pub use command::MixerCommand;
 pub use engine::{
-    AuxSource, BUFFERS, EngineChange, EngineInput, EngineMix, EngineOpen, EngineSlot, EngineStrip, JamRack,
+    AuxSource, BUFFERS, EngineChange, EngineInput, EngineMix, EngineOpen, EngineSlot, EngineStrip, JamRack, JamRoute,
 };
 use engine::{from_db, song_db, to_db};
 use saving::{JAM_DRY, LOW_LATENCY_TYPE, clean_name, new_input, new_key};
@@ -321,6 +321,8 @@ pub struct Mixer {
     deafened: bool,
     /// The jam's Mix mode racks, after `strips` in the engine (as many as fit); the jam track's id in `input.id`.
     jam: Vec<Strip>,
+    /// Each `jam` rack's place among the track groups' racks.
+    jam_routes: Vec<JamRoute>,
     next: u32,
     protect: bool,
     /// Where friends and Hear play: the output pair from this channel (0: Out 1 + 2).
