@@ -71,6 +71,21 @@ pub enum Row {
     Voice(usize),
 }
 
+/// Where the row `(song, kind)` is now (`kind`'s own number doesn't matter): its song's row when it has gone under a
+/// closed song, else the top.
+#[must_use]
+pub fn find(tree: &[SongNode], song: &str, kind: Row) -> usize {
+    let rows = rows(tree);
+    let of = |r: &Row| {
+        let (Row::Song(i) | Row::Chat(i) | Row::Voice(i)) = *r;
+        tree.get(i).is_some_and(|s| s.id == song)
+    };
+    (rows.iter())
+        .position(|r| of(r) && std::mem::discriminant(r) == std::mem::discriminant(&kind))
+        .or_else(|| rows.iter().position(of))
+        .unwrap_or(0)
+}
+
 /// The rows showing, top to bottom.
 #[must_use]
 pub fn rows(tree: &[SongNode]) -> Vec<Row> {

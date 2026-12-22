@@ -287,6 +287,23 @@ impl JamView {
         }
     }
 
+    /// Before opening `id` over what is open: mid-take another song is not opened, and the shell asks (`StopAsk`).
+    pub fn may_open(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let held = self.taking() && self.song_id.as_deref() != Some(id);
+        if held {
+            cx.emit(StopAsk);
+        }
+        !held
+    }
+
+    /// A click on a song in the jam room's own list or menu.
+    pub(super) fn open_asked(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.may_open(id, cx) {
+            self.show(Some(id), cx);
+            self.send(JamCmd::Open(id.to_owned()));
+        }
+    }
+
     /// The song's ←: mid-take it asks first (the shell's `StopAsk`).
     pub(super) fn close_asked(&mut self, cx: &mut Context<Self>) {
         if self.taking() {

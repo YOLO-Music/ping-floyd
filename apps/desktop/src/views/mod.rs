@@ -1076,6 +1076,10 @@ impl Shell {
     /// The shell's one way to open a song: its own window comes forward when it's out (true), else the jam room
     /// shows here, and moves out from there if Settings says so.
     pub(super) fn open_song(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        // mid-take the question comes instead, where the song is
+        if !self.jam.update(cx, |j, cx| j.may_open(id, cx)) {
+            return self.front_jam_window(cx);
+        }
         self.jam.update(cx, |j, cx| j.show(Some(id), cx));
         self.send_command(Command::Jam(pf_core::jam::state::JamCmd::Open(id.to_owned())));
         let out = self.front_jam_window(cx);
