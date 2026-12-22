@@ -35,6 +35,8 @@ const ADMIN: &[&str] = &[
     "revoke",
     "revokeall",
     "ee",
+    "roomname",
+    "roompic",
 ];
 
 /// The kinds of `signal.data`, by the key each has.
@@ -229,6 +231,15 @@ fn review_928_frames_parse_and_round_trip() {
     assert!(!serde_json::to_string(&m).unwrap().contains("comp"));
     let m = parse_server(r#"{"t":"preview","url":"u","preview":{"provider":"gif","thumb":"a.mp4","video":true}}"#);
     assert!(m.is_ok(), "{m:?}");
+}
+
+#[test]
+fn a_newer_rooms_extras_leave_an_older_app_alone() {
+    // what an app from before them does with #621/#622: an unknown message is skipped, unknown welcome fields ignored
+    assert!(matches!(parse_server(r#"{"t":"somethingNewer","name":"x"}"#), Ok(None)));
+    let mut w = samples("server", "welcome").remove(0);
+    w["somethingNewer"] = "x".into();
+    assert!(matches!(parse_server(&w.to_string()), Ok(Some(ServerMsg::Welcome(_)))));
 }
 
 #[test]

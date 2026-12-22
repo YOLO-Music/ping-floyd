@@ -13,4 +13,12 @@ import type { Sound } from "./Sound";
  * A full welcome: `createRoom().welcome` in `shared/room-core.ts`. Fields marked optional are the ones an older server
  * lacks (no `resume`, no `voiceChannels`, ...) or that only the room server sends.
  */
-export type FullWelcome = { v: number, id: MemberId, resume?: string, resumed?: boolean, channels: Array<string>, topics: { [key in string]: string }, voiceChannels?: Array<string>, history: { [key in string]: Array<ChatMessage> }, mine?: Array<MsgId>, pics: { [key in string]: string }, profiles: { [key in string]: Profile }, board: Array<Sound>, emoji: Array<Emoji>, jams: Array<JamListItem>, jamKey?: string, ee?: Array<string>, open?: boolean, babytalk?: boolean, babySeed?: number, iceServers?: Array<IceServer>, offline?: Array<OfflineMember>, fileMax?: number, key?: string, };
+export type FullWelcome = { v: number, id: MemberId, resume?: string, resumed?: boolean, channels: Array<string>, topics: { [key in string]: string }, voiceChannels?: Array<string>, history: { [key in string]: Array<ChatMessage> }, mine?: Array<MsgId>, pics: { [key in string]: string }, profiles: { [key in string]: Profile }, board: Array<Sound>, emoji: Array<Emoji>, 
+/**
+ * The display name an admin gave the room (#621); none: the address shows.
+ */
+roomName?: string, 
+/**
+ * The room's picture, a PNG or GIF data URL (#622).
+ */
+roomPic?: string, jams: Array<JamListItem>, jamKey?: string, ee?: Array<string>, open?: boolean, babytalk?: boolean, babySeed?: number, iceServers?: Array<IceServer>, offline?: Array<OfflineMember>, fileMax?: number, key?: string, };

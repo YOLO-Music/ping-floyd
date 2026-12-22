@@ -209,7 +209,7 @@ impl Shell {
                 }),
         );
         all.extend(self.saved.rooms.iter().enumerate().map(|(i, r)| Found {
-            label: r.address.clone(),
+            label: self.saved.title(&r.address),
             kind: "Room",
             place: Place::Room(i),
         }));

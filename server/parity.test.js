@@ -994,6 +994,37 @@ const cases = {
     b.send({ t: 'react', channel: 'general', id: msg.id, emoji: ':nope:' });
     assert.equal(await noticeLike(b, /reaction/), 'Unknown reaction.');
   },
+  "a room's display name and picture: admins only, limited and checked by the server; everyone and joiners get them; removable": async (s) => {
+    const [a, b] = await adminAndMember(s);
+    const pic = 'data:image/png;base64,iVBORw0KGgoAAAA=';
+    const admin = (c, op) => c.send({ t: 'admin', ...op });
+    admin(b, { do: 'roomname', name: 'Nope' });
+    assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+    admin(b, { do: 'roompic', pic });
+    assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+    // nothing set: the welcome is as it was before these fields
+    const before = (await member(s, 'carol')).welcome;
+    assert.ok(!('roomName' in before) && !('roomPic' in before));
+    // cleaned like other text (no newlines), 40 characters
+    admin(a, { do: 'roomname', name: '  The\nBand ' + 'x'.repeat(60) });
+    const name = 'The Band ' + 'x'.repeat(31);
+    assert.deepEqual(await b.next('roomLook'), { t: 'roomLook', name });
+    for (const c of [a, b]) await until(c, 'notice', (m) => m.text === 'alice renamed the room to ' + name + '.');
+    for (const bad of ['data:image/svg+xml;base64,PHN2Zz4=', 'https://example.com/x.png', 'data:image/png;base64,iVBORw0KGgo' + 'A'.repeat(65536), 7]) {
+      admin(a, { do: 'roompic', pic: bad });
+      assert.match((await a.next('notice', 2000)).text, /PNG or GIF up to 64 KB/);
+    }
+    admin(a, { do: 'roompic', pic });
+    assert.deepEqual(await b.next('roomLook'), { t: 'roomLook', name, pic });
+    const { welcome } = await member(s, 'dave');
+    assert.equal(welcome.roomName, name);
+    assert.equal(welcome.roomPic, pic);
+    admin(a, { do: 'roompic', pic: null });
+    assert.deepEqual(await b.next('roomLook'), { t: 'roomLook', name });
+    admin(a, { do: 'roomname', name: '' });
+    assert.deepEqual(await b.next('roomLook'), { t: 'roomLook' });
+    await until(b, 'notice', (m) => m.text === "alice removed the room's name.");
+  },
   "/ee (admins): the phrase list to everyone and in a joiner's welcome, what was done to the admin only; a non-admin, junk and limits refused; rationed": async (s, D) => {
     const [a, b] = await adminAndMember(s);
     const ee = (op, phrase) => a.send({ t: 'admin', do: 'ee', op, phrase });

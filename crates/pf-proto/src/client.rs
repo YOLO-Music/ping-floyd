@@ -193,27 +193,67 @@ pub enum Invites {
 #[serde(rename_all = "lowercase", rename_all_fields = "camelCase")]
 #[serde(tag = "do")]
 pub enum AdminReq {
-    Kick { id: MemberId },
-    Ban { id: MemberId },
+    Kick {
+        id: MemberId,
+    },
+    Ban {
+        id: MemberId,
+    },
     Unban,
-    Admin { id: MemberId },
-    Unadmin { id: MemberId },
-    NewChannel { name: String },
-    DeleteChannel { name: String },
-    NewVoice { name: String },
-    DeleteVoice { name: String },
-    Topic { name: String, text: String },
-    Open { open: bool },
+    Admin {
+        id: MemberId,
+    },
+    Unadmin {
+        id: MemberId,
+    },
+    NewChannel {
+        name: String,
+    },
+    DeleteChannel {
+        name: String,
+    },
+    NewVoice {
+        name: String,
+    },
+    DeleteVoice {
+        name: String,
+    },
+    Topic {
+        name: String,
+        text: String,
+    },
+    Open {
+        open: bool,
+    },
     DeleteRoom,
     Magic(MagicChange),
-    Babytalk { on: bool },
+    Babytalk {
+        on: bool,
+    },
     Claim,
-    Password { password: String },
+    Password {
+        password: String,
+    },
     Access,
-    Invites { invites: Invites },
-    Revoke { who: String },
+    Invites {
+        invites: Invites,
+    },
+    Revoke {
+        who: String,
+    },
     RevokeAll,
-    Ee { op: String, phrase: String },
+    Ee {
+        op: String,
+        phrase: String,
+    },
+    /// The room's display name; empty clears it.
+    RoomName {
+        name: String,
+    },
+    /// The room's picture, a PNG or GIF data URL; null removes it.
+    RoomPic {
+        pic: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
