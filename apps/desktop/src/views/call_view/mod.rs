@@ -1071,7 +1071,9 @@ impl Shell {
         if self.voice_ui.show_chat {
             return None;
         }
-        let s = call_screen(&self.people, &self.voice_ui.feed)?;
+        let mut s = call_screen(&self.people, &self.voice_ui.feed)?;
+        // a song's jam voice goes by the song's name
+        s.channel = self.voice_name(s.channel);
         let me = s.tiles.iter().find(|t| t.you).map(|t| t.id.clone());
         let extras = self.call_extras(me, window, cx);
         Some(call_area(&s, extras, &self.voice_ui.measured, &Self::on_action(cx)))

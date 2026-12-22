@@ -537,8 +537,8 @@ impl Shell {
             }
         })
         .detach();
-        cx.subscribe(&jam, |s, _, _: &jam::rec::StopAsk, cx| {
-            s.ask_stop_take(cx);
+        cx.subscribe(&jam, |s, _, e: &jam::rec::StopAsk, cx| {
+            s.ask_stop_take(e.0.clone(), cx);
             // the song's ← asked: in its own window when it's out
             if let Some(c) = s.confirm.as_mut() {
                 c.in_song = s.jam_window.is_some();
@@ -821,7 +821,7 @@ impl Shell {
     fn press_update(&mut self, cx: &mut Context<Self>) {
         if matches!(self.update, UpdateState::Ready { .. }) {
             if self.jam.read(cx).taking() {
-                return self.ask_stop_take(cx);
+                return self.ask_stop_take(None, cx);
             }
             // the restart exits at once, with no quit hook: hang up first, so friends don't hold our tile
             let voice = self.me_in_voice();

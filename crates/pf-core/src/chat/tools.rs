@@ -138,11 +138,16 @@ pub fn parse_link(s: &str) -> Option<(String, MsgId)> {
     Some((channel.to_owned(), MsgId(id.parse().ok()?)))
 }
 
+/// A message's text without its file tag (`[file:id]` is for the app, never to be read out).
+#[must_use]
+pub fn untagged(text: &str) -> &str {
+    text.find("[file:").map_or(text, |i| &text[..i]).trim()
+}
+
 /// What the reply bar and a reply's quote say about `m`: its text without a file tag, at most 100 characters.
 #[must_use]
 pub fn quote_text(text: &str) -> String {
-    let t = text.find("[file:").map_or(text, |i| &text[..i]).trim();
-    t.chars().take(100).collect()
+    untagged(text).chars().take(100).collect()
 }
 
 #[cfg(test)]
@@ -200,6 +205,7 @@ mod tests {
         assert_eq!(parse_link("pf:general/x"), None);
         assert_eq!(parse_link("http://x/1"), None);
         assert_eq!(quote_text("look 📎 a.wav (1 MB) [file:abc]"), "look 📎 a.wav (1 MB)");
+        assert_eq!(untagged("📎 a.wav (1 MB)\n[file:abc]"), "📎 a.wav (1 MB)");
         assert_eq!(action_of_key("r"), Some(Action::Reply));
     }
 }
