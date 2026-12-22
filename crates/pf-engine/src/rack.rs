@@ -220,8 +220,10 @@ fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
         instances.push(i);
     }
     let mut asked = None;
-    for _ in 0..TURNS {
+    let mut late = [None; TURNS];
+    for turn in 0..TURNS {
         let chain = set_up(&mut instances, &task.slots)?;
+        late[turn] = Some(chain.iter().map(|i| i.latency_frames()).sum::<usize>());
         run_through(task, chain)?;
         if let Some((_, slot)) = (instances.iter().zip(&task.slots)).find(|(i, _)| i.silenced_blocks() > 0) {
             return Err(format!(
@@ -237,7 +239,9 @@ fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
                 asked.get_or_insert(&slot.name);
             }
         }
-        if asked.is_none() {
+        // one that asks after every run and is never later for it: the last file is as good as any (#1393's review)
+        let settled = turn + 1 == TURNS && late[turn] == late[turn - 1];
+        if asked.is_none() || settled {
             return std::fs::rename(part(&task.out), &task.out).map_err(|e| e.to_string());
         }
     }

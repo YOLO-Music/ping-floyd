@@ -284,6 +284,8 @@ struct Writer {
     finish: Sender<Finish>,
     /// The armed strips, for each take's latency: each with its aux path's delay (see [`Control::latency_of`]).
     strips: Vec<(usize, Option<f64>)>,
+    /// How late the output was heard when it started recording: the take's place, wherever the output moves meanwhile.
+    out: Option<f64>,
 }
 
 /// The end of a take, to its writer.
@@ -303,6 +305,8 @@ pub(crate) struct Control {
     ends: Option<Ends>,
     song: Option<Arc<Song>>,
     playing: bool,
+    /// Playing for everyone: from, and when that was heard ([`Request::JamPlayAt`]).
+    shared_play: Option<(f64, f64)>,
     cycle: Option<(f64, f64)>,
     click: Option<Click>,
     group: Option<Group>,
@@ -358,6 +362,7 @@ impl Control {
             ends: None,
             song: None,
             playing: false,
+            shared_play: None,
             cycle: None,
             click: None,
             group: None,
@@ -471,14 +476,23 @@ impl Control {
         // its place as it stands now, kept in `<file>.rec` for an engine that dies mid-take
         let guess = Finish {
             seq: None,
-            latency: strips.iter().map(|&(s, a)| self.latency_of(s, a)).collect(),
+            latency: strips
+                .iter()
+                .map(|&(s, a)| self.latency_of(s, a, self.output()))
+                .collect(),
             cycle: self.cycle,
         };
         let spawned = std::thread::Builder::new()
             .name("pf-engine-take".into())
             .spawn(move || write_takes(files, &rec, since, &done, &guess));
         match spawned {
-            Ok(_) => self.writer = Some(Writer { finish, strips }),
+            Ok(_) => {
+                self.writer = Some(Writer {
+                    finish,
+                    strips,
+                    out: None,
+                });
+            }
             Err(e) => eprintln!("jam: no take writer: {e}"),
         }
     }
@@ -486,9 +500,9 @@ impl Control {
     /// How late a played note is in strip `s`'s take: the device's, what Measure found it misses, the strip's
     /// inserts' and the adjust. A strip on an aux source (an app, a virtual cable: today's browser strips) hears the
     /// song through the device's output but comes in through `aux` frames of its own path, not the device's input.
-    fn latency_of(&self, s: usize, aux: Option<f64>) -> f64 {
+    /// `out`: how late that output is heard.
+    fn latency_of(&self, s: usize, aux: Option<f64>, out: f64) -> f64 {
         let chain = self.chains.get(s).copied().unwrap_or(0) as f64;
-        let out = self.output();
         let path = aux.map_or(self.latency.take - self.latency.output as f64 + out, |a| out + a);
         path + self.latency.measured + chain + self.adjust
     }
@@ -499,7 +513,7 @@ impl Control {
     }
 
     /// The monitor now plays on another device `late` frames after the callback, or on the device's own (`None`):
-    /// takes are placed by it, and the playhead and the group click follow it.
+    /// takes that start from now on are placed by it, and the playhead and the group click follow it.
     pub(crate) fn monitor_late(&mut self, late: Option<f64>) {
         if late != self.elsewhere {
             self.elsewhere = late;
@@ -512,7 +526,8 @@ impl Control {
         self.held = None;
         let Some(w) = self.writer.take() else { return };
         let seq = self.ends.is_some().then_some(self.seq);
-        let latency = w.strips.iter().map(|&(s, a)| self.latency_of(s, a)).collect();
+        let out = w.out.unwrap_or_else(|| self.output());
+        let latency = w.strips.iter().map(|&(s, a)| self.latency_of(s, a, out)).collect();
         let _ = w.finish.send(Finish {
             seq,
             latency,
@@ -524,9 +539,17 @@ impl Control {
     /// reach it.
     fn record(&mut self, on: bool, until: Option<f64>) {
         self.seq += 1;
+        let out = self.output();
+        if on
+            && self.ends.is_some()
+            && let Some(w) = &mut self.writer
+        {
+            w.out.get_or_insert(out);
+        }
         let stop = until.filter(|_| on).and_then(|u| {
             let w = self.writer.as_ref()?;
-            let slowest = w.strips.iter().map(|&(s, a)| self.latency_of(s, a)).fold(0.0, f64::max);
+            let late = |&(s, a): &(usize, Option<f64>)| self.latency_of(s, a, w.out.unwrap_or(out));
+            let slowest = w.strips.iter().map(late).fold(0.0, f64::max);
             Some(sample((u + slowest).ceil()))
         });
         self.recording = (on, stop);
@@ -551,6 +574,7 @@ impl Control {
             }
             Request::JamPlay { from, lead } => {
                 self.playing = true;
+                self.shared_play = None;
                 self.send(Msg::Play(from, lead));
             }
             Request::JamStop => {
@@ -570,6 +594,7 @@ impl Control {
             }
             Request::JamPlayAt { from, at } => {
                 self.playing = true;
+                self.shared_play = Some((from, at));
                 self.send(Msg::PlayAt(from, at));
             }
             Request::JamGroupClick {
@@ -587,7 +612,10 @@ impl Control {
                 });
                 self.send(Msg::Group(self.group));
             }
-            Request::JamSeek { to } => self.send(Msg::Seek(to)),
+            Request::JamSeek { to } => {
+                self.shared_play = None;
+                self.send(Msg::Seek(to));
+            }
             Request::JamLoop { span } => {
                 self.cycle = span;
                 self.send(Msg::Loop(span));
@@ -610,18 +638,32 @@ impl Control {
         self.send(Msg::Late(self.output().round() as u64));
         self.send_ahead(true);
         let pos = self.pos as f64;
-        self.send(if self.playing {
-            Msg::Play(pos, 0.0)
-        } else {
-            Msg::Seek(pos)
+        self.send(match self.shared_play {
+            Some((from, at)) if self.playing => self.where_everyone_is(from, at),
+            _ if self.playing => Msg::Play(pos, 0.0),
+            _ => Msg::Seek(pos),
         });
         // a take armed while it was closed (the app carrying a take on across a reopen, #1227) starts here
         if let Some(taps) = self.held.take() {
             self.send(Msg::Taps(taps));
         }
-        if let (Some(_), (true, stop)) = (&self.writer, self.recording) {
+        let out = self.output();
+        if let (Some(w), (true, stop)) = (&mut self.writer, self.recording) {
+            w.out = Some(out);
             self.send(Msg::Record(true, self.seq, stop));
         }
+    }
+
+    /// A play for everyone (`from`, heard at `at`) on a device that opens after it began: from where the others are now,
+    /// the cycle's wraps counted.
+    fn where_everyone_is(&self, from: f64, at: f64) -> Msg {
+        let now = wall_ms();
+        let on = from + (now - at).max(0.0) * 48.0;
+        let on = match self.cycle {
+            Some((a, b)) if b > a && from < b && on >= b => a + (on - a) % (b - a),
+            _ => on,
+        };
+        Msg::PlayAt(on, at.max(now))
     }
 
     /// The device closed: its player went with it, and a take ends there. `pos`: the playhead it left, if one ran.
@@ -2104,6 +2146,101 @@ mod tests {
         assert_eq!(p.late, 40, "back on the device's own outputs");
     }
 
+    /// #1393's review: the headphones friends play on drop out mid-take: the whole take keeps the delay it started
+    /// with, and the next one gets the new output's. A take's start counts, not when it was armed.
+    #[test]
+    fn a_take_keeps_the_output_delay_it_started_with() {
+        let dir = std::env::temp_dir().join(format!("pf-jam-outmoved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = Control::start().unwrap();
+        let (e, mut p) = c.player();
+        c.monitor_late(Some(1.0));
+        let latency = super::Latency {
+            take: 100.0,
+            output: 40,
+            measured: 0.0,
+        };
+        c.opened(e, latency);
+        let mut late = Vec::new();
+        for (name, during) in [("one.flac", 960.0), ("two.flac", 500.0)] {
+            c.arm(
+                vec![JamArmTake {
+                    strip: 0,
+                    path: dir.join(name),
+                    dry: false,
+                }],
+                0.0,
+                |_| true,
+                |_| None,
+            );
+            if name == "one.flac" {
+                c.monitor_late(Some(9_600.0)); // Bluetooth, 200 ms
+            }
+            c.request(Request::JamRecord { on: true, until: None });
+            c.request(Request::JamPlay { from: 0.0, lead: 0.0 });
+            p.begin();
+            p.render(None, None, None, 128);
+            c.monitor_late(Some(during));
+            c.request(Request::JamStop);
+            p.begin();
+            late.push(done_of(&dir.join(name)).latency);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        // the device's input (100 − 40), and the output each started on
+        assert_eq!(late, [9_660.0, 1_020.0]);
+    }
+
+    /// #1396: a play for everyone sent while the device is closed joins the others where they are once it opens, not
+    /// where they began; a play of one's own goes on where it was.
+    #[test]
+    fn a_play_for_everyone_is_in_time_when_its_device_opens_late() {
+        let mut c = Control::start().unwrap();
+        let ms = |at: f64| super::wall_ms() - at;
+        c.request(Request::JamPlayAt {
+            from: 48_000.0,
+            at: ms(1_000.0),
+        });
+        let (e, mut p) = c.player();
+        c.opened(e, super::Latency::default());
+        p.begin();
+        let (pos, playing) = p.render(None, None, None, 128);
+        assert!(playing && (96_000..144_000).contains(&pos), "{pos}");
+        // past the cycle's end: wrapped as everyone's is
+        c.closed(Some(pos));
+        c.request(Request::JamLoop {
+            span: Some((48_000.0, 72_000.0)),
+        });
+        c.request(Request::JamPlayAt {
+            from: 48_000.0,
+            at: ms(10_000.0),
+        });
+        let (e, mut p) = c.player();
+        c.opened(e, super::Latency::default());
+        p.begin();
+        let (pos, _) = p.render(None, None, None, 128);
+        assert!((48_000..=72_000).contains(&pos), "{pos}");
+        c.request(Request::JamLoop { span: None });
+        c.closed(Some(pos));
+        c.request(Request::JamPlay {
+            from: 9_600.0,
+            lead: 0.0,
+        });
+        let (e, mut p) = c.player();
+        c.opened(e, super::Latency::default());
+        p.begin();
+        assert_eq!(p.render(None, None, None, 128), (9_728, true));
+    }
+
+    /// Whether `path` goes: a take's `.rec` does just after its `.done` is there.
+    fn goes(path: &std::path::Path) -> bool {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while path.exists() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        !path.exists()
+    }
+
     /// #1227: a take armed and recording while the device is closed (the app carrying a take on across a reopen)
     /// starts at the reopened device's first block, where the playhead went on.
     #[test]
@@ -2151,11 +2288,11 @@ mod tests {
         c.request(Request::JamStop);
         p.begin();
         let d = done_of(&path);
-        let left = rec.exists();
+        let gone = goes(&rec);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(kept.map(|k| k.at), Some(9_600));
         assert_eq!((d.at, d.dropped), (9_600, 128), "{d:?}");
-        assert!(!left, "a closed take's .rec goes");
+        assert!(gone, "a closed take's .rec goes");
     }
 
     /// #1245: an engine that died mid-take left its `.rec`; the app's side gives it a `.done` placed where it began,

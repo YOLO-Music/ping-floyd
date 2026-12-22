@@ -1532,7 +1532,7 @@ fn a_take_cut_by_an_engine_kill_still_lands_and_a_close_stops_the_song() {
         "{} decoded",
         audio.samples.len()
     );
-    assert!(!take.with_extension("flac.rec").exists(), "closed once");
+    assert!(goes(&take.with_extension("flac.rec")), "closed once");
 
     wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
     assert_eq!(jam.ended(), 1, "the app reads its transport stopped");
@@ -1854,6 +1854,15 @@ fn appears(file: &std::path::Path) -> bool {
     file.exists()
 }
 
+/// Whether `file` goes within 5 s: a take's `.rec` and a render's marks do just after the end is told.
+fn goes(file: &std::path::Path) -> bool {
+    let until = Instant::now() + Duration::from_secs(5);
+    while file.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    !file.exists()
+}
+
 #[test]
 fn rebounces_queued_behind_one_that_kills_the_engine_finish_on_the_next() {
     let (client, notices, _reader) = start("rebounce-requeue", &["--test-inserts"]);
@@ -1891,14 +1900,11 @@ fn rebounces_queued_behind_one_that_kills_the_engine_finish_on_the_next() {
     );
     let why = std::fs::read_to_string(dir.join("crash.wav.err")).unwrap();
     assert!(why.contains("engine stopped"), "{why}");
-    for left in [
-        "crash.wav",
-        "b.wav.err",
-        "c.wav.err",
-        "b.wav.run",
-        "c.wav.started",
-        "crash.wav.started",
-    ] {
+    assert!(
+        goes(&dir.join("c.wav.started")),
+        "its mark goes just after its file comes"
+    );
+    for left in ["crash.wav", "b.wav.err", "c.wav.err", "b.wav.run", "crash.wav.started"] {
         assert!(!dir.join(left).exists(), "{left}");
     }
 }
@@ -2350,6 +2356,7 @@ fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
             one("hiss"),
             one("model"),
             one("restless"),
+            one("growing"),
         ],
     });
     let pid = client.engine_pid();
@@ -2379,9 +2386,12 @@ fn an_export_runs_a_rack_with_its_tail_and_a_crash_or_cancel_ends_only_that() {
     // the same with a model that came in late without a word of its latency: never the silence before it
     let [l, _] = run(8, 0, &never).unwrap().unwrap();
     assert_eq!((l.len(), l[0], l[9_999]), (10_000, 1.5, 1.5));
+    // one that asks after every run though its latency is what it was: the file is kept (#1393's review)
+    let [l, _] = run(9, 0, &never).unwrap().unwrap();
+    assert_eq!((l.len(), l[0], l[9_999]), (10_000, 1.5, 1.5));
     assert_eq!(
-        run(9, 0, &never).unwrap_err(),
-        "restless kept starting over, so part of it may be missing: try again"
+        run(10, 0, &never).unwrap_err(),
+        "growing kept starting over, so part of it may be missing: try again"
     );
 
     assert_eq!(

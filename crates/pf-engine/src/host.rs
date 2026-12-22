@@ -1530,7 +1530,9 @@ impl Host {
 
     fn fail(&mut self, what: &str, at: Option<(usize, usize)>, reason: String) {
         let uid = match &self.opening {
-            Some(Request::OpenInput { input }) if what == "open" => Some(input.label.clone()),
+            Some(Request::OpenInput { input }) if what == "open" => {
+                Some(if input.id.is_empty() { &input.label } else { &input.id }.clone())
+            }
             _ => None,
         };
         self.emit(&EngineEvent::Failed {

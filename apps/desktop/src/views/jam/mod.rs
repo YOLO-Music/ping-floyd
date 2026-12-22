@@ -953,6 +953,9 @@ impl JamView {
         }
         let from = from.round();
         self.player.cycle(self.loop_span());
+        if rec::cant_play(self.player.device_state()).is_some() {
+            self.player.mixer(pf_core::MixerCommand::Retry); // while it stays closed, `engine_check` says so
+        }
         self.player.play_at(from, at);
         // the playhead holds until its moment
         let wait = std::time::Duration::from_secs_f64(((at - wall_ms()) / 1000.0).max(0.0));
