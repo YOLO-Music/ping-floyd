@@ -162,9 +162,7 @@ impl Shell {
             .when(song_mentions > 0 && !jam_on, |d| d.child(badge(song_mentions)))
             .on_click(cx.listener(|s, _, window, cx| {
                 // the song is in its own window: bring that forward instead
-                if let Some(h) = s.jam_window
-                    && h.update(cx, |_, w, _| w.activate_window()).is_ok()
-                {
+                if s.front_jam_window(cx) {
                     return;
                 }
                 s.pane = if s.pane == super::Pane::Jam {

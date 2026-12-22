@@ -42,6 +42,8 @@ pub(crate) struct NotifyUi {
     pub sound_error: Option<String>,
     pub(super) clicks: mpsc::UnboundedSender<Target>,
     window: Option<AnyWindowHandle>,
+    /// The main window is in the background (`core.view.away` also counts the song's window).
+    main_away: bool,
     activation: Option<Subscription>,
     title: String,
     badge: Option<platform::Badge>,
@@ -86,6 +88,7 @@ impl NotifyUi {
             clicks,
             window: None,
             activation: None,
+            main_away: false,
             title: crate::APP_NAME.into(),
             badge: None,
             inbox_since: None,
@@ -155,14 +158,16 @@ impl Shell {
     /// Where the user looks now, and Do Not Disturb and Deafen, for the next feed.
     pub(super) fn notify_view(&mut self, cx: &gpui::App) {
         let channel = self.chat.channels.get(self.channel).map(|c| c.name.clone());
-        // the song chat beside the tracks counts as read while it is open
-        let song = (self.pane == super::Pane::Jam)
+        // the song chat beside the tracks counts as read while it is open; in the song's own window, while that
+        // window is the one in use (the chat in the main one is then in the background)
+        let in_song = self.jam_window.is_some_and(|h| cx.active_window() == Some(h.into()));
+        let song = (in_song || self.pane == super::Pane::Jam && self.jam_window.is_none())
             .then(|| self.jam.read(cx).song_chat_open())
             .flatten();
         let view = View {
-            away: self.notify_ui.core.view.away,
-            channel: song.or_else(|| channel.filter(|_| self.channel_shown())),
-            dm: self.people_ui.dm.clone().filter(|_| self.chat_shown()),
+            away: self.notify_ui.main_away && !in_song,
+            channel: song.or_else(|| channel.filter(|_| !in_song && self.channel_shown())),
+            dm: self.people_ui.dm.clone().filter(|_| !in_song && self.chat_shown()),
         };
         let n = &mut self.notify_ui.core;
         n.view = view;
@@ -256,9 +261,11 @@ impl Shell {
             return;
         }
         self.notify_ui.window = Some(window.window_handle());
-        self.notify_ui.core.view.away = !window.is_window_active();
+        self.notify_ui.main_away = !window.is_window_active();
+        self.notify_ui.core.view.away = self.notify_ui.main_away;
         self.notify_ui.activation = Some(cx.observe_window_activation(window, |s, w, cx| {
-            s.notify_ui.core.view.away = !w.is_window_active();
+            s.notify_ui.main_away = !w.is_window_active();
+            s.notify_ui.core.view.away = s.notify_ui.main_away;
             // back: what's on screen is read now
             s.mark_read();
             cx.notify();
@@ -304,8 +311,10 @@ impl Shell {
             }
             Target::Schedule => self.events_ui.want = true,
             Target::Song(id) => {
-                self.pane = super::Pane::Jam;
-                self.send_command(Command::Jam(pf_core::jam::state::JamCmd::Open(id.clone())));
+                if self.open_song(id, cx) {
+                    cx.notify();
+                    return; // the song's own window, not the main one over it
+                }
             }
         }
         self.show_main(cx); // from the tray too
