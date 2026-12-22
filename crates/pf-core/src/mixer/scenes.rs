@@ -358,7 +358,17 @@ impl Mixer {
         };
         let from = saved["from"].as_str().unwrap_or("other computer");
         let name = format!("the racks from your {from}");
-        self.load_mix(&Json::from_value(&saved), &name, &saved, st)
+        let mix = Json::from_value(&saved);
+        // checked as a scene's: the count capped, only objects, each value in range
+        let inputs = match mix.get("inputs") {
+            Some(Json::Arr(a)) => scene_inputs(a),
+            _ => vec![],
+        };
+        let mut scene = vec![("inputs".into(), Json::Arr(inputs))];
+        if let Some(p) = mix.get("protect") {
+            scene.push(("protect".into(), p.clone()));
+        }
+        self.load_mix(&Json::Obj(scene), &name, &saved, st)
     }
 
     /// Reset strip: see [`super::MixerCommand::ResetStrip`]. A Low latency strip gets a new, empty rack; refused

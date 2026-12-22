@@ -3191,8 +3191,12 @@ fn friends_output_stays_during_a_take_while_its_device_is_there() {
     assert_eq!(m.apply(list(&["spk", "hp"]), &st), [], "back: not again");
     m.apply(C::Taking(true), &st);
     assert_eq!(m.apply(C::Taking(false), &st), to("spk"), "the take is over");
-    m.apply(C::OutputDevice(Some("tv".into())), &st);
-    assert_eq!(m.apply(list(&["spk", "tv"]), &st), to("tv"), "the one picked");
+    assert_eq!(m.apply(list(&["spk", "tv"]), &st), []);
+    assert_eq!(
+        m.apply(C::OutputDevice(Some("tv".into())), &st),
+        to("tv"),
+        "the one picked"
+    );
 }
 
 /// #1393's review: the list comes while an open by name alone is on its way, and names two mics alike: that open fails,
@@ -3456,6 +3460,34 @@ fn the_device_already_heard_keeps_its_pair_when_picked_and_its_pair_waits_for_a_
 }
 
 #[test]
+fn racks_from_the_account_are_cleaned_as_a_scene_is() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    st.set("racksOffered", "1");
+    let slot = |uid: &str| json!({"slots": [{"uid": uid}]});
+    st.set(
+        "racks",
+        &json!({
+            "from": "PC",
+            "inputs": [
+                {"id": "a", "type": "guitar", "key": "k1", "gain": 99.0},
+                7,
+                {"id": "b", "type": "guitar", "key": "k2"}
+            ],
+            "racks": {"k1": slot("VST3-one"), "k2": slot("VST3-two")}
+        })
+        .to_string(),
+    );
+    let mut m = Mixer::load(&st);
+    m.apply(C::Scene(S::LoadRacks), &st);
+    let vm = m.vm();
+    let uids: Vec<_> = vm.strips.iter().map(|s| s.slots[0].uid.clone().unwrap()).collect();
+    assert_eq!(uids, ["VST3-one", "VST3-two"], "each rack on its own strip");
+    let inputs: serde_json::Value = serde_json::from_str(&st.get("inputs").unwrap()).unwrap();
+    assert_eq!(inputs[0]["gain"], json!(8.0), "within the fader's range");
+}
+
+#[test]
 fn a_default_mic_can_pick_its_output_and_an_unplugged_pick_says_where_you_hear_instead() {
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);
@@ -3489,4 +3521,117 @@ fn a_default_mic_can_pick_its_output_and_an_unplugged_pick_says_where_you_hear_i
     assert_eq!(shown(&again).2, None);
     again.apply(C::Devices(vec![out("speakers", true)]), &st);
     assert_eq!(shown(&again).2, why);
+}
+
+#[test]
+fn a_fresh_strip_lights_the_output_of_what_the_engine_opened() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let both = |id: &str, default| pf_core::AudioDevice {
+        default_output: default,
+        ..device(id, 2, 2, None)
+    };
+    m.apply(C::Devices(vec![both("speakers", true), both("interface", false)]), &st);
+    m.apply(C::Shown, &st);
+    let lit = |m: &Mixer| m.vm().output_devices.into_iter().find(|d| d.picked).map(|d| d.name);
+    assert_eq!(
+        lit(&m).as_deref(),
+        Some("speakers"),
+        "not open yet: the system's default"
+    );
+    m.apply(
+        C::Picked {
+            device: "interface".into(),
+            path: "Core Audio".into(),
+            refused: None,
+        },
+        &st,
+    );
+    assert_eq!(lit(&m).as_deref(), Some("interface"));
+    let speakers = m
+        .vm()
+        .output_devices
+        .into_iter()
+        .find(|d| d.name == "speakers")
+        .unwrap();
+    assert_eq!(speakers.id, "speakers", "its id, not the strips' own");
+    m.apply(C::OutputDevice(Some(speakers.id)), &st);
+    assert_eq!(lit(&m).as_deref(), Some("speakers"));
+    // a menu left open over an unplug
+    m.apply(C::OutputDevice(Some("gone".into())), &st);
+    assert_eq!(st.get("monitorDevice").as_deref(), Some("speakers"));
+    assert_eq!(st.get("monitorDeviceName").as_deref(), Some("speakers"));
+}
+
+#[test]
+fn a_fresh_strip_on_a_mic_with_no_outputs_plays_friends_on_the_default_output() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let speakers = pf_core::AudioDevice {
+        default_output: true,
+        ..device("speakers", 0, 2, None)
+    };
+    m.apply(C::Devices(vec![device("built-in mic", 1, 0, None), speakers]), &st);
+    m.apply(C::Shown, &st);
+    let changes = m.apply(
+        C::Picked {
+            device: "built-in mic".into(),
+            path: "Core Audio".into(),
+            refused: None,
+        },
+        &st,
+    );
+    let lit = m.vm().output_devices.into_iter().find(|d| d.picked).map(|d| d.name);
+    assert_eq!(lit.as_deref(), Some("speakers"));
+    assert!(
+        format!("{changes:?}").contains("Output(Some((\"speakers\""),
+        "{changes:?}"
+    );
+}
+
+/// #1396: a strip with no device named opens two inputs, so an interface's In 3 to In 8 were offered and silent.
+#[test]
+fn a_fresh_strip_picking_in_3_opens_its_device_with_every_input() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::Devices(vec![device("other", 2, 2, None), device("18i20", 8, 8, None)]),
+        &st,
+    );
+    m.apply(C::Shown, &st);
+    // a second fresh strip: the pick on it must open the device too, though the first one leads
+    m.apply(
+        C::AddInput {
+            id: String::new(),
+            label: String::new(),
+            low_latency: false,
+        },
+        &st,
+    );
+    m.apply(
+        C::Picked {
+            device: "18i20".into(),
+            path: "Core Audio".into(),
+            refused: None,
+        },
+        &st,
+    );
+    let strip = m.vm().strips[1].id;
+    let pick = |c| C::Channel {
+        strip,
+        channel: Some(c),
+    };
+    let opens = |out: Vec<EngineChange>| {
+        out.into_iter().find_map(|c| match c {
+            EngineChange::Open(o) => Some((o.id, o.inputs, o.outputs)),
+            _ => None,
+        })
+    };
+    assert_eq!(opens(m.apply(pick(1), &st)), None, "In 2 is open already");
+    m.apply(C::Taking(true), &st);
+    assert_eq!(m.apply(pick(2), &st), [], "not during a take");
+    m.apply(C::Taking(false), &st);
+    assert_eq!(opens(m.apply(pick(2), &st)), Some(("18i20".into(), 8, 8)));
+    assert_eq!(m.vm().strips[1].source_id.as_deref(), Some("18i20"), "saved on it");
+    assert_eq!(opens(m.apply(pick(7), &st)), None, "all open now");
 }

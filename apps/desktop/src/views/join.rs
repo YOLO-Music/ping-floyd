@@ -651,7 +651,8 @@ impl Shell {
         }));
         card = card.child(row);
         if let Some(i) = &self.info {
-            card = card.child(div().id("join-info").role(Role::Status).child(i.clone()));
+            let info = div().id("join-info").role(Role::Status).aria_label(i.clone());
+            card = card.child(info.child(i.clone()));
         }
         // a failure shows over the fields, which a launch join has filled
         let error = match &self.room.phase {
@@ -906,6 +907,8 @@ pub(super) fn error_line(e: String) -> gpui::Stateful<gpui::Div> {
         .id("account-error")
         .debug_selector(|| "account-error".into())
         .role(Role::Alert)
+        // a child's text isn't in the accessibility tree: the line says it itself
+        .aria_label(SharedString::from(e.clone()))
         .text_color(rgb(pal().error))
         .child(SharedString::from(e))
 }

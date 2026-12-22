@@ -78,6 +78,11 @@ fn brand_words(s: &str) -> impl Iterator<Item = String> + '_ {
     words(s).filter(|w| w.len() > 2 && !NOISE.contains(&w.as_str()))
 }
 
+/// An ASIO driver can be outputs only (a DAC's): never a mic's.
+fn with_inputs(drivers: &[DeviceInfo]) -> impl Iterator<Item = &DeviceInfo> {
+    drivers.iter().filter(|d| d.inputs > 0)
+}
+
 /// The device sharing the most brand words with `labels`; "usb" only breaks a tie (Focusrite USB
 /// over Focusrite Thunderbolt for a USB interface). None shares one: `None`.
 fn brand_match<'a>(labels: &[&str], devices: &'a [DeviceInfo]) -> Option<&'a DeviceInfo> {
@@ -88,7 +93,7 @@ fn brand_match<'a>(labels: &[&str], devices: &'a [DeviceInfo]) -> Option<&'a Dev
             + usize::from(usb && words(&d.name).any(|w| w == "usb"))
     };
     let mut best: Option<(&DeviceInfo, usize)> = None;
-    for d in devices {
+    for d in with_inputs(devices) {
         let s = score(d);
         if s > best.map_or(1, |(_, b)| b) {
             best = Some((d, s));
@@ -104,7 +109,7 @@ fn brand_match<'a>(labels: &[&str], devices: &'a [DeviceInfo]) -> Option<&'a Dev
 pub fn asio_for<'a>(label: &str, drivers: &'a [DeviceInfo], others: &[&str]) -> Option<&'a DeviceInfo> {
     brand_match(&[label], drivers)
         .or_else(|| brand_match(others, drivers))
-        .or(drivers.first())
+        .or(with_inputs(drivers).next())
 }
 
 /// The name among `names` that an input's label is ("Default - Microphone (Yeti) (046d:0ab7)" is
@@ -125,6 +130,22 @@ pub fn is_default(label: &str) -> bool {
     label == "default" || label.starts_with("Default - ")
 }
 
+/// The system's default (`id`) ahead of the rest, so "the first listed" means it.
+pub fn default_first(devices: &mut [DeviceInfo], id: Option<&str>) {
+    devices.sort_by_key(|d| Some(d.id.0.as_str()) != id);
+}
+
+/// The channels to open on `device`: what was asked, but never more than it has, and no outputs without a pair (friends
+/// then play on another device: a Windows audio input has none, and refuses to open with any).
+#[must_use]
+pub fn channels(device: &DeviceInfo, inputs: u16, outputs: u16) -> (u16, u16) {
+    let outputs = match device.outputs {
+        0 | 1 => 0,
+        has => outputs.min(has),
+    };
+    (inputs.min(device.inputs), outputs)
+}
+
 /// Which device a Low latency strip opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick<'a> {
@@ -138,7 +159,8 @@ pub enum Pick<'a> {
 /// very input through Windows audio, else nothing: friends never get another mic than the one named.
 /// An empty label (nothing picked yet) or the system's default ([`is_default`]; pass the default's own name
 /// where it's known) takes an ASIO driver matching one of `others`, else the first; with no driver at all,
-/// another input's endpoint, else the first. `windows` is Windows audio's capture endpoints. `id` is the endpoint meant
+/// another input's endpoint, else the first. `windows` is Windows audio's capture endpoints, the system's default
+/// input listed first where the platform names one ([`default_first`]): that's the last fallback. `id` is the endpoint meant
 /// (empty: not known), so of two with the same name the right one opens; without it, two alike are neither.
 #[must_use]
 pub fn device_for<'a>(
@@ -165,8 +187,8 @@ pub fn device_for<'a>(
     if !label.is_empty() && !is_default(label) {
         return None;
     }
-    if !asio.is_empty() {
-        return asio_for(label, asio, others).map(Pick::Asio);
+    if let Some(d) = asio_for(label, asio, others) {
+        return Some(Pick::Asio(d));
     }
     others
         .iter()

@@ -98,6 +98,8 @@ pub struct Menu {
     scroll: gpui::ScrollHandle,
     /// Chips on top (someone in voice's connection), and the breakdown behind their ⓘ.
     chips: Option<(Vec<SharedString>, SharedString, Tooltip)>,
+    /// Plain lines under the rows: said, not picked.
+    pub notes: Vec<SharedString>,
 }
 
 /// What a key does in a menu of `count` rows with `at` highlighted.
@@ -142,6 +144,7 @@ impl Menu {
             on_close: Rc::new(on_close),
             scroll: gpui::ScrollHandle::new(),
             chips: None,
+            notes: Vec::new(),
         }
     }
 
@@ -320,6 +323,17 @@ impl Render for Menu {
             .flex_col()
             .children(self.chips.clone().map(chips_row))
             .children(rows)
+            .children(self.notes.iter().enumerate().map(|(i, line)| {
+                div()
+                    .id(("menu-note", i))
+                    .role(Role::Status)
+                    .aria_label(line.clone())
+                    .px_2()
+                    .py_1()
+                    .text_size(gpui::rems(11. / 16.))
+                    .text_color(rgb(crate::palette::pal().muted))
+                    .child(line.clone())
+            }))
             .max_h(window.viewport_size().height * 0.8)
             .overflow_y_scroll()
             .track_scroll(&self.scroll);

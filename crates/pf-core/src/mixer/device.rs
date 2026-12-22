@@ -172,6 +172,13 @@ impl Mixer {
     }
 
     fn pick_output(&mut self, id: Option<String>, st: &impl Storage) {
+        // a menu left open while its device was unplugged: nothing to switch to, and the saved pick stays
+        if id
+            .as_ref()
+            .is_some_and(|id| !self.outputs_now().iter().any(|d| d.id == *id && d.outputs > 0))
+        {
+            return;
+        }
         st.set("monitorDevice", id.as_deref().unwrap_or_default());
         // the device already heard (picked, or the default standing in) keeps its output pair
         if id != self.output_device() {
@@ -217,7 +224,7 @@ impl Mixer {
         let own = self.own_device()?.id.clone();
         let list = self.outputs_now();
         match &self.take_output {
-            Some(id) if id.is_empty() && self.open_outputs() >= 2 => return None,
+            Some(id) if id.is_empty() && self.own_pair() => return None,
             Some(id) if list.iter().any(|d| d.id == *id && d.outputs > 0) => return Some(id.clone()),
             _ => {}
         }
@@ -226,7 +233,7 @@ impl Mixer {
         if picked.is_some() {
             return picked.cloned();
         }
-        if self.open_outputs() >= 2 {
+        if self.own_pair() {
             return None;
         }
         let other = |d: &&AudioDevice| d.outputs >= 2 && d.id != own;
@@ -237,13 +244,18 @@ impl Mixer {
             .map(|d| d.id.clone())
     }
 
-    /// The device the strips run on: the lead's, or with none named (a "Default mic" strip, or no input at all) the
-    /// system's output, where the engine then plays.
+    /// The device the strips run on: the lead's; with none named (a "Default mic" strip, or no input at all) the one
+    /// the engine opened, else (not open) the system's default output.
     fn own_device(&self) -> Option<&AudioDevice> {
         self.lead_device()
-            .or_else(|| self.listed().iter().find(|d| d.default_output))
-            // a platform that names no default (the test backend): the one the engine opened
             .or_else(|| self.current_device())
+            .or_else(|| self.listed().iter().find(|d| d.default_output))
+    }
+
+    /// The strips' device has an output pair, so friends can play on it. Not [`Self::open_outputs`]: with no device
+    /// named that's what is asked, whatever the engine then gets.
+    pub(super) fn own_pair(&self) -> bool {
+        self.own_device().is_some_and(|d| d.outputs >= 2)
     }
 
     /// The device picked for friends isn't there: which one, and where they play meanwhile.
@@ -426,9 +438,32 @@ impl Mixer {
         let Some(i) = self.at(strip).filter(|&i| self.strips[i].input.app.is_none()) else {
             return vec![];
         };
+        let fresh = |s: &super::Strip| {
+            let i = &s.input;
+            s.aux().is_none() && i.id.is_empty() && i.label.as_ref().is_none_or(String::is_empty)
+        };
+        let last = channel.map_or(1, |c| c + u16::from(pair(&self.strips[i].input)));
+        let closed = self.device.asked.as_ref().is_some_and(|o| last >= o.inputs);
         self.strips[i].input.channel = channel.map(f64::from);
+        // with no device named only two inputs open (#1396): from now on it's on the one it plays, all of them open;
+        // the lead too, whose device that is
+        let on = (self.current_device().filter(|_| closed && fresh(&self.strips[i])))
+            .map(|d| (d.id.clone(), d.name.clone()));
+        if let Some((id, name)) = &on {
+            let lead = self.lead();
+            for k in [Some(i), lead].into_iter().flatten() {
+                if fresh(&self.strips[k]) {
+                    self.strips[k].input.id.clone_from(id);
+                    self.strips[k].input.label = Some(name.clone());
+                }
+            }
+        }
         self.save_inputs(st);
-        vec![self.layout()]
+        let mut out = vec![self.layout()];
+        if on.is_some() {
+            out.extend(self.reopen());
+        }
+        out
     }
 
     pub(super) fn listed(&self) -> &[AudioDevice] {

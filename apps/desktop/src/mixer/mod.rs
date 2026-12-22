@@ -193,6 +193,8 @@ pub struct MixerWindow {
     root: gpui::FocusHandle,
     /// What was open at the last draw.
     pub(crate) shown: Shown,
+    /// Where the open mic list's button is, so only a press on it is kept from reaching it.
+    pub(crate) source_at: Rc<std::cell::Cell<Bounds<gpui::Pixels>>>,
     /// Add input's button: it isn't drawn while its chooser is, so its handle is kept here.
     add_focus: gpui::FocusHandle,
     /// How far the lane scrolls each frame while a dragged strip is at its edge.
@@ -423,6 +425,7 @@ impl MixerWindow {
             more: false,
             resetting: None,
             shown: Shown::default(),
+            source_at: Rc::default(),
             add_focus: cx.focus_handle().tab_stop(true),
             edge: 0.0,
             drops: (0, 0, 0),

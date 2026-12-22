@@ -19,8 +19,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use pf_audio::{
-    AudioCallback, BufferSize, Command, Controller, Edit, Engine, Event, GateParams, Graph, Insert, MAX_STRIPS, SLOTS,
-    SampleRate, SlotOrder, SlotRef, StreamConfig, Strip, StripIndex,
+    AudioCallback, BufferSize, Command, Controller, Edit, Engine, Event, GateParams, Graph, InputRoute, Insert,
+    MAX_STRIPS, SLOTS, SampleRate, SlotOrder, SlotRef, StreamConfig, Strip, StripIndex,
 };
 use pf_audio_io::policy::{self, Api, Opened, Pick, Stopped};
 use pf_audio_io::{Backend, DeviceId, DeviceInfo, Stream};
@@ -87,6 +87,8 @@ struct Running {
     plugs: Plugs,
     /// Its block in 48 kHz frames: what a side ring's reader steers around.
     block: usize,
+    /// The inputs it opened with.
+    inputs: u16,
     /// Its name and path (ASIO, WASAPI shared…): what a measured round trip is kept under.
     key: String,
 }
@@ -600,13 +602,16 @@ impl Host {
         } else {
             Vec::new()
         };
-        let endpoints: Vec<DeviceInfo> = match listed(input.backend) {
+        let mut endpoints: Vec<DeviceInfo> = match listed(input.backend) {
             Ok(all) => all
                 .into_iter()
                 .filter(|d| if outs_only { d.outputs >= 2 } else { d.inputs > 0 })
                 .collect(),
             Err(reason) => return self.fail("open", None, reason),
         };
+        if !outs_only {
+            policy::default_first(&mut endpoints, default_input(input.backend).as_deref());
+        }
         let others: Vec<&str> = input.others.iter().map(String::as_str).collect();
         let picked = if outs_only {
             let default = default_output(input.backend);
@@ -635,12 +640,14 @@ impl Host {
                 return self.fail("open", None, reason);
             }
         };
+        // the app asks before it knows which device this is (a fresh strip: a Mac's built-in mic is 1 in, 0 out)
+        let (inputs, outputs) = policy::channels(&device, input.inputs, input.outputs);
         let config = match buffer(input.buffer) {
             Ok(buffer) => StreamConfig {
                 sample_rate: SampleRate(input.sample_rate),
                 buffer,
-                inputs: input.inputs,
-                outputs: input.outputs,
+                inputs,
+                outputs,
             },
             Err(reason) => return self.fail("open", None, reason),
         };
@@ -676,6 +683,7 @@ impl Host {
 
     /// Runs the strips on what `open` opens; `open` calls `make` once per try, and the last try's engine is the
     /// one that runs. A close or another open sent while it blocked cancels it, in order.
+    #[allow(clippy::too_many_lines, reason = "an open in order, read top to bottom")]
     fn run_on(
         &mut self,
         name: String,
@@ -756,6 +764,7 @@ impl Host {
                     api,
                     plugs,
                     block,
+                    inputs: opened.config.inputs,
                     key,
                 });
                 self.emit(&EngineEvent::Picked {
@@ -970,10 +979,16 @@ impl Host {
         }
         self.write_live(None);
         self.jam.remap(&from);
+        let inputs = self.run.as_ref().map_or(0, |r| r.inputs);
         let mut strips = Vec::with_capacity(from.len());
         for (i, from) in from.into_iter().enumerate() {
             let spec = self.strips[i].clone();
-            let mut strip = Strip::new(spec.input.to_route(), spec.mix.to_mix());
+            let route = match spec.input.to_route() {
+                // a pair whose second input the device lacks (a one-input mic): the first on both sides
+                InputRoute::Stereo(c) if c + 1 == inputs => InputRoute::Mono(c),
+                route => route,
+            };
+            let mut strip = Strip::new(route, spec.mix.to_mix());
             if let Some(cut) = self.cuts.get(i) {
                 strip = strip.with_cut(Arc::clone(cut));
             }

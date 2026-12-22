@@ -406,3 +406,39 @@ fn a_stream_that_stops_says_why_and_only_a_reset_reopens_by_itself() {
         Some(Stopped::Failed(_))
     ));
 }
+
+#[test]
+fn a_fresh_strip_opens_the_default_input_not_the_first_listed_and_only_the_channels_it_has() {
+    let mut mics = devices(&["USB interface", "Built-in mic"]);
+    default_first(&mut mics, Some("Built-in mic"));
+    let pick = picked(device_for("", "", &[], &mics, &[]));
+    assert_eq!(pick, ("Windows audio", "Built-in mic".into()));
+    // another strip's input still comes before the default
+    let pick = picked(device_for("", "", &[], &mics, &["USB interface"]));
+    assert_eq!(pick.1, "USB interface");
+    // a Mac's built-in mic: 1 in, 0 out, asked for 2 and 2
+    let mic = DeviceInfo {
+        inputs: 1,
+        outputs: 0,
+        ..mics[0].clone()
+    };
+    // and a Windows capture endpoint, which refuses any output: friends play on the default output (#1396)
+    assert_eq!(channels(&mic, 2, 2), (1, 0));
+    assert_eq!(channels(&mics[0], 2, 2), (2, 2));
+}
+
+/// #1396: an output-only driver (a DAC's) opened with no inputs, and the mic was silent without a word.
+#[test]
+fn an_asio_driver_without_inputs_is_never_a_mics() {
+    let mics = devices(&MICS);
+    let mut asio = devices(&["Focusrite USB ASIO", "Realtek ASIO"]);
+    asio[0].inputs = 0;
+    let own = picked(device_for(MICS[0], "", &asio, &mics, &[]));
+    assert_eq!(own, ("Windows audio", MICS[0].into()));
+    assert_eq!(picked(device_for("", "", &asio, &mics, &[])).1, "Realtek ASIO");
+    asio.truncate(1);
+    assert_eq!(
+        picked(device_for("", "", &asio, &mics, &[])),
+        ("Windows audio", MICS[0].into())
+    );
+}

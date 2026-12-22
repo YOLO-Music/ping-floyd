@@ -1931,6 +1931,29 @@ mod tests {
         assert_eq!(block(&mut p, 20).2, 10);
     }
 
+    /// Why the app sends Play before Record when a punch restarts a playing song: a block can land between the two, and a
+    /// Record taken then starts the take at the old playhead.
+    #[test]
+    fn a_record_ahead_of_its_restart_is_placed_at_the_old_playhead() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let run = |first: Msg, then: Msg| {
+            let (mut ends, mut p) = player();
+            assert!(ends.tx.push(Msg::Play(0.0, 0.0)).is_ok());
+            p.begin();
+            p.render(None, None, None, 128);
+            assert!(ends.tx.push(first).is_ok());
+            p.begin(); // the two reach different blocks
+            p.render(None, None, None, 128);
+            assert!(ends.tx.push(then).is_ok());
+            p.begin();
+            p.rec.at.load(Relaxed)
+        };
+        let record = || Msg::Record(true, 1, None);
+        let play = || Msg::Play(48_000.0, 0.0);
+        assert_eq!(run(record(), play()), 128, "the old playhead");
+        assert_eq!(run(play(), record()), 48_128, "where the song restarted, one block on");
+    }
+
     #[test]
     fn a_take_starts_and_ends_on_block_edges_with_its_count_in() {
         use std::sync::atomic::Ordering::Relaxed;

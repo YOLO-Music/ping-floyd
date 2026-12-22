@@ -188,11 +188,21 @@ impl MixerWindow {
         if self.open == Some(Open::Source(id)) {
             // over the strip, not in it: the lamps stay where they are, and in the window
             let t = this.clone();
-            let list = self.source_list(&s, this).on_mouse_down_out(move |_, _, cx| {
-                cx.stop_propagation(); // else the name's own button opens it again
-                t.update(cx, |m, cx| m.toggle(Open::Source(id), cx)).ok();
-            });
-            mid = mid.child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(list)));
+            let button = self.source_at.clone();
+            let list = self
+                .source_list(&s, this)
+                // Tab stays inside, as it's drawn after everything else
+                .on_action(cx.listener(|m, _: &FocusNext, w, cx| walk(&m.focus.first, false, w, cx)))
+                .on_action(cx.listener(|m, _: &FocusPrev, w, cx| walk(&m.focus.first, true, w, cx)))
+                .on_mouse_down_out(move |e, _, cx| {
+                    if button.get().contains(&e.position) {
+                        cx.stop_propagation(); // else the name's own button opens it again
+                    }
+                    t.update(cx, |m, cx| m.toggle(Open::Source(id), cx)).ok();
+                });
+            // from an empty line under the button (taking back its gap), so the button stays in sight
+            let list = deferred(anchored().snap_to_window_with_margin(px(8.)).child(list));
+            mid = mid.child(div().h_0().mt(gpui::rems(-4. / 16.)).child(list));
         }
         if !s.channels.is_empty() {
             mid = mid.child(channel_chips(&s, self.vm.taking, this));
@@ -1074,7 +1084,14 @@ impl MixerWindow {
                 .into_any_element();
         }
         let t = this.clone();
-        disclosure(button, self.open == Some(Open::Source(id)), move |_, cx| {
+        let open = self.open == Some(Open::Source(id));
+        let at = self.source_at.clone();
+        let button = button.when(open, |d| {
+            let mark = move |b, _: &mut Window, _: &mut gpui::App| at.set(b);
+            d.relative()
+                .child(gpui::canvas(mark, |_, (), _, _| {}).absolute().size_full())
+        });
+        disclosure(button, open, move |_, cx| {
             t.update(cx, |m, cx| m.toggle(Open::Source(id), cx)).ok();
         })
         .into_any_element()

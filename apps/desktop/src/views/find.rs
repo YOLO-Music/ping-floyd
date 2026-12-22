@@ -99,6 +99,7 @@ impl Shell {
                             div()
                                 .id("find-error")
                                 .role(Role::Alert)
+                                .aria_label(e.clone())
                                 .text_color(rgb(pal().error))
                                 .child(e),
                         )
@@ -168,6 +169,7 @@ impl Shell {
                             div()
                                 .id("find-error")
                                 .role(Role::Alert)
+                                .aria_label(e.clone())
                                 .text_color(rgb(pal().error))
                                 .child(e),
                         )

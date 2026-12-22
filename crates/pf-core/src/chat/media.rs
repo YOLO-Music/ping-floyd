@@ -43,6 +43,8 @@ pub struct Pic {
     /// A GIF site's clip (mp4/webm), played muted and looped like a GIF.
     pub video: bool,
     pub ask: bool,
+    /// A sent picture's file name.
+    pub name: String,
     /// The GIF search it came from (`?gq=`), its caption.
     pub q: String,
     /// The site, without `www.`.
@@ -221,6 +223,10 @@ pub fn pics_of(text: &str, image: Option<&ImageVm>) -> Vec<Pic> {
         gif: i.src.starts_with("data:image/gif"),
         w: i.w.unwrap_or(0),
         h: i.h.unwrap_or(0),
+        // its `📎 name (size)` line
+        name: (text.strip_prefix("📎 "))
+            .and_then(|t| t.lines().next()?.rsplit_once(" ("))
+            .map_or_else(String::new, |(name, _)| name.to_owned()),
         ..Pic::default()
     })
     .into_iter()

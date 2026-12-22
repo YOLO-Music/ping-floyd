@@ -128,7 +128,11 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         if self.api.st.get("account").is_none() || !self.stamps.values().any(|s| s.up) {
             return None;
         }
-        let set = sync::waiting(&self.api.st, &self.stamps);
+        let mut set = sync::waiting(&self.api.st, &self.stamps);
+        // the racks in a write of their own, next tick: beside 64 KB of settings they'd pass the server's body limit
+        if set.len() > 1 {
+            set.remove("racks");
+        }
         if let Ok(out) = self.settings(json!({ "set": set })).await {
             let skipped = out.skipped.unwrap_or_default();
             for (k, e) in &set {
@@ -161,7 +165,23 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             self.keep_rooms_here(&doc).await;
         }
         let now = self.clock.now_ms();
+        // the account's values this device can't open: applying never sends its own over them
+        let shut: Vec<(String, Option<sync::Stamp>)> = (remote.keys())
+            .filter(|k| !doc.contains_key(*k))
+            .map(|k| (k.clone(), self.stamps.get(k).cloned()))
+            .collect();
         let changed = sync::apply(&self.api.st, &mut self.stamps, &doc, first, now);
+        for (k, was) in shut {
+            let here = self.api.st.get(&k).map(|v| sync::Stamp {
+                t: remote[&k].t.0,
+                hash: Some(sync::sync_hash(&v)),
+                up: false,
+            });
+            match was.or(here) {
+                Some(s) => self.stamps.insert(k, s),
+                None => self.stamps.remove(&k),
+            };
+        }
         // the account still holds these in plain text (an older app's): up again, sealed
         for k in plain {
             if let Some(s) = self.stamps.get_mut(&k)
@@ -411,7 +431,7 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                 let Some(v) = e.v.as_deref().filter(|_| seal::is_secret(k)) else {
                     continue;
                 };
-                let plain = if seal::sealed_of(v).is_some() {
+                let plain = if seal::is_envelope(k, v) {
                     old.as_deref().and_then(|old| seal::open(old, k, v))
                 } else {
                     Some(v.to_owned())
