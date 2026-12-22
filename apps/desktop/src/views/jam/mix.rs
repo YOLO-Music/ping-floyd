@@ -621,6 +621,7 @@ impl JamView {
     }
 
     /// A track's strip, made of the mixer's parts: its name, inserts, pan, peak, fader and meter, M and S.
+    #[allow(clippy::too_many_lines)] // one strip, top to bottom
     fn console_strip(&self, n: usize, r: &JamStripVm, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let id: Value = serde_json::from_str(&r.track).unwrap_or_default();
         let found = (self.song.as_ref()).and_then(|s| {
@@ -638,7 +639,7 @@ impl JamView {
             .overflow_y_scroll()
             .gap(px(2.));
         for slot in r.slots.iter().take(r.slots_shown) {
-            rack = rack.child(self.console_slot(n, r, slot.index, cx));
+            rack = rack.child(Self::console_slot(n, r, slot.index, cx));
         }
         let mut col = frame(("jam-strip", n), color)
             .w(px(124.))
@@ -737,7 +738,7 @@ impl JamView {
 
     /// One insert slot of a Mix strip: a filled one has its bypass lamp, its name (click: the editor; drag to move)
     /// and its menu; an empty one adds.
-    fn console_slot(&self, n: usize, r: &JamStripVm, index: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn console_slot(n: usize, r: &JamStripVm, index: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(slot) = r.slots.iter().find(|s| s.index == index) else {
             return div().into_any_element();
         };

@@ -85,7 +85,7 @@ pub fn slider_tinted(
         label,
         value,
         range,
-        Rc::new(on_change),
+        &(Rc::new(on_change) as OnChange),
         window,
         cx,
         fill,
@@ -110,13 +110,15 @@ pub fn slider_capped(
         label,
         value,
         range,
-        Rc::new(on_change),
+        &(Rc::new(on_change) as OnChange),
         window,
         cx,
         fill,
         true,
     )
 }
+
+type OnChange = Rc<dyn Fn(f64, &mut Window, &mut App)>;
 
 #[allow(
     clippy::too_many_lines,
@@ -128,7 +130,7 @@ fn build(
     label: &str,
     value: f64,
     range: Slider,
-    cb: Rc<dyn Fn(f64, &mut Window, &mut App)>,
+    cb: &OnChange,
     window: &mut Window,
     cx: &mut App,
     fill: u32,

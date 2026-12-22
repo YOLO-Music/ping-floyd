@@ -765,7 +765,7 @@ impl JamView {
                 MenuItem::new("Zoom in", act(|s, _, cx| s.zoom(1.5, cx))),
                 MenuItem::new("Zoom out", act(|s, _, cx| s.zoom(1.0 / 1.5, cx))),
                 MenuItem::new("Zoom to fit", act(|s, _, cx| s.fit(cx))).hint("Z"),
-                MenuItem::new("Click settings…", act(|s, w, cx| s.toggle_bars(w, cx))),
+                MenuItem::new("Click settings…", act(JamView::toggle_bars)),
             ]);
             for (label, z) in [
                 ("S", pf_core::jam::vm::TrackSize::S),

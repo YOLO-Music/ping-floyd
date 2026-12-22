@@ -3069,7 +3069,7 @@ impl JamView {
             .px_2()
             .py(u(4.))
             .child(div().text_color(rgb(pal().muted)).child(if picked.len() == 1 {
-                format!("Take by {}", first.by)
+                format!("{} · {}", first_t.name, first.by)
             } else {
                 format!("{} takes", picked.len())
             }))
@@ -4600,7 +4600,7 @@ mod tests {
             uncovered((0.0, 100.0), [(20.0, 30.0)].into_iter()),
             [(0.0, 20.0), (30.0, 100.0)]
         );
-        assert!(uncovered((0.0, 100.0), [(-5.0, 100.0)].into_iter()).is_empty());
+        assert_eq!(uncovered((0.0, 100.0), [(-5.0, 100.0)].into_iter()), []);
     }
 
     #[test]
