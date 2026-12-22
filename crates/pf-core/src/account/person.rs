@@ -31,12 +31,18 @@ pub(crate) fn one_per_person(rows: Vec<PersonVm>, raw: &[&Member]) -> Vec<Person
                 m.voice = p.voice.clone();
             }
             m.admin = g.iter().any(|p| p.admin);
+            m.lite = g.iter().all(|p| p.lite);
             if g.iter().any(|p| p.presence == Some(Presence::Invisible)) {
                 m.presence = Some(Presence::Invisible);
-            } else if g.iter().any(|p| p.presence.is_none()) {
+            } else if g.iter().any(|p| !p.lite && p.presence.is_none()) {
                 m.presence = None;
             }
             m.devices = g.iter().filter_map(device).filter(|d| !d.is_empty()).collect();
+            // only watching in the background (#542): that connection carries no status, so someone invisible would look
+            // online through it. Not here, then, and listed as anyone who isn't
+            if m.lite {
+                m.presence = Some(Presence::Invisible);
+            }
             Some(m)
         })
         .collect()
