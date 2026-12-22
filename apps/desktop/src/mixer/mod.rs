@@ -1260,23 +1260,24 @@ fn add_input(
 }
 
 impl MixerWindow {
-    #[allow(clippy::too_many_lines)] // the bus strip's element tree
     /// Every fader's height in this window, so strips with more rows don't get shorter faders than their neighbours.
     fn fader_height(&self, window: &Window) -> f32 {
         // with a strip's settings open the console grows past the window and scrolls instead
         if self.open.is_some() {
             return fader::FADER_H;
         }
-        // what the tallest strip has besides its fader, measured: title bar, toolbar, head, rows, pan, readout, foot
+        // what the tallest strip has besides its fader, measured at 100%: title bar, toolbar, head, rows, pan, readout,
+        // foot. The rows are in rems, so it grows with the zoom.
         let rest = if strip::compact(window) {
             300.
         } else {
             let slots = self.vm.strips.iter().map(|s| s.slots_shown).max().unwrap_or(1);
             495. + 28. * slots.saturating_sub(1) as f32
         };
-        (f32::from(window.viewport_size().height) - rest).clamp(fader::FADER_MIN, fader::FADER_H)
+        (f32::from(window.viewport_size().height) - rest * strip::zoom(window)).clamp(fader::FADER_MIN, fader::FADER_H)
     }
 
+    #[allow(clippy::too_many_lines)] // the bus strip's element tree
     fn render_master(&self, height: f32, compact: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let this = &cx.weak_entity();
         let m = &self.vm.master;

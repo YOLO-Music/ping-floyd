@@ -156,7 +156,8 @@ impl MixerWindow {
         };
         let faders = ears_vm(&self.friends.people, &feed, &p.id, 0).map_or_else(Vec::new, |vm| vm.faders);
         let channels = if sends_instrument { 2. } else { 1. };
-        let width = if full { strip::WIDTH } else { strip::COMPACT_W };
+        let zoom = strip::zoom(window);
+        let width = zoom * if full { strip::WIDTH } else { strip::COMPACT_W };
         let height = self.fader_height(window);
         // the inputs' scale, so 0 dB is at the same height on both tabs; a friend's volume stops at 0 dB
         let travel = Travel {
@@ -273,7 +274,7 @@ impl MixerWindow {
             .debug_selector(move || selector)
             .flex_basis(px(width * channels))
             .max_w(px(if full {
-                strip::WIDEST * channels
+                zoom * strip::WIDEST * channels
             } else {
                 width * channels
             }))

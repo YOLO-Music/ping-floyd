@@ -142,7 +142,7 @@ impl MixerWindow {
         let mut col = strip::frame("song-strip", LIT)
             .role(Role::Group)
             .aria_label("Song")
-            .w(px(strip::WIDTH))
+            .w(px(strip::WIDTH * strip::zoom(window)))
             .child(strip::head_name(div()).flex_none().child("Song"));
         // Plays for: who hears the backing track and the jam song (main #733), not saved
         let t = this.clone();

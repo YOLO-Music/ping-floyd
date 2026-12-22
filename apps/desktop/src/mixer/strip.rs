@@ -36,6 +36,11 @@ const MUTED: &str = "Muted: friends can't hear your guitar";
 /// With Send off too, Unmute alone wouldn't be heard.
 const MUTED_AND_OFF: &str = "Muted, and Send is off: friends can't hear your guitar";
 
+/// The app's zoom: text is in rems, so the strips' widths grow with it.
+pub(super) fn zoom(window: &Window) -> f32 {
+    f32::from(window.rem_size()) / 16.
+}
+
 /// Whether the window is short enough for compact strips (by size, no setting).
 pub(super) fn compact(window: &Window) -> bool {
     f32::from(window.viewport_size().height) < COMPACT_BELOW
@@ -148,8 +153,8 @@ impl MixerWindow {
             .role(Role::Group)
             .aria_label(format!("Input {n}: {}", s.name))
             // spare room in the lane goes to the strips, so a device's name shows whole
-            .flex_basis(px(if full { WIDTH } else { COMPACT_W }))
-            .max_w(px(if full { WIDEST } else { COMPACT_W }))
+            .flex_basis(px(if full { WIDTH } else { COMPACT_W } * zoom(window)))
+            .max_w(px(if full { WIDEST } else { COMPACT_W } * zoom(window)))
             .flex_grow(1.)
             .group(gpui::SharedString::from(format!("strip-{}", id.0)))
             // the others make room: a gap opens on the side the dragged strip will land
@@ -258,7 +263,7 @@ impl MixerWindow {
         let clip = self.clipping(id, Instant::now());
         let hot = !clip && self.hot(id, Instant::now());
         let trim = if clip { "Clipping" } else { s.trim_text.as_str() };
-        let mut well = div().flex().gap(px(2.)).child(
+        let mut well = div().flex().gap(px(1.)).child(
             set_slot(
                 ("trim", id.0),
                 format!("Input {n} trim: {trim}{}", if hot { ", running hot" } else { "" }),
@@ -1555,8 +1560,8 @@ fn set_slot(
         .focusable()
         .tab_stop(true)
         .map(focus_ring)
-        .flex_1()
-        .min_w(px(0.)) // Trim, Gate and Auto share one row
+        .flex_auto() // by their words: "Noise" is wider than "Gate"
+        .min_w(px(0.))
         .overflow_hidden()
         .whitespace_nowrap()
         .flex()
@@ -1572,7 +1577,7 @@ fn set_slot(
                 .child(
                     div()
                         .flex_none()
-                        .size(gpui::rems(6. / 16.))
+                        .size(gpui::rems(5. / 16.))
                         .rounded_full()
                         .bg(rgb(if lit { look::ink(LIT) } else { pal().row })),
                 )
