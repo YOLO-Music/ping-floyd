@@ -50,11 +50,17 @@ function drop() {
   hooks.gr(0);
 }
 
+/** A graph the browser suspended (a phone call, another app's sound) sends silence: started again. */
+export function wake() {
+  if (g && g.ctx.state !== 'running') g.ctx.resume().catch(() => {}); // refused without a tap: the next one tries
+}
+
 /** The mic closed (left voice): the graph goes with it. */
 export const detach = () => drop();
 
 async function build(mic) {
   const ctx = new AudioContext({ latencyHint: 'interactive' });
+  ctx.onstatechange = wake;
   try {
     return await make(ctx, mic);
   } catch (e) {
@@ -137,7 +143,7 @@ export function setSink(id) {
 /** The mic's peak and RMS now, 0 to 1 each, after Trim (the meter, the gate's threshold marker and the auto level). */
 export function level() {
   if (!g) return { peak: 0, rms: 0 };
-  if (g.ctx.state !== 'running') g.ctx.resume().catch(() => {});
+  wake();
   const buf = new Float32Array(g.an.fftSize);
   g.an.getFloatTimeDomainData(buf);
   let peak = 0;

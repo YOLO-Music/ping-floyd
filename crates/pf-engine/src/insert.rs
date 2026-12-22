@@ -423,7 +423,7 @@ impl Instance for TestInstance {
             "hang-editor" => loop {
                 std::thread::sleep(std::time::Duration::from_secs(1));
             },
-            "modal" => crate::os::test_modal_loop_soon(std::time::Duration::from_millis(1_500)),
+            "modal" => crate::os::test_modal_loop_soon(std::time::Duration::from_millis(3_000)), // past the watchdog's 2 s
             _ => {}
         }
         Ok(())

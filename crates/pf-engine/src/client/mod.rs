@@ -50,8 +50,6 @@ const SLOW_HANG: Duration = Duration::from_secs(20);
 const LOG_MAX: u64 = 1 << 20;
 /// The file naming the shared block in use, so the next start can remove one a crashed app left (Mac).
 const SHM_NAME: &str = "engine-shm";
-/// The most rebounces kept for an engine that isn't up (#1291): past it the oldest is dropped.
-const MAX_RENDERS: usize = 32;
 
 /// How to start the engine.
 #[derive(Clone, Debug)]
@@ -131,11 +129,8 @@ struct Inner {
     revive: bool,
     /// The events pipe fell out of step: the engine is restarted.
     broken: bool,
-    /// Rebounces sent to no engine (before the first is up, between restarts): the next one gets them (#1267).
-    renders: Vec<Request>,
-    /// Rebounces given to the running engine, while their `.run` mark is there: one that dies with them says why on
-    /// disk, or the app waits for nothing.
-    rendering: Vec<wire::JamRender>,
+    /// The jam song's files the engine couldn't read, until the jam room asks ([`JamHandle::unread`]).
+    unread: Vec<PathBuf>,
     /// Engines that ended by themselves (a crash, a hang) so far.
     ended: u32,
 }
@@ -229,9 +224,6 @@ fn send(inner: &Mutex<Inner>, shared: &Shared, notices: &Sender<Notice>, request
         g.revive = true;
         shared.device.store(DEVICE_OPENING, Release); // from now, whatever the engine does before it
     }
-    if let (Request::JamRender(r), Some(_)) = (request, &g.stdin) {
-        crate::render::mark_handed(&r.out); // before the engine can take it up
-    }
     if let Request::JamArm { takes, .. } = request {
         for t in takes {
             crate::jam::mark_armed(&t.path); // before the engine can open it
@@ -248,28 +240,6 @@ fn send(inner: &Mutex<Inner>, shared: &Shared, notices: &Sender<Notice>, request
             crate::jam::recover(&t.path);
         }
     }
-    // a render's end is told only on disk, so a lost one is waited for forever: the next engine gets it (#1267:
-    // on Windows the engine's pipe comes after a request sent right after `Client::start`)
-    if let Request::JamRender(r) = request {
-        if sent {
-            g.rendering
-                .retain(|x| crate::render::run_path(&x.out).exists() || crate::render::started_path(&x.out).exists());
-            g.rendering.push(r.clone());
-        } else {
-            wait_for_engine(&mut g, request.clone());
-        }
-    }
-}
-
-/// Keeps a rebounce for the next engine; past [`MAX_RENDERS`] the oldest is dropped, and says so on disk.
-fn wait_for_engine(g: &mut Inner, request: Request) {
-    if g.renders.len() >= MAX_RENDERS {
-        eprintln!("engine client: {MAX_RENDERS} rebounces already wait for an engine; the oldest is dropped");
-        if let Request::JamRender(r) = g.renders.remove(0) {
-            crate::render::refuse(&r.out, "Too many rebounces waited for the engine.");
-        }
-    }
-    g.renders.push(request);
 }
 
 /// The backing track as the engine plays it ([`Client::backing`]): samples at 48 kHz.
@@ -313,8 +283,7 @@ impl Client {
             quitting: false,
             revive: false,
             broken: false,
-            renders: Vec::new(),
-            rendering: Vec::new(),
+            unread: Vec::new(),
             ended: 0,
         }));
         let (tx, rx) = mpsc::channel();
@@ -544,6 +513,31 @@ mod tests {
         assert!(state.admits(&many).is_err());
     }
 
+    /// #1448: two strips with the same plug-in changed places while its state was on its way.
+    #[test]
+    fn a_reported_state_follows_its_strip_when_the_strips_moved() {
+        let mut state = State::default();
+        let amp = |id| {
+            let mut s = strip();
+            (s.id, s.slots) = (id, vec![Some(vst3("amp", 1))]);
+            s
+        };
+        state.apply(&Request::Strips {
+            strips: vec![amp(8), amp(7)],
+        });
+        let new = pf_plugins::PluginState {
+            component: vec![1, 2, 3],
+            controller: Vec::new(),
+        };
+        // sent by strip 7 when it was the first
+        assert!(state.keep_state((7, 0), 0, "amp", &new).is_ok());
+        assert_eq!(state.strips[0], amp(8), "another strip's is untouched");
+        assert_ne!(state.strips[1], amp(7), "it went to its own");
+        let was = state.strips.clone();
+        assert!(state.keep_state((9, 0), 0, "amp", &new).is_ok());
+        assert_eq!(state.strips, was, "its strip is gone");
+    }
+
     #[test]
     fn a_reported_state_lands_only_on_the_plugin_it_came_from() {
         let mut state = State::default();
@@ -554,9 +548,9 @@ mod tests {
             component: vec![1, 2, 3],
             controller: vec![4],
         };
-        assert!(state.keep_state(0, 0, "other", &new).is_ok());
+        assert!(state.keep_state((0, 0), 0, "other", &new).is_ok());
         assert_eq!(state.strips[0].slots[0], Some(vst3("amp", 1)), "another uid: ignored");
-        assert!(state.keep_state(0, 0, "amp", &new).is_ok());
+        assert!(state.keep_state((0, 0), 0, "amp", &new).is_ok());
         let Some(Some(SlotSpec {
             insert: InsertSpec::Vst3 {
                 component, controller, ..
@@ -655,8 +649,7 @@ mod tests {
                 quitting: false,
                 revive: false,
                 broken: false,
-                renders: Vec::new(),
-                rendering: Vec::new(),
+                unread: Vec::new(),
                 ended: 0,
             })),
             shared: Arc::clone(&shared),
@@ -718,8 +711,7 @@ mod tests {
                 quitting: false,
                 revive: false,
                 broken: false,
-                renders: Vec::new(),
-                rendering: Vec::new(),
+                unread: Vec::new(),
                 ended: 0,
             })),
             shared: Arc::clone(&shared),
@@ -752,8 +744,7 @@ mod tests {
             quitting: false,
             revive: false,
             broken: false,
-            renders: Vec::new(),
-            rendering: Vec::new(),
+            unread: Vec::new(),
             ended: 0,
         });
         let (tx, _rx) = std::sync::mpsc::channel();
@@ -782,78 +773,5 @@ mod tests {
         };
         state.apply(&ask);
         assert_eq!(state.requests()[0], ask);
-    }
-
-    #[test]
-    fn a_render_sent_to_no_engine_waits_for_the_next() {
-        let inner = std::sync::Mutex::new(super::Inner {
-            state: State::default(),
-            stdin: None,
-            pid: None,
-            quitting: false,
-            revive: false,
-            broken: false,
-            renders: Vec::new(),
-            rendering: Vec::new(),
-            ended: 0,
-        });
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let render = Request::JamRender(crate::wire::JamRender {
-            strip: 0,
-            source: "a.wav".into(),
-            from: 0,
-            length: 1,
-            tail: 0,
-            out: "b.wav".into(),
-        });
-        super::send(&inner, &crate::os::create_fresh().unwrap().1, &tx, &render);
-        super::send(&inner, &crate::os::create_fresh().unwrap().1, &tx, &Request::JamStop); // a transport press isn't played late
-        assert_eq!(inner.lock().unwrap().renders, vec![render]);
-    }
-
-    #[test]
-    fn the_waiting_renders_are_capped_and_the_oldest_goes() {
-        let inner = std::sync::Mutex::new(super::Inner {
-            state: State::default(),
-            stdin: None,
-            pid: None,
-            quitting: false,
-            revive: false,
-            broken: false,
-            renders: Vec::new(),
-            rendering: Vec::new(),
-            ended: 0,
-        });
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let dir = std::env::temp_dir().join(format!("pf-render-cap-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let render = |n: usize| {
-            Request::JamRender(crate::wire::JamRender {
-                strip: n,
-                source: "a.wav".into(),
-                from: 0,
-                length: 1,
-                tail: 0,
-                out: dir.join(format!("{n}.wav")),
-            })
-        };
-        for n in 0..super::MAX_RENDERS + 5 {
-            super::send(&inner, &crate::os::create_fresh().unwrap().1, &tx, &render(n));
-        }
-        let mut g = inner.lock().unwrap();
-        assert_eq!(g.renders.len(), super::MAX_RENDERS);
-        assert_eq!(g.renders[0], render(5), "the first five were dropped");
-        // a dead engine's never-started one, sent again, keeps the cap too
-        super::wait_for_engine(&mut g, render(99));
-        assert_eq!(
-            (g.renders.len(), g.renders.last()),
-            (super::MAX_RENDERS, Some(&render(99)))
-        );
-        assert!(
-            dir.join("4.wav.err").exists() && dir.join("5.wav.err").exists(),
-            "a dropped one says so"
-        );
-        drop(g);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

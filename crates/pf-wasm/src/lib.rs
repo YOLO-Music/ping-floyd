@@ -8,6 +8,8 @@ mod browser;
 mod calls;
 #[cfg(target_arch = "wasm32")]
 mod chat;
+#[cfg(any(target_arch = "wasm32", test))]
+mod colour;
 #[cfg(target_arch = "wasm32")]
 mod files;
 #[cfg(any(target_arch = "wasm32", test))]

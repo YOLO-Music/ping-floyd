@@ -229,7 +229,7 @@ impl AudioCallback for Callback {
         if let Some(jam) = &mut self.jam {
             let (taps, on) = jam.begin();
             if let Some(mut taps) = taps {
-                self.engine.swap_taps(&mut taps);
+                self.engine.swap_taps(&mut taps.taps);
                 jam.give_back(taps);
             }
             tapping = on;

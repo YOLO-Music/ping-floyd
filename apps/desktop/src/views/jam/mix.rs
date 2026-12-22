@@ -9,6 +9,8 @@ mod upload;
 
 #[cfg(test)]
 use rebounce::dry_take;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*, px, rgb};
@@ -86,7 +88,23 @@ const TAIL: u64 = 2 * 48_000;
 /// Why Rebounce is off on a Wet region.
 const NOT_DRY: &str = "Rebounce plays the dry copy: flip this region to Dry first.";
 /// How long a rebounce may take.
-pub(super) const RENDER_MAX: Duration = Duration::from_secs(600);
+const RENDER_MAX: Duration = Duration::from_secs(600);
+
+/// Runs `render`, telling it to give up after [`RENDER_MAX`]: a hung plug-in never answers.
+pub(super) fn in_time<T>(render: impl FnOnce(&AtomicBool) -> T) -> T {
+    let (cancel, (over, ended)) = (AtomicBool::new(false), std::sync::mpsc::channel::<()>());
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let ended = ended; // moved here: a receiver isn't shared
+            if ended.recv_timeout(RENDER_MAX) == Err(RecvTimeoutError::Timeout) {
+                cancel.store(true, Relaxed);
+            }
+        });
+        let got = render(&cancel);
+        drop(over);
+        got
+    })
+}
 
 /// The Console's top: the room's volume reaches +6 dB (a gain of 2).
 const TOP_DB: f64 = 6.0;
@@ -719,6 +737,29 @@ mod tests {
         v.simulate_click(at, Modifiers::none());
         draw(&mut v);
         assert!(jam(&h, &mut v, |j, _, _| j.menu.is_some()));
+    }
+
+    /// #1448: a file the engine can't read names its track; one no longer in the song says nothing.
+    #[gpui::test]
+    fn an_unreadable_file_names_its_track(cx: &mut TestAppContext) {
+        let clip = json!({ "id": 2, "blob": "b", "start": 0, "length": 48_000, "offset": 0 });
+        let (h, mut v) = jam_window("unread", &json!([{ "id": 1, "name": "Gtr", "clips": [clip] }]), cx);
+        jam(&h, &mut v, |j, _, _| {
+            let tracks = json!([{ "id": 1, "mix": { "gain": 1, "pan": 0, "mono": false, "mute": false, "eq": null },
+                "pieces": [{ "id": "p", "path": "/j/cache/b.flac", "start": 0, "in": 0, "len": 48_000, "gain": 1,
+                    "fade_in": 0, "fade_out": 0 }] }]);
+            j.player.plan(pf_core::jam::engine::EngineCmd::SongLoad {
+                key: "s".into(),
+                tracks: serde_json::from_value(tracks).unwrap(),
+            });
+            j.say_unread(&["/j/cache/old.flac".into()]);
+            assert_eq!(j.status, None);
+            j.say_unread(&["/j/cache/b.flac".into()]);
+            assert_eq!(
+                j.status.as_deref(),
+                Some("A file on “Gtr” can't be read, so it's silent.")
+            );
+        });
     }
 
     #[test]
