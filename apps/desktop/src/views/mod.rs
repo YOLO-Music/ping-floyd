@@ -712,7 +712,7 @@ impl Shell {
             host_ui: host::HostUi::new(w.host, cx),
             adding: false,
             switching: None,
-            info: crate::import::summary(),
+            info: crate::rooms::cant_read(&w.settings).or_else(crate::import::summary),
             new_password: None,
             title: String::new(),
             admin_in,

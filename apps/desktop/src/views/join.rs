@@ -231,7 +231,7 @@ impl Shell {
                 );
             }
             AccountEvent::SettingsChanged => self.reload_synced(cx),
-            AccountEvent::ListsChanged => self.reread_mixer(),
+            AccountEvent::ListsChanged => self.lists_changed(),
             AccountEvent::SignedOut => {
                 self.reload_synced(cx); // "remove my rooms" may have emptied them
                 self.account_mode(super::account::Mode::SignIn, cx); // not left on Create account
@@ -254,6 +254,12 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// Rooms added elsewhere arrive with the lists.
+    fn lists_changed(&mut self) {
+        self.saved = Saved::load(&self.settings);
+        self.reread_mixer();
     }
 
     /// The mixer reads its saved scenes, presets and account racks again: a sync may have changed them.

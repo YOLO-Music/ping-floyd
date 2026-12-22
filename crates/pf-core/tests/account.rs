@@ -1242,3 +1242,228 @@ async fn lost_rooms_and_keys_are_never_removed_from_the_account() {
     assert_eq!(st.get("adminKey:jam"), Some("made-up-admin".into()));
     assert!(st.get("rooms").unwrap().contains("jam"));
 }
+
+// Ways saved data could still be lost, or the account's daily writes burned (#1093).
+
+/// `keeping`, like the real server: it skips the keys in `full`, and never stamps past its own `now`. `dead`: the
+/// session ended.
+fn server(
+    doc: Value,
+    full: &'static [&'static str],
+    now: u64,
+) -> (FakeHttp, Shared<Value>, Shared<Vec<Value>>, Arc<AtomicBool>) {
+    let dead = Arc::new(AtomicBool::new(false));
+    let doc = Arc::new(Mutex::new(doc));
+    let sets = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let (held, log, gone) = (doc.clone(), sets.clone(), dead.clone());
+    let http = FakeHttp::new(move |url, body| {
+        let (w, b) = what(url, body);
+        match w.as_str() {
+            _ if gone.load(Ordering::SeqCst) => status(401, json!({"error": "Signed out."})),
+            "refresh" => ok(json!({"user": "sam", "device": "d", "discord": false})),
+            "settings" => {
+                let mut doc = held.lock().unwrap();
+                let mut skipped = vec![];
+                if let Some(set) = b.get("set").and_then(Value::as_object) {
+                    log.lock().unwrap().push(b["set"].clone());
+                    for (k, e) in set {
+                        let t = e["t"].as_u64().unwrap().min(now);
+                        if full.contains(&k.as_str()) {
+                            skipped.push(k.clone());
+                        } else if doc[k]["t"].as_u64().is_none_or(|had| had < t) {
+                            doc[k] = json!({"v": e["v"], "t": t});
+                        }
+                    }
+                }
+                ok(json!({"settings": *doc, "ksalt": SALT, "racks": true, "skipped": skipped}))
+            }
+            "devices" => ok(json!({"devices": [], "pass": true, "discord": false})),
+            _ => None,
+        }
+    });
+    (http, doc, sets, dead)
+}
+
+const LATER: u64 = u64::MAX;
+
+#[tokio::test(start_paused = true)]
+async fn waiting_racks_replaced_by_another_computers_are_said_to_be_lost() {
+    let pw = "pw pw pw pw";
+    let k = key(pw);
+    let (http, doc, _, _) = server(json!({}), &[], LATER);
+    let st = signed_in(pw);
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    // saved here, not yet sent, when the panel's pull finds another computer's newer ones
+    st.set("racks", r#"{"from":"Mac"}"#);
+    st.set("racksSaving", "1");
+    doc.lock().unwrap()["racks"] = json!({"v": seal(&k, "racks", r#"{"from":"PC"}"#), "t": LATER / 2});
+    st.set("racksPull", "1");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(st.get("racks"), Some(r#"{"from":"PC"}"#.into()));
+    assert_eq!(st.get("racksSaving"), Some("lost".into()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_the_account_has_no_room_for_is_not_sent_again_and_again() {
+    let (http, _, sets, _) = server(json!({}), &["scenes"], LATER);
+    let st = signed_in("pw pw pw pw");
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    st.set("scenes", &json!([scene(1, "A")]).to_string());
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    let sent = sets.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    // a change is tried again
+    st.set("scenes", &json!([scene(1, "A"), scene(2, "B")]).to_string());
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(sets.lock().unwrap().len(), 2);
+    assert_eq!(here(&st, "scenes"), ["1", "2"], "kept here");
+}
+
+/// The app quit while the password was changing: the key here may be the old one.
+#[tokio::test(start_paused = true)]
+async fn a_password_change_cut_off_signs_out_and_keeps_rooms_and_keys() {
+    let (http, _, sets, _) = server(json!({}), &[], LATER);
+    let st = signed_in("old password");
+    st.set("accountChanging", "1");
+    st.set("rooms", r#"[{"address":"jam","password":"","t":1}]"#);
+    st.set("adminKey:jam", "made-up-admin");
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    assert_eq!(st.get("account"), None);
+    assert_eq!(st.get("accountKey"), None);
+    assert_eq!(st.get("accountChanging"), None);
+    assert!(st.get("rooms").is_some() && st.get("adminKey:jam").is_some());
+    assert!(matches!(next_event(&mut core).await, AccountEvent::Error(m) if m.contains("Sign in again")));
+    assert!(sets.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_room_added_elsewhere_survives_a_room_added_here() {
+    let pw = "pw pw pw pw";
+    let k = key(pw);
+    let rooms = |names: &[&str]| {
+        let list: Vec<Value> = (names.iter().enumerate())
+            .map(|(t, a)| json!({"address": a, "password": "", "t": t + 1}))
+            .collect();
+        json!(list).to_string()
+    };
+    let (http, doc, _, _) = server(
+        json!({"rooms": {"v": seal(&k, "rooms", &rooms(&["jam"])), "t": 5}}),
+        &[],
+        LATER,
+    );
+    let st = signed_in(pw);
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    doc.lock().unwrap()["rooms"] = json!({"v": seal(&k, "rooms", &rooms(&["jam", "theirs"])), "t": 6});
+    st.set("rooms", &rooms(&["jam", "mine", "mine2"]));
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let held = opened(&doc, &k, "rooms").unwrap();
+    for a in ["jam", "theirs", "mine", "mine2"] {
+        assert!(held.contains(a) && st.get("rooms").unwrap().contains(a), "{a}: {held}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_the_server_drops_does_not_count_against_its_size_cap() {
+    let (http, doc, _, _) = server(json!({}), &[], LATER);
+    let st = signed_in("pw pw pw pw");
+    let cable = "c".repeat(2000);
+    let list: Vec<Value> = (0..10)
+        .map(|n| json!({"id": id(n), "name": "S", "at": 1, "inputs": [{"id": "mic", "cable": cable, "arm": "a"}]}))
+        .collect();
+    st.set("scenes", &json!(list).to_string());
+    let _core = synced(&st, http).await;
+    assert_eq!(held(&doc, "scenes").len(), 10);
+    assert_eq!(st.get("scenes:more"), None);
+    assert!(!doc.lock().unwrap()["scenes"]["v"].as_str().unwrap().contains("cable"));
+    assert!(st.get("scenes").unwrap().contains("cable"), "kept here");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scene_deleted_elsewhere_stays_deleted_past_a_hundred_deletes() {
+    let ids: Vec<String> = (0..100)
+        .map(|n| format!("{n:08}-2222-4222-8222-222222222222"))
+        .collect();
+    let (http, doc, _, _) = server(
+        json!({"presetsGone": entry(&json!([id(1)])), "scenes": entry(&json!([]))}),
+        &[],
+        LATER,
+    );
+    let st = signed_in("pw pw pw pw");
+    st.set("presetsGone", &json!(ids).to_string());
+    st.set("scenes", &json!([scene(1, "Deleted there")]).to_string());
+    let _core = synced(&st, http).await;
+    assert_eq!(here(&st, "scenes"), Vec::<String>::new());
+    assert_eq!(held(&doc, "scenes"), Vec::<String>::new());
+    assert!(
+        doc.lock().unwrap()["presetsGone"]["v"]
+            .as_str()
+            .unwrap()
+            .contains(&id(1))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fast_clock_here_does_not_hide_newer_racks() {
+    let pw = "pw pw pw pw";
+    let k = key(pw);
+    // the server's time is far behind this computer's
+    let (http, doc, _, _) = server(json!({}), &[], 1000);
+    let st = signed_in(pw);
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    st.set("racks", r#"{"from":"Mac"}"#);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    doc.lock().unwrap()["racks"] = json!({"v": seal(&k, "racks", r#"{"from":"PC"}"#), "t": 2000});
+    st.set("racksPull", "1");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(st.get("racks"), Some(r#"{"from":"PC"}"#.into()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_ends_with_racks_waiting_says_so() {
+    let (http, _, _, dead) = server(json!({}), &[], LATER);
+    let st = signed_in("pw pw pw pw");
+    let mut core = start(http, st.clone());
+    until(&mut core.vm, |v| v.ready).await;
+    while core.events.try_recv().is_ok() {}
+    st.set("racks", "{}");
+    st.set("racksOffered", "1"); // as the desktop's store says while the panel offers them
+    dead.store(true, Ordering::SeqCst);
+    let mut said = vec![];
+    while said.len() < 2 {
+        said.push(next_event(&mut core).await);
+    }
+    assert!(said.contains(&AccountEvent::ListsChanged), "{said:?}");
+    assert!(
+        said.iter()
+            .any(|e| matches!(e, AccountEvent::Toast(m) if m.contains("racks"))),
+        "{said:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rename_made_signed_out_is_kept() {
+    let (http, doc, _, _) = server(json!({"scenes": entry(&json!([scene(1, "Old name")]))}), &[], LATER);
+    let st = signed_in("pw pw pw pw");
+    let mut core = synced(&st, http.clone()).await;
+    core.commands
+        .send(AccountCommand::SignOut { everywhere: false })
+        .unwrap();
+    until(&mut core.vm, |v| v.signed_in.is_none()).await;
+    st.set("scenes", &st.get("scenes").unwrap().replace("Old name", "New name"));
+    st.set("account", TOKEN);
+    st.set("accountKsalt", SALT);
+    st.set("accountKey", &key("pw pw pw pw"));
+    let _again = synced(&st, http).await;
+    assert!(st.get("scenes").unwrap().contains("New name"));
+    assert!(
+        doc.lock().unwrap()["scenes"]["v"]
+            .as_str()
+            .unwrap()
+            .contains("New name")
+    );
+}
