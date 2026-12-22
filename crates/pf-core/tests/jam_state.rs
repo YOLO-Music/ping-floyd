@@ -710,3 +710,30 @@ fn a_take_that_ends_offline_leaves_no_lock_behind() {
     let again = r.jam.welcome(MemberId(ME), "ann", "ws://room", Vec::new(), 900);
     assert!(!again.send.iter().any(|m| m["do"] == "unlock"));
 }
+
+#[test]
+fn a_track_move_is_one_undo_step() {
+    let (mut r, _) = Room::new();
+    two_tracks(&mut r);
+    let ids = |s: &Value| {
+        s["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    let was = ids(&r.shown());
+    let mut moved = was.clone();
+    let last = moved.pop().unwrap();
+    moved.insert(0, last);
+    let s = r.cmd(JamCmd::Op(json!({ "do": "order", "tracks": moved })));
+    r.song = r.shown();
+    r.jam_song(Some(ME), Some(req_of(&s)));
+    let u = r.cmd(JamCmd::Undo);
+    assert_eq!((u.send[0]["do"].as_str(), ids(&r.shown())), (Some("order"), was));
+    r.song = r.shown();
+    r.jam_song(Some(ME), Some(req_of(&u)));
+    r.cmd(JamCmd::Redo);
+    assert_eq!(ids(&r.shown()), moved);
+}

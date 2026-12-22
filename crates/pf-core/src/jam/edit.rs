@@ -19,7 +19,8 @@ use super::pass::Pass;
 /// One undo entry: a clip edit (`before`/`after`: the fields sent), a split/join (`at`: where the second part starts,
 /// `whole`: the take before the split, `part`: the second part's id once joined), a move to another track (`track`:
 /// the track it left, `part`: the one it went to, `before`/`after`: its start) or a copy (`track`, `clip`: the new
-/// region, `at`: its start, `before`: the source's `track`, `clip` and `blob`).
+/// region, `at`: its start, `before`: the source's `track`, `clip` and `blob`), or a track moved to another place
+/// (`track`: its id, `before`/`after`: its place, `at`; no `clip`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Edit {
     pub kind: EditKind,
@@ -45,6 +46,7 @@ pub enum EditKind {
     Join,
     Move,
     Copy,
+    Order,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -163,6 +165,27 @@ fn find<'a>(song: &'a Value, track: &Value, clip: &Value) -> Option<(&'a [Value]
 
 /// The message that takes `e` back (undo) or again (redo), or `None` when the take changed since.
 pub fn edit_step(song: &Value, e: &Edit, dir: Dir) -> Option<Value> {
+    if e.kind == EditKind::Order {
+        let (before, after) = (e.before.as_ref()?, e.after.as_ref()?);
+        let (from, to) = if dir == Dir::Undo {
+            (after, before)
+        } else {
+            (before, after)
+        };
+        let at = |m: &Map<String, Value>| m.get("at")?.as_u64().and_then(|i| usize::try_from(i).ok());
+        let mut ids: Vec<Value> = list(song, "tracks")
+            .iter()
+            .filter_map(|t| get(t, "id").cloned())
+            .collect();
+        let (from, to) = (at(from)?, at(to)?);
+        // still where it was put, and there's still such a place
+        if !same(ids.get(from), Some(&e.track)) || to >= ids.len() {
+            return None;
+        }
+        let id = ids.remove(from);
+        ids.insert(to, id);
+        return Some(json!({ "do": "order", "tracks": ids }));
+    }
     if e.kind == EditKind::Move {
         let dest = e.part.as_ref()?;
         let (before, after) = (e.before.as_ref()?, e.after.as_ref()?);
