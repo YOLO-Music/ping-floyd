@@ -3,7 +3,6 @@
 use super::FluentBuilder;
 use super::look;
 use super::settings::device_line;
-use super::slots::actions;
 use super::strip::{SLOT_H, compact, zoom};
 use super::{AMBER, GREEN, MixerWindow, Open, RED, chip, lamp, sends, take_locked};
 use crate::palette::pal;
@@ -420,13 +419,7 @@ impl MixerWindow {
                     slot: slot.index,
                 };
                 rack = rack.child(self.slot_row(s, slot, at, this, cx));
-                match self.open {
-                    Some(Open::Actions(o)) if o == at => {
-                        rack = rack.child(actions(slot, at, n, this, &self.focus.first));
-                    }
-                    Some(Open::Picker(o)) if o == at => rack = rack.child(self.picker(at, n, this)),
-                    _ => {}
-                }
+                rack = rack.children(self.popup_at(at));
             }
             // the lower half sits on the strip's foot, so every fader lines up whatever each rack holds
             mid = mid.child(rack);

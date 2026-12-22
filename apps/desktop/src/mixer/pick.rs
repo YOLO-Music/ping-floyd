@@ -1,6 +1,8 @@
-//! What the device picker (#1450) shows for a strip and for the output: [`crate::widgets::picker`] fed from the mixer.
+//! What [`crate::widgets::picker`] shows for the mixer: a strip's and the output's devices (#1450), a slot's plug-ins.
+use std::collections::BTreeMap;
+
 use gpui::{App, AppContext as _, Entity};
-use pf_core::{DeviceChoiceVm, MixerCommand as C, MixerVm, StripVm, device_groups};
+use pf_core::{DeviceChoiceVm, MixerCommand as C, MixerVm, Plugin, StripVm, device_groups};
 
 use crate::widgets::picker::{Chip, Choice, Content, Face, Picked, Picker, Section};
 
@@ -124,6 +126,7 @@ pub(super) fn input(vm: &MixerVm, s: &StripVm) -> Option<Content> {
         sections,
         note: (s.moves > 0).then(|| format!("Moves all {} strips to this device", s.moves + 1)),
         empty: vm.devices_text.clone().unwrap_or_else(|| "No input device".into()),
+        foot: Vec::new(),
     })
 }
 
@@ -166,6 +169,38 @@ pub(crate) fn output(vm: &MixerVm) -> Content {
         sections,
         note: vm.output_problem.clone(),
         empty: none,
+        foot: Vec::new(),
+    }
+}
+
+/// The installed plug-ins for a slot: one group per maker, by name.
+pub(crate) fn plugins(list: &[Plugin], title: String, note: Option<String>, foot: Vec<String>) -> Content {
+    let mut makers: BTreeMap<String, Vec<Choice>> = BTreeMap::new();
+    for p in list {
+        makers.entry(p.vendor.clone()).or_default().push(Choice {
+            key: p.uid.clone(),
+            name: p.name.clone(),
+            label: format!("{} by {}", p.name, p.vendor),
+            ..Choice::default()
+        });
+    }
+    let sections = (makers.into_iter())
+        .map(|(heading, mut rows)| {
+            rows.sort_by_key(|r| r.name.to_lowercase());
+            Section {
+                heading,
+                folded: false,
+                rows,
+            }
+        })
+        .collect();
+    Content {
+        title,
+        sections,
+        note,
+        empty: "No plug-ins found".into(),
+        foot,
+        ..Content::default()
     }
 }
 
@@ -184,6 +219,7 @@ pub(crate) fn output_picker(
                         send(C::Output(first), cx);
                     }
                 }
+                Picked::Foot(_) | Picked::Closed => {}
             },
             cx,
         )

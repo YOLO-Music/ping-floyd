@@ -173,13 +173,67 @@ fn the_keyboard_stays_in_an_open_popover_and_goes_back_to_what_opened_it(cx: &mu
     assert!(shown(&mut v).0);
     v.simulate_keystrokes("escape");
 
-    // a slot's menu: the arrows wrap inside it
+    // a slot's menu takes the arrows; Escape gives the focus back to its ⋯
     click(&mut v, "menu-1-0");
-    assert_eq!(shown(&mut v), (true, true));
     for key in std::iter::repeat_n("down", 12).chain(std::iter::repeat_n("up", 12)) {
         v.simulate_keystrokes(key);
-        assert!(shown(&mut v).1, "{key} left the menu");
+        assert!(v.debug_bounds("menu-row-Remove").is_some(), "{key} left the menu");
     }
+    v.simulate_keystrokes("escape");
+    v.run_until_parked();
+    assert!(!shown(&mut v).0 && v.debug_bounds("menu-row-Remove").is_none());
+    v.simulate_keystrokes("enter");
+    v.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    v.run_until_parked();
+    assert!(v.debug_bounds("menu-row-Remove").is_some(), "the focus was back on it");
+}
+
+#[gpui::test]
+fn replace_opens_the_plug_in_list_grouped_by_maker_and_searched(cx: &mut TestAppContext) {
+    let mut o = open("mixer-plugins", cx);
+    let mut vm = two_strips();
+    vm.plugins = (0..10)
+        .map(|i| pf_core::Plugin {
+            uid: format!("u{i}"),
+            name: format!("Verb {i}"),
+            vendor: if i < 5 { "Acme" } else { "Borg" }.into(),
+            aliases: Vec::new(),
+        })
+        .collect();
+    o._vm.send(vm.clone()).unwrap();
+    let mixer = o.window(cx);
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    v.run_until_parked();
+    let at = SlotAt {
+        strip: vm.strips[1].id,
+        slot: 0,
+    };
+    click(&mut v, "menu-1-0");
+    click(&mut v, "menu-row-Replace\u{2026}");
+    assert!(v.debug_bounds("Verb 1 by Acme").is_some());
+    // past eight rows there's a search, which has the focus: a maker's name leaves its own
+    v.simulate_input("borg");
+    v.run_until_parked();
+    assert!(v.debug_bounds("Verb 1 by Acme").is_none());
+    o.sent();
+    click(&mut v, "Verb 7 by Borg");
+    assert_eq!(
+        o.sent(),
+        [C::Place {
+            at,
+            uid: Some("u7".into())
+        }]
+    );
+    assert!(v.debug_bounds("Verb 7 by Borg").is_none(), "a pick closes it");
+    // and Escape
+    click(&mut v, "menu-1-0");
+    click(&mut v, "menu-row-Replace\u{2026}");
+    v.simulate_keystrokes("escape");
+    v.run_until_parked();
+    assert!(v.debug_bounds("Verb 1 by Acme").is_none());
+    assert_eq!(mixer.update(cx, |m, _, _| m.open).unwrap(), None);
 }
 
 #[gpui::test]

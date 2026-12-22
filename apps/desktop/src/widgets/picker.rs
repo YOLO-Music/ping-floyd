@@ -2,14 +2,15 @@
 //! group folded to one row, search past [`SEARCH_PAST`] rows, the picked row marked (with chips of its own), a row
 //! that says why it can't be picked. ↑ ↓ move, Enter picks, ← → change the picked row's chip, Escape or a click
 //! outside closes. It knows nothing about what is being picked: the owner [`Picker::set`]s it on every draw.
+//! [`Picker::popup`] is the list alone, for an owner that has its own opener (a plug-in slot).
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
     Anchor, App, AppContext as _, Bounds, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, Role, ScrollHandle, StatefulInteractiveElement as _, Styled, Window, anchored,
-    canvas, deferred, div, prelude::FluentBuilder as _, px, rgb,
+    ParentElement as _, Pixels, Point, Render, Role, ScrollHandle, StatefulInteractiveElement as _, Styled, Window,
+    anchored, canvas, deferred, div, prelude::FluentBuilder as _, px, rgb,
 };
 
 use super::a11y::{FocusRule, disclosure, focus_ring};
@@ -92,6 +93,8 @@ pub struct Content {
     pub note: Option<String>,
     /// Said when there are no rows.
     pub empty: String,
+    /// Actions under the list (not choices): picking one leaves it open.
+    pub foot: Vec<String>,
 }
 
 /// What was picked.
@@ -101,6 +104,10 @@ pub enum Picked {
     Row(String),
     /// The picked row's chip.
     Chip(usize),
+    /// One of the foot's actions.
+    Foot(usize),
+    /// A [`Picker::popup`] closed: its owner drops it.
+    Closed,
 }
 
 /// One line of the open list.
@@ -153,6 +160,8 @@ type OnPick = Rc<dyn Fn(Picked, &mut Window, &mut App)>;
 pub struct Picker {
     content: Content,
     open: bool,
+    /// No button, only the list: `Some` with where to put it, else where the owner draws it.
+    popup: Option<Option<Point<Pixels>>>,
     query: Entity<TextInput>,
     /// The highlighted line, by [`Line::id`]: a list that changes under it never moves it onto another.
     at: Option<String>,
@@ -189,6 +198,7 @@ impl Picker {
         Self {
             content: Content::default(),
             open: false,
+            popup: None,
             query,
             at: None,
             unfolded: HashSet::new(),
@@ -197,6 +207,22 @@ impl Picker {
             scroll: ScrollHandle::new(),
             on_pick: Rc::new(on_pick),
         }
+    }
+
+    /// An open list with no button, at `at` or where its owner draws it. It says [`Picked::Closed`] when it closes;
+    /// giving the focus back is the owner's.
+    pub fn popup(
+        content: Content,
+        at: Option<Point<Pixels>>,
+        on_pick: impl Fn(Picked, &mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut p = Self::new(on_pick, cx);
+        p.popup = Some(at);
+        p.set(content);
+        p.toggle(window, cx);
+        p
     }
 
     /// What it shows from now on (no repaint: call it while drawing the owner).
@@ -226,6 +252,9 @@ impl Picker {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
             self.toggle(window, cx);
+            if self.popup.is_some() {
+                (self.on_pick)(Picked::Closed, window, cx);
+            }
         }
     }
 
@@ -571,6 +600,27 @@ impl Picker {
             .when(searches, |d| d.child(self.query.clone()))
             .children(c.note.clone().map(note))
             .child(super::scroll_tracked("picker-bar", &self.scroll, list))
+            .children((!c.foot.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(c.foot.iter().enumerate().map(|(k, words)| {
+                        let named = words.clone();
+                        look::well()
+                            .id(("picker-foot", k))
+                            .debug_selector(move || named)
+                            .role(Role::Button)
+                            .aria_label(words.clone())
+                            .focusable()
+                            .tab_stop(true)
+                            .map(focus_ring)
+                            .px_2()
+                            .py_1()
+                            .child(words.clone())
+                            .on_click(cx.listener(move |p, _, w, cx| (p.on_pick)(Picked::Foot(k), w, cx)))
+                    }))
+            }))
     }
 }
 
@@ -579,18 +629,20 @@ impl Render for Picker {
         let field = self.query.read(cx).focus_handle(cx);
         let target = self.searches().then_some(&field);
         self.focus.settle(window, cx, self.open, target);
-        let face = self.face(cx);
+        let face = self.popup.is_none().then(|| self.face(cx));
+        let at = self.popup.flatten();
         let list = self.open.then(|| {
             let panel = self.panel(window, cx);
             // from the button's foot, over whatever is under it, and in the window
             div().h_0().child(deferred(
                 anchored()
                     .anchor(Anchor::TopLeft)
+                    .when_some(at, gpui::Anchored::position)
                     .snap_to_window_with_margin(px(8.))
                     .child(panel),
             ))
         });
-        div().flex().flex_col().child(face).children(list)
+        div().flex().flex_col().children(face).children(list)
     }
 }
 

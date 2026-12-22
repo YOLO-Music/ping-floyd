@@ -158,6 +158,8 @@ pub struct MixerWindow {
     asked_focus: gpui::FocusHandle,
     /// Rescan is running.
     scanning: bool,
+    /// The open slot's menu or plug-in list.
+    popup: Option<slots::Popup>,
     /// Get free effects: what it's doing or how it ended, on the picker's button.
     fx_status: Option<String>,
     fx_busy: bool,
@@ -333,6 +335,7 @@ impl MixerWindow {
             device_said,
             resetting: None,
             shown: Shown::default(),
+            popup: None,
             opener_at: Rc::default(),
             add_focus: cx.focus_handle().tab_stop(true),
             pickers: std::collections::HashMap::new(),
@@ -426,6 +429,7 @@ impl MixerWindow {
                     self.send(MixerCommand::StripDevice { strip, id });
                 }
             }
+            Picked::Foot(_) | Picked::Closed => {}
             Picked::Chip(k) => {
                 let chip = (self.vm.strips.iter().find(|s| s.id == strip)).and_then(|s| s.channels.get(k));
                 if let Some(channel) = chip.map(|c| c.channel) {
@@ -657,7 +661,8 @@ pub(crate) fn sends(
     }
 }
 
-pub(crate) use pick::{output as output_content, output_picker};
+pub(crate) use pick::{output as output_content, output_picker, plugins as plugin_content};
+pub(crate) use slots::slot_menu;
 
 /// Where a picker sends its pick: the mixer's window or the shell.
 pub(crate) type SendTo = Rc<dyn Fn(MixerCommand, &mut App)>;
@@ -696,6 +701,7 @@ impl Render for MixerWindow {
         if !std::mem::take(&mut self.new_field) && !self.root.contains_focused(window, cx) {
             window.focus(&self.root, cx);
         }
+        self.keep_popup(window, cx);
         let shown = (self.open, self.adding, self.scenes.is_some());
         if shown != self.shown {
             let old = std::mem::replace(&mut self.shown, shown);
@@ -706,9 +712,11 @@ impl Render for MixerWindow {
             if shown.1 != old.1 {
                 self.adding_focus.follow(shown.1, None, window, cx);
             }
-            if shown.0 != old.0 {
+            // a strip's settings: a slot's menu and list take and give back the focus themselves
+            let settings = |o: Option<Open>| o.filter(|o| matches!(o, Open::Settings(_)));
+            if settings(shown.0) != settings(old.0) {
                 // on the popover's first control (Tab goes on inside it)
-                self.focus.follow(shown.0.is_some(), None, window, cx);
+                self.focus.follow(settings(shown.0).is_some(), None, window, cx);
             }
         }
         let this = cx.weak_entity();

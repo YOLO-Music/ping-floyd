@@ -321,6 +321,7 @@ impl Render for JamView {
             .child(div().flex_1().min_h(u(0.)).flex().children(inspector).child(main))
             .children(export)
             .children(menu)
+            .children(self.plugin_pick.clone())
             .children(pin)
             .children(keys)
     }

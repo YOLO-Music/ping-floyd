@@ -21,6 +21,7 @@ use crate::mixer::meter::Meter;
 use crate::palette::pal;
 use crate::widgets::MenuItem;
 use crate::widgets::lamp::lamp;
+use crate::widgets::picker::{Picked, Picker};
 
 /// A rack shows one insert and the empty slot under it whole.
 const RACK_MIN: f32 = 56.;
@@ -190,6 +191,10 @@ impl JamView {
                 self.status = None;
             }
             self.mix.plugins.clone_from(&v.plugins);
+            if let Some(p) = &self.plugin_pick {
+                let content = self.plugin_list();
+                p.update(cx, |p, _| p.set(content));
+            }
             self.mix.meters.resize_with(v.jam.len(), Meter::default);
             let stems = (self.mix.racks.iter().enumerate())
                 .map(|(n, r)| (r.track.clone(), n))
@@ -460,42 +465,27 @@ impl JamView {
             .text_size(px(11.))
             .text_color(rgb(pal().muted))
             .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
-                let items = s.plugin_items(&track, None, cx);
-                s.open_menu("Add an insert", e.position(), items, w, cx);
+                s.pick_plugin(&track, None, e.position(), w, cx);
             }))
         })))
     }
 
-    /// An insert chip's menu.
+    /// An insert chip's menu (the mixer's slot menu).
     fn insert_menu(&mut self, at: SlotAt, p: gpui::Point<gpui::Pixels>, w: &mut Window, cx: &mut Context<Self>) {
-        let me = cx.weak_entity();
-        let act = |label: &'static str, cmd: MixerCommand| {
-            let me = me.clone();
-            MenuItem::new(label, move |_, cx| {
-                let cmd = cmd.clone();
-                me.update(cx, |s, _| s.player.mixer(cmd)).ok();
-            })
-        };
-        let on = self.slot_bypassed(at);
-        let slots = (self.mix.racks.iter().find(|r| r.id == at.strip)).map_or(0, |r| r.slots.len());
-        let to = |slot| MixerCommand::MoveInsert {
-            from: at,
-            to: SlotAt { slot, ..at },
-            copy: false,
-        };
-        let mut items = vec![
-            act("Open the plug-in", MixerCommand::OpenEditor(at)),
-            act("Bypass", MixerCommand::Bypass { at, on: !on }).checked(on),
-            MenuItem::sub("Replace with", self.plugin_items("", Some(at), cx)),
-            act("Remove", MixerCommand::Place { at, uid: None }).danger(),
-        ];
-        if at.slot > 0 {
-            items.push(act("Move up", to(at.slot - 1)));
-        }
-        if at.slot + 1 < slots {
-            items.push(act("Move down", to(at.slot + 1)));
-        }
+        let items = self.slot_items(at, cx);
         self.open_menu("Insert", p, items, w, cx);
+    }
+
+    fn slot_items(&self, at: SlotAt, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let me = cx.weak_entity();
+        let send: crate::mixer::SendTo = std::rc::Rc::new(move |cmd, cx| {
+            me.update(cx, |s, _| s.player.mixer(cmd)).ok();
+        });
+        let me = cx.weak_entity();
+        crate::mixer::slot_menu(at, self.slot_bypassed(at), &send, move |w, cx| {
+            me.update(cx, |s, cx| s.pick_plugin("", Some(at), w.mouse_position(), w, cx))
+                .ok();
+        })
     }
 
     /// Input strip `key`'s rack as menu rows.
@@ -503,34 +493,62 @@ impl JamView {
         let Some((_, v)) = self.player.strip_vm(key) else {
             return Vec::new();
         };
-        let me = cx.weak_entity();
-        let act = |label: &'static str, cmd: MixerCommand| {
-            let me = me.clone();
-            MenuItem::new(label, move |_, cx| {
-                let cmd = cmd.clone();
-                me.update(cx, |s, _| s.player.mixer(cmd)).ok();
-            })
-        };
         (v.slots.iter().take(v.slots_shown)) // the filled ones and one to add into, as the mixer draws them
             .map(|s| {
                 let at = SlotAt {
                     strip: v.id,
                     slot: s.index,
                 };
-                match &s.name {
-                    Some(name) => MenuItem::sub(
-                        name.clone(),
-                        vec![
-                            act("Open the plug-in", MixerCommand::OpenEditor(at)),
-                            act("Bypass", MixerCommand::Bypass { at, on: !s.bypass }).checked(s.bypass),
-                            MenuItem::sub("Replace with", self.plugin_items("", Some(at), cx)),
-                            act("Remove", MixerCommand::Place { at, uid: None }).danger(),
-                        ],
-                    ),
-                    None => MenuItem::sub("Add a plug-in", self.plugin_items("", Some(at), cx)),
+                if let Some(name) = &s.name {
+                    return MenuItem::sub(name.clone(), self.slot_items(at, cx));
                 }
+                let me = cx.weak_entity();
+                MenuItem::new("Add a plug-in\u{2026}", move |w, cx| {
+                    me.update(cx, |s, cx| s.pick_plugin("", Some(at), w.mouse_position(), w, cx))
+                        .ok();
+                })
             })
             .collect()
+    }
+
+    /// The mixer's plug-in list, at `p`: into slot `at`, else onto `track`'s first free one.
+    pub(super) fn pick_plugin(
+        &mut self,
+        track: &str,
+        at: Option<SlotAt>,
+        p: gpui::Point<gpui::Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let content = self.plugin_list();
+        let (me, track) = (cx.weak_entity(), track.to_owned());
+        let back = w.focused(cx);
+        let on_pick = move |picked, w: &mut Window, cx: &mut gpui::App| {
+            me.update(cx, |s, cx| match picked {
+                Picked::Row(uid) => s.put_insert(&track, at, uid, cx),
+                Picked::Foot(_) => s.rescan(cx),
+                Picked::Closed => {
+                    s.plugin_pick = None;
+                    if let Some(f) = &back {
+                        w.focus(f, cx);
+                    }
+                    cx.notify();
+                }
+                Picked::Chip(_) => {}
+            })
+            .ok();
+        };
+        self.plugin_pick = Some(cx.new(|cx| Picker::popup(content, Some(p), on_pick, w, cx)));
+        cx.notify();
+    }
+
+    pub(super) fn plugin_list(&self) -> crate::widgets::picker::Content {
+        crate::mixer::plugin_content(
+            &self.mix.plugins,
+            "Add an insert".into(),
+            None,
+            vec!["Rescan plug-ins".into()],
+        )
     }
 
     /// The mixer's Rescan from here (the shell has the engine).
@@ -538,26 +556,6 @@ impl JamView {
         self.status = Some(LOOKING.into());
         cx.emit(Rescan);
         cx.notify();
-    }
-
-    /// The installed plug-ins as menu rows: into slot `at`, else onto `track`'s first free one.
-    fn plugin_items(&self, track: &str, at: Option<SlotAt>, cx: &mut Context<Self>) -> Vec<MenuItem> {
-        let me = cx.weak_entity();
-        let mut items: Vec<MenuItem> = (self.mix.plugins.iter())
-            .map(|p| {
-                let (me, uid, track) = (me.clone(), p.uid.clone(), track.to_owned());
-                MenuItem::new(p.name.clone(), move |_, cx| {
-                    me.update(cx, |s, cx| s.put_insert(&track, at, uid.clone(), cx)).ok();
-                })
-            })
-            .collect();
-        if items.is_empty() {
-            items.push(MenuItem::new("No plug-ins found", |_, _| {}));
-        }
-        items.push(MenuItem::new("Rescan plug-ins", move |_, cx| {
-            me.update(cx, Self::rescan).ok();
-        }));
-        items
     }
 
     fn put_insert(&mut self, track: &str, at: Option<SlotAt>, uid: String, cx: &mut Context<Self>) {
