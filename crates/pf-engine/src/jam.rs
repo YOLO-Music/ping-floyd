@@ -972,6 +972,41 @@ pub(crate) fn player() -> (Ends, Player) {
     player_with(Arc::default())
 }
 
+/// A player with ten seconds of `level` on one track, playing (tests), its metronome on with `click`.
+#[cfg(test)]
+pub(crate) fn song_player(level: f32, click: bool) -> (Ends, Player) {
+    let (mut ends, player) = player();
+    let piece = Piece {
+        audio: Source::Whole(Arc::new(vec![vec![level; 480_000]])),
+        start: 0,
+        at: 0,
+        len: 480_000,
+        gain: 1.0,
+        fade_in: 0,
+        fade_out: 0,
+    };
+    let track = Track {
+        gain: 1.0,
+        bal: [1.0, 1.0],
+        mono: false,
+        pieces: vec![piece],
+        stem: None,
+    };
+    let song = Song {
+        tracks: vec![track],
+        ..Song::default()
+    };
+    let _ = ends.tx.push(Msg::Song(Arc::new(song)));
+    let _ = ends.tx.push(Msg::Click(click.then_some(Click {
+        on: true,
+        beat: 24_000.0,
+        beats: 4,
+        level: 0.5,
+    })));
+    let _ = ends.tx.push(Msg::Play(0.0, 0.0));
+    (ends, player)
+}
+
 fn player_with(rec: Arc<Recording>) -> (Ends, Player) {
     let (tx, rx) = RingBuffer::new(MESSAGES);
     let (garbage, old) = RingBuffer::new(GARBAGE);

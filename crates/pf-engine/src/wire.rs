@@ -74,6 +74,12 @@ pub enum Request {
         /// On.
         on: bool,
     },
+    /// The jam song's level on this computer, heard and Into the call (1 by default; 0 is its Mute). Not its click,
+    /// the backing track, takes or exports.
+    SongOut {
+        /// Linear, at most 2 (+6 dB).
+        gain: f32,
+    },
     /// A lone plain mic goes to friends as it is: no Protect, no soft clip on the voice track (off by default).
     Direct {
         /// On.
@@ -463,7 +469,8 @@ pub enum EngineEvent {
         /// Why.
         reason: String,
         /// For "insert": the uid of the plug-in that failed, so it marks the slot only if that plug-in still sits
-        /// there (a failure can land after a move or a replace).
+        /// there (a failure can land after a move or a replace). For "open": the label asked for
+        /// ([`InputPick::label`]), as another open can replace it meanwhile.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         uid: Option<String>,
     },
@@ -521,6 +528,9 @@ pub struct DeviceSpec {
 pub struct InputPick {
     /// The strip's input as the app lists it ("Analogue 1 + 2 (Focusrite USB Audio)").
     pub label: String,
+    /// Its device's id as the app lists it: that one opens, not another with the same name (empty: not listed yet).
+    #[serde(default)]
+    pub id: String,
     /// The other inputs' labels: with no driver matching `label`, one matching these beats the first.
     #[serde(default)]
     pub others: Vec<String>,
@@ -589,6 +599,9 @@ pub fn loopback_pair(names: &[String]) -> Option<usize> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StripSpec {
+    /// The app's own id for it, the same in every layout: a Mute finds the strip while another layout loads.
+    #[serde(default)]
+    pub id: u32,
     /// The device input it reads.
     pub input: InputSpec,
     /// Its mix.
@@ -866,6 +879,7 @@ mod tests {
             },
             Request::Strips {
                 strips: vec![StripSpec {
+                    id: 0,
                     input: super::InputSpec::Mono(0),
                     mix: super::MixSpec::default(),
                     slots: vec![None],
@@ -893,9 +907,11 @@ mod tests {
             },
             Request::Protect { on: false },
             Request::TrackSend { on: true },
+            Request::SongOut { gain: 0.5 },
             Request::OpenInput {
                 input: super::InputPick {
                     label: "Default - Microphone (Yeti)".into(),
+                    id: "y1".into(),
                     others: vec!["Line (Focusrite USB Audio)".into()],
                     backend: BackendKind::Wasapi,
                     output: None,

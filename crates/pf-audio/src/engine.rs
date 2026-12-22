@@ -187,6 +187,8 @@ pub struct Engine {
     instrument_bus: [f32; 2 * MAX_BLOCK],
     /// The jam tracks' racks ([`Strip::on_jam_track`]): onto the monitor after its master, so heard with it off.
     jam_bus: [f32; 2 * MAX_BLOCK],
+    /// The song's level on that bus: where the next piece glides from, and to ([`Engine::glide_jam`]).
+    jam_gain: (f32, f32),
     /// Protect on each call bus, as today's `makeBus` (one `ProtectParams`: the master shows the larger reduction).
     call_protect: Fx<Protect>,
     instrument_protect: Fx<Protect>,
@@ -242,6 +244,7 @@ impl Engine {
             call_bus: [0.0; 2 * MAX_BLOCK],
             instrument_bus: [0.0; 2 * MAX_BLOCK],
             jam_bus: [0.0; 2 * MAX_BLOCK],
+            jam_gain: (1.0, 1.0),
             call_protect: Fx::new(Protect::new(rate, protect.clone())),
             instrument_protect: Fx::new(Protect::new(rate, protect.clone())),
             direct: false,
@@ -258,6 +261,12 @@ impl Engine {
             protect,
         };
         (engine, controller)
+    }
+
+    /// The song's level on the jam tracks' racks, heard and handed on: the next block's first [`MAX_BLOCK`] frames
+    /// glide `from`, `to`. Audio thread only: whoever plays the rest of the song calls it with the same glide.
+    pub fn glide_jam(&mut self, from: f32, to: f32) {
+        self.jam_gain = (from, to);
     }
 
     fn drain_commands(&mut self) {
@@ -424,6 +433,12 @@ impl Engine {
         // Nobody may read it (no strip on it, or a core without the track): a full ring drops quietly.
         put(&mut self.instrument, instrument);
         guard(jam, GUARD);
+        let (from, to) = self.jam_gain;
+        let step = (to - from) / frames as f32;
+        for (i, x) in jam.iter_mut().enumerate() {
+            *x *= from + step * (i % frames + 1) as f32;
+        }
+        self.jam_gain.0 = to;
         if self.graph.strips.iter().any(|s| s.jam) {
             put(&mut self.jam, jam);
         }

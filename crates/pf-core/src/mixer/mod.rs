@@ -41,6 +41,8 @@ pub enum PlaysFor {
 pub const SLOTS: usize = 15;
 /// The fader's bottom, dB: shown as −∞, sent as silence (fader.ts `FLOOR`).
 pub const FLOOR_DB: f32 = -60.0;
+/// The top of the jam song's own volume, dB.
+pub const SONG_MAX_DB: f32 = 6.0;
 /// A mic strip's noise suppression (today's `ns`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoiseMode {
@@ -218,6 +220,11 @@ pub enum MixerCommand {
     /// The Song's Plays for pick (the Song strip's and the jam bar's, today's `playsFor`). Not saved. Ignored
     /// during a play for everyone (the jam bar ends the play first: `Together(false)`).
     PlaysFor(PlaysFor),
+    /// The jam song's own volume on this computer, dB ([`FLOOR_DB`] is −∞, at most [`SONG_MAX_DB`]): what you hear of it
+    /// and what goes Into the call. Saved. Never its click, the backing track, takes or exports.
+    SongVolume(f32),
+    /// The same for its Mute. Saved.
+    SongMute(bool),
     /// A play for everyone runs (or ended): the song plays for Everyone meanwhile (friends play their own copy: no
     /// track send), and back to the pick before after, unless another was picked meanwhile.
     Together(bool),
@@ -307,6 +314,12 @@ pub enum MixerCommand {
     Sleep,
     /// The device couldn't open, or stopped by itself (in the user's words): closed until an input changes.
     DeviceProblem(String),
+    /// The device asked for by this label (`None`: not said) couldn't open. A late one, of an open another replaced
+    /// since, is nothing.
+    OpenFailed {
+        label: Option<String>,
+        reason: String,
+    },
     /// A round trip in frames (`None`: no click came back), or why it couldn't be measured.
     Measured(Result<Option<u32>, String>),
     /// A song is open in the jam room (or none is): it holds the device open too, so the song plays.
@@ -415,6 +428,8 @@ pub struct EngineSlot {
 /// One strip as the engine builds it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EngineStrip {
+    /// The mixer's own id for it, the same in every layout.
+    pub id: u32,
     pub input: EngineInput,
     pub mix: EngineMix,
     /// On the instrument track instead of the voice track (every Low latency strip).
@@ -474,6 +489,10 @@ pub enum EngineChange {
     TrackSend {
         on: bool,
     },
+    /// The jam song's level, heard and sent: linear, 0 while muted.
+    SongOut {
+        gain: f32,
+    },
     Gate {
         strip: usize,
         on: bool,
@@ -524,6 +543,8 @@ pub enum AuxSource {
 pub struct EngineOpen {
     /// That strip's input as listed (empty: the system's).
     pub label: String,
+    /// The listed device's id, so of two with the same name the right one opens (empty: not listed yet).
+    pub id: String,
     /// The other strips' inputs, for when no driver matches `label`.
     pub others: Vec<String>,
     /// Never exclusive: no Low latency strip needs it, and a mic is shared with other apps.
@@ -738,9 +759,8 @@ pub struct Mixer {
     taking: (bool, bool),
     /// The devices listed during the take: they count once it ends, so no strip changes its mic mid-take.
     held_list: Option<Vec<AudioDevice>>,
-    /// Devices whose names differ only by Windows' number, seen connected together: (a name, the other's id). Neither is
-    /// the other come back.
-    twins: std::collections::HashSet<(String, String)>,
+    /// The ids of devices seen connected beside another with the same name: neither is the other come back.
+    twins: std::collections::HashSet<String>,
     /// Frames per callback the device opens with. Saved under `buffer`.
     buffer: u32,
     /// The inputs (as listed) whose Windows device the user chose to run shared. Saved under `shared`.
@@ -771,6 +791,8 @@ pub struct Mixer {
     plays_for: PlaysFor,
     /// While a play for everyone runs: the pick it replaced, put back after.
     plays_was: Option<PlaysFor>,
+    /// The jam song's own volume (dB) and Mute. Saved under `songVolume` and `songMute`.
+    song: (f32, bool),
 }
 
 /// The aux slots' apps and the output device, as the engine was told.
@@ -780,6 +802,7 @@ struct Sent {
     output: Option<(String, u16)>,
     direct: bool,
     track_send: bool,
+    song: (f32, bool),
 }
 
 /// Today's saved `type` for a Low latency strip: the current app reads this file too, so the value stays.
@@ -797,6 +820,15 @@ fn to_db(gain: f64) -> f32 {
         FLOOR_DB
     } else {
         20.0 * gain.log10() as f32
+    }
+}
+
+/// A song volume within its fader; 0 dB for one that isn't a number.
+fn song_db(db: f32) -> f32 {
+    if db.is_finite() {
+        db.clamp(FLOOR_DB, SONG_MAX_DB)
+    } else {
+        0.0
     }
 }
 
@@ -859,6 +891,10 @@ impl Mixer {
             scene_status: None,
             plays_for: PlaysFor::Me,
             plays_was: None,
+            song: (
+                (st.get("songVolume").and_then(|t| t.parse().ok())).map_or(0.0, song_db),
+                st.get("songMute").as_deref() == Some("on"),
+            ),
         };
         m.reread(st);
         let unnamed = inputs.is_empty() || inputs.iter().any(|i| !i.rest.contains_key("arm"));
@@ -930,6 +966,7 @@ impl Mixer {
     /// Jam rack `k`: stem `k` through its slots, heard and never sent (the engine makes sure of both).
     fn jam_strip(&self, k: usize, s: &Strip) -> EngineStrip {
         EngineStrip {
+            id: s.id.0,
             input: EngineInput::Jam(k as u16),
             mix: EngineMix {
                 trim_db: 0.0,
@@ -1044,6 +1081,7 @@ impl Mixer {
 
     fn engine_strip(&self, s: &Strip) -> EngineStrip {
         EngineStrip {
+            id: s.id.0,
             // shortcut: In 1/In 2 of the engine's one device; picking a strip's device lands with device settings.
             // today's `music` strip holds a pair from its channel (mixer.js), kept in `rest`
             input: match (s.input.channel, s.input.rest.get("music").and_then(Value::as_bool)) {
@@ -1152,6 +1190,12 @@ impl Mixer {
         if track != self.sent.track_send {
             self.sent.track_send = track;
             out.push(EngineChange::TrackSend { on: track });
+        }
+        if self.song != self.sent.song {
+            self.sent.song = self.song;
+            let (db, muted) = self.song;
+            let gain = if muted { 0.0 } else { from_db(db) as f32 };
+            out.push(EngineChange::SongOut { gain });
         }
         out
     }
@@ -1313,6 +1357,16 @@ impl Mixer {
                 }
                 return vec![];
             }
+            C::SongVolume(db) => {
+                self.song.0 = song_db(db);
+                st.set("songVolume", &self.song.0.to_string());
+                return vec![];
+            }
+            C::SongMute(on) => {
+                self.song.1 = on;
+                st.set("songMute", if on { "on" } else { "off" });
+                return vec![];
+            }
             C::Together(true) => {
                 self.plays_was.get_or_insert(self.plays_for);
                 self.plays_for = PlaysFor::Everyone;
@@ -1341,6 +1395,7 @@ impl Mixer {
             | C::Reported(_)
             | C::TrackDelay(_)
             | C::DeviceProblem(_)
+            | C::OpenFailed { .. }
             | C::Measured(_) => return self.device_command(cmd),
             C::Taking(_)
             | C::Devices(_)
@@ -1593,7 +1648,10 @@ impl Mixer {
                     refused.map(|r| format!("Exclusive mode didn't work ({r}), so it runs shared: a little later"));
                 vec![]
             }
-            C::DeviceProblem(reason) => {
+            C::OpenFailed { label: Some(l), .. } if self.device.asked.as_ref().is_some_and(|o| o.label != l) => {
+                vec![]
+            }
+            C::DeviceProblem(reason) | C::OpenFailed { reason, .. } => {
                 self.device = Device {
                     problem: Some(reason),
                     ..Device::default()
@@ -1630,6 +1688,7 @@ impl Mixer {
                 .or_else(|| self.strips.iter().position(|s| self.missing(s)))?;
             let open = EngineOpen {
                 label: String::new(),
+                id: String::new(),
                 others: Vec::new(),
                 shared: true,
                 inputs: 0,
@@ -1644,17 +1703,15 @@ impl Mixer {
             .map(|(_, s)| label(s))
             .filter(|l| !l.is_empty())
             .collect();
-        // its name as listed now, when it came back under another one ("2- Scarlett…")
-        let saved = label(&self.strips[lead]);
-        let label = match self.lead_device() {
-            Some(d) if device::follows_default(&self.strips[lead].input) || !device::names(&saved, &d.name) => {
-                d.name.clone()
-            }
-            _ => saved,
+        let on = self.lead_device();
+        let label = match on {
+            Some(d) if device::follows_default(&self.strips[lead].input) => d.name.clone(), // the default's name now
+            _ => label(&self.strips[lead]),
         };
         let open = EngineOpen {
             shared: !self.strips[lead].low_latency() || self.shared_inputs.contains(&label),
             label,
+            id: on.map_or_else(String::new, |d| d.id.clone()),
             others,
             inputs: self.open_inputs(),
             outputs: self.open_outputs(),
@@ -1696,11 +1753,23 @@ impl Mixer {
         // the other strips' inputs only help find a device: one added or removed never reopens it (friends hear a gap)
         let alone = |o: &EngineOpen| EngineOpen {
             others: Vec::new(),
+            id: String::new(),
             ..o.clone()
         };
         if want.as_ref().map(alone) == self.device.asked.as_ref().map(alone) {
+            let id = want.as_ref().map_or_default(|o| o.id.clone());
+            match &mut self.device.asked {
+                Some(o) if o.id.is_empty() => o.id = id, // opened by its name, before it was listed
+                Some(o) if o.id != id => return self.open_anew(want),
+                _ => {}
+            }
             return vec![];
         }
+        self.open_anew(want)
+    }
+
+    /// Opens `want` in place of what was asked last, or closes that.
+    fn open_anew(&mut self, want: Option<EngineOpen>) -> Vec<EngineChange> {
         let was = std::mem::take(&mut self.device).asked;
         self.device.asked.clone_from(&want);
         match want {

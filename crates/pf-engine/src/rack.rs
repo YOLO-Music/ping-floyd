@@ -32,9 +32,10 @@ const WINDOW: u32 = 24_000;
 const ALIKE: f64 = 1.12;
 const HISS: f64 = 0.01;
 /// How long the plug-ins get to finish loading in the background (an amp's model) before the first block.
-/// shortcut: a fixed time; one that loads longer renders its first blocks without its model.
+/// One that takes longer and says so is run again ([`TURNS`]).
+/// shortcut: a fixed time; one that loads longer and says nothing renders its first blocks without its model.
 const SETTLE: Duration = Duration::from_secs(1);
-/// How often a rack is set up and run again because a plug-in's latency changed while it ran.
+/// How often a rack is set up and run at most: again each time a plug-in asked to be set up anew while it ran.
 const TURNS: usize = 3;
 /// Bytes of a frame.
 const FRAME: usize = 8;
@@ -218,13 +219,9 @@ fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
         i.offline();
         instances.push(i);
     }
-    let mut last = None;
+    let mut asked = None;
     for _ in 0..TURNS {
         let chain = set_up(&mut instances, &task.slots)?;
-        let latency: usize = chain.iter().map(|i| i.latency_frames()).sum();
-        if last.replace(latency) == Some(latency) {
-            break; // it asked, but nothing moved: what came out is in time
-        }
         run_through(task, chain)?;
         if let Some((_, slot)) = (instances.iter().zip(&task.slots)).find(|(i, _)| i.silenced_blocks() > 0) {
             return Err(format!(
@@ -232,16 +229,22 @@ fn work(task: &Task, test_inserts: bool) -> Result<(), String> {
                 slot.name
             ));
         }
-        // one whose latency changed after all (a model that loaded late): the whole file came out of time
-        let mut asked = false;
-        for i in &mut instances {
-            asked |= i.needs_reactivation(); // every one is asked: it clears its request
+        // one that wasn't ready after all (a model that loaded late): the file came out of time, or without it
+        asked = None;
+        for (i, slot) in instances.iter_mut().zip(&task.slots) {
+            // every one is asked: it clears its request
+            if i.needs_reactivation() {
+                asked.get_or_insert(&slot.name);
+            }
         }
-        if !asked {
-            break;
+        if asked.is_none() {
+            return std::fs::rename(part(&task.out), &task.out).map_err(|e| e.to_string());
         }
     }
-    std::fs::rename(part(&task.out), &task.out).map_err(|e| e.to_string())
+    let name = asked.map_or("a plug-in", String::as_str);
+    Err(format!(
+        "{name} kept starting over, so part of it may be missing: try again"
+    ))
 }
 
 /// Every plug-in's processor, once they had their time to load.

@@ -109,6 +109,7 @@ fn client_with(name: &str, hearing_myself: bool) -> Client {
     if hearing_myself {
         engine.send(&Request::Strips {
             strips: vec![StripSpec {
+                id: 0,
                 input: InputSpec::Mono(0),
                 mix: MixSpec {
                     listen: true,
