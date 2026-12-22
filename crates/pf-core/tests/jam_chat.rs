@@ -2,8 +2,9 @@
 //! room's channels, counts unread, takes live messages and edits, and goes with the song.
 #![allow(clippy::unwrap_used)]
 
-use pf_core::testing::{FakeSocket, ServerEnd, TestClock};
-use pf_core::{Command, Core, JoinRequest, RoomUrl, spawn};
+use pf_core::testing::{FakeSocket, MemReads, ServerEnd, TestClock};
+use pf_core::{Command, Core, JoinRequest, NoIdentity, ReadStore as _, RoomUrl, spawn, spawn_with_reads};
+use pf_proto::Ms;
 use serde_json::json;
 
 async fn joined() -> (Core, ServerEnd) {
@@ -23,6 +24,22 @@ async fn joined() -> (Core, ServerEnd) {
     let mut core = core;
     core.chat.wait_for(|c| !c.channels.is_empty()).await.unwrap();
     (core, s)
+}
+
+/// The next `songNews` the app sends; fails rather than waits for ever.
+async fn next_song_news(s: &mut ServerEnd) -> serde_json::Value {
+    let found = async {
+        loop {
+            let sent = s.from_client.recv().await.unwrap();
+            let sent: serde_json::Value = serde_json::from_str(&sent).unwrap_or_default();
+            if sent["t"] == "songNews" {
+                break sent;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), found)
+        .await
+        .expect("no songNews sent")
 }
 
 fn msg(id: u32, from: u32, text: &str) -> serde_json::Value {
@@ -106,12 +123,7 @@ async fn a_songs_messages_from_before_the_join_are_counted() {
     let again = json!({"t":"welcome","v":2,"id":5,"channels":["general"],"topics":{},"voiceChannels":[],
         "history":{"general":[]},"pics":{},"profiles":{},"board":[],"emoji":[],"jams":[jam]});
     s.to_client.send(again.to_string()).unwrap();
-    let asked = loop {
-        let sent: serde_json::Value = serde_json::from_str(&s.from_client.recv().await.unwrap()).unwrap_or_default();
-        if sent["t"] == "songNews" {
-            break sent;
-        }
-    };
+    let asked = next_song_news(&mut s).await;
     assert_eq!(asked, json!({"t":"songNews","reads":{"jam:s1":5001},"since":5001}));
     s.to_client
         .send(json!({"t":"songNews","history":{"jam:s1":[msg(2, 2, "@alice listen")]},"mine":[]}).to_string())
@@ -122,5 +134,40 @@ async fn a_songs_messages_from_before_the_join_are_counted() {
         .await
         .unwrap()
         .clone();
+    assert_eq!(c.songs[0].mentions, 1);
+}
+
+/// A background room (a lite join) asks too, for the rail: it doesn't know the room's songs.
+#[tokio::test(start_paused = true)]
+async fn a_lite_join_asks_for_the_song_chats_too() {
+    let url = RoomUrl("ws://x/room/jam".into());
+    let mem = MemReads::default();
+    mem.save(&url, &[("general".to_owned(), Ms(7000))].into());
+    let (socket, mut net) = FakeSocket::new();
+    let (mut core, task) = spawn_with_reads(socket, TestClock::default(), NoIdentity, mem);
+    tokio::spawn(task);
+    let req = JoinRequest {
+        url,
+        name: "alice".into(),
+        lite: Some(Default::default()),
+        ..JoinRequest::default()
+    };
+    core.commands.send(Command::Join(Box::new(req))).unwrap();
+    let mut s = net.accept().await.unwrap();
+    let welcome = json!({"t":"welcome","v":2,"id":5,"lite":true,"channels":["general"],"voiceChannels":[],
+        "history":{"general":[]},"mine":[],"latest":{}});
+    s.to_client.send(welcome.to_string()).unwrap();
+    let asked = next_song_news(&mut s).await;
+    assert_eq!(asked, json!({"t":"songNews","reads":{},"since":7000}));
+    let mut newer = msg(3, 2, "@alice again");
+    newer["ts"] = json!(8000);
+    s.to_client
+        .send(json!({"t":"songNews","history":{"jam:s1":[newer]},"mine":[]}).to_string())
+        .unwrap();
+    let c = core
+        .chat
+        .wait_for(|c| c.songs.first().is_some_and(|s| s.unread == 1))
+        .await
+        .unwrap();
     assert_eq!(c.songs[0].mentions, 1);
 }

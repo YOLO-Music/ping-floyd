@@ -10,13 +10,43 @@ use std::time::Duration;
 /// Changes within this long go to disk as one write (a fader drag is ~60 a second).
 const SETTLE: Duration = Duration::from_millis(400);
 
+/// Quitting waits this long for what isn't on disk yet: a stuck disk can't hang it.
+const QUIT_WAIT: Duration = Duration::from_secs(1);
+
+/// The stores with a write on its way, one entry per writer thread: what quitting has to finish.
+static UNSAVED: Mutex<Vec<FileStorage>> = Mutex::new(Vec::new());
+
+/// Flushes the stores as the app quits.
+pub fn save_on_quit(cx: &mut gpui::App) {
+    cx.on_app_quit(|_| {
+        flush_saves();
+        async {}
+    })
+    .detach();
+}
+
+/// Writes what every store still holds. For the ways out of the app: a writer thread dies with the process.
+pub fn flush_saves() {
+    let stores = UNSAVED.lock().map(|s| s.clone()).unwrap_or_default();
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        stores.iter().for_each(FileStorage::write_pending);
+        let _ = done.send(());
+    });
+    if wait.recv_timeout(QUIT_WAIT).is_err() {
+        tracing::warn!("quitting before everything was saved");
+    }
+}
+
 /// A `pf_core::Storage` over `<settings>/mixer.json`; its clones share one map.
 #[derive(Clone)]
 pub struct FileStorage {
     path: PathBuf,
     map: Arc<Mutex<BTreeMap<String, String>>>,
-    /// A write is on its way.
+    /// The map has changes no write has taken yet.
     pending: Arc<AtomicBool>,
+    /// Held while writing, so an older map never lands after a newer one.
+    writing: Arc<Mutex<()>>,
     /// Today's settings folder, read for racks Next hasn't saved yet.
     today: Option<PathBuf>,
 }
@@ -44,6 +74,7 @@ impl FileStorage {
             path,
             map: Arc::new(Mutex::new(map)),
             pending: Arc::new(AtomicBool::new(false)),
+            writing: Arc::default(),
             today: None,
         }
     }
@@ -58,20 +89,35 @@ impl FileStorage {
     }
 
     /// Writes the map once things settle, on a thread of its own (never on the core's workers).
-    // shortcut: a quit within SETTLE of the last change loses it; flush on quit when the app gets a quit hook.
     fn save_soon(&self) {
         if self.pending.swap(true, Ordering::AcqRel) {
             return;
         }
+        if let Ok(mut unsaved) = UNSAVED.lock() {
+            unsaved.push(self.clone());
+        }
         let this = self.clone();
         std::thread::spawn(move || {
             std::thread::sleep(SETTLE);
-            this.pending.store(false, Ordering::Release);
-            let snapshot = this.map.lock().map(|m| m.clone());
-            if let Ok(m) = snapshot {
-                this.write(&m);
+            this.write_pending();
+            if let Ok(mut unsaved) = UNSAVED.lock()
+                && let Some(i) = unsaved.iter().position(|s| Arc::ptr_eq(&s.map, &this.map))
+            {
+                unsaved.swap_remove(i);
             }
         });
+    }
+
+    /// Writes what no write has taken yet; returns once any write under way is done too.
+    fn write_pending(&self) {
+        let _writing = self.writing.lock();
+        if !self.pending.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let snapshot = self.map.lock().map(|m| m.clone());
+        if let Ok(m) = snapshot {
+            self.write(&m);
+        }
     }
 
     fn write(&self, map: &BTreeMap<String, String>) {
@@ -128,6 +174,19 @@ mod tests {
     use pf_core::Storage as _;
 
     use super::FileStorage;
+
+    #[gpui::test]
+    fn what_was_just_set_is_on_disk_after_quitting(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("pf-mixer-flush-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("reads.json");
+        let st = FileStorage::open(path.clone());
+        st.set("seen:a", "1");
+        cx.update(super::save_on_quit);
+        cx.quit(); // well inside SETTLE
+        assert_eq!(FileStorage::open(path).get("seen:a").as_deref(), Some("1"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_broken_file_is_set_aside_not_written_over() {
