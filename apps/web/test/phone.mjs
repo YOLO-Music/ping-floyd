@@ -1600,6 +1600,209 @@ async function alsoIn() {
   await shots('also-in-offline');
 }
 
+// --- #1448: every way out of a room lets the mic go; a shared computer's sign-out; the board's sounds under the CSP; the
+// screen while recording; a mixer the browser suspended; a take whose sound went away while it started; a crashed core ---
+const SPY = `{ window.__streams = []; const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); navigator.mediaDevices.getUserMedia = async (c) => { const s = await gum(c); __streams.push(s); return s; };
+  window.__csp = []; document.addEventListener('securitypolicyviolation', (e) => __csp.push(e.effectiveDirective + ' ' + e.blockedURI));
+  window.__played = []; const A = Audio; window.Audio = function (src) { const a = new A(src); __played.push(a); return a; };
+  const AC = AudioContext; window.AudioContext = class extends AC { constructor(...a) { super(...a); if (a[0]?.latencyHint === 'interactive') window.__mix = this; } };
+  window.__wake = 0; if (navigator.wakeLock) navigator.wakeLock.request = async () => { __wake++; const l = new EventTarget(); l.release = async () => { __wake--; }; return l; };
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' }); // headless on a Mac may call the window hidden
+  const lock = navigator.locks.request.bind(navigator.locks); navigator.locks.request = (...a) => (window.__gate ? __gate.then(() => lock(...a)) : lock(...a)); }`;
+const live = `__streams.flatMap((s) => s.getTracks()).filter((t) => t.readyState === 'live').map((t) => t.kind)`;
+async function waysOut() {
+  const room = `out${Date.now().toString(36)}`;
+  const device = async (gate) => {
+    const o = { ...chromes[2], ctx: (await chromes[2].browser('Target.createBrowserContext', {})).result.browserContextId };
+    const p = await page(false, o);
+    await p.send('Page.addScriptToEvaluateOnNewDocument', { source: SPY + (gate ? `localStorage.gate = 'on';` : '') });
+    await p.send('Network.enable');
+    await p.send('Network.setBlockedURLs', { urls: ['*myinstants.com*'] }); // the policy is checked first; nothing leaves this PC
+    await p.go(SITE);
+    return { ...p, again: async () => { const q = await page(false, o); await q.send('Page.addScriptToEvaluateOnNewDocument', { source: SPY }); await q.go(SITE); return q; } };
+  };
+  const enter = async (p, name, r = room) => {
+    await join(p, r, name);
+    await p.until(`return !!$('.composer textarea')`, 15000);
+  };
+  const voice = async (p) => {
+    await p.evaluate(`$('.voice-chan').click()`);
+    await p.until(`return !!$('.voice-card .join-voice')`);
+    await p.evaluate(`$('.voice-card .join-voice').click()`);
+    await p.until(`return !!$('.voice-bar') && ${live}.includes('audio')`, 15000);
+  };
+  const ann = await device();
+  await enter(ann, 'ann');
+
+  // the soundboard: a friend's sound reaches ann and the page's policy lets its address through
+  await voice(ann);
+  const sam = client(room, { port: WR });
+  await sam.join('sam', 'pf-web-test-pw');
+  await sam.next('welcome');
+  const url = 'https://www.myinstants.com/media/sounds/pf-test.mp3';
+  await sam.send({ t: 'voice', joined: true, channel: 'lounge' });
+  await sam.send({ t: 'board', do: 'add', name: 'bruh', url });
+  await sleep(500);
+  await sam.send({ t: 'sound', url });
+  await ann.until(`return __played.some((a) => a.src === ${JSON.stringify(url)})`, 10000);
+  await sleep(500);
+  check("soundboard: a friend's sound plays; the CSP lets myinstants.com's media through", await ann.evaluate(`return __played.length > 0 && __csp.length === 0`), await ann.evaluate(`return JSON.stringify([__played.map((a) => a.src), __csp])`));
+
+  // a mixer graph the browser suspended (a phone call): it starts again by itself, on tab return and on a tap
+  const bob = await device(true);
+  await enter(bob, 'bob');
+  await voice(bob);
+  await bob.until(`return window.__mix?.state === 'running'`);
+  const woke = async (how) => bob.evaluate(`const c = __mix, f = c.onstatechange; if (${how !== 'statechange'}) c.onstatechange = null; await c.suspend(); ${how === 'tab' ? "document.dispatchEvent(new Event('visibilitychange'));" : how === 'tap' ? "dispatchEvent(new PointerEvent('pointerup'));" : ''} await new Promise((r) => setTimeout(r, 700)); const s = c.state; c.onstatechange = f; if (s !== 'running') await c.resume(); return s`);
+  for (const [how, words] of [['statechange', 'by itself'], ['tab', 'on tab return'], ['tap', 'on the next tap']]) {
+    const s = await woke(how);
+    check(`mixer: a suspended graph resumes ${words}`, s === 'running', s);
+  }
+
+  // kicked, with the camera on (a ban is the same way out to the page; the room won't ban an address the admin shares)
+  await bob.evaluate(`$('.voice-bar .cam').click()`);
+  await bob.until(`return !!$('.sheet .card-buttons button.primary:not(:disabled)')`, 10000);
+  await bob.evaluate(`$('.sheet .card-buttons button.primary').click()`);
+  await bob.until(`return ${live}.includes('video')`, 10000);
+  const people = async () => {
+    await ann.evaluate(`$('.top [aria-label="More"]').click()`);
+    await ann.until(`return !!$('.sheet .rows')`);
+    await clickText(ann, '.sheet .rows button', 'Room settings');
+    await ann.until(`return !!$('[data-section=people]')`);
+    await click(ann, '[data-section=people]');
+  };
+  const out = async (who, chip) => {
+    await ann.until(`return $$('.people-list li').some((l) => l.textContent.includes(${JSON.stringify(who)}))`, 10000);
+    await ann.evaluate(`[...$$('.people-list li').find((l) => l.textContent.includes(${JSON.stringify(who)})).querySelectorAll('.chip')].find((c) => c.textContent.includes(${JSON.stringify(chip)})).click()`);
+    await ann.until(`return !!$('.question')`);
+    await ann.evaluate(`$$('.question button').at(-1).click()`);
+  };
+  const gone = async (p, way) => {
+    await p.until(`return !!$('.join-card')`, 10000);
+    check(`${way}: the mic and camera close`, await p.until(`return ${live}.length === 0`, 5000), await p.evaluate(`return JSON.stringify([${live}, $('.join-status')?.textContent])`));
+  };
+  await people();
+  await out('bob', 'Kick');
+  await gone(bob, 'kicked');
+  // a crash in the core (a wasm trap): the page says so, with Reload, and the mic is closed
+  const dee = await device();
+  await enter(dee, 'dee');
+  await voice(dee);
+  const before = errors.length;
+  await dee.evaluate(`setTimeout(() => { throw new WebAssembly.RuntimeError('unreachable: secret words') }); await new Promise((r) => setTimeout(r, 300))`);
+  errors.splice(before); // thrown by this check
+  const said = await dee.evaluate(`return JSON.stringify([$('dialog.crashed')?.textContent ?? '', ${live}])`);
+  check('a crash in the core: "Something broke. Reload the page." with Reload, no detail, and the mic closed', said === JSON.stringify(['Something broke. Reload the page.Reload', []]), said);
+
+  // the room deleted under someone in voice
+  const eve = await device();
+  await enter(eve, 'eve');
+  await voice(eve);
+  await click(ann, '[aria-label="Back to room settings"]');
+  await click(ann, '[data-section=danger]');
+  await clickText(ann, '.sheet .rows button', 'Delete room');
+  await ann.until(`return !!$('.question')`);
+  await ann.evaluate(`$$('.question button').at(-1).click()`);
+  await gone(eve, 'room deleted');
+  check('room deleted: the admin who deleted it too', await ann.until(`return ${live}.length === 0`, 5000), await ann.evaluate(`return JSON.stringify(${live})`));
+
+  // recording (not in voice): the screen stays on; a take whose audio context went away while it started lets the lock go
+  const rec = await device();
+  await rec.send('Page.addScriptToEvaluateOnNewDocument', { source: LOOPBACK });
+  await rec.go(`${SITE}/?rec`);
+  await enter(rec, 'rio', `${room}r`);
+  const pal = client(`${room}r`, { port: WR });
+  await pal.join('pal', 'pf-web-test-pw');
+  await pal.next('welcome');
+  await pal.send({ t: 'jam', do: 'new', name: 'Take out', bpm: 120 });
+  await pal.next('jamSong');
+  const song = async () => {
+    await clickText(rec, '.sidebar .chan', 'Jam room'); // shows the list, or the song already open
+    await rec.until(`return !!$('.main .song') || /Take out/.test($('.songs')?.textContent ?? '')`, 10000);
+    if (!(await rec.evaluate(`return !!$('.main .song')`))) await clickText(rec, '.song-row', 'Take out');
+    await rec.until(`return !!$('.main .song .transport')`, 10000);
+  };
+  await song();
+  await clickText(rec, '.recorder .chip', 'Record a new track');
+  await rec.until(`return /Wear headphones/.test($('dialog')?.textContent ?? '')`);
+  await clickText(rec, 'dialog button', 'Got it');
+  await rec.until(`return !$('dialog[open]')`);
+  await clickText(rec, '.recorder .chip', 'Record');
+  await rec.until(`return /Stop/.test($('.rec-button').textContent)`, 10000);
+  check('record: the screen is kept awake while recording, out of voice', await rec.until(`return __wake === 1`, 3000), await rec.evaluate(`return String(__wake)`));
+  await sleep(1000);
+  await clickText(rec, '.recorder .chip', 'Stop');
+  check('record: …and let go after it', await rec.until(`return __wake === 0 && !$('.rec-button')?.disabled`, 20000), await rec.evaluate(`return String(__wake)`));
+  await rec.evaluate(`window.__gate = new Promise((r) => (window.__open = r))`);
+  await clickText(rec, '.recorder .chip', 'Record');
+  await sleep(1500); // the room's lock is ours; the take waits
+  await clickText(rec, '.sidebar .chan', 'general'); // leaving the song closes its audio context
+  await rec.evaluate(`__open(); window.__gate = null`);
+  await sleep(2500);
+  await song();
+  const state = await rec.evaluate(`const db = await new Promise((r) => { const o = indexedDB.open('pf-takes'); o.onsuccess = () => r(o.result); });
+    const kept = await new Promise((r) => { const q = db.transaction('takes').objectStore('takes').count(); q.onsuccess = () => r(q.result); });
+    return JSON.stringify([$('.rec-button')?.textContent.trim(), /song was closed/.test($('.recorder')?.textContent), kept, __streams.length, ${live}])`);
+  check('record: the song left while Record starts: no take runs, none is kept, the mic is closed', /^\["Record",true,0,/.test(state) && state.endsWith('[]]'), state);
+  await sharedComputer();
+}
+
+// --- "Remove them" on a shared computer: nothing of the last person stays, in this tab, another one, or storage ---
+async function sharedComputer() {
+  const user = `gone${Date.now().toString(36)}`;
+  const room = `shared${Date.now().toString(36)}`;
+  const o = { ...chromes[2], ctx: (await chromes[2].browser('Target.createBrowserContext', {})).result.browserContextId };
+  const p = await page(false, o);
+  await p.go(SITE);
+  await p.until(`return !!$('#account-open') && !$('.join-card button.primary')?.disabled`, 15000);
+  await click(p, '#account-open');
+  await clickText(p, '.sheet .segment button', 'Create account');
+  await fill(p, '[aria-label=Username]', user);
+  await fill(p, '[aria-label=Password]', 'a long enough pw 1');
+  await p.evaluate(`$('.acct-form').requestSubmit()`);
+  await p.until(`return !!$('[data-recovery]')`, 20000);
+  await clickText(p, '.sheet button', 'I saved it');
+  await p.until(`return /this one/.test($('.sheet')?.textContent ?? '')`, 15000);
+  await p.key('Escape');
+  await p.until(`return !$('.sheet')`);
+  await join(p, room, 'gia');
+  await p.until(`return !!$('.composer textarea')`, 20000);
+  await sleep(6000); // a scan every 2 s, the send 1.5 s later: the account has the room
+  await fill(p, '.composer textarea', 'half typed, not for others');
+  // a take that never reached the room
+  await p.evaluate(`const db = await new Promise((r) => { const o = indexedDB.open('pf-takes', 1); o.onupgradeneeded = () => { o.result.createObjectStore('takes', { keyPath: 'id' }); o.result.createObjectStore('chunks', { keyPath: ['id', 'n'] }); }; o.onsuccess = () => r(o.result); });
+    const t = db.transaction(['takes', 'chunks'], 'readwrite'); t.objectStore('takes').put({ id: 'left', room: 'x', song: 'x', songName: 'x', ts: 0 }); t.objectStore('chunks').put({ id: 'left', n: 0, pcm: new Float32Array(8) }); await new Promise((r) => (t.oncomplete = r))`);
+  const other = await page(false, o); // a second tab, on the join card with the room's password filled in
+  await other.go(SITE);
+  await other.until(`return !!$('.room-row') && !!$('.join-card [type=password]').value`, 15000);
+  await click(p, '.me-row [aria-label="Settings"]');
+  await p.until(`return !!$('[data-account]')`);
+  await click(p, '[data-account]');
+  await p.until(`return !!$$('.sheet .rows button').find((x) => x.textContent.trim() === 'Sign out')`);
+  await clickText(p, '.sheet .rows button', 'Sign out');
+  await p.until(`return /Remove them/.test(document.body.textContent)`, 15000);
+  const count = `const db = await new Promise((r) => { const o = indexedDB.open('pf-takes'); o.onsuccess = () => r(o.result); }); return new Promise((r) => { const q = db.transaction('takes').objectStore('takes').count(); q.onsuccess = () => r(q.result); })`;
+  await clickText(p, '.sheet button', 'Remove them');
+  const asked = await p.until(`return /1 take on this device was never sent/.test($('.question')?.textContent ?? '')`, 5000);
+  if (asked) await clickText(p, '.question button', 'Cancel');
+  check('sign out, Remove them: unsent takes are asked about with their number; Cancel keeps everything', asked && (await p.evaluate(count)) === 1 && !!(await p.until(`return !!localStorage.rooms && !$('.question') && /Remove them/.test(document.body.textContent)`)));
+  if (asked) {
+    await clickText(p, '.sheet button', 'Remove them');
+    await p.until(`return !!$('.question')`);
+    await clickText(p, '.question button', 'Delete');
+  }
+  await sleep(4000);
+  const left = (t) => t.evaluate(`return JSON.stringify({ card: !!$('.join-card'), rows: $$('.room-row, .rail .room-icon:not(.add)').length, filled: $$('.join-card input').map((i) => i.value).join(''), stored: ['rooms', 'roomLooks', 'drafts', 'address', 'name'].filter((k) => !['', '[]', '{}'].includes(localStorage[k] ?? '')) })`);
+  const empty = JSON.stringify({ card: true, rows: 0, filled: '', stored: [] });
+  const mine = await left(p);
+  check('…Delete: the join card, no rooms, no name or password filled in, no looks or drafts kept, the take gone', mine === empty && (await p.evaluate(count)) === 0, mine);
+  const theirs = await left(other);
+  check('…a second open tab is emptied too', theirs === empty, theirs);
+  await join(other, `${room}next`, 'next');
+  await other.until(`return !!$('.composer textarea')`, 20000);
+  check('…and the next person joining there writes none of it back', await other.until(`return JSON.parse(localStorage.rooms ?? '[]').map((r) => r.address).join() === ${JSON.stringify(`${room}next`)}`, 5000), await other.evaluate(`return localStorage.rooms`));
+}
+
 try {
   rules(check);
   const room = `web${Date.now().toString(36)}`;
@@ -1630,7 +1833,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(alsoIn).then(inviteByWho); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(alsoIn).then(inviteByWho).then(waysOut); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 

@@ -11,7 +11,7 @@
   import Sheet from './ui/Sheet.svelte';
   import NoteCard from './NoteCard.svelte';
   import { songNotes, drawn, barOf, showSide } from './jam-notes.svelte.js';
-  import { colorOf } from './tint.js';
+  import { colorOf } from './pkg/pf_wasm.js';
   import { onColor } from './appearance.js';
   import { longpress } from './longpress.js';
   import Icon from './Icon.svelte';
@@ -113,7 +113,7 @@
     })
   );
   const bandsOf = (i) => shownNotes.filter((n) => n.lane === i && n.len > 0 && !n.done);
-  const faceOf = (n) => colorOf({ name: n.by });
+  const faceOf = (n) => colorOf(n.by);
   const ringOf = (of) => (of.every((n) => n.done) ? 'var(--muted)' : (COLORS[of[0].color] ?? faceOf(of[0])));
   const pinLabel = (g, t) => {
     const n = g.of[0];

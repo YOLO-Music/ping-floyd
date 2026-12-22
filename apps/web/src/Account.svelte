@@ -4,7 +4,9 @@
   // (Discord, password, recovery code, devices, sign out, Server access), the core's two questions and the recovery code.
   // pf-core does every call and encrypts room passwords, admin keys and the jam key on this device before they go up: the
   // key comes from the password in the browser and is never sent, so the page only hands the core what was typed.
-  import { core, signin, account, discordSignIn, settled, notice } from './core.svelte.js';
+  import { core, signin, account, discordSignIn, removeSecrets, settled, notice } from './core.svelte.js';
+  import { takes } from './take-store.js';
+  import Question from './ui/Question.svelte';
   import { copyText } from './clip.js';
   import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
@@ -42,6 +44,15 @@
   });
   const close = () => ((signin.dialog = null), (signin.card = null), (signin.error = ''), (password = current = next = phrase = code = ''), (confirmingOut = false), settled());
   const answer = (name, yes) => (account(name, yes), (signin.ask = null), settled());
+
+  // "Remove them" deletes this device's unsent takes too: asked about first, with their number
+  let unsentTakes = $state(null); // their ids, while the question is up
+  const remove = (yes, ids) => (removeSecrets(yes, ids), (unsentTakes = null), (signin.ask = null), settled());
+  async function removeThem() {
+    const ids = (await takes().catch(() => [])).map((t) => t.id);
+    if (ids.length) unsentTakes = ids;
+    else remove(true);
+  }
   async function copy() {
     const ok = await copyText(signin.recovery);
     notice(ok ? 'Recovery code copied.' : "Couldn't copy it: select it and copy by hand.", ok);
@@ -175,13 +186,24 @@
     </div>
   </Sheet>
 {:else if signin.ask === 'removeSecrets' && !signin.recovery}
-  <Sheet label="Remove from this device" onclose={() => answer('removeSecrets', false)}>
+  <Sheet label="Remove from this device" onclose={() => remove(false)}>
     <p class="confirm pad">Also remove your rooms, admin keys and jam key from this device?{signin.someStay ? " Rooms and admin keys only on this device stay, so you don't lose admin." : ''}</p>
     <div class="segment" role="group" aria-label="Remove them?">
-      <button onclick={() => answer('removeSecrets', true)}>Remove them</button>
-      <button onclick={() => answer('removeSecrets', false)}>Keep them</button>
+      <button onclick={removeThem}>Remove them</button>
+      <button onclick={() => remove(false)}>Keep them</button>
     </div>
   </Sheet>
+{/if}
+
+{#if unsentTakes}
+  {@const n = unsentTakes.length}
+  <Question
+    title={n === 1 ? 'Delete the unsent take?' : `Delete ${n} unsent takes?`}
+    text={`${n === 1 ? '1 take on this device was' : `${n} takes on this device were`} never sent to the room. To keep one, cancel and save it from its song first.`}
+    action="Delete"
+    onaction={() => remove(true, unsentTakes)}
+    oncancel={() => (unsentTakes = null)}
+  />
 {/if}
 
 {#if signin.recovery}
