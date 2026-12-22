@@ -1723,7 +1723,6 @@ async function lateAnswer() {
   await camera('.primary', a);
   await sleep(27000); // both late answers, and the next offer's own
   const held = await b.evaluate(`return __held`);
-  console.log('DBG', await a.evaluate(`const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.signalingState + ' ' + JSON.stringify(pc.getTransceivers().map((t) => [t.mid, t.receiver.track.kind, t.direction, t.currentDirection, !!t.sender.track]))`));
   await b.evaluate(`WebSocket.prototype.send = __send`);
   check('late answer: the camera turned off and on again reaches B', held >= 2 && (await b.until(live, 15000)), `${held} answers held`);
   await a.close();
