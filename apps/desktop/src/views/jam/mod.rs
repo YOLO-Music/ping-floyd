@@ -211,6 +211,7 @@ struct OpenMenu {
 #[allow(clippy::struct_excessive_bools)] // view flags (lamps, a drag in progress), each its own
 pub struct JamView {
     commands: mpsc::UnboundedSender<Command>,
+    pub(super) space: Option<Entity<super::space::SpaceBanner>>,
     vm: JamVm,
     src: Option<Arc<Value>>,
     song: Option<Rc<Song>>,
@@ -377,6 +378,7 @@ impl JamView {
         });
         Self {
             commands,
+            space: None,
             vm: JamVm::default(),
             src: None,
             song: None,

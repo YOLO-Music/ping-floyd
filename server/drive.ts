@@ -20,7 +20,7 @@ export const UNLINKED = 'Google Drive was unlinked (its access was removed or ra
 const BUSY = 'Google Drive is not answering. Try again in a minute.';
 const api = (env) => env.GOOGLE_API ?? 'https://www.googleapis.com';
 const redirect = (env) => env.DRIVE_REDIRECT ?? 'https://ping.shittydev.com/oauth/google'; // must match the Cloud console exactly
-const ready = (env) => !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.DRIVE_KEY);
+export const ready = (env) => !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.DRIVE_KEY);
 const fileId = (id) => typeof id === 'string' && /^[\w-]{10,100}$/.test(id);
 
 const b64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
@@ -43,6 +43,8 @@ export async function unseal(env, aad, { iv, enc }) {
 
 const status = (link) => ({ linked: !!link?.enc, ...(link?.email && { email: link.email }), ...(link?.broken && { error: UNLINKED }) });
 const everyone = (room, msg) => room.members().forEach((m) => room.send(m.ws, msg));
+// plus how much of the room's storage is in use (#644: worker.ts storageUse)
+const full = (room, link) => ({ t: 'drive', ...status(link), ...room.storageUse?.(!!link?.enc) });
 
 // A Google error response → what to tell the member.
 async function failure(res) {
@@ -56,7 +58,7 @@ async function failure(res) {
 
 export async function driveMessage(room, ws, me, msg: Untrusted) {
   const reply = (m) => room.send(ws, m);
-  if (msg.do === 'status') return reply({ t: 'drive', ...status(await room.ctx.storage.get('drive')) });
+  if (msg.do === 'status') return reply(full(room, await room.ctx.storage.get('drive')));
   if (msg.do !== 'link' && msg.do !== 'unlink') return;
   if (!me.admin) return reply({ t: 'notice', text: 'Only room admins can do that.' });
   if (msg.do === 'unlink') {
@@ -64,7 +66,7 @@ export async function driveMessage(room, ws, me, msg: Untrusted) {
     const { folder } = (await room.ctx.storage.get('drive')) ?? {};
     await room.ctx.storage.put('drive', { folder });
     room.driveToken = null;
-    everyone(room, { t: 'drive', linked: false });
+    everyone(room, full(room, { folder }));
     return everyone(room, { t: 'notice', text: `${me.name} unlinked Google Drive. Recordings stay in that Drive; to remove Ping Floyd's access, use your Google account's settings.` });
   }
   if (!ready(room.env)) return reply({ t: 'notice', text: "Google Drive isn't set up on this server yet." });
@@ -158,7 +160,7 @@ export async function driveLinked(room, name, nonce, code, error) {
   if (!folder) return { status: 502, text: 'Google Drive is not answering. Try again from Ping Floyd.' };
   await room.ctx.storage.put('drive', { ...(await seal(room.env, room.ctx.id.toString(), tok.refresh_token)), folder, email });
   room.driveToken = { token: tok.access_token, until: Date.now() + (Number(tok.expires_in) || 3600) * 1000, folder };
-  everyone(room, { t: 'drive', linked: true, email });
+  everyone(room, full(room, { enc: true, email }));
   everyone(room, { t: 'notice', text: `${pending.name} linked Google Drive${email ? ` (${email})` : ''}: jam recordings are stored there now.` });
   return {
     status: 200,
@@ -181,7 +183,7 @@ async function refresh(room) {
     // revoked, unused for 6 months, or 7 days old while the consent screen is still "Testing"
     room.driveToken = null;
     await room.ctx.storage.put('drive', { folder: link.folder, email: link.email, broken: true });
-    everyone(room, { t: 'drive', linked: false, email: link.email, error: UNLINKED });
+    everyone(room, full(room, { email: link.email, broken: true }));
     return { error: UNLINKED };
   };
   let token;

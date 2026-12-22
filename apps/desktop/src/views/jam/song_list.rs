@@ -106,6 +106,7 @@ impl JamView {
             } else {
                 songs.into_any_element()
             })
+            .children(self.space.clone())
             .children(self.render_ask(cx))
             .children(self.render_status())
     }
