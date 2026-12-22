@@ -205,7 +205,7 @@ impl Host {
 
     fn key(&self, url: &str, p: &PersonVm) -> String {
         let ours = pf_core::is_ours(url, &self.origin);
-        key_of(room_id(url), ours, p.who.as_deref(), &p.name)
+        key_of(room_id(url), ours, p.who.as_deref(), &p.id, &p.name)
     }
 
     /// Notes who is in `url`. False when its DMs aren't this inbox's: we signed out and the room still has us as the

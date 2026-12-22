@@ -9,7 +9,7 @@ export const inviting = $state({
   link: null // { text, room }: a guest needs a link, so the page asks
 });
 // one block list, the direct messages' (a guest's key there is "<room> <who>")
-const blocks = (who) => core.inbox.blocked.filter((b) => who && (b.key === who || b.key.endsWith(` ${who}`)));
+const blocks = (who) => core.inbox.blocked.filter((b) => who && (b.key === who || b.key.slice(b.key.indexOf(' ') + 1) === who));
 export const isBlocked = (who) => blocks(who).length > 0;
 const WAITING_MAX = 5;
 let slash;

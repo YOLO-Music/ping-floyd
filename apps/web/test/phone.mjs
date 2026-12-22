@@ -1748,6 +1748,31 @@ async function inboxAcross() {
   check('inbox: deleting a conversation asks first', await ivy.until(`return $('.question')?.textContent.includes('Delete the conversation with otto? Its history on this device goes.')`));
   await clickText(ivy, '.question button', 'Delete');
   check('inbox: …and it goes', await ivy.until(`return !$('.inbox .chan') && $('.inbox').textContent.includes('No conversations yet.')`));
+
+  // a message waiting for a guest who left is theirs only: not a new guest's by the same name, nor one named as their id
+  const guest = async (name) => {
+    const p = await page(false, await fresh());
+    await p.go(at);
+    await enter(p, 'depot', name);
+    return p;
+  };
+  const gusHere = `return $$('.members .person').some((p) => p.textContent.includes('gus'))`;
+  const gus = await guest('gus');
+  await o.evaluate(`$$('.sidebar .chan')[0].click()`);
+  await o.until(gusHere, 20000);
+  await o.evaluate(`$$('.members .person').find((p) => p.textContent.includes('gus')).click()`);
+  await o.until(`return !!$('.person-card')`);
+  await clickText(o, '.person-card button', 'Message');
+  await o.until(`return $('.composer textarea')?.placeholder === 'Message @gus'`);
+  await gus.close();
+  await sleep(2000);
+  await say(o, 'for the first gus only');
+  await o.until(waiting);
+  const id = await o.evaluate(`return Object.keys(localStorage).filter((k) => k.startsWith('inbox:')).flatMap((k) => Object.entries(JSON.parse(localStorage[k]).convs)).find(([, c]) => c.name === 'gus')[0].split(' ').pop()`);
+  const others = [await guest('gus'), await guest(id.slice(0, 24))];
+  await sleep(7000); // past a retry
+  check('inbox: a waiting message for a guest who left goes to no new guest with their name or id', (await o.evaluate(waiting)) && (await Promise.all(others.map((p) => p.evaluate(`return !$('.room-icon.dms .badge') && !localStorage['inbox:']?.includes('first gus')`)))).every(Boolean), id + ' ' + (await lines(o)));
+  for (const p of others) await p.close();
   await ivy.close();
   await o.close();
 }
@@ -3276,10 +3301,16 @@ try {
   await a.until(`return !!$('.drawer.open')`);
   // a DM waiting for A counts on the Direct messages button (#625), not on the room
   const dmUnread = `return $('.drawer .room-icon.dms .badge')?.textContent === '1'`;
-  await click(b, '.room-icon.dms');
-  await b.until(`return /ann/.test($('.composer textarea')?.placeholder ?? '')`);
-  await say('a DM to mark read');
-  await b.evaluate(`$$('.sidebar .chan')[0].click()`);
+  // from a third person on a device of their own (`b` shares A's storage, so to the inbox it is A's other tab)
+  const cat = await page(false, { ...chromes[0], ctx: (await chromes[0].browser('Target.createBrowserContext')).result.browserContextId });
+  await cat.go(SITE);
+  await join(cat, room, 'cat');
+  await cat.until(`return $$('.members .person').some((p) => p.textContent.includes('ann'))`, 15000);
+  await cat.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
+  await cat.until(`return !!$('.person-card')`);
+  await clickText(cat, '.person-card button', 'Message');
+  await cat.until(`return !!$('.inbox .composer textarea')`);
+  await cat.evaluate(`const i = $('.composer textarea'); i.value = 'a DM to mark read'; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
   await sleep(400); // the drawer slides in (0.2 s)
   check('a DM to A counts on the Direct messages button and in the tab title', await a.until(dmUnread, 10000) && /^\(\d+\) /.test(await a.evaluate(`return document.title`)));
   await hold('.room-icon.here');
@@ -3294,8 +3325,8 @@ try {
   await clickText(a, '.sheet .rows button', 'Mark as read');
   await a.until(`return !$('.sheet')`);
   await click(a, '.room-icon.dms');
-  await clickText(a, '.inbox .chan', 'bob');
-  check('phone: opening the conversation is a full screen with Back, and reads it', await a.until(`const r = $('.inbox').getBoundingClientRect(); return r.top === 0 && r.height === innerHeight && $('.inbox .title').textContent === '@bob' && !$('.drawer .room-icon.dms .badge')`, 10000));
+  await clickText(a, '.inbox .chan', 'cat');
+  check('phone: opening the conversation is a full screen with Back, and reads it', await a.until(`const r = $('.inbox').getBoundingClientRect(); return r.top === 0 && r.height === innerHeight && $('.inbox .title').textContent === '@cat' && !$('.drawer .room-icon.dms .badge')`, 10000));
   await click(a, '.inbox [aria-label="Back"]');
   check('phone: Back goes to the conversations, and Back again to the channel', (await a.until(`return $('.inbox .title')?.textContent === 'Direct messages' && !!$('.inbox .chan')`)) && (await click(a, '.inbox [aria-label="Back"]'), await a.until(`return !$('.inbox') && /^# /.test($('.top .title').textContent)`)));
   await a.tap('.menu-btn');
