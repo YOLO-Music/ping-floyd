@@ -373,7 +373,7 @@ impl Shell {
         let update = {
             let t = this.clone();
             update_box(&self.update, move |_, cx| {
-                t.update(cx, |s, _| s.press_update()).ok();
+                t.update(cx, Self::press_update).ok();
             })
         };
         // centred, and scrolled when it's taller than the window (a small window, zoom, a long Your rooms)
@@ -999,12 +999,12 @@ mod shell_tests {
         let mut h = shell("restart", false, cx);
         cx.run_until_parked();
         h.window
-            .update(cx, |s, _, _| {
+            .update(cx, |s, _, cx| {
                 s.update = crate::update::UpdateState::Ready {
                     version: "9.0.0".into(),
                 };
                 s.room.call.voice = Some("lounge".into());
-                s.press_update();
+                s.press_update(cx);
             })
             .unwrap();
         let sent: Vec<_> = std::iter::from_fn(|| h.commands.try_recv().ok()).collect();

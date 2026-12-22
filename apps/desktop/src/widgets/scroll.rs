@@ -7,7 +7,7 @@ use gpui::{
     Pixels, Point, ScrollHandle, StatefulInteractiveElement, Window, fill, point, px, rgba, size,
 };
 
-/// The strip that takes the mouse, the thumb drawn in it, and the shortest a thumb gets.
+/// The track along the edge (its thumb alone takes the mouse), the thumb drawn in it, and the shortest a thumb gets.
 const STRIP: f32 = 10.;
 const THUMB: f32 = 6.;
 const MIN_THUMB: f32 = 28.;
