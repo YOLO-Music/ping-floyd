@@ -1064,6 +1064,17 @@ impl Shell {
         (self.jam_window).is_some_and(|h| h.update(cx, |_, w, _| w.activate_window()).is_ok())
     }
 
+    /// The shell's one way to open a song: its own window comes forward when it's out (true), else the jam room
+    /// shows here, and moves out from there if Settings says so.
+    pub(super) fn open_song(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        self.send_command(Command::Jam(pf_core::jam::state::JamCmd::Open(id.to_owned())));
+        let out = self.front_jam_window(cx);
+        if !out {
+            self.pane = Pane::Jam;
+        }
+        out
+    }
+
     /// The open question belongs to the song's own window (see [`Confirm::in_song`]).
     fn confirm_in_song(&self) -> bool {
         self.jam_window.is_some() && self.confirm.as_ref().is_some_and(|c| c.in_song)

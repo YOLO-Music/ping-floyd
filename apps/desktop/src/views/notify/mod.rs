@@ -311,12 +311,10 @@ impl Shell {
             }
             Target::Schedule => self.events_ui.want = true,
             Target::Song(id) => {
-                self.send_command(Command::Jam(pf_core::jam::state::JamCmd::Open(id.clone())));
-                if self.front_jam_window(cx) {
+                if self.open_song(id, cx) {
                     cx.notify();
                     return; // the song's own window, not the main one over it
                 }
-                self.pane = super::Pane::Jam;
             }
         }
         self.show_main(cx); // from the tray too
