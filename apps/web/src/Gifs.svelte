@@ -1,4 +1,5 @@
 <script>
+  import Segments from './ui/Segments.svelte';
   // The GIF picker (today's chat-media.ts): trending at first, a search after a typing pause, More GIFs for the next
   // page (a button, not endless scrolling: each page is a rationed KLIPY search). A pick sends its link with the size
   // and search as hints (?ww= &hh= &gq=), which Chat draws as the GIF.
@@ -43,10 +44,7 @@
 </script>
 
 <Sheet label={stickers ? 'Stickers' : 'GIFs'} {onclose}>
-  <div class="segment">
-    <button type="button" aria-pressed={!stickers} onclick={() => tab(false)}>GIFs</button>
-    <button type="button" aria-pressed={stickers} onclick={() => tab(true)}>Stickers</button>
-  </div>
+  <Segments options={[[false, 'GIFs'], [true, 'Stickers']]} value={!!stickers} pick={tab} />
   <form class="search" onsubmit={(e) => (e.preventDefault(), clearTimeout(timer), search(q.trim()))}>
     <input bind:value={q} {oninput} placeholder={stickers ? 'Search stickers' : 'Search GIFs'} aria-label={stickers ? 'Search stickers' : 'Search GIFs'} enterkeyhint="search" />
   </form>
