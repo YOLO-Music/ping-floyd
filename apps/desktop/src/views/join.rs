@@ -83,12 +83,14 @@ impl JoinAccount {
         .detach();
         let t = cx.weak_entity();
         let code = cx.new(|cx| {
-            TextInput::new("Code from your browser", "6 digits", cx).on_submit(move |_, _, cx| {
-                let t = t.clone();
-                cx.defer(move |cx| {
-                    t.update(cx, Shell::send_code).ok();
-                });
-            })
+            TextInput::new("Code from your browser", "6 digits", cx)
+                .tall()
+                .on_submit(move |_, _, cx| {
+                    let t = t.clone();
+                    cx.defer(move |cx| {
+                        t.update(cx, Shell::send_code).ok();
+                    });
+                })
         });
         Self {
             tx: commands,
