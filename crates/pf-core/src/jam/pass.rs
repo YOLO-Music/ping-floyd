@@ -387,13 +387,20 @@ fn jobs_where(song: &Value, keep: impl Fn(&Value) -> bool) -> Vec<BounceJob> {
             if !v.is_finite() || !keep(c) {
                 continue;
             }
+            let notes = render_notes(c, bpm);
+            // a region with nothing to play needs no file, unless an old one still plays what was there: then silence,
+            // which no plug-in has to make
+            let silent = notes.is_empty();
+            if silent && !truthy(get(c, "blob")) {
+                continue;
+            }
             jobs.push(BounceJob {
                 track: get(t, "id").cloned().unwrap_or(Value::Null),
                 clip: get(c, "id").cloned().unwrap_or(Value::Null),
                 v,
                 name: str_of(t, "name").unwrap_or("MIDI").to_owned(),
-                kind: kind.to_owned(),
-                notes: render_notes(c, bpm),
+                kind: if silent { "keys" } else { kind }.to_owned(),
+                notes,
                 length: nan(c, "length"),
             });
         }

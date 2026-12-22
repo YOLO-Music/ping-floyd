@@ -3,9 +3,9 @@ use super::bar::tracks_label;
 use super::heads::slots;
 use super::keys::{
     AddMarker, AddNote, Back, BackBar, BackFine, BarBack, BarFwd, Copy, Delete, EditNotes, Enter, Escape, Fit,
-    FitTracks, Fwd, FwdBar, FwdFine, GainDown, GainUp, GroupTracks, Join, NextChange, OpenKeys, Paste, PlayStop,
-    Record, Redo, SelectAll, Shorter, Split, Taller, ToStart, ToggleClick, ToggleCycle, ToggleInspector, ToggleMix,
-    Undo, ZoomIn, ZoomOut,
+    FitTracks, Fwd, FwdBar, FwdFine, GainDown, GainUp, GroupTracks, Join, NewRegion, NextChange, OpenKeys, Paste,
+    PlayStop, Record, Redo, SelectAll, Shorter, Split, Taller, ToStart, ToggleClick, ToggleCycle, ToggleInspector,
+    ToggleMix, Undo, ZoomIn, ZoomOut,
 };
 use super::model::{
     CYCLE_H, Drag, MARK_H, PUNCH_H, RATE, RULER_H, cycle_after, gain_ops, join_ops, preview, rows, split_ops,
@@ -325,12 +325,14 @@ impl Render for JamView {
                     .child(lanes)
                     .children(self.render_side(cx)),
             )
+            // lines that come and go: here only the tracks' end gives way, so neither they nor the roll's notes move
+            // from under a click
+            .children(self.render_transfers(cx))
+            .children(self.render_status())
             .children(self.render_console(window, cx))
             .children(self.render_roll(window, cx))
             // under the tracks, so a selection never moves them (a click lands where it was aimed)
-            .children(region_bar)
-            .children(self.render_transfers(cx))
-            .children(self.render_status());
+            .children(region_bar);
         let keys = self.render_keys(window, cx);
         root.relative()
             .child(bar)
@@ -394,6 +396,7 @@ impl JamView {
             .on_action(cx.listener(|s, _: &Join, _, cx| s.with_song(|s, sel, _| join_ops(s, sel), cx)))
             .on_action(cx.listener(|s, _: &Delete, _, cx| s.delete(cx)))
             .on_action(cx.listener(|s, _: &EditNotes, w, cx| s.toggle_roll(w, cx)))
+            .on_action(cx.listener(|s, _: &NewRegion, w, cx| s.new_region_here(w, cx)))
             .on_action(cx.listener(|s, _: &Undo, _, _| s.send(JamCmd::Undo)))
             .on_action(cx.listener(|s, _: &Redo, _, _| s.send(JamCmd::Redo)))
             .on_action(cx.listener(|s, _: &ToggleInspector, _, cx| s.toggle_inspector(cx)))
