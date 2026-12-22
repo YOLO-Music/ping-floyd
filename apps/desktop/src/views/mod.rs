@@ -398,6 +398,8 @@ pub struct Shell {
     settings_ui: Option<settings::SettingsUi>,
     /// An "are you sure?" waiting for its answer.
     confirm: Option<Confirm>,
+    /// What had focus before the settings page took it.
+    settings_back: Option<gpui::FocusHandle>,
     /// "+" in the rail: the join card over the room we are in.
     adding: bool,
     /// The room we are leaving for, while it connects (the room view's "Connecting to …" pill).
@@ -709,6 +711,7 @@ impl Shell {
             prefs,
             settings_ui: None,
             confirm: None,
+            settings_back: None,
             host_ui: host::HostUi::new(w.host, cx),
             adding: false,
             switching: None,
@@ -1232,6 +1235,19 @@ impl Render for Shell {
                 .text_color(rgb(pal().on_accent))
                 .child(format!("Connecting to {to}…"))
         });
+        let before = window.focused(cx);
+        match &mut self.settings_ui {
+            Some(ui) => {
+                if ui.take_focus(window, cx) {
+                    self.settings_back = before;
+                }
+            }
+            None => {
+                if let Some(back) = self.settings_back.take() {
+                    window.focus(&back, cx);
+                }
+            }
+        }
         let settings = self.settings_ui.is_some().then(|| self.render_settings(cx));
         let confirm = (!self.confirm_in_song())
             .then(|| self.render_confirm(window, cx))
