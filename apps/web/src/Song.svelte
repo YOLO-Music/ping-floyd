@@ -197,6 +197,10 @@
   .song:not(.desk) :is(.song-head, .transport, .tools) { flex: 1 0 100%; }
   .song:not(.desk) .bar { padding-inline: 12px; } /* one left edge with the notes and chat under it */
   .song:not(.desk) .lcd { gap: 6px; padding-inline: 6px; }
+  /* a wider font (Linux) or a longer count: Join jam voice gives way, nothing leaves the screen */
+  .song:not(.desk) :is(.jam-voice button, .show-notes) { padding-inline: 8px; }
+  .song:not(.desk) .jam-voice button { min-width: var(--tap); max-width: 100%; }
+  .song:not(.desk) .jam-voice .label { overflow: hidden; text-overflow: ellipsis; }
   .song:not(.desk) .lanes { display: contents; }
   @media (max-width: 359px) {
     .song:not(.desk) .jam-voice .label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }

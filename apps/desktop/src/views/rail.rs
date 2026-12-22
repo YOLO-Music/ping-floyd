@@ -3,15 +3,15 @@ use gpui::{
     ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
     StatefulInteractiveElement, Styled, div, point, prelude::FluentBuilder as _, px, rgb,
 };
-use pf_core::Command;
+use pf_core::{Command, http_url};
 use pf_proto::Voice;
 
-use super::{Confirm, Shell, Then, pal, quiet};
+use super::{Confirm, Shell, Then, pal};
 use crate::invite::{invite_link, invite_of};
 use crate::rooms::{is_room, room_id};
 use crate::settings_nav::Section;
 use crate::widgets::MenuItem;
-use crate::widgets::modal::{card, scrim};
+use crate::widgets::modal::question;
 
 /// The red @mention count on a rail icon's corner (99+ past 99).
 pub(super) fn mention_badge(n: u32) -> gpui::Div {
@@ -237,7 +237,7 @@ impl Shell {
                 .saved
                 .find(address)
                 .map_or_else(String::new, |r| r.password.clone());
-            let origin = self.server.replacen("ws", "http", 1);
+            let origin = http_url(&self.server);
             cx.write_to_clipboard(ClipboardItem::new_string(invite_link(&origin, &room_id(address), &pw)));
             let name = self.saved.title(address);
             self.info = Some(if name.eq_ignore_ascii_case(address) {
@@ -253,7 +253,7 @@ impl Shell {
     }
 
     pub(super) fn open_settings(&mut self, section: Section, cx: &mut Context<Self>) {
-        self.notice = None; // a chat line ("Saved for later…") is not the settings page's
+        self.drop_news(); // a chat line ("Saved for later…") is not the settings page's
         self.settings_ui = Some(super::settings::SettingsUi::new(section, cx));
         self.enter_section(section, cx);
         cx.notify();
@@ -269,7 +269,10 @@ impl Shell {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
             match self.saved.changed(&a, &p, now) {
-                Ok(()) => self.info = Some("Saved".into()),
+                Ok(cut) => {
+                    self.info = Some("Saved".into());
+                    self.rooms_cut(pf_core::rooms_cut(&cut));
+                }
                 Err(e) => self.not_saved("the new password", &e),
             }
         }
@@ -342,7 +345,8 @@ impl Shell {
             .gap_2()
             .py_3()
             .bg(rgb(p.deep))
-            .child(self.render_inbox_button(cx));
+            .child(self.render_inbox_button(cx))
+            .overflow_y_scroll();
         for (i, ((addr, title), icon)) in rooms.iter().zip(titles).zip(icons).enumerate() {
             let pic = self.saved.pic(addr);
             let current = here.as_deref() == Some(room_id(addr).as_str());
@@ -387,6 +391,7 @@ impl Shell {
                     .tooltip(crate::widgets::tooltip::tip(title.clone()))
                     .focusable()
                     .tab_stop(true)
+                    .flex_none()
                     .size(gpui::rems(48. / 16.))
                     .when(current, |d| d.rounded(gpui::rems(1.)))
                     .when(!current, |d| d.rounded_full().hover(|s| s.rounded(gpui::rems(1.))))
@@ -416,13 +421,14 @@ impl Shell {
             );
         }
         let t = this.clone();
-        rail.child(
+        let rail = rail.child(
             div()
                 .id("rail-add")
                 .role(Role::Button)
                 .aria_label("Join another room")
                 .focusable()
                 .tab_stop(true)
+                .flex_none()
                 .size(gpui::rems(48. / 16.))
                 .rounded_full()
                 .hover(|s| s.rounded(gpui::rems(1.)))
@@ -438,7 +444,8 @@ impl Shell {
                     })
                     .ok();
                 }),
-        )
+        );
+        crate::widgets::scroll("rail-scroll", rail)
     }
 
     /// The "are you sure?" over the window: focus goes into it, Escape or Cancel closes it, focus goes back.
@@ -453,47 +460,22 @@ impl Shell {
             c.back = window.focused(cx);
             window.focus(&c.focus, cx);
         }
-        let (text, focus, yes_label, no_label) = (c.text.clone(), c.focus.clone(), c.yes, c.no);
-        let close = |s: &mut Self, w: &mut gpui::Window, cx: &mut Context<Self>| -> Option<Confirm> {
-            let c = s.confirm.take();
-            if let Some(f) = c.as_ref().and_then(|c| c.back.as_ref()) {
+        let (text, focus, yes, no) = (c.text.clone(), c.focus.clone(), c.yes, c.no);
+        let answer = cx.listener(|s, ok: &bool, w, cx| {
+            let Some(c) = s.confirm.take() else { return };
+            if let Some(f) = &c.back {
                 w.focus(f, cx);
             }
             cx.notify();
-            c
-        };
-        let yes = crate::widgets::button::danger("confirm-yes", yes_label).on_click(cx.listener(move |s, _, w, cx| {
-            if let Some(c) = close(s, w, cx) {
+            if *ok {
                 (c.then)(s, cx);
-            }
-        }));
-        let no = quiet("confirm-no", no_label).on_click(cx.listener(move |s, _, w, cx| {
-            if let Some(d) = close(s, w, cx).and_then(|c| c.declined) {
+            } else if let Some(d) = c.declined {
                 d(s, cx);
             }
-        }));
-        Some(
-            scrim()
-                .id("confirm")
-                .role(Role::AlertDialog)
-                .aria_label(text.clone())
-                .track_focus(&focus)
-                .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
-                    if e.keystroke.key == "escape" {
-                        if let Some(d) = close(s, w, cx).and_then(|c| c.declined) {
-                            d(s, cx);
-                        }
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(
-                    card(420.)
-                        // untrusted names arrive as plain text children
-                        .child(text)
-                        .child(div().flex().gap_2().child(no).child(yes)),
-                )
-                .into_any_element(),
-        )
+        });
+        Some(question(text.into(), no, yes, &focus, move |ok, w, cx| {
+            answer(&ok, w, cx);
+        }))
     }
 }
 

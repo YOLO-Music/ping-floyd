@@ -759,17 +759,33 @@ fn a_strip_with_plug_ins_asks_before_it_goes_a_name_is_kept_as_typed_and_a_long_
             .filter(|c| matches!(c, C::Remove(_) | C::Name { .. }))
             .collect()
     };
-    // with a plug-in it's asked first, and Keep keeps it
+    // with a plug-in it's asked first, and Cancel keeps it
     click(&mut v, "Remove input 2");
     assert_eq!(got(), []);
-    click(&mut v, "remove-no");
+    click(&mut v, "confirm-no");
     assert_eq!(got(), []);
     click(&mut v, "Remove input 2");
-    click(&mut v, "remove-yes");
+    click(&mut v, "confirm-yes");
     assert_eq!(got(), [C::Remove(strip)]);
-    // the name goes as it's typed, so a click elsewhere loses nothing
-    click(&mut v, "name-0");
-    v.simulate_input("x");
-    v.run_until_parked();
-    assert!(matches!(got().as_slice(), [C::Name { name, .. }] if name.ends_with('x')));
+    v.update(|_, cx| crate::widgets::bind_text_field_keys(cx));
+    // a new name is kept by Enter or a click elsewhere, not by Escape
+    for (end, kept) in [("enter", true), ("name-0", true), ("escape", false)] {
+        click(&mut v, "name-0");
+        click(&mut v, "Rename input 1");
+        v.simulate_input("x");
+        assert_eq!(got(), [], "nothing until it ends");
+        if end == "name-0" {
+            click(&mut v, end);
+        } else {
+            v.simulate_keystrokes(end);
+        }
+        v.run_until_parked();
+        let sent = got();
+        let named = matches!(sent.as_slice(), [C::Name { name, .. }] if name.ends_with('x'));
+        assert!(if kept { named } else { sent.is_empty() }, "{end}: {sent:?}");
+        v.simulate_keystrokes("escape"); // the settings
+        v.run_until_parked();
+        let closed = mixer.update(&mut v, |m, _, _| m.open.is_none()).unwrap();
+        assert!(closed, "{end}: Escape after the name is done closes the settings");
+    }
 }

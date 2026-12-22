@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, rgb, rgba,
 };
 
-use super::button::icon_btn;
+use super::button::{danger, icon_btn, quiet};
 use crate::palette::current as pal;
 
 /// The dim layer behind a dialog: the card sits in its middle and the room under it takes no input.
@@ -34,16 +34,19 @@ pub fn card(width: f32) -> gpui::Div {
         .gap_3()
 }
 
-/// The scrim and the dialog card on it; `close` runs for the close button, Escape and a click outside.
+/// The scrim and the dialog card on it; `close` runs for the close button, Escape and, with `outside`, a click outside
+/// (not over something typed, which it would lose).
 pub fn modal(
     title: SharedString,
     body: AnyElement,
     focus: &FocusHandle,
+    width: f32,
+    outside: bool,
     close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let close = Rc::new(close);
-    let (esc, x, outside) = (close.clone(), close.clone(), close);
-    let card = card(440.)
+    let (esc, x, away) = (close.clone(), close.clone(), close);
+    let card = card(width)
         .id("dialog")
         .role(Role::Dialog)
         .aria_label(title.clone())
@@ -78,7 +81,56 @@ pub fn modal(
         ));
     scrim()
         .id("scrim")
-        .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| outside(w, cx))
+        .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| {
+            if outside {
+                away(w, cx);
+            }
+        })
         .child(card)
+        .into_any_element()
+}
+
+/// The one "are you sure?" (#1452): Cancel (or Escape), then the action. A click outside leaves it up.
+pub fn question(
+    text: SharedString,
+    no: &'static str,
+    yes: &'static str,
+    focus: &FocusHandle,
+    answer: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let answer = Rc::new(answer);
+    let (esc, cancel) = (answer.clone(), answer.clone());
+    scrim()
+        .id("confirm")
+        .role(Role::AlertDialog)
+        .aria_label(text.clone())
+        .track_focus(focus)
+        .on_key_down(move |e, w, cx| {
+            if e.keystroke.key == "escape" {
+                esc(false, w, cx);
+                cx.stop_propagation();
+            }
+        })
+        .child(
+            card(420.)
+                // untrusted names arrive as plain text children
+                .child(text)
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            quiet("confirm-no", no)
+                                .debug_selector(|| "confirm-no".into())
+                                .on_click(move |_, w, cx| cancel(false, w, cx)),
+                        )
+                        .child(
+                            danger("confirm-yes", yes)
+                                .debug_selector(|| "confirm-yes".into())
+                                .on_click(move |_, w, cx| answer(true, w, cx)),
+                        ),
+                ),
+        )
         .into_any_element()
 }

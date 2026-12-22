@@ -4,19 +4,21 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, RenderImage, Role,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Toggled, Window, WindowBounds, WindowHandle,
+    AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, RenderImage,
+    Role, SharedString, StatefulInteractiveElement, Styled, StyledImage, Toggled, Window, WindowBounds, WindowHandle,
     WindowOptions, div, img, prelude::*, px, rgb, size,
 };
 use pf_core::{
     Allow, CameraRes, Command, ShareCommand, ShareCore, ShareFps, ShareRes, ShareVm, SourceId, SourceKind, SourceVm,
     Thumb,
 };
+use pf_core::{CameraDevice, CameraId};
 use pf_proto::MemberId;
 use pf_rtc::VideoKind;
 use tokio::sync::mpsc;
 
 use super::call_view::Extras;
+use super::ears::{FLOOR_DB, db_gain, db_text, gain_db};
 use super::shortcuts::CloseDialog;
 use super::{Shell, button, pal};
 use crate::capture::{Preview, Previews};
@@ -26,6 +28,8 @@ use crate::platform::Permission;
 use crate::widgets::a11y::FocusRule;
 use crate::widgets::button::{danger, icon_btn, pick, quiet};
 use crate::widgets::modal::{card, scrim};
+use crate::widgets::picker::{Choice, Content, Face, Picked, Picker, Section};
+use crate::widgets::resets;
 use crate::widgets::switch::switch;
 use crate::widgets::{Slider, slider};
 
@@ -47,6 +51,8 @@ pub(super) struct ShareView {
     remote: Remote,
     /// Set while the picker or the camera dialog is up: the focus it takes, and gives back.
     dialog: Option<FocusRule>,
+    /// The camera's picker (#1450's).
+    camera_pick: Entity<Picker>,
 }
 
 /// The strip over a share's picture: a panel, so the quiet buttons show on a light theme's call view, and buttons
@@ -97,7 +103,18 @@ impl ShareView {
             })
             .detach();
         }
+        let tx = core.commands.clone();
+        let camera_pick = cx.new(|cx| {
+            Picker::new(
+                move |picked, _, _| {
+                    let Picked::Row(id) = picked else { return };
+                    let _ = tx.send(ShareCommand::PickCamera(CameraId(id)));
+                },
+                cx,
+            )
+        });
         Self {
+            camera_pick,
             tx: core.commands,
             vm: ShareVm::default(),
             screen: None,
@@ -110,6 +127,36 @@ impl ShareView {
             remote: Remote::default(),
             dialog: None,
         }
+    }
+}
+
+/// The cameras as the picker's rows.
+fn camera_choices(cameras: &[CameraDevice], selected: Option<&CameraId>) -> Content {
+    let named = cameras.iter().find(|c| Some(&c.id) == selected);
+    let name = named.map_or("Choose a camera", |c| c.name.as_str());
+    Content {
+        face: Face {
+            lines: (name.into(), String::new()),
+            label: format!("Camera: {name}. Change"),
+            selector: "camera-input".into(),
+            ..Face::default()
+        },
+        title: "Camera".into(),
+        sections: vec![Section {
+            rows: cameras
+                .iter()
+                .map(|c| Choice {
+                    key: c.id.0.clone(),
+                    name: c.name.clone(),
+                    label: c.name.clone(),
+                    picked: Some(&c.id) == selected,
+                    ..Choice::default()
+                })
+                .collect(),
+            ..Section::default()
+        }],
+        empty: "No camera found".into(),
+        ..Content::default()
     }
 }
 
@@ -146,7 +193,9 @@ fn row(label: &'static str, items: impl IntoIterator<Item = gpui::Stateful<gpui:
 
 /// A dialog card over the room.
 fn dialog(label: &'static str) -> gpui::Stateful<gpui::Div> {
-    card(660.).id(label).role(Role::Dialog).aria_label(label)
+    let card = card(660.).id(label).role(Role::Dialog).aria_label(label);
+    // a press on the card is not one beside it
+    card.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 /// The reason, and on a Mac that refused a permission the button that opens its pane (the mic notice's wording).
@@ -172,16 +221,17 @@ fn error(id: &'static str, e: Option<&String>, allow: Option<Allow>) -> Option<g
 }
 
 /// A friend's share sound level: 0 to 100 %, in 5 % steps.
+/// In dB, like every friend's fader; the floor is silence.
 const SHARE_VOLUME: Slider = Slider {
-    min: 0.0,
-    max: 1.0,
-    step: 0.05,
+    min: FLOOR_DB as f64,
+    max: 0.0,
+    step: 0.5,
 };
 
-/// `ears` with the share's sound at `v` (0 to 1) and not muted.
-fn with_share_volume(ears: pf_core::Ears, v: f64) -> pf_core::Ears {
+/// `ears` with the share's sound at `db` and not muted.
+fn with_share_volume(ears: pf_core::Ears, db: f64) -> pf_core::Ears {
     pf_core::Ears {
-        share_volume: SHARE_VOLUME.clamp(v) as f32,
+        share_volume: db_gain(SHARE_VOLUME.clamp(db) as f32),
         share_muted: false,
         ..ears
     }
@@ -683,14 +733,11 @@ impl Shell {
             share_muted: !ears.share_muted,
             ..ears
         };
+        let db = gain_db(if ears.share_muted { 0.0 } else { ears.share_volume });
         let fader = slider(
             "share-vol",
             &format!("{name}'s share volume"),
-            if ears.share_muted {
-                0.0
-            } else {
-                f64::from(ears.share_volume)
-            },
+            f64::from(db),
             SHARE_VOLUME,
             {
                 let (this, name) = (cx.weak_entity(), name.clone());
@@ -706,6 +753,19 @@ impl Shell {
             cx,
         )
         .w(px(120.));
+        let full = pf_core::Ears {
+            share_volume: 1.0,
+            share_muted: false,
+            ..ears
+        };
+        let (this, who) = (cx.weak_entity(), name.clone());
+        let fader = resets(fader, move |_, cx| {
+            let c = Command::SetEars {
+                name: who.clone(),
+                ears: full,
+            };
+            this.update(cx, |s, _| s.send_command(c)).ok();
+        });
         Some(
             div()
                 .id("share-sound-level")
@@ -715,7 +775,14 @@ impl Shell {
                 .gap_1()
                 .items_center()
                 .child(switch("share-mute", "Sound", "", !ears.share_muted, set(mute)))
-                .child(fader),
+                .child(fader)
+                .child(
+                    div()
+                        .w(gpui::rems(56. / 16.))
+                        .flex_none()
+                        .text_size(gpui::rems(12. / 16.))
+                        .child(db_text(db)),
+                ),
         )
     }
 
@@ -744,6 +811,10 @@ impl Shell {
             scrim()
                 .id("share-overlay")
                 .key_context("Dialog")
+                .on_mouse_down(gpui::MouseButton::Left, {
+                    let close = close.clone();
+                    cx.listener(move |s, _, _, _| s.share_cmd(close.clone()))
+                })
                 .on_action(cx.listener(move |s, _: &CloseDialog, _, _| s.share_cmd(close.clone())))
                 .child(card)
                 .into_any_element(),
@@ -864,15 +935,12 @@ impl Shell {
             if d.open { &self.share.camera } else { &None },
             if d.error.is_none() { "Starting camera…" } else { "" },
         );
-        let cams = d
-            .cameras
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                choice(format!("cam-{i}"), c.name.clone(), d.selected.as_ref() == Some(&c.id))
-                    .on_click(sends(cx, ShareCommand::PickCamera(c.id.clone())))
-            })
-            .collect::<Vec<_>>();
+        let choices = camera_choices(&d.cameras, d.selected.as_ref());
+        self.share.camera_pick.update(cx, |p, _| p.set(choices));
+        let cams = div().flex().items_center().gap_2();
+        let cams = cams
+            .child(div().w(gpui::rems(90. / 16.)).child("Camera"))
+            .child(div().flex_1().min_w(px(0.)).child(self.share.camera_pick.clone()));
         let res = CameraRes::ALL.map(|r| {
             choice(format!("cam-res-{}", r.label()), r.label(), d.res == r)
                 .on_click(sends(cx, ShareCommand::SetCameraRes(r)))
@@ -893,7 +961,7 @@ impl Shell {
                     cx,
                 ))
                 .child(div().h(gpui::rems(300. / 16.)).bg(rgb(0x0011_111b)).child(preview))
-                .child(row("Camera", cams))
+                .child(cams)
                 .child(row("Quality", res))
                 .child(div().text_size(gpui::rems(12. / 16.)).child(
                     "A phone can be your camera too: on a Mac with an iPhone nearby it shows up here (Continuity \
@@ -1029,10 +1097,10 @@ mod tests {
             share_muted: true,
             ..pf_core::Ears::default()
         };
-        let e = with_share_volume(ears, 0.4);
-        assert!((e.share_volume - 0.4).abs() < 1e-6 && !e.share_muted);
+        let e = with_share_volume(ears, -8.0);
+        assert!((e.share_volume - db_gain(-8.0)).abs() < 1e-6 && !e.share_muted);
         assert!((with_share_volume(ears, 3.0).share_volume - 1.0).abs() < 1e-6);
-        assert!(with_share_volume(ears, f64::NAN).share_volume.abs() < 1e-6);
+        assert!(with_share_volume(ears, -90.0).share_volume.abs() < 1e-6);
     }
 }
 
@@ -1044,7 +1112,7 @@ mod shell_tests {
     use super::*;
 
     #[gpui::test]
-    fn escape_closes_the_share_picker_and_the_camera_dialog(cx: &mut TestAppContext) {
+    fn escape_and_a_click_outside_close_the_share_picker_and_the_camera_dialog(cx: &mut TestAppContext) {
         let h = shell("share-escape", false, cx);
         cx.update(super::super::shortcuts::bind_keys);
         // the dialogs are drawn in a room only
@@ -1074,6 +1142,11 @@ mod shell_tests {
             assert!(settle(cx, true), "{what} opens");
             cx.simulate_keystrokes(h.window.into(), "escape");
             assert!(settle(cx, false), "Escape closes after {what}");
+            h.window.update(cx, |s, _, _| s.share_cmd(open.clone())).unwrap();
+            assert!(settle(cx, true), "{what} opens again");
+            let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+            v.simulate_click(gpui::point(px(4.), px(300.)), gpui::Modifiers::none());
+            assert!(settle(cx, false), "a click beside it closes after {what}");
         }
     }
 

@@ -224,8 +224,28 @@ pub struct Song {
     pub comments: Option<Vec<Comment>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// The key the song is in, shown only (#629).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// Bars counted in before a take (0, 1, 2); absent: each person's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count_in: Option<u32>,
+    /// The loop a member starts with.
+    #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub loop_: Option<LoopBars>,
+    /// `creator`: only the song's maker and room admins record and edit; absent: everyone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editors: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mine: Option<Vec<MineId>>,
+}
+
+/// A loop in whole bars from 0, `to` excluded.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct LoopBars {
+    pub from: u32,
+    pub to: u32,
 }
 
 /// A song that is gone.
@@ -350,6 +370,20 @@ pub enum JamReq {
         beats: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
+        /// `""` clears it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(with = "crate::double_option")]
+        #[ts(type = "number | null", optional)]
+        count_in: Option<Option<u32>>,
+        #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+        #[serde(with = "crate::double_option")]
+        #[ts(type = "import('./LoopBars').LoopBars | null", optional)]
+        loop_: Option<Option<LoopBars>>,
+        /// `everyone` or `creator`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        editors: Option<String>,
     },
     DelSong {
         song: SongId,

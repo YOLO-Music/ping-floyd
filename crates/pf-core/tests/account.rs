@@ -1865,3 +1865,84 @@ async fn an_admin_key_here_never_replaces_the_accounts_at_a_first_sign_in() {
     tokio::time::sleep(Duration::from_secs(20)).await;
     assert_eq!(opened(&doc, &k, "adminKey:jam"), Some("made-up-newest".into()));
 }
+
+/// Your rooms as JSON, newest first: `r<t>` joined at `t`.
+fn rooms_at(ts: impl Iterator<Item = u64>) -> String {
+    let list: Vec<Value> = ts
+        .map(|t| json!({"address": format!("r{t}"), "password": "pw", "t": t}))
+        .collect();
+    json!(list).to_string()
+}
+
+fn joined_at(rooms: Option<String>) -> Vec<u64> {
+    let list: Vec<Value> = serde_json::from_str(&rooms.unwrap()).unwrap();
+    list.iter().map(|r| r["t"].as_u64().unwrap()).collect()
+}
+
+/// Today's app on the same account: it reads the list at its launch, keeps the 10 newest and sends those
+/// (`renderer/sync.ts` `roomsUnion`).
+#[tokio::test(start_paused = true)]
+async fn rooms_todays_app_cut_from_the_account_are_kept_and_put_back_once() {
+    let k = key(PW);
+    let all: Vec<u64> = (1..=30).rev().collect();
+    let (http, doc, sets, _) = server(json!({"rooms": sealed(&k, "rooms", &rooms_at(21..=30), 5)}), &[], LATER);
+    let st = signed_in(PW);
+    st.set("rooms", &rooms_at((1..=30).rev()));
+    let core = synced(&st, http.clone()).await;
+    assert_eq!(joined_at(st.get("rooms")), all);
+    assert_eq!(joined_at(opened(&doc, &k, "rooms")), all, "put back");
+    assert_eq!(sets.lock().unwrap().len(), 1);
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(sets.lock().unwrap().len(), 1, "once");
+    drop(core);
+    // each launch of today's app cuts it again: one write from here for each, and none for our own launches
+    for n in 0..3 {
+        let t = doc.lock().unwrap()["rooms"]["t"].as_u64().unwrap() + 1;
+        doc.lock().unwrap()["rooms"] = sealed(&k, "rooms", &rooms_at((21..=30).rev()), t);
+        for _ in 0..2 {
+            let _core = synced(&st, http.clone()).await;
+        }
+        assert_eq!(joined_at(opened(&doc, &k, "rooms")), all);
+        assert_eq!(sets.lock().unwrap().len(), 2 + n);
+    }
+    // one forgotten there goes, though it is missing from the list like the cut ones
+    let t = doc.lock().unwrap()["rooms"]["t"].as_u64().unwrap() + 1;
+    doc.lock().unwrap()["rooms"] = sealed(&k, "rooms", &rooms_at((20..=29).rev()), t);
+    doc.lock().unwrap()["roomsGone"] = sealed(&k, "roomsGone", r#"[{"address":"r30","t":31}]"#, t);
+    let _core = synced(&st, http).await;
+    assert_eq!(joined_at(st.get("rooms")), all[1..]);
+    assert_eq!(joined_at(opened(&doc, &k, "rooms")), all[1..]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_room_dropped_from_a_full_list_is_named_once() {
+    let k = key(PW);
+    let max = pf_core::ROOMS_MAX as u64;
+    // the account's list is full, and another computer joined one more
+    let (http, doc, _, _) = server(
+        json!({"rooms": sealed(&k, "rooms", &rooms_at((2..=max + 1).rev()), 5)}),
+        &[],
+        LATER,
+    );
+    let st = signed_in(PW);
+    st.set("rooms", &rooms_at((1..=max).rev()));
+    let mut core = synced(&st, http.clone()).await;
+    let said = |core: &mut AccountCore| {
+        let mut out = vec![];
+        while let Ok(e) = core.events.try_recv() {
+            if let AccountEvent::RoomsCut(t) = e {
+                out.push(t);
+            }
+        }
+        out
+    };
+    assert_eq!(said(&mut core), [pf_core::rooms_cut(&["r1".into()]).unwrap()]);
+    assert_eq!(joined_at(st.get("rooms")).len() as u64, max);
+    drop(core);
+    // today's app still had it and sends it once more: dropped again, without a word
+    let t = doc.lock().unwrap()["rooms"]["t"].as_u64().unwrap() + 1;
+    doc.lock().unwrap()["rooms"] = sealed(&k, "rooms", &rooms_at((1..=10).rev()), t);
+    let mut core = synced(&st, http).await;
+    assert_eq!(said(&mut core), [""; 0]);
+    assert!(!opened(&doc, &k, "rooms").unwrap().contains(r#""r1""#));
+}

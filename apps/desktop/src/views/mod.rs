@@ -28,6 +28,7 @@ mod share;
 mod shortcuts;
 mod songs;
 mod space;
+mod toast;
 mod voice;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod composer;
@@ -332,6 +333,14 @@ pub struct Shell {
     /// The What's new pill after an update, until dismissed.
     whats_new: Option<crate::update::velopack::WhatsNew>,
     notice: Option<String>,
+    /// The notice on screen and what takes it away.
+    fading: Option<(String, gpui::Task<()>)>,
+    /// The dialog up holds something typed: a click outside leaves it.
+    modal_typed: bool,
+    /// The dialog up asks for more than the usual width.
+    modal_wide: Option<f32>,
+    /// Who we rang last and until when their card says so.
+    rang: Option<(pf_proto::MemberId, std::time::Instant)>,
     /// The update, drawn by every screen through `update_box`.
     update: UpdateState,
     updater: Box<dyn Updater>,
@@ -687,6 +696,10 @@ impl Shell {
             signin_hint_seen: false,
             whats_new: None,
             notice: None,
+            fading: None,
+            modal_typed: false,
+            modal_wide: None,
+            rang: None,
             update: UpdateState::default(),
             updater: w.updater,
             form_error: None,
@@ -796,8 +809,9 @@ impl Shell {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64);
-                if let Err(e) = self.saved.remember(&j.address, &j.password, &j.name, now) {
-                    self.not_saved("this room", &e);
+                match self.saved.remember(&j.address, &j.password, &j.name, now) {
+                    Ok(cut) => self.rooms_cut(pf_core::rooms_cut(&cut)),
+                    Err(e) => self.not_saved("this room", &e),
                 }
                 self.current = Some(j.address);
             }
@@ -810,9 +824,11 @@ impl Shell {
                 .current
                 .clone()
                 .or_else(|| self.joining.as_ref().map(|j| j.address.clone()))
-            && let Err(e) = self.saved.forget(&a)
         {
-            self.not_saved("your rooms", &e);
+            if let Err(e) = self.saved.forget(&a) {
+                self.not_saved("your rooms", &e);
+            }
+            self.acct.forgot(&a); // else the account's list brings it back
         }
         if matches!(v.phase, Phase::Idle | Phase::Failed(_) | Phase::Removed(_)) {
             self.left_voice();
@@ -1359,6 +1375,7 @@ impl Render for Shell {
             .children(self.render_effects(window))
             .children(confirm)
             .children(viewer)
+            .children(self.render_notice(cx))
     }
 }
 

@@ -2,6 +2,7 @@
 //! look, the Aa formatting bar (also over the edit box), the right-click menu (Cut, Copy, Paste and Select all), the emoji picker, drafts kept per channel, ↑ recall of your earlier messages, and the
 //! `@ # : /` suggestions (pop.rs). Message bodies' shared state (rich.rs) lives here too.
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
@@ -16,17 +17,14 @@ use pf_core::{Command, Phase};
 
 use super::rich::Rich;
 use super::{Shell, pal};
-use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::face_btn;
 use crate::widgets::{Editor, MenuItem, TextInput};
+use crate::widgets::{EmojiGrid, emoji_grid};
 
 mod pop;
 
 /// "Typing" goes to the room at most this often (chat-send.ts).
 const TYPING_EVERY: Duration = Duration::from_secs(3);
-/// The picker shows this many at most (a search finds the rest).
-const PICKER_MAX: usize = 160;
-
 /// What a pick in the emoji picker does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PickFor {
@@ -40,6 +38,8 @@ enum PickFor {
 struct Picker {
     to: PickFor,
     search: Entity<TextInput>,
+    /// The open group.
+    tab: usize,
 }
 
 /// The message box's state on the shell.
@@ -460,6 +460,7 @@ impl Shell {
         self.compose.picker = Some(Picker {
             to: react.map_or(PickFor::Insert, PickFor::React),
             search,
+            tab: 0,
         });
         cx.notify();
     }
@@ -494,44 +495,35 @@ impl Shell {
 
     fn render_emoji_picker(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let p = self.compose.picker.as_ref()?;
-        let q = emoji::query_of(p.search.read(cx).text());
         let room = self.room_emoji();
-        let found: Vec<Emoji> = emoji::find(&q, &room, emoji::all())
-            .into_iter()
-            .take(PICKER_MAX)
-            .cloned()
-            .collect();
         let rich = self.compose.rich.clone();
-        let mut grid = div()
-            .id("emoji-grid")
-            .flex()
-            .flex_wrap()
-            .max_h(gpui::rems(240. / 16.))
-            .overflow_y_scroll();
-        for (i, e) in found.iter().enumerate() {
-            let face = match &e.pic {
-                Some(_) => super::rich::emoji_picture(&rich, &e.e, &self.chat.emoji, 22., cx),
-                None => None,
-            }
-            .unwrap_or_else(|| div().child(e.e.clone()).into_any_element());
-            let pick = e.e.clone();
-            grid = grid.child(
-                focus_ring(div().id(("emoji", i)))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(e.name.clone()))
-                    .focusable()
-                    .w(gpui::rems(32. / 16.))
-                    .h(gpui::rems(32. / 16.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(gpui::rems(20. / 16.))
-                    .rounded(gpui::rems(4. / 16.))
-                    .hover(|s| s.bg(rgb(pal().row)))
-                    .child(face)
-                    .on_click(cx.listener(move |s, _, w, cx| s.pick_emoji(&pick, w, cx))),
-            );
-        }
+        let (tabbed, chosen) = (cx.weak_entity(), cx.weak_entity());
+        let typed = p.search.read(cx).text().to_owned();
+        let grid = EmojiGrid {
+            search: &typed,
+            room: &room,
+            tab: p.tab,
+            picked: "",
+            on_tab: Rc::new(move |i, _, cx| {
+                tabbed
+                    .update(cx, |s, cx| {
+                        if let Some(p) = &mut s.compose.picker {
+                            p.tab = i;
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+            }),
+            on_pick: Rc::new(move |e, w, cx| {
+                chosen.update(cx, |s, cx| s.pick_emoji(e, w, cx)).ok();
+            }),
+        };
+        let chat_emoji = &self.chat.emoji;
+        let grid = emoji_grid(&grid, |e| {
+            e.pic
+                .as_ref()
+                .and_then(|_| super::rich::emoji_picture(&rich, &e.e, chat_emoji, 22., cx))
+        });
         let search = p.search.clone();
         Some(
             div()
@@ -549,6 +541,11 @@ impl Shell {
                 .rounded(gpui::rems(8. / 16.))
                 .bg(rgb(pal().panel))
                 .occlude()
+                // stopped here, so a click on the button that opened it closes it rather than opening it again
+                .on_mouse_down_out(cx.listener(|s, _, w, cx| {
+                    s.close_picker(w, cx);
+                    cx.stop_propagation();
+                }))
                 .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| {
                     if e.keystroke.key == "escape" {
                         s.close_picker(w, cx);
@@ -556,14 +553,7 @@ impl Shell {
                     }
                 }))
                 .child(search)
-                .child(if found.is_empty() {
-                    div()
-                        .text_color(rgb(pal().muted))
-                        .child("No emoji found")
-                        .into_any_element()
-                } else {
-                    crate::widgets::scroll("emoji-bar", grid).into_any_element()
-                })
+                .child(grid)
                 .into_any_element(),
         )
     }

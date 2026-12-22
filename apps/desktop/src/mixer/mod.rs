@@ -1,6 +1,7 @@
 //! The mixer in its own window (#957): strips side by side in a lane that scrolls sideways, To call (the master)
 //! on the right, meters at 30 Hz. It draws `pf-core`'s `MixerVm` and sends `MixerCommand`s; it decides nothing.
 pub(crate) use crate::widgets::lamp::{lamp, lamp_look};
+mod ask;
 mod daw;
 pub mod engine;
 mod friends;
@@ -36,8 +37,8 @@ use std::time::{Duration, Instant};
 use gpui::Focusable as _;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, div, px, rgb,
+    App, AppContext as _, Bounds, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, div, px, rgb,
 };
 use pf_core::{AddGuess, MixerCommand, MixerVm, SlotAt, StripId};
 use pf_proto::MemberId;
@@ -52,10 +53,10 @@ use crate::views::{
     ChannelNext, ChannelPrev, FocusNext, FocusPrev, OpenSettings, OpenShortcuts, OpenSwitcher, Shell, UnreadNext,
     UnreadPrev, ZoomIn, ZoomOut, ZoomReset,
 };
-use crate::widgets::TextInput;
 use crate::widgets::a11y::{Announcer, FocusRule};
 use crate::widgets::chip::{chip, face, icon_chip, menu_row, picked_chip, x_chip};
 use crate::widgets::picker::{Picked, Picker};
+use crate::widgets::rename::Rename;
 
 /// The meters' rate (ADR-026).
 const FRAME: Duration = Duration::from_millis(33);
@@ -149,9 +150,11 @@ pub struct MixerWindow {
     pub(crate) adding: bool,
     /// Add app's chooser, while open: the running apps (empty while looking), or why there are none.
     apps: Option<Result<Vec<String>, String>>,
-    pub(crate) name: Option<(StripId, Entity<TextInput>)>,
+    name: Option<(StripId, Rename)>,
+    /// A field just took the focus and isn't drawn yet: leave it there.
+    new_field: bool,
     /// The strip with plug-ins whose removal waits for a yes.
-    pub(crate) removing: Option<StripId>,
+    question: Option<ask::Question>,
     asked_focus: gpui::FocusHandle,
     /// Rescan is running.
     scanning: bool,
@@ -270,7 +273,8 @@ impl MixerWindow {
         .detach();
         // closing the window stops what it alone shows: Hear and Solo
         let closed = w.commands.clone();
-        cx.on_release(move |_, _| {
+        cx.on_release(move |m, cx| {
+            m.keep_name(cx); // a name still being typed
             let _ = closed.send(MixerCommand::Closed);
         })
         .detach();
@@ -306,7 +310,8 @@ impl MixerWindow {
             adding: false,
             apps: None,
             name: None,
-            removing: None,
+            new_field: false,
+            question: None,
             asked_focus: cx.focus_handle(),
             scanning: false,
             fx_status: None,
@@ -585,7 +590,7 @@ impl MixerWindow {
 
     pub(crate) fn toggle(&mut self, open: Open, cx: &mut Context<Self>) {
         self.open = (self.open != Some(open)).then_some(open);
-        self.name = None;
+        self.keep_name(cx);
         self.resetting = None;
         cx.notify();
     }
@@ -688,7 +693,7 @@ impl Render for MixerWindow {
             window.set_rem_size(px(16. * zoom as f32 / 100.));
         }
         // on open, or when what had the focus is no longer drawn (a removed strip)
-        if !self.root.contains_focused(window, cx) {
+        if !std::mem::take(&mut self.new_field) && !self.root.contains_focused(window, cx) {
             window.focus(&self.root, cx);
         }
         let shown = (self.open, self.adding, self.scenes.is_some());
@@ -702,11 +707,8 @@ impl Render for MixerWindow {
                 self.adding_focus.follow(shown.1, None, window, cx);
             }
             if shown.0 != old.0 {
-                // the settings start in the name field, the others on the popover itself (Tab goes on inside it)
-                let field = (self.name.as_ref())
-                    .filter(|_| matches!(shown.0, Some(Open::Settings(_))))
-                    .map(|(_, f)| f.focus_handle(cx));
-                self.focus.follow(shown.0.is_some(), field.as_ref(), window, cx);
+                // on the popover's first control (Tab goes on inside it)
+                self.focus.follow(shown.0.is_some(), None, window, cx);
             }
         }
         let this = cx.weak_entity();
@@ -806,14 +808,14 @@ impl Render for MixerWindow {
                     return; // the strip goes back where it was
                 }
                 if e.keystroke.key == "escape"
-                    && (m.open.is_some() || m.adding || m.scenes.is_some() || m.removing.is_some())
+                    && (m.open.is_some() || m.adding || m.scenes.is_some() || m.question.is_some())
                 {
-                    m.removing = None;
+                    m.question = None;
                     m.open = None;
                     m.scenes = None;
                     m.adding = false;
                     m.apps = None;
-                    m.name = None;
+                    m.keep_name(cx);
                     cx.notify();
                 }
             }))
@@ -887,7 +889,7 @@ impl Render for MixerWindow {
             .child(crate::widgets::title_bar::title_bar("Mixer", window))
             .child(mixer)
             .relative()
-            .children(self.ask_removing(cx))
+            .children(self.render_question(cx))
     }
 }
 
