@@ -2190,7 +2190,7 @@ try {
   await a.tap('.top [aria-label="More"]');
   check('⋯ has Room settings for an admin', await a.until(`return $$('.rows button').some((x) => /Room settings/.test(x.textContent))`));
   await clickText(a, '.rows button', 'Room settings');
-  check('Room settings: a section list (Channels, People, Access, Google Drive, Emoji, Room effects, Delete room)', await a.until(`return $$('.sections button').map((x) => x.textContent.trim()).join('|') === 'Channels|People|Access|Google Drive|Emoji|Room effects|Delete room'`));
+  check('Room settings: a section list (Name and picture, Channels, People, Access, Google Drive, Emoji, Room effects, Delete room)', await a.until(`return $$('.sections button').map((x) => x.textContent.trim()).join('|') === 'Name and picture|Channels|People|Access|Google Drive|Emoji|Room effects|Delete room'`));
   await a.shot('web-phone-room-settings');
   await click(a, '[data-section=channels]');
   await fill(a, '[aria-label="New text channel"]', 'jamchan');
@@ -2640,7 +2640,7 @@ try {
   await a.touch('touchEnd', 200, 20);
   check('phone: a tap outside a menu only closes it (the drawer stays)', await a.until(`return !$('.sheet') && !!$('.drawer.open')`));
   await hold('.voice-chan');
-  check('phone: a long press on a voice channel opens its menu (Leave voice, Copy link)', await a.until(`return $('.sheet .rows button')?.textContent === 'Leave voice' && /Copy link/.test($$('.sheet .rows button').at(-1).textContent)`));
+  check('phone: a long press on a voice channel opens its menu (Leave voice, Copy link, Rename channel for admins)', await a.until(`return $('.sheet .rows button')?.textContent === 'Leave voice' && /Copy link/.test($('.sheet .rows').textContent)`));
   const chan = (await a.evaluate(`return $('.voice-chan').textContent.trim()`));
   await a.evaluate(`window.__clip = null; navigator.clipboard.writeText = async (t) => void (__clip = t)`);
   await clickText(a, '.sheet .rows button', 'Copy link');
