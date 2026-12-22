@@ -632,7 +632,8 @@ fn offers_lost_while_the_room_was_away_go_again_and_still_settle_a_collision() {
     let _one = one_at_a_time();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
-    for polite_first in [true, false] {
+    // who goes first when the room says everyone is back; `None`: nobody says it, and an offer goes again by itself
+    for polite_first in [Some(true), Some(false), None] {
         let stop = Arc::new(AtomicBool::new(false));
         let (tracks, _) = mpsc::channel();
         let (a, a_out) = side(1, 440.0, &stop, tracks.clone());
@@ -680,7 +681,11 @@ fn offers_lost_while_the_room_was_away_go_again_and_still_settle_a_collision() {
             side.send(Input::IceServers(Vec::new())).unwrap();
         }
         away.store(false, Ordering::Relaxed);
-        let order = if polite_first { [&b, &a] } else { [&a, &b] };
+        let order = match polite_first {
+            Some(true) => vec![&b, &a],
+            Some(false) => vec![&a, &b],
+            None => vec![],
+        };
         for side in order {
             side.send(Input::Resend).unwrap();
             std::thread::sleep(Duration::from_millis(300));

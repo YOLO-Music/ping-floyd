@@ -405,6 +405,9 @@ impl Task {
                 _ = poll.tick() => {
                     for id in self.peers.keys().cloned().collect::<Vec<_>>() {
                         self.stats(&id).await;
+                        if self.peers.get_mut(&id).is_some_and(Peer::overdue) {
+                            self.resend(&id);
+                        }
                     }
                 }
             }
@@ -443,7 +446,7 @@ impl Task {
                 }
             }
             Input::IceServers(servers) => self.rtc = rtc_config(&servers),
-            Input::Resend => self.resend(),
+            Input::Resend => self.peers.keys().for_each(|id| self.resend(id)),
             Input::Server(ServerMsg::Signal { from, data }) => self.signal(from, data).await,
             Input::Server(_) => {}
             Input::Mode(mode) => {
@@ -475,20 +478,18 @@ impl Task {
         }
     }
 
-    fn resend(&self) {
-        for (id, peer) in &self.peers {
-            let signals = peer.unanswered();
-            if signals.is_empty() {
-                continue;
-            }
-            // what names its tracks went just before it, so may be lost too
-            if let Some((sent, _)) = &self.instrument {
-                self.label(id, sent);
-            }
-            self.label_camera(id);
-            for s in signals {
-                self.send(id, s.clone());
-            }
+    fn resend(&self, id: &MemberId) {
+        let signals = self.peers.get(id).map_or(&[][..], Peer::unanswered);
+        if signals.is_empty() {
+            return;
+        }
+        // what names its tracks went just before it, so may be lost too
+        if let Some((sent, _)) = &self.instrument {
+            self.label(id, sent);
+        }
+        self.label_camera(id);
+        for s in signals {
+            self.send(id, s.clone());
         }
     }
 

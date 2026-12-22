@@ -584,8 +584,14 @@ async fn a_reconnect_gives_the_calls_new_logins_and_says_when_everyone_is_back()
     assert_eq!(said(&mut core), [CallEvent::Back]);
 }
 
-/// Bob's Mac drops out of the call while their phone is only in the room: the call holds, as for anyone, until they're back
-/// or goes on from the phone.
+/// Whether nothing told the calls so far hangs up on `id`.
+fn held(core: &mut Core, id: u32) -> bool {
+    std::iter::from_fn(|| core.calls.try_recv().ok())
+        .all(|e| !matches!(e, CallEvent::Peers { members, .. } if !members.contains(&MemberId(id))))
+}
+
+/// Bob's Mac drops out of the call while their phone is only in the room: the call holds, as for anyone, until
+/// they're back or go on from the phone. So too when a restart drops everyone and the phone is back first.
 #[tokio::test(start_paused = true)]
 async fn a_friends_other_device_in_the_room_does_not_end_a_held_call() {
     let (mut core, mut net) = start();
@@ -600,8 +606,63 @@ async fn a_friends_other_device_in_the_room_does_not_end_a_held_call() {
     };
     s.to_client.send(phone(&json!(false))).unwrap();
     settle().await;
-    let hung_up = std::iter::from_fn(|| core.calls.try_recv().ok()).any(|e| matches!(e, CallEvent::Peers { .. }));
-    assert!(!hung_up);
+    assert!(held(&mut core, 7));
+
+    let mut s = s;
+    for listed in [false, true] {
+        if listed {
+            two_devices(&s, &json!("lounge"), &json!(false));
+            settle().await;
+        }
+        drop(s);
+        s = net.accept().await.unwrap();
+        let welcome = json!({"t":"welcome","v":2,"id":5,"resume":"s2","resumed":true,"channels":["general"],
+            "topics":{},"voiceChannels":["lounge"],"history":{},"mine":[],"pics":{},"profiles":{},"board":[],
+            "emoji":[],"jams":[],"iceServers":[{"urls":"stun:example.org"}]});
+        s.to_client.send(welcome.to_string()).unwrap();
+        roster(&s, &[(5, "alice", json!("lounge"))]);
+        s.to_client.send(phone(&json!(false))).unwrap();
+        settle().await;
+        assert!(
+            held(&mut core, 7),
+            "after a restart, the Mac in the last roster: {listed}"
+        );
+    }
     s.to_client.send(phone(&json!("lounge"))).unwrap();
     assert_eq!(peers(&mut core).await, [MemberId(9)]);
+}
+
+/// We're back from a restart and our own phone shows first, before the roster has us in voice again: still in the call.
+#[tokio::test(start_paused = true)]
+async fn our_other_device_back_first_does_not_end_our_call() {
+    let (mut core, mut net) = start();
+    let s = joined(&core, &mut net).await;
+    core.commands.send(Command::SetVoice(Some("lounge".into()))).unwrap();
+    let send = |s: &ServerEnd, mine: &Value, phone: bool| {
+        let mut members = vec![
+            json!({"id":5,"name":"alice","who":"a:al","voice":mine,"admin":false}),
+            json!({"id":7,"name":"bob","who":"a:bob","voice":"lounge","admin":false}),
+        ];
+        if phone {
+            members.push(json!({"id":9,"name":"alice","who":"a:al","voice":false,"admin":false}));
+        }
+        let members = json!({"t":"members","members":members});
+        s.to_client.send(members.to_string()).unwrap();
+    };
+    send(&s, &json!("lounge"), true);
+    assert_eq!(peers(&mut core).await, [MemberId(7)]);
+    settle().await;
+    while core.calls.try_recv().is_ok() {}
+
+    drop(s);
+    let s = net.accept().await.unwrap();
+    let welcome = json!({"t":"welcome","v":2,"id":5,"resume":"s2","resumed":true,"channels":["general"],
+        "topics":{},"voiceChannels":["lounge"],"history":{},"mine":[],"pics":{},"profiles":{},"board":[],
+        "emoji":[],"jams":[]});
+    s.to_client.send(welcome.to_string()).unwrap();
+    for (mine, phone) in [(json!(false), false), (json!(false), true), (json!("lounge"), true)] {
+        send(&s, &mine, phone);
+        settle().await;
+    }
+    assert!(held(&mut core, 7));
 }

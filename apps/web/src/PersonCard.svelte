@@ -69,7 +69,7 @@
       <div class="card-buttons">
         {#if !card.isMe}<button class="primary" onclick={() => message(card)}>Message</button>{/if}
         {#if canRing}<button class="ring-btn" disabled={waiting} onclick={ring}><Icon name="bell" /> {waiting ? 'Ringing…' : 'Ring'}</button>{/if}
-        {#if me()?.admin && inVoice}<button onclick={() => (send('admin', { do: 'disconnect', id: card.id }), close())}>Disconnect from voice</button>{/if}
+        {#if me()?.admin && inVoice}<button onclick={() => (send('admin', { do: 'disconnect', id: live.callId }), close())}>Disconnect from voice</button>{/if}
         {#if inviting.blocked[live.who]}<button onclick={() => setBlocked(live.who, live.name, false)}>Unblock invites</button>{/if}
         <button onclick={close}>Close</button>
       </div>

@@ -47,7 +47,7 @@ pub fn ring_vm(r: &Ringing, people: &PeopleVm, feed: &CallFeed, now_ms: u64) -> 
     if now_ms.saturating_sub(r.since_ms) >= RING_MS {
         return None;
     }
-    let caller = people.members.iter().find(|p| p.id == r.from)?;
+    let caller = people.caller(&r.from)?;
     let there = Voice::In(r.channel.clone());
     if caller.voice != there {
         return None;
@@ -100,6 +100,16 @@ mod tests {
         assert!(
             ring_vm(&ring, &r, &feed, 2_000).is_none(),
             "the caller left that channel"
+        );
+        let mut r = roster();
+        r.calls.insert(MemberId(3), MemberId(9));
+        let other_device = Ringing {
+            from: MemberId(9),
+            ..ring.clone()
+        };
+        assert!(
+            ring_vm(&other_device, &r, &feed, 2_000).is_some(),
+            "their device in voice rang"
         );
         let mut r = roster();
         r.members[0].voice = Voice::In("Studio".into());

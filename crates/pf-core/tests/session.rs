@@ -746,3 +746,22 @@ async fn unsent_messages_outlast_a_new_id_and_wait_for_retry() {
     ];
     assert_eq!(sent, want.map(|(a, b)| (a.to_owned(), b.to_owned())));
 }
+
+/// A big welcome on a slow phone line takes minutes, and counts only once it is whole: it is waited for. A connection
+/// that never says anything is still given up.
+#[tokio::test(start_paused = true)]
+async fn a_slow_welcome_is_waited_for_but_not_for_ever() {
+    let (mut core, mut net, _) = start();
+    join(&core, false);
+    let s = net.accept().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(150)).await;
+    assert!(net.accept_now().is_none(), "still arriving");
+    s.to_client.send(welcome(5, "s1", false)).unwrap();
+    core.room.wait_for(|r| r.phase == Phase::Joined).await.unwrap();
+    drop(s);
+    let _silent = net.accept().await.unwrap();
+    let since = tokio::time::Instant::now();
+    net.accept().await.unwrap();
+    let after = since.elapsed().as_secs();
+    assert!((180..=200).contains(&after), "given up after {after} s");
+}

@@ -329,7 +329,12 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             self.event(Event::SessionReset);
         }
         if same {
-            self.ghosts.clone_from(&self.raw);
+            // one already held stays held, in the voice they had
+            self.ghosts
+                .retain(|g| !self.raw.iter().any(|m| m.id == g.id && m.voice != pf_proto::Voice::Out));
+            let more = self.raw.iter().filter(|m| !self.ghosts.iter().any(|g| g.id == m.id));
+            let more: Vec<_> = more.cloned().collect();
+            self.ghosts.extend(more);
             self.signals_lost = true;
             self.ghost_timer = Some(Box::pin(self.clock.sleep(GHOST)));
         }
