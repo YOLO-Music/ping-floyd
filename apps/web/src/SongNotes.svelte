@@ -8,7 +8,7 @@
   import NoteCard from './NoteCard.svelte';
   import Icon from './Icon.svelte';
 
-  let { open } = $props();
+  let { open, part = 'all' } = $props(); // a phone stacks all; a computer's panel has Lyrics apart
   const song = $derived(open.song);
   const beat = $derived((RATE * 60) / (song.bpm || 120)); // samples
   const bar = (samples) => barOf(song, samples);
@@ -50,7 +50,8 @@
   };
 </script>
 
-<section class="notes" aria-label="Notes and markers">
+<section class="notes" aria-label={part === 'lyrics' ? 'Lyrics' : 'Notes and markers'}>
+  {#if part !== 'notes'}
   <h3><Icon name="file-text" /> Lyrics <button class="icon" aria-label="Edit the lyrics" disabled={readOnly || lyrics !== null} onclick={() => (lyrics = song.text ?? '')}><Icon name="pencil" /></button></h3>
   {#if lyrics !== null}
     <div class="lyrics">
@@ -59,9 +60,14 @@
     </div>
   {:else if song.text}
     <p class="lyrics-text">{song.text}</p>
+  {:else if part === 'lyrics'}
+    <p class="lyrics-text hint">No lyrics yet.</p>
+  {/if}
   {/if}
 
-  <h3><Icon name="message-square" /> Notes <span class="hint">{notes.filter((n) => !n.done).length} open</span></h3>
+  {#if part !== 'lyrics'}
+
+  <h3 class="notes-title"><Icon name="message-square" /> Notes <span class="hint">{notes.filter((n) => !n.done).length} open</span></h3>
   <div class="segment" role="group" aria-label="Which notes">
     {#each FILTERS as [k, words] (k)}<button aria-pressed={filter === k} onclick={() => (filter = k)}>{words}</button>{/each}
   </div>
@@ -102,12 +108,20 @@
     {#if mode.k !== 'new'}<button type="button" class="icon" aria-label="Cancel" onclick={reset}><Icon name="x" /></button>{/if}
     <button class="primary" type="submit" disabled={!noteBox.text.trim() || readOnly}>{mode.k === 'new' ? 'Add' : 'Save'}</button>
   </form>
+  {/if}
 </section>
 
 <style>
   .notes { padding-bottom: 8px; }
   .notes h3 { display: flex; align-items: center; gap: 6px; padding: 0 12px; }
   .notes .segment, .confirm-bar { margin-inline: 12px; }
+  /* in a computer's side panel the box stays at the bottom while the notes scroll */
+  :global(.side) .notes-title { font-size: 12px; margin-block: 4px; }
+  @media (max-width: 999px) { :global(.side) .notes-title { display: none; } }
+  /* a 280 px panel: the four filters fit */
+  :global(.side) .notes .segment { max-width: calc(100% - 24px); }
+  :global(body:not(.phone) .side) .notes .segment button { padding-inline: 8px; }
+  :global(.side) .notes .search { position: sticky; bottom: 0; background: var(--bg); padding-block: 8px; }
   .notes .search { padding-inline: 12px; }
   .note-list { list-style: none; margin: 0; padding: 0 12px; display: grid; gap: 8px; }
   .note { background: var(--bg-2); border-radius: 10px; padding: 8px; }

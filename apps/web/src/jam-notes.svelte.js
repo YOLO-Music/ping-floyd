@@ -11,6 +11,9 @@ export function toggleNotes() {
   notesView.peek = null;
   put('jamHideNotes', notesView.hidden ? 'on' : 'off');
 }
+// a computer's side panel beside the timeline: 'notes', 'chat', 'lyrics' or closed (''), kept on this device
+export const sidePanel = $state({ tab: localStorage.jamSide ?? 'notes' });
+export const showSide = (tab) => ((sidePanel.tab = tab), put('jamSide', tab));
 // the Notes panel's box and its delete question, which a pin's sheet also sets
 export const noteBox = $state({ mode: { k: 'new' }, text: '', dropping: null }); // mode: new | reply | edit | rename, with the id
 

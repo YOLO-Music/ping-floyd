@@ -232,7 +232,8 @@ const { client } = createRequire(import.meta.url)('../../../server/test-client.j
 const LOOPBACK = `const connect = AudioNode.prototype.connect;
   AudioNode.prototype.connect = function (to, ...a) { if (this.context.__loop && to === this.context.destination) connect.call(this, this.context.__loop); return connect.call(this, to, ...a); };
   const on = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'onmessage');
-  Object.defineProperty(WebSocket.prototype, 'onmessage', { get: on.get, set(f) { on.set.call(this, f && ((e) => (window.__lag && String(e.data).includes('"muted":true') ? setTimeout(() => f.call(this, e), __lag) : f.call(this, e)))); } });
+  Object.defineProperty(WebSocket.prototype, 'onmessage', { get: on.get, set(f) { on.set.call(this, f && ((e) => { const now = Date.now(), at = Math.max(window.__held || 0, now + (window.__lag && String(e.data).includes('"muted":true') ? __lag : 0));
+    window.__held = at; if (at <= now && !window.__waiting) return f.call(this, e); window.__waiting = (window.__waiting || 0) + 1; setTimeout(() => (window.__waiting--, f.call(this, e)), at - now); })); } });
   const realGum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia = async (k) => { if (window.__call || k?.audio?.channelCount !== 1 || k.audio.echoCancellation !== false) return realGum(k); window.__gum = k; const c = new AudioContext(); const out = c.createMediaStreamDestination().stream; c.close(); out.__loop = true; window.__take = out; return out; };
   const realSource = AudioContext.prototype.createMediaStreamSource;
@@ -381,7 +382,7 @@ async function recording() {
     await join(q, room, 'max');
     await q.until(`return !!$('.composer textarea')`, 15000);
     await q.evaluate(`const f = fetch; window.__post = 1; window.fetch = async (u, o) => {
-      if (String(u).includes('/jam/blob/')) { if (${JSON.stringify(blobs)} === 'fail') return new Response('', { status: 500 }); if (${JSON.stringify(blobs)} === 'slow') { window.__slow = (window.__slow || 0) + 1; await new Promise((r) => setTimeout(r, 4000)); window.__slow--; } }
+      if (String(u).includes('/jam/blob/')) { if (${JSON.stringify(blobs)} === 'once' && !window.__once) return (window.__once = 1), new Response('', { status: 500 }); window.__once && window.__once++; if (${JSON.stringify(blobs)} === 'fail') return new Response('', { status: 500 }); if (${JSON.stringify(blobs)} === 'slow') { window.__slow = (window.__slow || 0) + 1; await new Promise((r) => setTimeout(r, 4000)); window.__slow--; } }
       if (o?.method === 'POST' && String(u).includes('/jam/') && !window.__post) throw new TypeError('offline');
       return f(u, o); }`);
     await q.evaluate(`window.__call = 1`); // the call's mic is Chrome's fake device
@@ -403,8 +404,8 @@ async function recording() {
   await q.evaluate(`window.__lag = 1500`);
   await clickText(q, '.recorder .chip', 'Record');
   await q.until(`return /didn't download/.test($('.recorder')?.textContent)`, 10000);
-  await sleep(1500);
-  check('record: a start that fails leaves your mic in the call as it was', !(await muted()), await q.evaluate(`return $('.recorder')?.textContent`));
+  await sleep(3000);
+  check('record: a start that fails leaves your mic in the call as it was', await q.until(`return !$('.me-row [aria-label="Unmute"]')`, 8000), await q.evaluate(`return $('.recorder')?.textContent`));
   await fresh('');
   await q.evaluate(`window.__lag = 1500`);
   await clickText(q, '.recorder .chip', 'Record');
@@ -425,6 +426,9 @@ async function recording() {
   await sleep(1500);
   check('record: unmuted and muted again by hand mid-take, you stay muted after it', await muted());
   await q.evaluate(`$('.me-row [aria-label="Unmute"]').click()`);
+  // one 500 for a take is tried again
+  await fresh('once');
+  check('record: a take that answers 500 once still downloads', await q.until(`return window.__once === 2 && !!$('.lane .region svg path') && !/didn't download/.test($('.song')?.textContent)`, 10000), await q.evaluate(`return window.__once + ' ' + $('.song')?.textContent.slice(0, 200)`));
   // out of the call mid-take, and back in
   await q.until(`return !$('.pending') && !$('.rec-button')?.disabled`, 10000);
   await clickText(q, '.recorder .chip', 'Record');
@@ -458,7 +462,7 @@ async function recording() {
   await q.until(`return __failed && /Couldn't reach the room/.test($('.pending')?.textContent ?? '')`, 15000);
   const kept = await q.evaluate(`const db = await new Promise((r) => { const o = indexedDB.open('pf-takes'); o.onsuccess = () => r(o.result); });
     const all = (s) => new Promise((r) => { const q = db.transaction(s).objectStore(s).getAll(); q.onsuccess = () => r(q.result); });
-    const take = (await all('takes')).at(-1), c = (await all('chunks')).filter((x) => x.id === take.id);
+    const take = (await all('takes')).sort((a, b) => a.ts - b.ts).at(-1), c = (await all('chunks')).filter((x) => x.id === take.id);
     return { ns: c.map((x) => x.n).join(), stored: c.reduce((n, x) => n + x.pcm.length, 0), frames: take.frames };`);
   check('record: after a chunk fails to be kept nothing more is stored, and the take counts only what is', kept.ns === [...Array(12).keys()].join() && kept.frames === kept.stored, JSON.stringify(kept));
   await clickText(q, '.pending .chip', 'Discard');
@@ -587,6 +591,10 @@ async function songsAndNotes() {
   check('song tree: Chat opens the song at its chat, ready to type, and reads it', await r.until(`return $('.main .song h2')?.textContent === 'Sunday set' && document.activeElement === $('.song-chat input') && /set list is up/.test($('.song-chat').textContent) && !${row('chat', sunday)}.querySelector('.badge, .song-dot')`, 10000), await r.evaluate(`return [$('.main .song h2')?.textContent, document.activeElement.outerHTML.slice(0, 80), ${row('chat', sunday)}.outerHTML].join(' | ')`));
   await r.evaluate(`${row('song', demo)}.click()`);
   await r.until(`return $('.main .song h2')?.textContent === 'Demo tape' && $$('.lane .pin').length === 3`, 15000);
+  await clickText(r, '.side-tabs button', 'Notes');
+  await r.until(`return !!$('.notes .note')`);
+  await click(r, '[aria-label="Zoom in"]'); // beside the panel, bar 1's two pins would be one
+  await r.until(`return $$('.lane .pin').length === 3`);
   const marks = () =>
     r.evaluate(`const lane = $('.lane').getBoundingClientRect(), px = $('.region').getBoundingClientRect(), at = (e) => e.getBoundingClientRect();
       return { pins: $$('.lane .pin').map((p) => ({ x: at(p).x + at(p).width / 2 - lane.x, w: at(p).width, h: at(p).height, label: p.getAttribute('aria-label') })), per: (px.x - lane.x) / 2, flags: $$('.flag').map((f) => f.getAttribute('aria-label')), laneBands: $$('.lane-band').length, bands: $$('.band').length }`);
@@ -610,7 +618,6 @@ async function songsAndNotes() {
   await setOpen(r, sunday, false);
   await sam.send({ t: 'chat', channel: `jam:${sunday}`, text: 'bring the capo @rio' });
   await r.until(`return !!${row('song', sunday)}.querySelector('.badge')`);
-  await r.evaluate(`$('.main .song-head').scrollIntoView()`);
   await r.shot('web-631-desktop-dark');
   await setOpen(r, night, true);
   // Show notes off: nothing on the timeline but a note that names you; the count still says there are notes
@@ -660,7 +667,7 @@ async function songsAndNotes() {
     await ph.shot(`web-631-phone-drawer-${tag}`);
     await ph.evaluate(`${row('song', demo)}.click()`);
     await ph.until(`return !!$('.song .lane .pin') && !$('.drawer.open')`, 15000);
-    await ph.evaluate(`$('.zoom').scrollIntoView()`);
+    await ph.evaluate(`$('.timeline').scrollIntoView()`);
     await sleep(400);
     const lanes = await fits();
     check(`phone ${tag}: pins and Show notes are finger-sized and the page doesn't scroll sideways`, !lanes.small.length && lanes.wide <= 0, JSON.stringify(lanes));
@@ -676,6 +683,130 @@ async function songsAndNotes() {
   }
   await ph.close();
   await sam.send({ t: 'voice', joined: false });
+}
+// --- The open song on a computer: one header row, the timeline takes the height, notes and chat beside it (#1392) ---
+async function songWide() {
+  const room = `wide${Date.now().toString(36)}`;
+  const r = await page(false, chromes[2]);
+  await r.go(SITE);
+  await r.evaluate(`delete localStorage.theme; delete localStorage.jamSide; delete localStorage.jamHideNotes; delete localStorage.rooms`);
+  await r.go(SITE);
+  await r.until(`return !!$('.join-card')`, 15000);
+  await join(r, room, 'rio');
+  await r.until(`return !!$('.composer textarea')`, 15000);
+  const sam = client(room, { port: WR });
+  await sam.join('sam', 'pf-web-test-pw');
+  await sam.next('welcome');
+  await sam.send({ t: 'jam', do: 'new', name: 'Harbour lights', bpm: 120 });
+  const id = (await sam.next('jamSong')).song.id;
+  await sam.send({ t: 'jam', do: 'open', song: id });
+  await sam.next('jamSong');
+  const take = async (name, start, seconds, req) => {
+    const size = seconds * 96000,
+      wav = Buffer.alloc(44 + size);
+    wav.write('RIFF');
+    wav.writeUInt32LE(36 + size, 4);
+    wav.write('WAVEfmt ', 8);
+    [[16, 16, 4], [1, 20, 2], [1, 22, 2], [48000, 24, 4], [96000, 28, 4], [2, 32, 2], [16, 34, 2]].forEach(([v, at, n]) => wav.writeUIntLE(v, at, n));
+    wav.write('data', 36);
+    wav.writeUInt32LE(size, 40);
+    for (let i = 0; i < size / 2; i++) wav.writeInt16LE(Math.round(Math.sin(i / 35) * 12000 * Math.abs(Math.sin(i / 9000))), 44 + 2 * i);
+    await sam.send({ t: 'jam', do: 'upload', song: id, ext: 'wav', size: wav.length, name, start: start * 48000, in: 0, length: seconds * 48000, req });
+    const { ticket } = await sam.next('jamTicket');
+    await fetch(`${SITE}/room/${room}/jam/${ticket}`, { method: 'POST', body: wav });
+    let song;
+    do song = (await sam.next('jamSong')).song;
+    while (song.tracks.length < req || !song.tracks.at(-1).clips.length);
+    return song;
+  };
+  let song = await take('Drums', 0, 8, 1);
+  await sam.send({ t: 'jam', do: 'comment', song: id, at: 96000, track: song.tracks[0].id, text: 'snare is late @rio' });
+  await sam.send({ t: 'chat', channel: `jam:${id}`, text: 'take two tonight?' });
+  const openSong = async (p) => {
+    await p.until(`return !!$('[data-row="song:${id}"]')`, 15000);
+    await p.evaluate(`$('[data-row="song:${id}"]').click()`);
+    await p.until(`return !!$('.main .song .lane .region svg')`, 15000);
+  };
+  await openSong(r);
+  // what the header and the page measure
+  const read = (p) =>
+    p.evaluate(`await new Promise((r) => setTimeout(r, 400));
+      const box = (e) => e.getBoundingClientRect();
+      const rows = []; for (const e of $$('.song .bar :is(button, h2, .lcd)')) { const q = box(e); if (!q.width || q.height < 2) continue; const mid = q.y + q.height / 2; if (!rows.some((y) => Math.abs(y - mid) < 22)) rows.push(mid); }
+      const names = $$('.behind :is(h1, h2)').filter((e) => e.textContent.trim() === 'Harbour lights' && box(e).width).length;
+      const jams = $('.main > .jams');
+      const tl = box($('.timeline')), tracks = $$('.track').map(box);
+      return { rows: rows.length, names, scrolls: document.scrollingElement.scrollHeight > innerHeight || (!!jams && jams.scrollHeight > jams.clientHeight + 1),
+        seen: tracks.filter((t) => t.top >= tl.top && t.bottom <= tl.bottom + 1).length, tracks: tracks.length, ruler: box($('.ruler')).height, top: Math.round(box($('.ruler')).top), lanes: Math.round(tl.height),
+        side: $('.side') ? [Math.round(box($('.side')).width), Math.round(box($('.side')).height), box($('.side')).left >= tl.right - 1 ? 'beside' : 'under', box($('.side')).bottom <= innerHeight + 1] : null,
+        over: [$('.timeline'), $('.side .notes')].filter((e) => e && e.scrollWidth > e.clientWidth + 1).map((e) => e.className + ' ' + e.scrollWidth + '>' + e.clientWidth),
+        wide: document.documentElement.scrollWidth - innerWidth }`);
+  const size = (p, width, height, mobile = false) => p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+  const SIZES = [[1280, 800], [1440, 900], [1024, 768]];
+  const pictures = async (p, tag, theme) => {
+    for (const [w, h] of SIZES) {
+      await size(p, w, h);
+      await read(p);
+      await p.shot(`web-wide-${w}x${h}-${tag}-${theme}`);
+    }
+  };
+  await pictures(r, '1track', 'dark');
+  const one = await read(r);
+  await size(r, 1280, 800);
+  check('wide: one track, the grid runs to the bottom under a thin ruler (no markers: no marker row)', one.ruler <= 40 && (await r.evaluate(`const g = $('.rest-lane').getBoundingClientRect(), t = $('.timeline').getBoundingClientRect(); return t.bottom - g.bottom < 20 && g.height > 200`)), JSON.stringify(await read(r)));
+  song = await take('Bass', 0, 6, 2);
+  song = await take('Rhythm guitar', 2, 6, 3);
+  song = await take('Vocals', 4, 4, 4);
+  await r.until(`return $$('.track .region svg').length === 4`, 15000);
+  const at = await read(r);
+  check('wide 1280×800: the name once, the header one row, and the page does not scroll', at.names === 1 && at.rows === 1 && !at.scrolls && !(await r.evaluate(`return !!$('.top .title')`)), JSON.stringify(at));
+  check('wide 1280×800: all 4 tracks, the ruler, the transport and the notes panel are on screen', at.tracks === 4 && at.seen === 4 && at.top < 130 && at.side?.[0] === 320 && at.side[2] === 'beside' && at.side[3] === true && (await r.evaluate(`return !!$('.side .note') && !!$('.transport .lcd')`)), JSON.stringify(at));
+  for (const [w, h, where] of [[1440, 900, 'beside'], [1024, 768, 'beside']]) {
+    await size(r, w, h);
+    const m = await read(r);
+    check(`wide ${w}×${h}: at most two header rows, the panel ${where} the timeline, no page scroll`, m.names === 1 && m.rows <= 2 && !m.scrolls && m.side?.[2] === where && m.side[3] === true && m.seen === 4 && m.side[0] === (w < 1200 ? 280 : 320) && !m.over.length && m.wide <= 0, JSON.stringify(m));
+  }
+  await pictures(r, '4tracks', 'dark');
+  await size(r, 1280, 800);
+  // the panel: chat with its box at the bottom, lyrics, closed, and remembered
+  const tab = (name) => clickText(r, '.side-tabs button', name);
+  await tab('Chat');
+  check('wide: Song chat is in the panel, its box at the bottom', await r.until(`const i = $('.side .song-chat input'); return !!i && /take two tonight/.test($('.side').textContent) && $('.side').getBoundingClientRect().bottom - i.getBoundingClientRect().bottom < 24`), await r.evaluate(`return $('.side')?.textContent`));
+  await r.shot('web-wide-1280x800-chat-dark');
+  await tab('Lyrics');
+  check('wide: Lyrics have their own tab, and the filter is as wide as its words', (await r.until(`return !!$('.side .lyrics-text') && !$('.side .note')`)) && (await tab('Notes'), await r.until(`const f = $('.side .notes .segment'); return !!f && f.getBoundingClientRect().width < 300 && [...f.children].every((b) => b.scrollWidth <= b.clientWidth)`)));
+  await click(r, '[aria-label="Close the panel"]');
+  check('wide: the panel closes, the timeline takes its width, and it stays closed after a reload', await r.until(`return !$('.side') && innerWidth - $('.timeline').getBoundingClientRect().right < 2`) && (await r.go(SITE), await r.until(`return !!$('.join-card') || !!$('.composer textarea')`, 15000), (await r.evaluate(`return !!$('.join-card')`)) && (await join(r, room, 'rio')), await openSong(r), !(await r.evaluate(`return !!$('.side')`))));
+  await click(r, '.side-toggle');
+  check('wide: and opens again', await r.until(`return !!$('.side .notes')`));
+  // light
+  await r.evaluate(`localStorage.theme = 'light'`);
+  await r.go(SITE);
+  await r.until(`return !!$('.join-card') || !!$('.composer textarea')`, 15000);
+  if (await r.evaluate(`return !!$('.join-card')`)) await join(r, room, 'rio');
+  await openSong(r);
+  await pictures(r, '4tracks', 'light');
+  await r.close();
+  for (const [width, height, theme, tag] of [[820, 1180, '', 'tablet'], [820, 1180, 'light', 'tablet'], [390, 844, '', 'phone'], [390, 844, 'light', 'phone'], [320, 640, '', 'phone'], [320, 640, 'light', 'phone']]) {
+    const phone = tag === 'phone';
+    const p = await page(phone ? true : 'tablet', chromes[2]);
+    await size(p, width, height, true);
+    await p.go(SITE);
+    await p.evaluate(`${theme ? `localStorage.theme = '${theme}'` : `delete localStorage.theme`}; delete localStorage.rooms; delete localStorage.jamSide`);
+    await p.go(SITE);
+    await p.until(`return !!$('.join-card')`, 15000);
+    await join(p, room, `pip${width}${theme}`);
+    await p.until(`return !!$('.composer textarea')`, 15000);
+    if (phone) await click(p, '.menu-btn');
+    await openSong(p);
+    await p.until(`return $$('.track .region svg').length === 4`, 15000);
+    const m = await read(p);
+    const small = await p.evaluate(`return $$('.song .bar button').map((b) => [b.getAttribute('aria-label') ?? b.textContent.trim(), b.getBoundingClientRect()]).filter(([, q]) => q.width < 43.5 || q.height < 43.5 || q.right > innerWidth).map(([n, q]) => n + ' ' + Math.round(q.width) + 'x' + Math.round(q.height))`);
+    if (phone) check(`phone ${width} ${theme || 'dark'}: the name once, transport and display on one row, three rows at most, 44 px targets`, m.names === 1 && m.rows <= 3 && !small.length && m.wide <= 0 && (await p.evaluate(`const a = $('.transport .lcd').getBoundingClientRect(), b = $('.transport .primary').getBoundingClientRect(); return Math.abs(a.y + a.height / 2 - b.y - b.height / 2) < 8`)), JSON.stringify(m) + small);
+    else check(`tablet ${width}×${height} ${theme || 'dark'}: two header rows at most, all 4 tracks, the panel under them`, m.names === 1 && m.rows <= 2 && !small.length && !m.scrolls && m.seen === 4 && m.side?.[2] === 'under' && m.wide <= 0, JSON.stringify(m) + small);
+    await p.shot(`web-wide-${width}-4tracks-${theme || 'dark'}`);
+    await p.close();
+  }
 }
 // --- A room's display name and picture (#621, #622) ---
 async function roomLooks() {
@@ -762,7 +893,7 @@ async function roomLooks() {
   await r.evaluate(`localStorage.roomLooks = JSON.stringify({ '${room}': { name: 'x'.repeat(60), pic: 'https://example.invalid/a.png' } })`);
   await r.go(SITE);
   await r.until(`return !!$('.join-card .rooms li')`, 15000);
-  check('room look: a stored look is checked when read (40 characters, image data only)', await r.evaluate(`const li = $$('.rooms li').find((l) => l.textContent.startsWith('xxx')); return !!li && li.querySelector('.row-name').firstChild.textContent.trim().length === 40 && !li.querySelector('img')`), await r.evaluate(`return $('.rooms')?.innerHTML.slice(0, 400)`));
+  check('room look: a stored look is checked when read (40 characters, image data only)', await r.evaluate(`const li = $$('.rooms li').find((l) => l.querySelector('.row-name').textContent.startsWith('xxx')); return !!li && li.querySelector('.row-name').firstChild.textContent.trim().length === 40 && !li.querySelector('img')`), await r.evaluate(`return $('.rooms')?.innerHTML.slice(0, 400)`));
   await r.close();
   // back to the named room on a phone, at 390 and 320 px
   const ph = await page(true, chromes[2]);
@@ -788,6 +919,7 @@ async function roomLooks() {
   // the admin's page on a phone
   await ph.evaluate(`localStorage.theme = 'light'`);
   await enter(ph, room, 'pip320');
+  await sleep(10000); // the room takes five name or picture changes from one address in 10 s
   await sam.send({ t: 'admin', do: 'roompic', pic: null });
   await sam.send({ t: 'admin', do: 'roomname', name: '' });
   check('room look: clearing the name and picture brings the address back', await ph.until(`return !$('.top .room-pic') && !$('.title-room') && !JSON.parse(localStorage.roomLooks)['${room}']?.name`, 10000), await ph.evaluate(`return localStorage.roomLooks`));
@@ -1012,7 +1144,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes).then(roomLooks); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(songWide).then(roomLooks); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 
@@ -1857,22 +1989,29 @@ try {
     await t.shot('web-tablet-jams');
     await clickText(t, 'dialog .song-row', 'Fixture');
     await t.until(`return !!$('.song .marker') && !!$('.song .note') && !!$('.lane .region svg')`, 15000);
+    const sideTab = (name) => clickText(t, '.side-tabs button', name);
     await t.shot('web-tablet-song');
-    check('tablet: an open song takes the main column (no sheet, no member list), wider than a sheet', await t.evaluate(`return !$('dialog[open]') && !$('.members') && !!$('.sidebar') && $('.main .song').getBoundingClientRect().width > 450 && $('.main .song').getBoundingClientRect().right <= innerWidth && $('.top .title').textContent.trim() === 'Fixture'`), await t.evaluate(`return String($('.main .song')?.getBoundingClientRect().width)`));
+    check('tablet: an open song takes the main column (no sheet, no member list), wider than a sheet', await t.evaluate(`return !$('dialog[open]') && !$('.members') && !!$('.sidebar') && $('.main .song').getBoundingClientRect().width > 450 && $('.main .song').getBoundingClientRect().right <= innerWidth && !$('.top .title') && $('.main .song h2').textContent === 'Fixture'`), await t.evaluate(`return String($('.main .song')?.getBoundingClientRect().width)`));
     const small = `const seen = $$('.main .song :is(button, input, textarea, select, [role=slider], a[href])').filter((e) => e.getClientRects().length);
       return seen.map((e) => { const r = e.getBoundingClientRect(), f = parseFloat(getComputedStyle(e).fontSize), field = e.matches('input, textarea, select');
         return r.width < 43.5 || r.height < 43.5 || (field && f < 16) ? (e.getAttribute('aria-label') ?? e.textContent.trim().slice(0, 20)) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + (field ? ' ' + f + 'px' : '') : ''; }).filter(Boolean)`;
     const read = await t.evaluate(small);
+    await sideTab('Lyrics');
+    await t.until(`return !!$('[aria-label="Edit the lyrics"]')`);
     await click(t, '[aria-label="Edit the lyrics"]');
     await t.until(`return !!$('[aria-label="Song lyrics"]')`);
     const editing = await t.evaluate(small);
     await t.evaluate(`$('.notes').scrollIntoView()`);
     await t.shot('web-tablet-song-notes');
-    check('tablet (834×1112): with a song open every target is at least 44 px and every text field 16 px', read.length + editing.length === 0 && (await t.evaluate(`return $$('.main .song :is(input, textarea)').length >= 3`)), [...new Set([...read, ...editing])].join(', '));
+    await click(t, '.lyrics-text, .notes .chips-row button:last-child');
+    await sideTab('Chat');
+    await t.until(`return !!$('.song-chat input')`);
+    const chatting = await t.evaluate(small);
+    await sideTab('Notes');
+    await t.until(`return !!$('.notes form input')`);
+    check('tablet (834×1112): with a song open every target is at least 44 px and every text field 16 px', read.length + editing.length + chatting.length === 0, [...new Set([...read, ...editing, ...chatting])].join(', '));
     // light, for the pictures
     const look = async (name) => (await click(t, '.me-row [aria-label="Settings"]'), await t.until(`return !!$('dialog .sheet-body')`), await clickText(t, 'dialog button', name), await t.key('Escape'), await t.until(`return !$('dialog[open]')`));
-    await click(t, '.lyrics .chips-row button:last-child');
-    await t.evaluate(`$('.main .jams').scrollTo(0, 0)`);
     await look('Light');
     await t.shot('web-tablet-song-light');
     await clickText(t, '.sidebar .chan', 'Back to chat');
@@ -1971,7 +2110,7 @@ try {
   await b.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await clickText(b, '.sidebar .chan', 'Jam room');
   await b.until(`return !!$('.main .song .transport')`);
-  check('computer: a song opened from the sheet takes the main column, the sheet gone, the member list hidden', await b.evaluate(`return !$('dialog[open]') && !!$('.main .song') && !$('.members') && !$('.composer') && $('.main .song').getBoundingClientRect().right <= innerWidth && $('.top .title').textContent.trim() === 'Fixture'`));
+  check('computer: a song opened from the sheet takes the main column, the sheet gone, the member list hidden', await b.evaluate(`return !$('dialog[open]') && !!$('.main .song') && !$('.members') && !$('.composer') && $('.main .song').getBoundingClientRect().right <= innerWidth && !$('.top .title') && $('.main .song h2').textContent === 'Fixture'`));
   await clickText(b, '.sidebar .chan', 'Back to chat');
   check('computer: Back to chat brings the conversation and the member list back', await b.until(`return !!$('.composer') && !!$('.members') && !$('.song')`));
   await clickText(b, '.sidebar .chan', 'Jam room');

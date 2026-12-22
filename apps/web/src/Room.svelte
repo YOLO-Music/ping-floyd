@@ -102,7 +102,7 @@
   });
 
   const title = $derived(
-    inSong ? (core.jam.open.song?.name ?? 'Song') : ui.phone && ui.tab !== 'chat' ? (ui.tab === 'voice' ? (here ? channelName(here) : 'Voice') : ui.tab === 'jams' ? 'Jams' : 'People') : dm ? dm.name : `# ${ui.view.name}`
+    ui.phone && ui.tab !== 'chat' ? (ui.tab === 'voice' ? (here ? channelName(here) : 'Voice') : ui.tab === 'jams' ? 'Jams' : 'People') : dm ? dm.name : `# ${ui.view.name}`
   );
 
   // --- the drawer (phones): ☰ or a swipe right from the left edge opens it; the scrim, a swipe left, Escape or a pick
@@ -318,7 +318,7 @@
       </ul>
       {#if !ui.phone || core.jam.songs.length}
         <h3>Jams</h3>
-        {#if !ui.phone}<button class="chan" class:here={inSong} onclick={jamRoom}><Icon name={inSong ? 'chevron-left' : 'guitar'} /> {inSong ? 'Back to chat' : 'Jam room'}</button>{/if}
+        {#if !ui.phone}<button class="chan" onclick={jamRoom}><Icon name={inSong ? 'chevron-left' : 'guitar'} /> {inSong ? 'Back to chat' : 'Jam room'}</button>{/if}
         <SongTree {inSong} onpick={closeDrawer} />
       {/if}
       {#if side}{@render voiceBar(true)}{/if}
@@ -337,15 +337,15 @@
   </div>
 
   <div class="behind" class:calling={calling || inSong} inert={ui.phone && ui.drawer}>
-    <header class="top">
+    <header class="top" class:bare={inSong}>
       {#if ui.phone}
         <button class="icon menu-btn" class:dot={news} bind:this={menuBtn} aria-label="Rooms and channels" aria-expanded={ui.drawer} onclick={openDrawer}><Icon name="menu" /></button>
       {/if}
       {#if ui.phone && looks[session.address]?.pic}<img class="room-pic" src={looks[session.address].pic} alt="" />{/if}
-      <h1 class="title" class:muted={roomMuted && !calling}>{#if inSong}<Icon name="music" /> {title}{:else if calling}<Icon name={voiceIcon(here ?? ui.preview)} /> {channelName(here ?? ui.preview)}{:else}{#if ui.phone && ui.tab === 'voice' && here?.startsWith('jam:')}<Icon name="music" /> {/if}{title}{/if}{#if ui.phone && looks[session.address]?.name}<small class="title-room">{looks[session.address].name}</small>{/if}</h1>
+      {#if !inSong}<h1 class="title" class:muted={roomMuted && !calling}>{#if calling}<Icon name={voiceIcon(here ?? ui.preview)} /> {channelName(here ?? ui.preview)}{:else}{#if ui.phone && ui.tab === 'voice' && here?.startsWith('jam:')}<Icon name="music" /> {/if}{title}{/if}{#if ui.phone && looks[session.address]?.name}<small class="title-room">{looks[session.address].name}</small>{/if}</h1>{/if}
       {#if calling && here}<span class="connected">Voice connected</span>{/if}
       {#if core.room.phase.kind === 'reconnecting'}<span class="pill" role="status">Reconnecting…</span>{/if}
-      {#if !ui.phone || ui.tab === 'chat'}
+      {#if !inSong && (!ui.phone || ui.tab === 'chat')}
         <button class="icon" aria-label="Search" onclick={() => (searching = true)}><Icon name="search" /></button>
         <button class="icon" aria-label="More" onclick={() => (more = 'menu')}><Icon name="ellipsis" /></button>
       {/if}

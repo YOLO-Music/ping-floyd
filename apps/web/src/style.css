@@ -72,6 +72,8 @@ h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); padding: 1
 .main { background: var(--bg); min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 .members { background: var(--bg-2); overflow-y: auto; }
 .behind.calling { grid-template-columns: 1fr; }
+.top.bare { padding: 0; border: 0; min-width: 0; } /* an open song names itself */
+.main:has(> .jams > .desk) > .jams { display: flex; flex-direction: column; overflow: hidden; }
 .main > .jams { flex: 1; min-height: 0; overflow-y: auto; } /* a computer's open song */
 .voice-bar { grid-column: 1 / -1; display: flex; justify-content: center; align-items: center; gap: 12px; padding: 6px; background: var(--bg-3); }
 .voice-bar button { aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; }
