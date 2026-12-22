@@ -60,10 +60,6 @@ const MAX_LINES: usize = 1_000;
 /// Files still over it (#1452), each with why. One that fits again, or is gone, fails the check until it's taken off.
 const LONG_FILES: &[(&str, &str)] = &[
     (
-        "apps/desktop/src/views/join.rs",
-        "#1452: a UI file, split after its controls move to the library",
-    ),
-    (
         "crates/pf-core/src/jam/rules/change.rs",
         "#1452: `jam_change` is one function, read side by side with rules.ts",
     ),
