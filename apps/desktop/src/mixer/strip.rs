@@ -19,7 +19,7 @@ use super::{
 use crate::palette::pal;
 use crate::views::{FocusNext, FocusPrev};
 use crate::widgets::a11y::{disclosure, focus_ring};
-use crate::widgets::fader::{fader, scale};
+use crate::widgets::fader::{fader, scale_at};
 use crate::widgets::icon;
 use crate::widgets::notice::notice;
 use crate::widgets::slider_capped;
@@ -33,25 +33,30 @@ pub(super) const WIDTH: f32 = 116.0;
 pub(super) const WIDEST: f32 = 140.0;
 /// A compact strip's width (the fader, its scale and the meter take 80 of it).
 pub(super) const COMPACT_W: f32 = 92.0;
-/// Below this window height strips go compact: the surface keeps the fader, meter, name, Mute and Hear, with small
-/// lamps for Send and Solo, and as many rows as fit; the others are in the strip's settings.
+/// Below this window height strips go narrow and their foot short: the fader, meter, name, Mute and Hear, with
+/// small lamps for Send and Solo.
 const COMPACT_BELOW: f32 = 600.0;
-/// A compact strip's height at 100% with none of the rows and a fader still worth dragging: title bar, toolbar, head,
-/// peak, 100 px of fader, foot.
-const BARE: f32 = 320.0;
+/// What a strip shows besides its rows and fader, at 100%: title bar, toolbar, head, peak and foot.
+const AROUND: f32 = 256.0;
+/// The same for a compact strip.
+const AROUND_C: f32 = 214.0;
 /// The settings panel's width: Off, Standard and Strong side by side with room.
 const SETTINGS_W: f32 = 280.0;
 
-/// How many of a compact strip's rows fit a window `height` (at 100% zoom), most important first (mic, noise and
-/// gate, effects, pan), and the height they take.
-pub(super) fn compact_rows(height: f32, slots: usize) -> (usize, f32) {
-    #[allow(clippy::cast_precision_loss)] // at most 15
-    let effects = 8. + 28. * slots as f32;
-    let mut taken = 0.;
-    let shown = [28., 40., effects, 38.]
+/// How many of a strip's rows fit a window `height` (at 100% zoom), most important first (mic, noise and gate,
+/// effects, pan, channels, Low latency, track, the status line), and the height of everything but the fader then.
+/// The same rule at every height, and for every strip, so their faders line up.
+pub(super) fn fit_rows(height: f32, compact: bool, slots: usize, channels: usize) -> (usize, f32) {
+    // the fader's height a row has to leave
+    let (mut taken, fader) = if compact { (AROUND_C, 100.) } else { (AROUND, 130.) };
+    #[allow(clippy::cast_precision_loss)] // a few
+    let (effects, chips) = (8. + 28. * slots as f32, 26. * channels.div_ceil(2) as f32);
+    // four values go two by two
+    let well = if compact { 40. } else { 76. };
+    let shown = [28., well, effects, 38., chips, 30., 22., 22.]
         .iter()
         .take_while(|&&row| {
-            let fits = BARE + taken + row <= height;
+            let fits = taken + row + fader <= height;
             if fits {
                 taken += row;
             }
@@ -63,14 +68,21 @@ pub(super) fn compact_rows(height: f32, slots: usize) -> (usize, f32) {
 
 /// Which of a strip's parts are drawn here: on the strip, or (the others) in its settings.
 #[derive(Clone, Copy)]
-#[allow(clippy::struct_excessive_bools)] // five independent parts, each shown here or not
+#[allow(clippy::struct_excessive_bools)] // independent parts, each shown here or not
 struct Rows {
     mic: bool,
     noise: bool,
     effects: bool,
     pan: bool,
-    /// Channels, Low latency, track, device notes.
-    rest: bool,
+    channels: bool,
+    latency: bool,
+    track: bool,
+    /// One line of what the strip has to say; the whole of it is in the settings.
+    say: bool,
+    /// Here are the settings: everything said, in full.
+    settings: bool,
+    /// The well holds every value (else Gate and Noise); in the settings: Auto isn't on the strip.
+    all_values: bool,
 }
 
 impl Rows {
@@ -80,7 +92,12 @@ impl Rows {
             noise: !self.noise,
             effects: !self.effects,
             pan: !self.pan,
-            rest: !self.rest,
+            channels: !self.channels,
+            latency: !self.latency,
+            track: !self.track,
+            say: false,
+            settings: true,
+            all_values: !(self.noise && self.all_values),
         }
     }
 }
@@ -96,6 +113,8 @@ fn mark(at: Rc<Cell<Bounds<Pixels>>>, redraw: bool) -> impl IntoElement {
     gpui::canvas(keep, |_, (), _, _| {}).absolute().inset_0().size_full()
 }
 
+/// Why a lone plain input's fader is off.
+const LONE: &str = "One input goes to the call as it is. Add an input to mix";
 /// What a muted Low latency strip says (today's).
 const MUTED: &str = "Muted: friends can't hear your guitar";
 /// With Send off too, Unmute alone wouldn't be heard.
@@ -148,13 +167,18 @@ impl MixerWindow {
         let open = self.open == Some(Open::Settings(id));
         // a slot's menu or picker shows in the rack, and the mic list under its button, whatever fits
         let slot_open = matches!(self.open, Some(Open::Actions(at) | Open::Picker(at)) if at.strip == id);
-        let fit = if compact { self.compact_fit(window).0 } else { 4 };
+        let fit = self.fit(window).0;
         let rows = Rows {
             mic: fit > 0 || self.open == Some(Open::Source(id)),
             noise: fit > 1,
             effects: fit > 2 || slot_open,
             pan: fit > 3,
-            rest: full,
+            channels: fit > 4,
+            latency: fit > 5,
+            track: fit > 6,
+            say: fit > 7,
+            settings: false,
+            all_values: full,
         };
 
         let t = this.clone();
@@ -258,8 +282,9 @@ impl MixerWindow {
             })
             .on_drop(cx.listener(move |m, d: &DragStrip, _, cx| m.move_strip(d.0, i, cx)))
             .child(head);
-        col = col.child(self.rows(&s, i, rows, this, cx));
-        col = col.child(div().flex_1());
+        // the rows take what's left: the pan, fader and foot under them sit at the same height on every strip
+        let upper = div().flex_1().flex().flex_col().child(self.rows(&s, i, rows, this, cx));
+        col = col.child(upper.when(!self.grows(), |d| d.min_h(px(0.)).overflow_hidden()));
 
         // pan, then the fader with its meter on the same scale
         if rows.pan {
@@ -289,11 +314,10 @@ impl MixerWindow {
                 })),
             )
             .child(
-                fader_zone(if self.grows() { 0. } else { look::FADER_YIELDS }, height)
+                fader_zone(0., height)
                     .debug_selector(move || format!("fader-{}", id.0))
-                    // no fader of its own while it's the only plain input: pf-core keeps it at 0 dB
-                    .when(s.lone, |d| d.opacity(0.4))
                     .child(
+                        // no fader of its own while it's the only plain input: pf-core keeps it at 0 dB
                         fader(
                             ("fader", id.0),
                             &format!("Input {n} level"),
@@ -314,10 +338,14 @@ impl MixerWindow {
                             window,
                             cx,
                         )
-                        .when(s.lone, |d| d.aria_disabled(true)),
+                        .when(s.lone, |d| {
+                            d.opacity(0.4)
+                                .aria_disabled(true)
+                                .tooltip(crate::widgets::tooltip::tip(LONE))
+                        }),
                     )
                     // the scale sits between them, so it reads for both
-                    .child(scale(f64::from(s.fader_max_db)))
+                    .child(scale_at(f64::from(s.fader_max_db), height))
                     .child(bar),
             );
         let c = hex(&s.color);
@@ -374,7 +402,9 @@ impl MixerWindow {
         let solo = lamp(("solo", id.0), format!("Input {n} solo"), "Solo", s.solo, pal().accent)
             .on_click(sends(this, C::Solo { strip: id, on: !s.solo }));
         let row = |a: gpui::Stateful<gpui::Div>, b: gpui::Stateful<gpui::Div>| div().flex().gap_1().child(a).child(b);
-        let mut foot = foot(full).child(div().flex().child(fader_value(s.fader_text.clone())));
+        let mut foot = foot(full)
+            .debug_selector(move || format!("foot-{}", id.0))
+            .child(div().flex().child(fader_value(s.fader_text.clone())));
         foot = if full {
             // the lamps: Send and Mute (friends), Hear and Solo (you), then the name plate in the strip's colour
             foot.child(row(send, mute))
@@ -451,11 +481,12 @@ impl MixerWindow {
         col.into_any_element()
     }
 
-    /// How many rows the compact strips show in this window, and their height at 100%. Every strip the same, so they
-    /// line up.
-    pub(super) fn compact_fit(&self, window: &Window) -> (usize, f32) {
+    /// How many rows the strips show in this window, and the height at 100% of all but their faders.
+    pub(super) fn fit(&self, window: &Window) -> (usize, f32) {
         let slots = self.vm.strips.iter().map(|s| s.slots_shown).max().unwrap_or(1);
-        compact_rows(f32::from(window.viewport_size().height) / zoom(window), slots)
+        let channels = self.vm.strips.iter().map(|s| s.channels.len()).max().unwrap_or(0);
+        let height = f32::from(window.viewport_size().height) / zoom(window);
+        fit_rows(height, compact(window), slots, channels)
     }
 
     #[allow(clippy::too_many_arguments)] // one overlay
@@ -535,13 +566,13 @@ impl MixerWindow {
             let list = deferred(anchored().snap_to_window_with_margin(px(8.)).child(list));
             mid = mid.child(div().h_0().mt(gpui::rems(-4. / 16.)).child(list));
         }
-        if show.rest && !s.channels.is_empty() {
+        if show.channels && !s.channels.is_empty() {
             mid = mid.child(channel_chips(s, self.vm.taking, this));
         }
-        if show.rest && s.daw {
+        if show.settings && s.daw {
             mid = mid.child(self.daw_help(s, i));
         }
-        if show.rest && s.can_low_latency {
+        if show.latency && s.can_low_latency {
             let lamp = lamp(
                 ("ll", id.0),
                 format!("Input {n} low latency"),
@@ -560,7 +591,7 @@ impl MixerWindow {
             mid = mid.child(take_locked(lamp, self.vm.taking, click));
         }
         // its track, and Direct for a lone plain mic (today's chip where the readout was)
-        if show.rest {
+        if show.track {
             mid = mid.child(
                 div()
                     .flex()
@@ -614,18 +645,22 @@ impl MixerWindow {
         }
 
         // the processing well: Trim and (mic strips) Gate, each an LED and a value that opens the settings (a compact
-        // strip has room for Gate and Noise, the others are in its settings); Trim
-        // goes red saying Clipping while the interface clips before it (its popover says what to turn down)
-        if show.noise || show.rest {
+        // strip has room for Gate and Noise); Trim goes red saying Clipping while the interface clips before it (its
+        // popover says what to turn down). The settings have their own slider, switch and chips, so only Auto there.
+        let strip = !show.settings && show.noise;
+        let all = strip && show.all_values;
+        let auto = if show.settings { show.all_values } else { all };
+        if strip || auto {
             let clip = self.clipping(id, Instant::now());
             let hot = !clip && self.hot(id, Instant::now());
             let trim = if clip { "Clipping" } else { s.trim_text.as_str() };
             let mut well = div()
                 .debug_selector(move || format!("well-{}", id.0))
                 .flex()
+                .flex_wrap() // four go two by two
                 .gap(px(1.));
             // (an input with no gate keeps Trim on a compact strip: it's all its well has)
-            if show.rest || s.gate.is_none() {
+            if all || (strip && s.gate.is_none()) {
                 well = well.child(
                     set_slot(
                         ("trim", id.0),
@@ -639,7 +674,7 @@ impl MixerWindow {
                     .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
                 );
             }
-            if let Some(g) = s.gate.as_ref().filter(|_| show.noise) {
+            if let Some(g) = s.gate.as_ref().filter(|_| strip) {
                 well = well.child(
                     set_slot(
                         ("gate", id.0),
@@ -651,7 +686,7 @@ impl MixerWindow {
                     .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
                 );
             }
-            if let Some(g) = s.gate.as_ref().filter(|_| show.rest) {
+            if let Some(g) = s.gate.as_ref().filter(|_| auto) {
                 // Auto level: a toggle right here, showing the gain it applies now
                 let on = g.auto_level;
                 let db = if on {
@@ -688,7 +723,7 @@ impl MixerWindow {
                     .on_click(sends(this, C::AutoLevel { strip: id, on: !on })),
                 );
             }
-            if let Some(g) = s.gate.as_ref().filter(|_| show.noise) {
+            if let Some(g) = s.gate.as_ref().filter(|_| strip) {
                 let (value, short) = match g.noise {
                     NoiseMode::Off => ("off", "Off"),
                     NoiseMode::Standard => ("Standard", "Std"),
@@ -706,7 +741,7 @@ impl MixerWindow {
                 );
             }
             // a Low latency strip's buffer and how late you hear yourself, as slots (today's); their chips in settings
-            if let Some(d) = s.device.as_ref().filter(|_| s.low_latency && show.rest) {
+            if let Some(d) = s.device.as_ref().filter(|_| s.low_latency && all) {
                 well = well
                     .child(
                         set_slot(
@@ -751,16 +786,6 @@ impl MixerWindow {
                     slot: slot.index,
                 };
                 rack = rack.child(self.slot_row(s, slot, at, this, cx));
-                // why it's red: a crash or a failed load changes the sound
-                if let Some(p) = &slot.problem {
-                    rack = rack.child(
-                        div()
-                            .text_size(gpui::rems(10. / 16.))
-                            .text_color(rgb(look::ink(RED)))
-                            .line_clamp(2)
-                            .child(p.clone()),
-                    );
-                }
                 match self.open {
                     Some(Open::Actions(o)) if o == at => {
                         rack = rack.child(actions(slot, at, n, this, &self.focus.first));
@@ -771,20 +796,32 @@ impl MixerWindow {
             }
             // the lower half sits on the strip's foot, so every fader lines up whatever each rack holds
             mid = mid.child(rack);
-            if let Some(t) = &s.status {
-                mid = mid.child(
-                    div()
-                        .id(("rack-status", id.0))
-                        .role(Role::Status)
-                        .aria_label(format!("Input {n}: {t}"))
-                        .text_size(gpui::rems(10. / 16.))
-                        .text_color(rgb(pal().muted))
-                        .child(t.clone()),
-                );
+        }
+        if show.say {
+            mid = mid.children(self.say_line(s, i, cx));
+        }
+        if !show.settings {
+            return mid;
+        }
+        // why a slot is red: a crash or a failed load changes the sound
+        for slot in s.slots.iter().take(s.slots_shown) {
+            if let Some(p) = &slot.problem {
+                mid = mid.child(notice(("slot-problem", n * 100 + slot.index), RED, p.clone()));
             }
         }
-        if !show.rest {
-            return mid;
+        if let Some(t) = &s.status {
+            mid = mid.child(
+                div()
+                    .id(("rack-status", id.0))
+                    .role(Role::Status)
+                    .aria_label(format!("Input {n}: {t}"))
+                    .text_size(gpui::rems(10. / 16.))
+                    .text_color(rgb(pal().muted))
+                    .child(t.clone()),
+            );
+        }
+        if s.lone {
+            mid = mid.child(notice(("lone", n), pal().muted, LONE.into()));
         }
         if let Some(note) = &s.note {
             mid = mid.child(
@@ -817,6 +854,48 @@ impl MixerWindow {
                 );
         }
         mid
+    }
+
+    /// The one line a strip has room for: what matters most of what it has to say. A press opens the settings,
+    /// where all of it is.
+    fn say_line(&self, s: &StripVm, i: usize, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        let (id, n) = (s.id, s.number);
+        let device = s.device.as_ref();
+        let heard = self.meters.get(i).is_some_and(|m| m.max_db > -50.0);
+        let slot = s.slots.iter().take(s.slots_shown).find_map(|x| x.problem.clone());
+        let muted = (s.low_latency && s.mute).then(|| if s.send { MUTED } else { MUTED_AND_OFF }.to_owned());
+        let warn = (s.note.clone())
+            .or_else(|| device.and_then(|d| d.problem.clone()))
+            .or(muted)
+            .or(slot)
+            .or_else(|| s.hear_warning.clone())
+            .or_else(|| device.and_then(|d| d.buffer_note.clone()))
+            .or_else(|| (s.daw && !heard).then(|| "Press play in your DAW…".to_owned()));
+        let color = if warn.is_some() { look::ink(AMBER) } else { pal().muted };
+        let text = warn
+            .or_else(|| s.status.clone())
+            .or_else(|| s.daw.then(|| "Your DAW comes through\u{a0}✓".to_owned()))
+            .or_else(|| device.map(|d| d.text.clone()).filter(|t| !t.is_empty()))?;
+        Some(
+            div()
+                .id(("say", id.0))
+                .role(Role::Button)
+                .aria_label(format!("Input {n}: {text}"))
+                .focusable()
+                .tab_stop(true)
+                .map(focus_ring)
+                .flex_none()
+                .truncate()
+                .text_size(gpui::rems(11. / 16.))
+                .text_color(rgb(color))
+                .child(text.clone())
+                .tooltip(crate::widgets::tooltip::tip(text))
+                .on_click(cx.listener(move |m, _, _, cx| {
+                    if m.open != Some(Open::Settings(id)) {
+                        m.open_settings(id, cx);
+                    }
+                })),
+        )
     }
 
     fn pan(s: &StripVm, this: &WeakEntity<MixerWindow>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -1157,7 +1236,7 @@ impl MixerWindow {
             });
         }
         // a compact strip has no room for its ×
-        if hidden.rest && s.removable && !self.vm.taking {
+        if compact(window) && s.removable && !self.vm.taking {
             p = p.child(
                 chip(("remove-in", id.0), format!("Remove input {n}"), "Remove input".into())
                     .on_click(sends(this, C::Remove(id))),
@@ -1948,12 +2027,13 @@ fn set_slot(
         .tab_stop(true)
         .map(focus_ring)
         .flex_auto() // by their words: "Noise" is wider than "Gate"
-        .min_w(px(0.))
+        .min_w(gpui::rems(46. / 16.))
         .overflow_hidden()
         .whitespace_nowrap()
         .flex()
         .flex_col()
-        .p(gpui::rems(1. / 16.))
+        .px(gpui::rems(4. / 16.))
+        .py(gpui::rems(2. / 16.))
         .bg(rgb(pal().bg))
         .text_size(gpui::rems(10. / 16.))
         .child(
