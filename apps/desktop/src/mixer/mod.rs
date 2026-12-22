@@ -852,7 +852,7 @@ impl Render for MixerWindow {
                 .children(song)
                 .child(add);
             mixer.child(console(
-                self.grows(),
+                self.grows(window),
                 compact,
                 crate::widgets::scroll_tracked("lane-bar", &self.lane, lane),
                 self.render_master(

@@ -476,7 +476,7 @@ impl JamView {
         self.open_menu("Insert", p, items, w, cx);
     }
 
-    fn slot_items(&self, at: SlotAt, cx: &mut Context<Self>) -> Vec<MenuItem> {
+    pub(super) fn slot_items(&self, at: SlotAt, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let me = cx.weak_entity();
         let send: crate::mixer::SendTo = std::rc::Rc::new(move |cmd, cx| {
             me.update(cx, |s, _| s.player.mixer(cmd)).ok();
