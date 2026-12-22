@@ -8,6 +8,8 @@
   import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
   import Gifs from './Gifs.svelte';
+  import Sticker from './Sticker.svelte';
+  import { stickerOf } from './stickers.js';
   import Rich from './Rich.svelte';
   import EmojiPicker from './EmojiPicker.svelte';
   import Player from './Player.svelte';
@@ -410,6 +412,7 @@
   {#if channel?.topic}<p class="topic">{channel.topic}</p>{/if}
   <ol class="messages" bind:this={list}>
     {#each messages as m (m.key)}
+      {@const sticker = stickerOf(m, core.chat.stickers)}
       {@const g = gifOf(m.text)}
       <li
         class="msg"
@@ -425,7 +428,9 @@
         </div>
         {#if m.reply}<blockquote class="quote"><b>{m.reply.name}</b> {m.reply.text}</blockquote>{/if}
         {#if m.fwd}<p class="fwd">Forwarded from {m.fwd.name}</p>{/if}
-        {#if g}
+        {#if sticker}
+          <Sticker {sticker} />
+        {:else if g}
           <img class="pic gif" src={g.src} width={g.w} height={g.h} alt={g.q ? `GIF: ${g.q}` : 'GIF'} loading="lazy" referrerpolicy="no-referrer" />
         {:else if m.text && !m.file && (!m.riff || m.edited)}<div class="text"><Rich text={m.text} />{#if m.edited}<span class="edited"> (edited)</span>{/if}</div>{/if}
         {#if m.image && /^data:image\/(jpeg|gif);/.test(m.image.src)}

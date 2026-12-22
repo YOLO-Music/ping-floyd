@@ -15,6 +15,10 @@ import type { Sound } from "./Sound";
  */
 export type FullWelcome = { v: number, id: MemberId, resume?: string, resumed?: boolean, channels: Array<string>, topics: { [key in string]: string }, voiceChannels?: Array<string>, history: { [key in string]: Array<ChatMessage> }, mine?: Array<MsgId>, pics: { [key in string]: string }, profiles: { [key in string]: Profile }, board: Array<Sound>, emoji: Array<Emoji>, 
 /**
+ * The room stickers' names (#623); `None` from a server that has none to offer.
+ */
+stickers?: Array<string>, 
+/**
  * The display name an admin gave the room (#621); none: the address shows.
  */
 roomName?: string, 

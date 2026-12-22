@@ -9,6 +9,7 @@ use gpui::{
 use pf_core::Command;
 use pf_proto::Search;
 
+use super::stickers::{link_picture, picker_tabs, send_tile};
 use super::{Shell, pal};
 use crate::widgets::TextInput;
 use crate::widgets::a11y::focus_ring;
@@ -23,6 +24,27 @@ fn encode(s: &str) -> String {
         }
         out
     })
+}
+
+/// A KLIPY sticker's message: its link marked so it shows as one (pf-core `chat/sticker.rs`).
+fn as_sticker(link: &str) -> String {
+    format!("{link}{}st=1", if link.contains('?') { '&' } else { '?' })
+}
+
+fn ask_gifs(s: &mut Shell, q: String) {
+    s.send_command(Command::Gifs {
+        q,
+        pos: None,
+        stickers: false,
+    });
+}
+
+fn ask_stickers(s: &mut Shell, q: String) {
+    s.send_command(Command::Gifs {
+        q,
+        pos: None,
+        stickers: true,
+    });
 }
 
 /// A GIF's message: its link with the size and the search it came from, as today's picker sends it.
@@ -142,27 +164,35 @@ impl Shell {
         window.focus(&input.focus_handle(cx), cx);
     }
 
-    /// The composer's GIF button: trending first, then what's typed; a pick sends its link to the open channel.
-    pub(super) fn gif_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The composer's GIF button: trending first, then what's typed; a pick sends its link to the open channel. Its
+    /// Stickers tab (#623) lists the room's stickers over KLIPY's.
+    pub(super) fn gif_dialog(&mut self, stickers: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(channel) = self.chat.channels.get(self.channel).map(|c| c.name.clone()) else {
             return;
         };
         self.send_command(Command::Gifs {
             q: String::new(),
             pos: None,
+            stickers,
         });
-        let input = Self::ask_box(
-            "Search GIFs",
-            "Search GIFs",
-            |s, q| s.send_command(Command::Gifs { q, pos: None }),
-            cx,
-        );
+        let what = if stickers { "Search stickers" } else { "Search GIFs" };
+        let input = Self::ask_box(what, what, if stickers { ask_stickers } else { ask_gifs }, cx);
         let field = input.clone();
         self.open_modal(
-            "GIFs",
+            if stickers { "Stickers" } else { "GIFs" },
             move |s, _, cx| {
-                let col = div().flex().flex_col().gap_2().child(field.clone());
-                let Some(g) = s.chat.gifs.clone() else {
+                let mut col = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(picker_tabs(stickers, cx))
+                    .child(field.clone());
+                let g = s.chat.gifs.clone().filter(|g| g.stickers == stickers);
+                if stickers {
+                    let typed = g.as_ref().map_or("", |g| g.q.as_str());
+                    col = col.children(s.room_sticker_tiles(&channel, typed, cx));
+                }
+                let Some(g) = g else {
                     return col.into_any_element();
                 };
                 if let Some(e) = g.error {
@@ -178,7 +208,11 @@ impl Shell {
                         .into_any_element();
                 }
                 if g.results.is_empty() {
-                    let say = if g.loading { "Looking…" } else { "No GIFs found." };
+                    let say = match (g.loading, stickers) {
+                        (true, _) => "Looking…",
+                        (false, true) => "No stickers found.",
+                        (false, false) => "No GIFs found.",
+                    };
                     return col
                         .child(div().text_color(rgb(pal().muted)).child(say))
                         .into_any_element();
@@ -187,6 +221,12 @@ impl Shell {
                 let mut grid = div().flex().flex_wrap().gap_2();
                 for (i, r) in g.results.iter().enumerate() {
                     let (text, ch) = (gif_text(&r.url, r.w, r.h, &g.q), channel.clone());
+                    if stickers {
+                        let label = format!("Send sticker: {}", r.title);
+                        let picture = link_picture(&rich, &r.preview, cx);
+                        grid = grid.child(send_tile(("gif", i), label, picture, ch, as_sticker(&text), cx));
+                        continue;
+                    }
                     let thumb = rich.update(cx, |rich, cx| rich.thumb(&r.preview, 128., 96., cx));
                     grid = grid.child(
                         focus_ring(

@@ -113,6 +113,7 @@ A full welcome (`createRoom().welcome` in room-core.ts):
 | `profiles` | `{id: profile}` | the members' profiles |
 | `board` | `{name, url}[]` | the soundboard |
 | `emoji` | `{name, pic}[]` | the room emoji |
+| `stickers` | `string[]` | the room stickers' names (#623); pictures are asked for. Room server and pf-relay only |
 | `jams` | `jamList` items `{id, name, bpm, beats, by, ts, changed, trackCount}` | the jam room's songs |
 | `jamKey` | string (uuid) | lets this socket download the room's audio over HTTP while it's connected |
 | `open` | `true`, or absent | anyone may join without the password (#483) |
@@ -225,12 +226,13 @@ Every message below needs a joined socket. "Ration" names the rules.ts `LIMITS` 
 | `sounds` | `q` (plain, 50) | anyone | `{t:'sounds', q, results \| error}` (MyInstants, `searchSounds`; cached 30 min) | `LIMITS.sounds` (10 a minute) per address and `LIMITS.roomSearch` per room, exempt |
 | `board` | `do: 'add' \| 'remove'`, `name` (1 to 40), `url` (a MyInstants MP3, `soundOf`) | anyone | `{t:'board', sounds}` to everyone; at most `BOARD_MAX` (48) | `LIMITS.board` (5 per 10 s), exempt |
 | `emoji` | `do: 'add' \| 'remove'`, `name` (`[a-z0-9_]{2,32}`), `pic` (a PNG or GIF data URL up to `EMOJI_PIC_MAX`, 8192) | admins | `{t:'emoji', emoji}` to everyone; at most `EMOJI_MAX` (50) | `LIMITS.emoji` (5 per 10 s), exempt |
+| `sticker` | `do: 'add' \| 'remove' \| 'get'`, `name` (`[a-z0-9_]{2,32}`), `pic` (add: a PNG, WebP or GIF data URL, at most 320 px a side and 256 KB) | add, remove: admins; get: anyone | add, remove: `{t:'stickers', stickers}` to everyone (at most 30); get: `{t:'sticker', name, pic}` to the asker. A sticker message is plain text `[sticker: name]`, or a KLIPY link with `st=1` (#623) | add, remove: `LIMITS.emoji`; get: `LIMITS.stickerGet` (120 a minute, over it dropped) |
 | `event` | `do: 'add'` with `title` (plain, `EVENTS.TITLE`, 80), `when` (ms, within a year), `voice?`; `do: 'rsvp'` with `id, going: boolean`; `do: 'delete'` with `id` | anyone; delete: its maker or an admin | `{t:'events', events, mine}` to each member (its own `mine`; never a `byKey`); at most `EVENTS.MAX` (20), `EVENTS.GOING` (50) going | `LIMITS.event` (10 per 10 s), exempt |
 
 ### Room server extras
 | `t` | Fields | Reply |
 |---|---|---|
-| `gifs` | `q` (plain, 50), `pos?` (plain, 200) | **worker:** `{t:'gifs', q, pos, results ...}` or `{t:'gifs', q, pos, error}` (KLIPY, server/previews.js `searchGifs`; `LIMITS.gifs` per address and `LIMITS.roomSearch`). **Host:** `{t:'gifs', q, error}` "GIF search works in rooms on the room server. ..." |
+| `gifs` | `q` (plain, 50), `pos?` (plain, 200), `stickers?` (true: KLIPY stickers; the answer says `stickers: true`) | **worker:** `{t:'gifs', q, pos, results ...}` or `{t:'gifs', q, pos, error}` (KLIPY, server/previews.js `searchGifs`; `LIMITS.gifs` per address and `LIMITS.roomSearch`). **Host:** `{t:'gifs', q, error}` "GIF search works in rooms on the room server. ..." |
 | `preview` | `url` (at most 500) | **worker:** `{t:'preview', url, ...}` (server/previews.js `fetchPreview`; `PREVIEW_PER_MINUTE` per address, `GIF_PAGES_ROOM` per room) or `{t:'preview', url, error}`. **Host:** `{t:'preview', url, error: 'Link previews work in rooms on the room server.'}` |
 | `grant` | `who` (`a:<id>` or `g:<16 hex>`) | **worker:** an admin, or (while `invites` is `members`) a member with a grant, gives that `who` access (#544); `GRANTS` (20) a day per giver; notice. **Host:** notice "A hosted room uses its password: share it to invite someone." |
 | `drive` | `do: 'status'` (anyone), `'link' \| 'unlink'` (admins) | **worker:** `{t:'drive', linked, email?, error?}`, or for link `{t:'drive', url}` (Google's consent page: open it only after the user asked). **Host:** no answer |

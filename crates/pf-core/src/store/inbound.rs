@@ -181,11 +181,17 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 }
             }
             ServerMsg::Gifs(a) => {
-                if let Some(g) = self.chat.gifs.as_mut().filter(|g| g.q == a.q) {
+                // an older server ignores `stickers` and answers GIFs: never show those as stickers
+                let is = a.stickers == Some(true);
+                if let Some(g) = self.chat.gifs.as_mut().filter(|g| g.q == a.q && (g.stickers || !is)) {
                     g.loading = false;
-                    g.results.extend(a.results.unwrap_or_default());
-                    g.next = a.next;
-                    g.error = a.error;
+                    if g.stickers && !is {
+                        g.error = Some("This server can't search stickers yet.".into());
+                    } else {
+                        g.results.extend(a.results.unwrap_or_default());
+                        g.next = a.next;
+                        g.error = a.error;
+                    }
                 }
             }
             ServerMsg::Preview(a) => {
@@ -204,6 +210,8 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.jam.list(jams);
             }
             ServerMsg::Emoji { emoji } => self.chat.emoji = emoji,
+            ServerMsg::Stickers { stickers } => self.change_stickers(stickers),
+            ServerMsg::Sticker { name, pic } => self.sticker_pic(&name, &pic),
             ServerMsg::Events { events, mine } => {
                 self.schedule.set(events, mine);
                 self.paint_schedule();
@@ -408,6 +416,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.set_channels(&f.channels, &f.topics);
         self.history(f.history, true);
         self.chat.emoji = f.emoji;
+        self.set_stickers(f.stickers);
         // ids are the welcome's keys; one that isn't a number is no member of ours
         let by_id = |k: String| k.parse().ok().map(MemberId);
         self.pics

@@ -4,17 +4,27 @@
   // and search as hints (?ww= &hh= &gq=), which Chat draws as the GIF.
   import { core, send } from './core.svelte.js';
   import Sheet from './Sheet.svelte';
+  import Sticker from './Sticker.svelte';
 
   let { onpick, onclose } = $props();
   let q = $state('');
-  const gifs = $derived(core.chat.gifs);
+  let stickers = $state(false); // the Stickers tab (#623): the room's own over KLIPY's
+  const gifs = $derived(core.chat.gifs?.stickers === stickers ? core.chat.gifs : null);
+  const own = $derived(stickers ? (core.chat.stickers ?? []).filter((s) => s.name.includes(q.trim().toLowerCase())) : []);
+  const search = (q, pos = null) => send('gifs', { q, pos, stickers });
+  function tab(want) {
+    clearTimeout(timer);
+    stickers = want;
+    q = '';
+    search('');
+  }
   let timer;
 
-  send('gifs', { q: '', pos: null });
+  send('gifs', { q: '', pos: null, stickers: false });
   $effect(() => () => clearTimeout(timer)); // closed mid-typing: no search (they're rationed)
   function oninput() {
     clearTimeout(timer);
-    timer = setTimeout(() => send('gifs', { q: q.trim(), pos: null }), 400);
+    timer = setTimeout(() => search(q.trim()), 400);
   }
   function pick(r) {
     let link = r.url;
@@ -25,18 +35,30 @@
         u.searchParams.set('hh', r.h);
       }
       if (gifs?.q) u.searchParams.set('gq', gifs.q);
+      if (stickers) u.searchParams.set('st', '1');
       link = u.href;
     } catch {}
     onpick(link);
   }
 </script>
 
-<Sheet label="GIFs" {onclose}>
-  <form class="search" onsubmit={(e) => (e.preventDefault(), clearTimeout(timer), send('gifs', { q: q.trim(), pos: null }))}>
-    <input bind:value={q} {oninput} placeholder="Search GIFs" aria-label="Search GIFs" enterkeyhint="search" />
+<Sheet label={stickers ? 'Stickers' : 'GIFs'} {onclose}>
+  <div class="segment">
+    <button type="button" aria-pressed={!stickers} onclick={() => tab(false)}>GIFs</button>
+    <button type="button" aria-pressed={stickers} onclick={() => tab(true)}>Stickers</button>
+  </div>
+  <form class="search" onsubmit={(e) => (e.preventDefault(), clearTimeout(timer), search(q.trim()))}>
+    <input bind:value={q} {oninput} placeholder={stickers ? 'Search stickers' : 'Search GIFs'} aria-label={stickers ? 'Search stickers' : 'Search GIFs'} enterkeyhint="search" />
   </form>
+  {#if own.length}
+    <div class="gif-grid">
+      {#each own as s (s.name)}
+        <button class="gif-pick" aria-label={`Sticker: ${s.name}`} title={s.name} onclick={() => onpick(`[sticker: ${s.name}]`)}><Sticker sticker={s} size={96} /></button>
+      {/each}
+    </div>
+  {/if}
   {#if gifs?.error}<p class="empty" role="status">{gifs.error}</p>{/if}
-  {#if gifs && !gifs.loading && !gifs.error && !gifs.results.length}<p class="empty">No GIFs found.</p>{/if}
+  {#if gifs && !gifs.loading && !gifs.error && !gifs.results.length}<p class="empty">No {stickers ? 'stickers' : 'GIFs'} found.</p>{/if}
   <div class="gif-grid">
     {#each gifs?.results ?? [] as r}
       <button class="gif-pick" aria-label={r.title || 'GIF'} title={r.title || 'GIF'} onclick={() => pick(r)}>
@@ -46,6 +68,6 @@
   </div>
   {#if gifs?.loading}<p class="empty">Searching…</p>{/if}
   {#if gifs?.next && !gifs.loading}
-    <button class="more-gifs" onclick={() => send('gifs', { q: gifs.q, pos: gifs.next })}>More GIFs</button>
+    <button class="more-gifs" onclick={() => search(gifs.q, gifs.next)}>More {stickers ? 'stickers' : 'GIFs'}</button>
   {/if}
 </Sheet>

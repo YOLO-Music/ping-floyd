@@ -280,8 +280,19 @@ pub struct ChatVm {
     pub previews: BTreeMap<String, PreviewVm>,
     /// The room's own emoji (`:name:` and its picture), from the welcome and each change.
     pub emoji: Vec<pf_proto::Emoji>,
+    /// The room's stickers (#623); `None` in a room that has none to offer. A picture is filled in once asked for
+    /// (`Command::Sticker`).
+    pub stickers: Option<Vec<StickerVm>>,
 }
 revised!(ChatVm);
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StickerVm {
+    pub name: String,
+    /// A PNG, GIF or WebP data URL.
+    pub pic: Option<std::sync::Arc<str>>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -296,6 +307,8 @@ pub struct SearchVm {
 #[serde(rename_all = "camelCase")]
 pub struct GifsVm {
     pub q: String,
+    /// The Stickers tab's search.
+    pub stickers: bool,
     pub loading: bool,
     pub results: Vec<GifResult>,
     /// Pass it back as `pos` for the next 50.

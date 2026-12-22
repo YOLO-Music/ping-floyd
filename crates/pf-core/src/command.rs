@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use pf_proto::{
-    AdminReq, BoardReq, DriveReq, EmojiReq, MemberId, MsgId, Presence, Profile, Reply, Search, Signal, Src,
+    AdminReq, BoardReq, DriveReq, EmojiReq, MemberId, MsgId, Presence, Profile, Reply, Search, Signal, Src, StickerReq,
 };
 
 use crate::call::{AudioQuality, Ears, VoiceBuffer};
@@ -160,7 +160,12 @@ pub enum Command {
     Gifs {
         q: String,
         pos: Option<String>,
+        /// KLIPY stickers instead.
+        #[serde(default)]
+        stickers: bool,
     },
+    /// A room sticker's picture, or (admins) adding or removing one.
+    Sticker(StickerReq),
     /// Ask for a link's preview card, once per URL per session.
     Preview {
         url: String,

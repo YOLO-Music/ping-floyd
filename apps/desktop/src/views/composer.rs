@@ -590,7 +590,7 @@ impl Shell {
         let gif = box_btn("gif-btn", "GIF", false)
             .font_weight(gpui::FontWeight::BOLD)
             .child("GIF")
-            .on_click(cx.listener(|s, _, w, cx| s.gif_dialog(w, cx)));
+            .on_click(cx.listener(|s, _, w, cx| s.gif_dialog(false, w, cx)));
         let aa = box_btn("aa", "Formatting", self.compose.bar)
             .font_weight(gpui::FontWeight::BOLD)
             .child("Aa")

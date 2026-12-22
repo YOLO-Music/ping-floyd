@@ -40,6 +40,7 @@ impl Room {
             "profile" => self.profile(id, msg),
             "board" => self.board_msg(id, msg),
             "emoji" => self.emoji_msg(id, msg),
+            "sticker" => self.sticker_msg(id, msg),
             "event" => self.event(id, msg),
             "chat" => self.chat(id, msg),
             "forward" => self.forward(id, msg),
@@ -50,13 +51,19 @@ impl Room {
             "admin" => self.admin(id, msg),
             "jam" => self.jam(id, msg),
             "grant" => self.notice(id, HOSTED_ACCESS, None),
-            "gifs" => self.send(
-                id,
-                &json!({"t": "gifs", "q": str_of(msg.get("q")), "error": "GIF search works in rooms on the room server. Pasted GIF links still show."}),
-            ),
+            "gifs" => {
+                let mut v = json!({"t": "gifs", "q": str_of(msg.get("q")), "error": "GIF search works in rooms on the room server. Pasted GIF links still show."});
+                if msg.get("stickers") == Some(&Value::Bool(true)) {
+                    v["stickers"] = true.into();
+                }
+                self.send(id, &v);
+            }
             "preview" => {
                 let url: String = str_of(msg.get("url")).chars().take(500).collect();
-                self.send(id, &json!({"t": "preview", "url": url, "error": "Link previews work in rooms on the room server."}));
+                self.send(
+                    id,
+                    &json!({"t": "preview", "url": url, "error": "Link previews work in rooms on the room server."}),
+                );
             }
             _ => {}
         }

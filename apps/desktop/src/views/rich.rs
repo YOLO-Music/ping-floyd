@@ -59,7 +59,7 @@ pub(crate) struct Rich {
     copied: Option<String>,
     pub(crate) viewer: Option<Viewer>,
     pub(crate) focus: FocusHandle,
-    commands: mpsc::UnboundedSender<Command>,
+    pub(super) commands: mpsc::UnboundedSender<Command>,
     /// The shell, for `pf:` links (open a channel, jump to a message).
     shell: WeakEntity<Shell>,
 }
@@ -89,7 +89,7 @@ impl Rich {
         }
     }
 
-    fn want(&mut self, src: &str, cx: &mut Context<Self>) {
+    pub(super) fn want(&mut self, src: &str, cx: &mut Context<Self>) {
         self.images.want(src, cx, |r: &mut Self| &mut r.images);
     }
 
@@ -170,6 +170,9 @@ impl Rich {
         this: &WeakEntity<Self>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(sticker) = self.sticker(m, ctx.chat, cx) {
+            return sticker;
+        }
         let pics: Vec<(Pic, Shown)> = media::pics_of(&m.text, m.image.as_ref())
             .into_iter()
             .map(|p| {

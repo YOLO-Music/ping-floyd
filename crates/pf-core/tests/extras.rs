@@ -645,6 +645,7 @@ async fn forward_search_gifs_and_previews_go_out_and_their_answers_show() {
         .send(Command::Gifs {
             q: "cat".into(),
             pos: None,
+            stickers: false,
         })
         .unwrap();
     assert_eq!(next_json(&mut s).await, json!({"t":"gifs","q":"cat"}));
@@ -666,6 +667,7 @@ async fn forward_search_gifs_and_previews_go_out_and_their_answers_show() {
         .send(Command::Gifs {
             q: "cat".into(),
             pos: g.next,
+            stickers: false,
         })
         .unwrap();
     assert_eq!(next_json(&mut s).await, json!({"t":"gifs","q":"cat","pos":"p2"}));
@@ -686,6 +688,7 @@ async fn forward_search_gifs_and_previews_go_out_and_their_answers_show() {
         .send(Command::Gifs {
             q: " Test ".into(),
             pos: None,
+            stickers: false,
         })
         .unwrap();
     assert_eq!(next_json(&mut s).await, json!({"t":"gifs","q":"test"}));
@@ -1317,4 +1320,60 @@ async fn what_our_other_device_sent_is_ours_and_never_unread() {
         .clone();
     assert!(c.messages[1].mine && !c.messages[2].mine);
     assert_eq!(c.unread, 1, "only bob's");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stickers_picture_is_asked_for_once_and_gifs_are_never_shown_as_stickers() {
+    let (mut core, mut s) = joined(None).await;
+    let say = |s: &ServerEnd, v: Value| s.to_client.send(v.to_string()).unwrap();
+    say(&s, json!({"t":"stickers","stickers":["cat","dog"]}));
+    core.chat
+        .wait_for(|c| c.stickers.as_ref().is_some_and(|v| v.len() == 2))
+        .await
+        .unwrap();
+    let get = |name: &str| Command::Sticker(pf_proto::StickerReq::Get { name: name.into() });
+    for name in ["cat", "cat", "gone", "dog"] {
+        core.commands.send(get(name)).unwrap();
+    }
+    assert_eq!(next_json(&mut s).await, json!({"t":"sticker","do":"get","name":"cat"}));
+    assert_eq!(next_json(&mut s).await, json!({"t":"sticker","do":"get","name":"dog"}));
+    say(
+        &s,
+        json!({"t":"sticker","name":"cat","pic":"data:image/png;base64,AAAA"}),
+    );
+    say(
+        &s,
+        json!({"t":"sticker","name":"dog","pic":"https://example.com/track.png"}),
+    );
+    say(&s, json!({"t":"stickers","stickers":["cat"]}));
+    let c = core
+        .chat
+        .wait_for(|c| c.stickers.as_ref().is_some_and(|v| v.len() == 1))
+        .await
+        .unwrap()
+        .clone();
+    assert_eq!(
+        c.stickers.unwrap()[0].pic.as_deref(),
+        Some("data:image/png;base64,AAAA")
+    );
+
+    core.commands
+        .send(Command::Gifs {
+            q: "cat".into(),
+            pos: None,
+            stickers: true,
+        })
+        .unwrap();
+    assert_eq!(next_json(&mut s).await, json!({"t":"gifs","q":"cat","stickers":true}));
+    let gif = json!({"title":"a","preview":"https://p/1","url":"https://u/1"});
+    say(&s, json!({"t":"gifs","q":"cat","results":[gif]})); // an older server: GIFs
+    let g = core
+        .chat
+        .wait_for(|c| c.gifs.as_ref().is_some_and(|g| !g.loading))
+        .await
+        .unwrap()
+        .gifs
+        .clone()
+        .unwrap();
+    assert!(g.results.is_empty() && g.error.is_some());
 }

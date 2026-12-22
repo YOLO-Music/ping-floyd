@@ -1,4 +1,5 @@
 [
   {"t":"gifs","q":"cat","pos":"","results":[{"title":"cat","preview":"https://static.klipy.com/p.gif","url":"https://static.klipy.com/g.gif","w":200,"h":150}],"next":"tok"},
-  {"t":"gifs","q":"cat","error":"GIF search works in rooms on the room server."}
+  {"t":"gifs","q":"cat","error":"GIF search works in rooms on the room server."},
+  {"t":"gifs","q":"cat","stickers":true,"results":[]}
 ]

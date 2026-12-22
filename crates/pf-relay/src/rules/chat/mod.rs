@@ -10,6 +10,7 @@ mod events;
 mod history;
 mod limits;
 mod messages;
+mod stickers;
 pub use admin::{
     ChannelChange, Target, TopicChange, admin_error, channel_change, channel_name, open_notice, topic_change, topics_of,
 };
@@ -20,12 +21,13 @@ use limits::lim;
 pub use limits::{
     LIM_AVATAR, LIM_BABYTALK, LIM_BOARD, LIM_CHANGE, LIM_EE, LIM_EMOJI, LIM_EVENT, LIM_JAM_UPLOAD, LIM_JOIN, LIM_LOOK,
     LIM_MAGIC, LIM_MESSAGE, LIM_OPEN, LIM_PROFILE, LIM_RENAME, LIM_RING, LIM_RINGS, LIM_SEARCH, LIM_SIGNAL, LIM_SOUND,
-    LIM_SOUNDS, LIM_STATE, LIM_TIME, LIM_TOGETHER, LIM_TYPING, Limit, limited, lockout_key,
+    LIM_SOUNDS, LIM_STATE, LIM_STICKER_GET, LIM_TIME, LIM_TOGETHER, LIM_TYPING, Limit, limited, lockout_key,
 };
 pub use messages::{
     Baby, Changed, To, chat_entry, dm_entry, forward_entry, is_message_change, message_change, own_message,
     reaction_ok, shown,
 };
+pub use stickers::{is_sticker_text, sticker_change, sticker_of};
 
 pub type Obj = Map<String, Value>;
 
@@ -48,7 +50,7 @@ const PIC_MAX: usize = 100_000;
 const AVATAR_MAX: usize = 40_000;
 pub const TEXT_MAX: usize = 4000;
 const WELCOME_MAX: usize = 8_000_000;
-pub const MESSAGE_MAX: usize = 256 * 1024;
+pub const MESSAGE_MAX: usize = 384 * 1024; // a room sticker's data: URL is up to ~350k characters (#623)
 pub const JOIN_WAIT_MS: u64 = 10_000;
 pub const RESUMES: usize = 500;
 pub const LOCKOUT_TRIES: u32 = 5;

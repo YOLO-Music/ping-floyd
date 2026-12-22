@@ -241,7 +241,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.send(&ClientMsg::Search(q));
     }
 
-    pub(super) fn gifs(&mut self, q: String, pos: Option<String>) {
+    pub(super) fn gifs(&mut self, q: String, pos: Option<String>, stickers: bool) {
         if !self.is_joined() {
             self.event(Event::Notice("Not connected to the room.".into()));
             return;
@@ -250,17 +250,18 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         let q = crate::jam::js::plain(Some(&serde_json::Value::String(q)), 50).to_lowercase();
         // More GIFs keeps what is shown
         let results = match (&pos, self.chat.gifs.take()) {
-            (Some(_), Some(g)) if g.q == q => g.results,
+            (Some(_), Some(g)) if g.q == q && g.stickers == stickers => g.results,
             _ => Vec::new(),
         };
         self.chat.gifs = Some(GifsVm {
             q: q.clone(),
+            stickers,
             loading: true,
             results,
             next: None,
             error: None,
         });
-        self.send(&ClientMsg::Gifs { q, pos });
+        self.send(&ClientMsg::Gifs { q, pos, stickers });
     }
 
     /// Asks once per link per session; a link the room has no card for stays a plain link.

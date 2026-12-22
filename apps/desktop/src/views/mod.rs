@@ -26,6 +26,7 @@ mod settings;
 mod share;
 mod shortcuts;
 mod songs;
+mod stickers;
 mod voice;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
 mod composer;

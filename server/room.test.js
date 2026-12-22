@@ -1234,6 +1234,9 @@ test('GIF search: members only, no key = a clear error; with a key: KLIPY result
     const u = new URL(req.url, 'http://x');
     calls.push(`${u.pathname} ${u.searchParams.get('q') ?? ''} key=${u.searchParams.get('key')}${u.searchParams.has('pos') ? ` pos=${u.searchParams.get('pos')}` : ''}`);
     res.setHeader('Content-Type', 'application/json');
+    // stickers (#623): featured answers `media`, with the transparent formats
+    if (u.searchParams.get('searchfilter') === 'sticker')
+      return res.end(JSON.stringify({ results: [{ title: 'hi', media: { tinywebp_transparent: { url: 'https://static.klipy.com/ii/s.webp', dims: [220, 200] } } }] }));
     res.end(
       JSON.stringify({
         results: [
@@ -1293,6 +1296,9 @@ test('GIF search: members only, no key = a clear error; with a key: KLIPY result
     ws.send(JSON.stringify({ t: 'gifs', q: 'cat', pos: '1' })); // More GIFs: the next page, its own cache entry
     assert.equal((await next('gifs')).pos, '1');
     assert.deepEqual(calls, ['/v2/featured  key=k123', '/v2/search cat key=k123', '/v2/search cat key=k123 pos=1']);
+    ws.send(JSON.stringify({ t: 'gifs', q: '', stickers: true })); // its own cache entry
+    const s = await next('gifs');
+    assert.deepEqual([s.stickers, s.results], [true, [{ title: 'hi', preview: 'https://static.klipy.com/ii/s.webp', url: 'https://static.klipy.com/ii/s.webp', w: 220, h: 200 }]]);
     for (let i = 0; i < 12; i++) ws.send(JSON.stringify({ t: 'gifs', q: `q${i}` }));
     const answers = [];
     for (let i = 0; i < 12; i++) answers.push(await next('gifs'));

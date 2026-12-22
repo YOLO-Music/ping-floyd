@@ -28,6 +28,8 @@ const DIFFERENT = {
   gifs: { host: /works in rooms on the room server/, worker: /isn't set up on this server yet/ },
   // Google Drive is the room server's only (host.ts keeps jam audio on disk): host.ts doesn't answer {t:'drive'}
   drive: { host: false, worker: true },
+  // room stickers and the sticker search tab (#623): today's host has neither
+  stickers: { host: false, relay: true, worker: true },
   // link previews and GIFs from any site's links (#696, #709) are fetched by the room server only; host.ts says so (the link still shows)
   preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' },
   // chat files (#642): the room server stores them (welcome.fileMax, the most it takes); a self-hosted room sends none,
@@ -1083,6 +1085,36 @@ const cases = {
     for (let i = 0; i < 6; i++) b.send({ t: 'board', do: 'add', name: `s${i}`, url: `https://www.myinstants.com/media/sounds/s${i}.mp3` });
     assert.equal((await b.next('notice', 1000))?.text, 'Slow down: too many soundboard changes at once.');
   },
+  'room stickers: admins add and remove them; a welcome lists their names, each picture is asked for; a sticker message stays one': async (s, D) => {
+    if (!D.stickers) return;
+    const [a, b] = await adminAndMember(s);
+    // a PNG's header at w x 1: what a server reads of it
+    const png = (w, extra = 0) => {
+      const b = Buffer.alloc(33 + extra);
+      b.write('\x89PNG\r\n\x1a\n\0\0\0\rIHDR', 'latin1');
+      b.writeUInt32BE(w, 16);
+      b.writeUInt32BE(1, 20);
+      return `data:image/png;base64,${b.toString('base64')}`;
+    };
+    const pic = png(320, 200 * 1024); // past the 256 KB a socket message used to take
+    b.send({ t: 'sticker', do: 'add', name: 'party', pic });
+    assert.equal((await b.next('notice')).text, 'Only room admins can change the room stickers.');
+    for (const bad of [png(321), png(1, 256 * 1024)]) {
+      a.send({ t: 'sticker', do: 'add', name: 'party', pic: bad });
+      assert.match((await a.next('notice')).text, /up to 320 px and 256 KB/);
+    }
+    a.send({ t: 'sticker', do: 'add', name: 'party', pic });
+    assert.deepEqual(await b.next('stickers'), { t: 'stickers', stickers: ['party'] });
+    b.send({ t: 'sticker', do: 'get', name: 'party' });
+    assert.deepEqual(await b.next('sticker'), { t: 'sticker', name: 'party', pic });
+    assert.deepEqual((await member(s, 'carol')).welcome.stickers, ['party']);
+    a.send({ t: 'admin', do: 'babytalk', on: true });
+    await b.next('babytalk');
+    a.send({ t: 'chat', channel: 'general', text: '[sticker: party]' });
+    assert.equal((await b.next('chat')).msg.text, '[sticker: party]');
+    a.send({ t: 'sticker', do: 'remove', name: 'party' });
+    assert.deepEqual(await b.next('stickers'), { t: 'stickers', stickers: [] });
+  },
   'room emoji: admins add and remove them; everyone and joiners get the list; :name: reacts only while the room has it': async (s) => {
     const [a, b] = await adminAndMember(s);
     const pic = 'data:image/png;base64,iVBORw0KGgoAAAA=';
@@ -1345,6 +1377,11 @@ const cases = {
     a.send({ t: 'gifs', q: 'cat' });
     const g = await a.next('gifs');
     assert.ok(g.q === 'cat' && D.gifs.test(g.error), JSON.stringify(g));
+  },
+  "sticker search: the answer says it is one, so an app never takes GIFs for stickers": async (s) => {
+    const a = await member(s, 'alice');
+    a.send({ t: 'gifs', q: 'cat', stickers: true });
+    assert.equal((await a.next('gifs')).stickers, s.backend === 'host' ? undefined : true);
   },
   'Drive status: only the room server answers (DIFFERENT)': async (s, D) => {
     const a = await member(s, 'alice');

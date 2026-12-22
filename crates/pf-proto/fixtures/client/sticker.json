@@ -1,0 +1,5 @@
+[
+  {"t":"sticker","do":"add","name":"party","pic":"data:image/png;base64,AAAA"},
+  {"t":"sticker","do":"remove","name":"party"},
+  {"t":"sticker","do":"get","name":"party"}
+]

@@ -257,6 +257,7 @@ const LIMITS: Record<string, any> = {
   message: { n: 10, ms: 2000, error: 'Slow down: too many messages at once.' }, // DMs; chat on the room server (each its own count)
   rename: { n: 1, ms: 5000, error: 'Wait a few seconds before changing your name again.' },
   change: { n: 10, ms: 2000, error: 'Slow down: too many changes at once.' }, // reactions, edits, deletes, pins
+  stickerGet: { n: 120, ms: 60000 }, // room sticker pictures asked for (#623): 30 a room, each up to 350 kB out
   emoji: { n: 5, ms: 10000, error: 'Slow down: too many emoji changes at once.' }, // room emoji: each is a write of the whole list
   channelRename: { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }, // a rename rewrites up to a channel's whole history
   roomLook: { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }, // the room's name and picture: a write and a broadcast of up to 64 KB
@@ -289,7 +290,7 @@ const LIMITS: Record<string, any> = {
 LIMITS.signup = { n: 5, all: 200, ms: 864e5, error: 'Too many new accounts from here today. Try again tomorrow.' };
 // Both servers: a socket message's most (bigger closes the socket), how long a socket may wait before joining, the newest
 // resume secrets kept, wrong passwords before a lockout and its length
-const MESSAGE_MAX = 256 * 1024;
+const MESSAGE_MAX = 384 * 1024; // a room sticker's data: URL is up to ~350k characters (#623)
 const JOIN_WAIT_MS = 10000;
 const RESUMES = 500;
 const LOCKOUT = { tries: 5, ms: 60000 };
@@ -2054,6 +2055,7 @@ const sentenceEnd = (last) => (last ? /(\p{L})([.!?]+(?=\s|$)|$)/gu : /(\p{L})([
 // ee: the room's /ee phrases, kept as typed like the other effects' phrases. light: only the free sounds (r/l → w, th → d),
 // never longer than the text: what a message gets when the full treatment would pass TEXT_MAX.
 function babyTalk(text, { names = [], ee = [] }: any = {}, light = false) {
+  if (/^\[sticker: [a-z0-9_]{2,32}\]$/.test(text)) return text; // a sticker (#623) stays one
   if (typeof text !== 'string') return text;
   const extra = [...[...names].sort((a, b) => b.length - a.length).map((n) => `@${escapeRe(n)}(?!\\w)`), ...ee.filter((p) => typeof p === 'string' && squeeze(p).length > 1).map(eeSpan)];
   const keep = extra.length ? new RegExp(`${extra.join('|')}|${BABY_KEEP.source}`, 'giu') : BABY_KEEP;

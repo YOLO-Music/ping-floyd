@@ -27,8 +27,8 @@ pub fn chat_entry(msg: &Value, me: &Who, baby: Option<&Baby>) -> Obj {
     let raw = slice_chars(str_of(msg.get("text")), TEXT_MAX);
     let body = match (&poll, baby) {
         (Some(p), _) => text::poll_text(p),
-        (None, Some(b)) => text::baby_talk(&raw, &b.names, &b.ee),
-        (None, None) => raw,
+        (None, Some(b)) if !super::is_sticker_text(&raw) => text::baby_talk(&raw, &b.names, &b.ee),
+        (None, _) => raw,
     };
     let mut o = Obj::new();
     o.insert("channel".into(), str_of(msg.get("channel")).into());
@@ -215,7 +215,9 @@ pub fn message_change(
                 return err("An edit needs some text. Delete the message instead.");
             };
             let cut = slice_chars(txt, TEXT_MAX);
-            let body = baby.map_or(cut.clone(), |b| text::baby_talk(&cut, &b.names, &b.ee));
+            let body = baby
+                .filter(|_| !super::is_sticker_text(&cut))
+                .map_or(cut.clone(), |b| text::baby_talk(&cut, &b.names, &b.ee));
             let mut e = mo.clone();
             e.insert("text".into(), body.into());
             e.insert("edited".into(), true.into());

@@ -32,6 +32,9 @@ pub struct FullWelcome {
     pub profiles: BTreeMap<String, Profile>,
     pub board: Vec<Sound>,
     pub emoji: Vec<Emoji>,
+    /// The room stickers' names (#623); `None` from a server that has none to offer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stickers: Option<Vec<String>>,
     /// The display name an admin gave the room (#621); none: the address shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_name: Option<String>,
@@ -137,6 +140,9 @@ pub struct GifsAnswer {
     pub next: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// These are stickers (#623); an older server ignores the ask and answers GIFs without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stickers: Option<bool>,
 }
 
 /// A link preview as the worker found it.
@@ -360,6 +366,14 @@ pub enum ServerMsg {
     },
     Emoji {
         emoji: Vec<Emoji>,
+    },
+    Stickers {
+        stickers: Vec<String>,
+    },
+    /// One sticker's picture, asked for.
+    Sticker {
+        name: String,
+        pic: String,
     },
     /// The room's display name and picture after a change; an absent one is unset.
     RoomLook {
