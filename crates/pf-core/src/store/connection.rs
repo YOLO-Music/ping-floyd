@@ -1,0 +1,247 @@
+//! The socket to the room: joining and leaving, connecting and reconnecting, and what goes out on it.
+
+use pf_proto::{ClientMsg, Join, Lite, Ms};
+use std::time::Duration;
+
+use crate::Error;
+
+use crate::command::{JoinRequest, RoomUrl};
+
+use super::{CONNECT, Connecting, NO_PROFILE, PING, Sleep, Store};
+use crate::platform::{Clock, Conn, Identity, ReadStore, Socket};
+use crate::vm::{ChatVm, Event, PeopleVm, Phase, Problem, RoomVm};
+
+pub(super) enum Link {
+    Down,
+    Connecting(Connecting),
+    Waiting(Sleep),
+    Up { conn: Conn, ping: Sleep },
+}
+
+pub(super) enum LinkEv {
+    Connected(Result<(Conn, Option<String>), Error>),
+    RetryDue,
+    Frame(Option<String>),
+    Ping,
+}
+
+impl Link {
+    pub(super) async fn next(&mut self) -> LinkEv {
+        match self {
+            Link::Down => std::future::pending().await,
+            Link::Connecting(f) => LinkEv::Connected(f.await),
+            Link::Waiting(f) => {
+                f.await;
+                LinkEv::RetryDue
+            }
+            Link::Up { conn, ping } => tokio::select! {
+                f = conn.rx.recv() => LinkEv::Frame(f),
+                () = ping => LinkEv::Ping,
+            },
+        }
+    }
+}
+
+impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
+    /// A change to a message, a pin list or a vote: refused with a notice while we aren't in the room.
+    pub(super) fn change(&mut self, msg: &ClientMsg) {
+        if self.is_joined() {
+            self.send(msg);
+        } else {
+            self.event(Event::Notice("Not connected to the room.".into()));
+        }
+    }
+
+    pub(super) fn my_name(&self) -> String {
+        self.raw
+            .iter()
+            .find(|m| Some(&m.id) == self.room.me.as_ref())
+            .map_or_else(
+                || self.req.as_ref().map_or_default(|r| r.name.clone()),
+                |m| m.name.clone(),
+            )
+    }
+
+    /// Leaves voice before we go: the room then says `gone`, so friends hang up at once instead of holding a ghost
+    /// of us.
+    pub(super) fn hang_up(&mut self) {
+        if self.voice.take().is_some() {
+            self.send_voice(None);
+        }
+    }
+
+    pub(super) fn join(&mut self, req: JoinRequest) {
+        self.hang_up(); // a switch of rooms (nothing is sent while not connected)
+        self.reset();
+        self.room.phase = Phase::Connecting;
+        self.room.lite = req.lite.is_some();
+        self.reads = self.saved_reads.load(&req.url);
+        self.req = Some(req);
+        self.connect();
+    }
+
+    /// Back to nothing: a leave, or a join to another room.
+    pub(super) fn reset(&mut self) {
+        self.link = Link::Down;
+        self.file_asks.clear();
+        self.ghost_timer = None;
+        self.voice_back = None;
+        self.jam_voice_timer = None;
+        self.deadlines.clear();
+        self.typing.clear();
+        self.outgoing.clear();
+        self.dm_outgoing.clear();
+        self.read_out.clear();
+        self.read_timer = None;
+        self.guessed.clear();
+        self.poll_timer = None;
+        self.poll_floor = 0;
+        self.reads.clear();
+        self.pins_known.clear();
+        self.signed_in = false;
+        self.req = None;
+        self.resume = None;
+        self.reconnecting = 0;
+        self.private = None;
+        self.joined = false;
+        self.raw.clear();
+        self.ghosts.clear();
+        self.mine.clear();
+        self.voice = None;
+        self.mic = None;
+        self.rec_mute = (None, false);
+        self.status = None;
+        self.pics.clear();
+        self.profiles.clear();
+        self.offline.clear();
+        self.accounts = false;
+        self.sent_profile = NO_PROFILE.into();
+        self.profile_timer = None;
+        self.schedule.clear();
+        self.schedule_timer = None;
+        self.jam_watch.clear();
+        self.room = RoomVm {
+            call: self.room.call.settings(), // per device, not per room
+            ..RoomVm::default()
+        };
+        self.chat = ChatVm::default();
+        self.people = PeopleVm::default();
+        self.jam.reset();
+        self.jam_timer = None;
+    }
+
+    // ---- the socket ----
+
+    /// Opens the socket with a fresh identity, giving up after `CONNECT`.
+    pub(super) fn connect(&mut self) {
+        let Some(req) = &self.req else { return };
+        let url: RoomUrl = req.url.clone();
+        // a token given at Join is good for the first connect only (they last an hour)
+        let first = (!self.joined && self.reconnecting == 0)
+            .then(|| req.identity.clone())
+            .flatten();
+        let (socket, identity, timeout) = (self.socket.clone(), self.identity.clone(), self.clock.sleep(CONNECT));
+        let work = async move {
+            let id = identity.fresh(url.clone()).await.or(first);
+            let conn = socket.connect(url.0).await?;
+            Ok((conn, id))
+        };
+        self.link = Link::Connecting(Box::pin(async move {
+            tokio::select! {
+                r = work => r,
+                () = timeout => Err(Error::Connect("timed out".into())),
+            }
+        }));
+    }
+
+    pub(super) fn send(&mut self, msg: &ClientMsg) {
+        if let (Link::Up { conn, .. }, Ok(text)) = (&self.link, serde_json::to_string(msg)) {
+            // a closed socket shows up as the receiver ending; the reconnect handles it
+            let _ = conn.tx.send(text);
+        }
+    }
+
+    pub(super) fn link_event(&mut self, ev: LinkEv) {
+        match ev {
+            LinkEv::Connected(Ok((conn, identity))) => {
+                let ping = Box::pin(self.clock.sleep(PING));
+                self.signed_in = identity.is_some();
+                self.link = Link::Up { conn, ping };
+                let join = self.join_msg(identity);
+                self.send(&join);
+            }
+            LinkEv::Connected(Err(_)) | LinkEv::Frame(None) => self.closed(),
+            LinkEv::RetryDue => self.connect(),
+            LinkEv::Frame(Some(text)) => self.frame(&text),
+            LinkEv::Ping => {
+                if let Link::Up { conn, ping } = &mut self.link {
+                    let _ = conn.tx.send("ping".into());
+                    *ping = Box::pin(self.clock.sleep(PING));
+                }
+            }
+        }
+    }
+
+    fn join_msg(&self, identity: Option<String>) -> ClientMsg {
+        let req = self.req.clone().unwrap_or_default();
+        // the newest we hold per channel moves `since` forward, so a lite reconnect asks only for what's new
+        let lite = req.lite.map(|mut since| {
+            for ch in &self.chat.channels {
+                let held = ch.messages.iter().filter(|m| m.id.is_some()).map(|m| m.ts.0).max();
+                if let Some(t) = held {
+                    let e = since.entry(ch.name.clone()).or_insert(0);
+                    *e = (*e).max(t);
+                }
+            }
+            Lite {
+                since: since.into_iter().map(|(k, v)| (k, Ms(v))).collect(),
+            }
+        });
+        ClientMsg::Join(Join {
+            v: 2, // the protocol we speak (#544)
+            name: Some(req.name),
+            password: Some(req.password),
+            key: self.room.key.clone().or(req.key),
+            owner_key: req.owner_key,
+            owner_keys_old: (!req.owner_keys_old.is_empty()).then_some(req.owner_keys_old),
+            identity,
+            // a lite session never resumes (the server ignores one)
+            resume: if lite.is_some() { None } else { self.resume.clone() },
+            lite,
+        })
+    }
+
+    /// The socket closed or never opened.
+    pub(super) fn closed(&mut self) {
+        self.link = Link::Down;
+        self.jam.offline();
+        // no answer can come for these now: the riff offers Retry, a file goes peer to peer
+        for (_, id) in std::mem::take(&mut self.file_asks) {
+            self.event(Event::FileRefused {
+                id,
+                text: "The connection to the room was lost.".into(),
+            });
+        }
+        let Some(req) = &self.req else { return };
+        if !self.joined
+            && let Some(p) = self.private.clone()
+        {
+            return self.refused(p);
+        }
+        // a first connect that fails is final, unless it's a launch join (`retry`) or a lite one, as today
+        if !self.joined && !req.retry && req.lite.is_none() {
+            self.room.phase = Phase::Failed(Problem {
+                message: "Could not reach the room server. Check your internet connection.".into(),
+                code: None,
+            });
+            return;
+        }
+        // 1, 2, 4 … 60 s
+        self.reconnecting += 1;
+        let wait = Duration::from_secs(2u64.pow((self.reconnecting - 1).min(6)).min(60));
+        self.room.phase = Phase::Reconnecting {
+            attempt: self.reconnecting,
+        };
+        self.link = Link::Waiting(Box::pin(self.clock.sleep(wait)));
+    }
+}
