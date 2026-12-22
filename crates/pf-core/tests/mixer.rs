@@ -3518,3 +3518,37 @@ fn a_default_mic_can_pick_its_output_and_an_unplugged_pick_says_where_you_hear_i
     again.apply(C::Devices(vec![out("speakers", true)]), &st);
     assert_eq!(shown(&again).2, why);
 }
+
+/// What a sync puts in the store while the mixer runs (#1426): the next save adds to it, and Look shows it.
+#[test]
+fn a_synced_scene_shows_and_survives_the_next_save_and_loads_without_its_racks() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let theirs = "11111111-1111-4111-8111-111111111111";
+    st.set(
+        "scenes",
+        &json!([{"id": theirs, "name": "From the PC", "at": 1,
+                 "inputs": [{"id": "x", "type": "guitar", "key": "pc1"}]}])
+        .to_string(),
+    );
+    m.apply(
+        C::Scene(S::Save {
+            name: "Here".into(),
+            at: 2,
+        }),
+        &st,
+    );
+    let names: Vec<_> = m.vm().scenes.iter().map(|s| s.name.clone()).collect();
+    assert_eq!(names, ["From the PC", "Here"]);
+    // its plug-in settings never left the other computer: it loads, and says so
+    m.apply(C::Scene(S::Load(theirs.into())), &st);
+    let status = m.vm().scene_status.unwrap();
+    assert!(status.contains("on the computer that saved it"), "{status}");
+    assert_eq!(m.vm().strips.len(), 1);
+    assert!(st.get("scenes").unwrap().contains("Here"), "loading removes no scene");
+    st.set("scenes:more", &st.get("scenes").unwrap());
+    m.apply(C::Scene(S::Look), &st);
+    let status = m.vm().scene_status.unwrap();
+    assert!(status.starts_with("2 more saved scenes"), "{status}");
+}
