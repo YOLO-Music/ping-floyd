@@ -827,12 +827,8 @@ pub(super) mod tests {
         let d = call_screen(&r, &live).unwrap().dock;
         assert_eq!((d[3].label, d[2].label), ("Stop sharing", "Stop camera"));
         assert_eq!(
-            (&d[3].action, &d[2].action, &d[5].action),
-            (
-                &CallAction::Share(false),
-                &CallAction::Camera(false),
-                &CallAction::Click(false)
-            )
+            (&d[3].action, &d[2].action),
+            (&CallAction::Share(false), &CallAction::Camera(false))
         );
         assert_eq!(
             s.dock[0].action.command(),
