@@ -339,7 +339,7 @@ impl Shell {
             Some(f) != self.room.me.as_ref() && self.people.members.iter().any(|p| p.id == *f && !p.ghost)
         });
         let saved = self.is_saved(&m);
-        let items = tools::actions(&m, self.am_admin(), other, saved)
+        let mut items = tools::actions(&m, self.am_admin(), other, saved)
             .into_iter()
             .map(|a| {
                 let (t, k) = (cx.weak_entity(), key.to_owned());
@@ -351,6 +351,21 @@ impl Shell {
                 let mut item = MenuItem::new(label, move |w, cx| {
                     t.update(cx, |s, cx| s.act(a, &k, at, w, cx)).ok();
                 });
+                item = item.icon(match a {
+                    Action::React => "smile-plus",
+                    Action::Reply => "reply",
+                    Action::Forward => "forward",
+                    Action::CopyText => "copy",
+                    Action::CopyLink => "link",
+                    Action::MarkUnread => "mail",
+                    Action::Message => "message-circle",
+                    Action::Pin => "pin",
+                    Action::Unpin => "pin-off",
+                    Action::Save => "bookmark",
+                    Action::Unsave => "bookmark-x",
+                    Action::Edit => "pencil",
+                    Action::Delete => "trash-2",
+                });
                 if let Some(h) = a.key() {
                     item = item.hint(h);
                 }
@@ -359,7 +374,10 @@ impl Shell {
                 }
                 item
             })
-            .collect();
+            .collect::<Vec<_>>();
+        if let Some(i) = items.iter().position(|i| i.danger) {
+            items.insert(i, MenuItem::separator());
+        }
         self.open_menu("Message actions", at, items, window, cx);
     }
 

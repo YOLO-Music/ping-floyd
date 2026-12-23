@@ -637,7 +637,7 @@ impl Shell {
             .on_click(open)
             .on_mouse_down(MouseButton::Right, move |e, w, cx| {
                 let (id, pos) = (id2.clone(), e.position);
-                t2.update(cx, |s, cx| s.person_menu(&id, pos, w, cx)).ok();
+                t2.update(cx, |s, cx| s.person_menu(&id, false, pos, w, cx)).ok();
             })
             .on_key_down({
                 let (id, t) = (p.id.clone(), cx.weak_entity());
@@ -646,7 +646,7 @@ impl Shell {
                         let pos = w.mouse_position();
                         t.update(cx, |s, cx| {
                             s.menu_by_key = true;
-                            s.person_menu(&id, pos, w, cx);
+                            s.person_menu(&id, false, pos, w, cx);
                         })
                         .ok();
                     }

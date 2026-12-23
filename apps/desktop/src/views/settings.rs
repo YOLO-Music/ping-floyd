@@ -334,7 +334,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn admin(&self, r: AdminReq) {
+    pub(super) fn admin(&self, r: AdminReq) {
         self.send_command(Command::Admin(r));
     }
 
