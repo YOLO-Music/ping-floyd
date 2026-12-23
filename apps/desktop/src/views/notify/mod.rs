@@ -7,7 +7,7 @@ mod os;
 mod channels;
 use gpui::{
     AnyElement, AnyWindowHandle, Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb, rgba,
 };
 use pf_core::notify::{MUTES, Notifier, Switch, Target, View, inbox_of, inbox_query, read_all, title_of};
 use pf_core::{Command, Level};

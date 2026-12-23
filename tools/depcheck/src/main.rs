@@ -111,7 +111,6 @@ const OWN_CONTROLS: &[(&str, usize)] = &[
     ("apps/desktop/src/views/jam/status.rs", 1),
     ("apps/desktop/src/views/jam/track.rs", 2),
     ("apps/desktop/src/views/join.rs", 3),
-    ("apps/desktop/src/views/notify/channels.rs", 1),
     ("apps/desktop/src/views/notify/mod.rs", 2),
     ("apps/desktop/src/views/people.rs", 5),
     ("apps/desktop/src/views/player.rs", 3),
@@ -120,7 +119,8 @@ const OWN_CONTROLS: &[(&str, usize)] = &[
     ("apps/desktop/src/views/rich.rs", 1),
     ("apps/desktop/src/views/saved.rs", 1),
     ("apps/desktop/src/views/settings/app.rs", 2),
-    ("apps/desktop/src/views/share.rs", 2),
+    ("apps/desktop/src/views/share.rs", 1),
+    ("apps/desktop/src/views/share/buttons.rs", 1),
     ("apps/desktop/src/views/shortcuts.rs", 1),
     ("apps/desktop/src/views/stickers.rs", 1), // a sticker to send, as the GIF beside it
     ("apps/desktop/src/views/viewer.rs", 1),

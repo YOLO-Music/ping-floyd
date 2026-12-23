@@ -260,6 +260,7 @@ impl Shell {
             invite: None,
             inviting: inviting::InviteUi::default(),
             current: None,
+            rail_over: None,
             current_url: None,
             entered: false,
             returning,
