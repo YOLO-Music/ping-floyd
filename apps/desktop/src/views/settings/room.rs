@@ -494,7 +494,7 @@ impl Shell {
         let all_on = m.off.is_empty() && m.custom.iter().all(|c| c.on);
         let all_off = m.off.len() == MAGIC_DEFS.len() && m.custom.iter().all(|c| !c.on);
         let tools = div()
-            .py(t::u(2.5))
+            .py(t::u(3.5))
             .mb(t::S_1)
             .flex()
             .items_center()

@@ -40,7 +40,8 @@ pub fn seg_track() -> gpui::Div {
         .flex_wrap()
         .self_start() // `inline-flex`: as wide as its choices
         .gap(t::u(2.))
-        .p(t::u(2.))
+        // today's 2 px: its line is an inset shadow, ours a border that takes one of them
+        .p(t::u(1.))
         .rounded(t::R_SM)
         .bg(rgb(p.well))
         .border_1()
