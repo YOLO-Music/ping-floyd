@@ -657,7 +657,7 @@ impl Shell {
         // a quiet edge when the pointer put you there (it nearly always has the focus); the keyboard gets the ring
         let edge = if !ed.focus_handle(cx).contains_focused(window, cx) {
             gpui::transparent_black()
-        } else if window.last_input_was_keyboard() {
+        } else if !self.by_pointer {
             rgb(p.focus).into()
         } else {
             gpui::rgba(p.line_2).into()
@@ -917,10 +917,12 @@ mod picker_tests {
         }
         press(&mut v, "right");
         press(&mut v, "enter");
+        // as many to a row as the grid fits beside this platform's scrollbar
+        let cells = ((372. - cx.update(|cx| crate::widgets::gutter(cx))) / 40.) as usize;
         let want = pf_core::chat::emoji::all()
             .iter()
             .filter(|e| e.group == "Smileys & Emotion")
-            .nth(15 * 9 + 1)
+            .nth(15 * cells + 1)
             .unwrap();
         let got = h
             .window

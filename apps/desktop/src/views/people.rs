@@ -419,6 +419,12 @@ pub(crate) fn byline(
     top: f32,
 ) -> gpui::Stateful<gpui::Div> {
     let who = who_is(people, from, name);
+    // Chrome's line over a message is taller under some name fonts: and its letters sit lower, on a Mac
+    let lower = match who.and_then(|p| name_font(p.profile.as_ref())) {
+        Some("mono" | "rounded") if cfg!(target_os = "macos") => 1.,
+        Some("hand") if cfg!(target_os = "macos") => 2.,
+        _ => 0.,
+    };
     let by = div()
         .id(SharedString::from(format!("by-{key}")))
         .flex()
@@ -433,6 +439,7 @@ pub(crate) fn byline(
         )
         .child(
             styled_name(name, who.and_then(|p| p.profile.as_ref()))
+                .pt(crate::widgets::tokens::u(lower))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .when_some(ink, gpui::Styled::text_color)
                 // `strong[role=button]:hover`: only a name that opens a card

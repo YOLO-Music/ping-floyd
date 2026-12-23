@@ -176,7 +176,26 @@ pub(in crate::views) fn rainbow() -> gpui::Div {
 }
 
 /// The line over a reply: a hook, who was answered, and one line of what they said.
-fn reply_quote(key: &str, r: &pf_proto::Reply, at: At, this: WeakEntity<Shell>) -> impl IntoElement {
+/// What a reply's quote says: the original as it is now while it's loaded, else what was sent with the reply.
+fn quoted(chat: &ChatVm, key: &str, r: &pf_proto::Reply) -> String {
+    let ch = chat.channels.iter().find(|c| c.messages.iter().any(|m| m.key == key));
+    let loaded = ch.map_or(&[][..], |c| &c.messages);
+    let text = match loaded.iter().find(|m| m.id.as_ref() == Some(&r.id)) {
+        Some(now) => pf_core::chat::tools::quote_text(&now.text),
+        // newer than the oldest loaded, so it would be here
+        None if loaded
+            .iter()
+            .find_map(|m| m.id.as_ref())
+            .is_some_and(|first| r.id.0 > first.0) =>
+        {
+            "Original message was deleted".to_owned()
+        }
+        None => r.text.clone(),
+    };
+    text.replace('\n', " ")
+}
+
+fn reply_quote(key: &str, r: &pf_proto::Reply, text: String, at: At, this: WeakEntity<Shell>) -> impl IntoElement {
     let p = pal();
     let id = r.id.clone();
     div()
@@ -219,7 +238,7 @@ fn reply_quote(key: &str, r: &pf_proto::Reply, at: At, this: WeakEntity<Shell>) 
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .child(words(Some(&at), seg::REPLY + 1, r.text.replace('\n', " "))),
+                .child(words(Some(&at), seg::REPLY + 1, text)),
         )
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
@@ -322,7 +341,8 @@ pub(super) fn message_row(
             }
         });
     if let Some(r) = &m.reply {
-        row = row.child(reply_quote(&key, r, at.clone(), this.clone()));
+        let text = quoted(&ctx.chat, &key, r);
+        row = row.child(reply_quote(&key, r, text, at.clone(), this.clone()));
     }
     if !cont {
         // the picture stays at the row's top, over the reply's line too
@@ -408,7 +428,10 @@ pub(super) fn message_row(
         );
     } else {
         // a picture-only or card message has no text: its margin goes with it
-        row = row.child(div().when(!cont, |d| d.mt(u(2.))).child(body(ctx, m, at.clone(), cx)));
+        // a poll's text is for older apps, a file's and a riff's lines are their cards: today's page draws no line
+        if m.poll.is_none() && m.file.is_none() && (m.riff.is_none() || !m.text.is_empty()) {
+            row = row.child(div().when(!cont, |d| d.mt(u(2.))).child(body(ctx, m, at.clone(), cx)));
+        }
     }
     if let Some(poll) = &m.poll {
         let t = this.clone();
@@ -421,7 +444,9 @@ pub(super) fn message_row(
         // a drag on a player seeks, it doesn't select
         let card = crate::views::player::riff_card(r, &ctx.riff, &key, &this);
         row = row.child(
+            // `.riff { width: fit-content }`
             div()
+                .flex()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(card),
         );
@@ -558,14 +583,14 @@ fn reactions(ctx: &RowCtx, m: &MessageVm, at: &At, cx: &mut App) -> gpui::Div {
                             .when_some(at.ink(seg::REACT + i, &reaction_text(r)), Styled::text_color)
                             .flex()
                             .items_center()
-                            .gap(t::S_1)
                             .child(
                                 crate::views::rich::emoji_picture(&ctx.rich, &r.emoji, &ctx.chat.emoji, 16., cx)
                                     .unwrap_or_else(|| {
                                         crate::widgets::lettering::emoji(r.emoji.clone(), 13.).into_any_element()
                                     }),
                             )
-                            .child(count.clone()),
+                            // today's chip is one line of text: a space between, no gap
+                            .child(format!(" {count}")),
                     ),
                 )
                 .on_click(move |_, _, cx| {
@@ -628,7 +653,7 @@ pub(super) fn parts(
     let mut out = Vec::new();
     if let Some(r) = &m.reply {
         out.push(Part::new(seg::REPLY, r.name.clone()));
-        out.push(Part::new(seg::REPLY + 1, r.text.replace('\n', " ")).glued(""));
+        out.push(Part::new(seg::REPLY + 1, quoted(chat, &m.key, r)).glued(""));
     }
     // today's copy runs the name and the time together
     if !cont {
@@ -823,7 +848,7 @@ fn tools_bar(ctx: &Rc<RowCtx>, m: &MessageVm, low: bool) -> impl IntoElement {
                 crate::widgets::icon(n, 18., rgb(theme.muted))
                     .group_hover(group, move |s| s.text_color(rgb(theme.text)))
             }))
-            .children(text)
+            .children(text.map(|e| crate::widgets::lettering::emoji(e, 15.)))
             .hover_ease(move |s| s.bg(rgb(theme.row)))
             .on_click(move |e, w, cx| {
                 cx.stop_propagation();
