@@ -164,7 +164,15 @@ impl Shell {
     pub(super) fn render_pop(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.compose.pop.as_ref()?;
         let n = p.items.len();
-        let rows = p.items.iter().enumerate().map(|(i, it)| {
+        // a room emoji has no label: its picture stands before its `:name:` (admin.ts)
+        let pics: Vec<_> = (p.items.iter())
+            .map(|it| {
+                (it.label.is_empty())
+                    .then(|| super::super::rich::emoji_picture(&self.compose.rich, &it.help, &self.chat.emoji, 22., cx))
+                    .flatten()
+            })
+            .collect();
+        let rows = p.items.iter().zip(pics).enumerate().map(|(i, (it, pic))| {
             let on = i == p.sel;
             div()
                 .id(("suggestion", i))
@@ -181,13 +189,21 @@ impl Shell {
                 .flex()
                 .items_baseline()
                 .gap(u(10.))
+                .when(pic.is_some(), gpui::Styled::items_center)
                 .px(u(10.))
                 .py(t::S_2)
                 .rounded(t::R_XS)
                 .whitespace_nowrap()
                 .when(on, |d| d.bg(rgba(pal().wash_2)))
                 .when(!on, |d| d.hover(|s| s.bg(rgba(pal().wash_1))))
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(it.label.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .children(pic)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(it.label.clone()),
+                )
                 .child(
                     div()
                         .text_size(t::FS_MD)
