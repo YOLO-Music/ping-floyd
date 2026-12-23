@@ -1,4 +1,5 @@
 <script>
+  import { Highlight } from '../../../renderer/highlight.ts';
   // A message's markdown as pf-core reads it (formatMessage: blocks of spans), drawn as DOM text nodes and elements, never
   // as markup: names and text come from other people. Only http(s) links open, in a new tab; a room emoji is an <img> only
   // for a PNG or GIF data URL.
@@ -33,6 +34,8 @@
   const copy = (code) => navigator.clipboard?.writeText(code);
 </script>
 
+{#snippet colored({ code, lang })}{#each Highlight.tokens(code, lang) as [cls, text], i (i)}{#if cls}<span class="tok-{cls}">{text}</span>{:else}{text}{/if}{/each}{/snippet}
+
 {#snippet spans(list)}
   {#each list as s, i (i)}
     {#if s.t === 'text'}{s.c}
@@ -42,7 +45,7 @@
     {:else if s.t === 'strike'}<s>{@render spans(s.c)}</s>
     {:else if s.t === 'spoiler'}<span class="spoiler" role="button" tabindex="0" onclick={reveal} onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), reveal(e))}>{@render spans(s.c)}</span>
     {:else if s.t === 'code'}<code>{s.c}</code>
-    {:else if s.t === 'codeBlock'}<pre class="code"><code>{s.c.code}</code></pre>
+    {:else if s.t === 'codeBlock'}<pre class="code"><code>{@render colored(s.c)}</code></pre>
     {:else if s.t === 'link'}
       {#if web(s.c.url)}<a href={web(s.c.url)} target="_blank" rel="noopener noreferrer" title={s.c.url}>{s.c.text}</a>{#if looksLikeUrl(s.c.text) && host(s.c.text) !== host(s.c.url)} <span class="chip-note">({host(s.c.url)})</span>{/if}{:else}{s.c.text}{/if}
     {:else if s.t === 'mention'}<span class="mention" class:me={s.c.me}>@{s.c.name}</span>
@@ -67,7 +70,7 @@
   {:else if b.t === 'code'}
     <div class="code-block">
       <div class="code-head"><span>{b.c.lang}</span><button type="button" class="code-copy" title="Copy" aria-label="Copy" onclick={() => copy(b.c.code)}><Icon name="copy" /></button></div>
-      <pre class="code"><code>{b.c.code}</code></pre>
+      <pre class="code"><code>{@render colored(b.c)}</code></pre>
     </div>
   {/if}
 {/each}
