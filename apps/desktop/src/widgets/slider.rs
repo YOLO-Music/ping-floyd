@@ -271,7 +271,7 @@ fn thumb(frac: f32) -> gpui::Div {
         .ml(gpui::rems(-7. * frac / 8.))
         .size(gpui::rems(14. / 16.))
         .rounded_full()
-        .bg(rgb(crate::palette::pal().text))
+        .bg(rgb(0xff_ffff)) // --knob, in every theme
         .shadow(vec![crate::mixer::look::shadow(1., 3., 0.4, false)])
 }
 

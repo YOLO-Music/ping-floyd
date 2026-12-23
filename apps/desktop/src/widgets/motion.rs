@@ -143,6 +143,8 @@ pub enum Enter {
     Slide(f32),
     /// pf-rise on `--ease`, not the emphasized one: an arriving message, the reply bar, the jump pill, the new bar.
     Settle,
+    /// A dialog's backdrop: fades only, on the card's `--ease-emph`.
+    Dim,
     /// pf-pop: grows from 96% (needs a set width and height, else it only fades).
     Pop,
 }
@@ -491,6 +493,7 @@ impl Eased {
         let slide = match look.enter {
             Some((Enter::Slide(y), _)) => Some(y),
             Some((Enter::Settle, _)) => Some(8.),
+            Some((Enter::Dim, _)) => Some(0.),
             _ => None,
         };
         match slide {

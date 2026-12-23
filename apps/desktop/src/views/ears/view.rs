@@ -22,7 +22,7 @@ use crate::widgets::a11y::{FocusRule, focus_ring};
 use crate::widgets::button::{icon_btn, quiet, small};
 use crate::widgets::lamp::lamp;
 use crate::widgets::tooltip::tip;
-use crate::widgets::{Slider, icon, slider_capped};
+use crate::widgets::{Slider, icon, slider};
 use pf_core::people::ink_on;
 
 /// A volume fader's range: −∞ to 0 dB in 0.5 dB steps (no boost, as today).
@@ -51,7 +51,7 @@ fn fader(
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
     let (track, a) = (f.track, on.clone());
-    slider_capped(
+    slider(
         id,
         &f.label,
         f64::from(f.db),
@@ -68,7 +68,6 @@ fn fader(
         },
         window,
         cx,
-        pal().accent,
     )
 }
 
