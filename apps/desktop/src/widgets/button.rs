@@ -1,6 +1,9 @@
 //! The app's buttons: the main action, the quiet one, their small size, and the icon buttons.
+use std::time::Duration;
+
 use gpui::{
-    InteractiveElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled, div, rgb, rgba,
+    Animation, AnimationExt as _, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled, Transformation, div, percentage, rgb, rgba,
 };
 
 use super::a11y::focus_ring;
@@ -67,6 +70,46 @@ fn filled(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, 
     .cursor_pointer()
     .bg(rgb(fill))
     .hover_ease(move |s| s.bg(rgb(brightness(fill, 1.1))))
+}
+
+/// `.discord-btn`: Discord's blurple with its mark, 44 px.
+pub fn discord(id: &'static str, label: &'static str) -> Eased {
+    let p = pal();
+    focus_ring(
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .focusable()
+            .tab_stop(true)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(t::u(10.))
+            .min_h(t::u(44.))
+            .px(t::S_3)
+            .rounded(t::R_SM)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(rgb(p.on_accent)),
+    )
+    .child(icon("discord", 22., rgb(p.on_accent)))
+    .child(label)
+    .cursor_pointer()
+    .bg(rgb(p.discord))
+    .hover_ease(move |s| s.bg(rgb(p.accent_hover)))
+}
+
+/// `.spinner`: a turning arc while something is on its way; still with reduced motion. It asks for frames only while drawn.
+pub fn spinner(px: f32, color: u32, still: bool) -> gpui::AnyElement {
+    let arc = icon("loader-circle", px, rgb(color));
+    if still {
+        return arc.into_any_element();
+    }
+    let turn = Animation::new(Duration::from_millis(800)).repeat();
+    arc.with_animation("spin", turn, |s, v| {
+        s.with_transformation(Transformation::rotate(percentage(v)))
+    })
+    .into_any_element()
 }
 
 /// The small size of `button` and `quiet`, for toolbar rows: `small(quiet(..))`.

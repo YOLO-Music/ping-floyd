@@ -22,7 +22,7 @@ impl Shell {
                 .on_submit(submit(t1, Self::join_another))
         });
         let address = cx.new(|cx| {
-            TextInput::new("Room", "your room name, an invite link, or a host's IP address", cx)
+            TextInput::new("Room", super::join::ROOM_HINT, cx)
                 .tall()
                 .on_submit(submit(t2, Self::join_another))
                 .on_change(move |text, _, cx| {
@@ -270,9 +270,11 @@ impl Shell {
             notice: None,
             fading: None,
             modal_typed: false,
+            magic_editor: None,
             chat_note: None,
             modal_light: false,
             modal_sub: None,
+            modal_title: None,
             modal_wide: None,
             rang: None,
             update: UpdateState::default(),
@@ -339,7 +341,6 @@ impl Shell {
             settings_back: None,
             asked: None,
             host_ui: host::HostUi::new(w.host, cx),
-            adding: false,
             switching: None,
             info: crate::rooms::cant_read(&w.settings).or_else(crate::import::summary),
             new_password: None,

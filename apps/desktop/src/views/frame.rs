@@ -431,6 +431,8 @@ impl Shell {
             .items_center()
             .gap(t::u(2.))
             .child(div().flex_1().min_w(px(0.)).child(self.render_me_row(cx)));
+        // today's: a quiet pill over your row after an update, never a popup
+        let pill = self.whats_new_pill(cx);
         if self.room.call.voice.is_some() && !dock && !alone {
             row = row
                 .child(
@@ -477,7 +479,7 @@ impl Shell {
             icon_btn("user-settings", "settings", "User settings", None)
                 .on_click(cx.listener(|s, _, _, cx| s.open_settings(Section::Profile, cx))),
         );
-        me_panel = me_panel.child(row);
+        me_panel = me_panel.children(pill).child(row);
         me_panel
     }
 

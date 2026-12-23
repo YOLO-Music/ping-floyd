@@ -135,7 +135,7 @@ fn tab_button(id: &'static str, label: &'static str, tab: Tab, on: bool, cx: &mu
 
 fn board_body(s: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
     s.modal_wide = Some(WIDE);
-    s.modal_sub = Some("Everyone in your voice channel hears what you tap.");
+    s.modal_sub = Some("Everyone in your voice channel hears what you tap.".into());
     // today's: a click outside leaves it up
     s.modal_typed = true;
     let p = pal();

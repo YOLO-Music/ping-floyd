@@ -18,9 +18,9 @@ pub(crate) type ModalBody = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shel
 /// The open dialog.
 #[derive(Clone)]
 pub(crate) struct Modal {
-    title: SharedString,
+    pub(super) title: SharedString,
     body: ModalBody,
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     back: Option<FocusHandle>,
 }
 
@@ -106,6 +106,9 @@ impl Shell {
     }
 
     pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.account_closing(cx) {
+            return;
+        }
         if let Some(d) = self.modal.take() {
             if let Some(f) = &d.back {
                 window.focus(f, cx);
@@ -155,18 +158,20 @@ impl Shell {
 
     /// The dialog and the menu, drawn last so they sit on top.
     pub(super) fn render_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.account_pending(window, cx);
         let mut out = Vec::new();
         let dialog = (self.modal.clone().map(|d| (d, false)))
             .or_else(|| self.left_modal.get(cx).map(|(d, _)| (d.clone(), true)));
         if let Some((d, closing)) = dialog {
-            (self.modal_typed, self.modal_light, self.modal_wide, self.modal_sub) = (false, false, None, None); // the body says
+            (self.modal_typed, self.modal_light, self.modal_wide) = (false, false, None); // the body says
+            (self.modal_title, self.modal_sub) = (None, None);
             let inner = (d.body)(self, window, cx);
             // today's `closedby="any"` dialogs alone close on a click outside, and none that would lose something typed
             let outside = self.modal_light && !self.modal_typed;
             let close = cx.listener(|s, (): &(), w, cx| s.close_modal(w, cx));
             let width = self.modal_wide.unwrap_or(440.);
             out.push(modal(
-                (d.title, self.modal_sub),
+                (self.modal_title.clone().unwrap_or(d.title), self.modal_sub.clone()),
                 inner,
                 &d.focus,
                 width,

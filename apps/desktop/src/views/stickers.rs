@@ -235,7 +235,7 @@ impl Shell {
                 );
         }
         let form = self.settings_ui.as_ref().map(|u| &u.sticker);
-        let chosen = form.and_then(|f| f.pic.as_ref().map(|(_, file)| file.clone()));
+        let chosen = form.and_then(|f| f.pic.as_ref());
         let pick =
             picture_button("sticker-pick", "New sticker picture", chosen).on_click(click(this, |_, cx| pick(cx)));
         let add = button("sticker-add", "Add")

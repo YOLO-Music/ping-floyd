@@ -96,19 +96,17 @@ impl VelopackUpdater {
         self.0.app.as_ref().ok().map(|(m, _)| m.get_current_version_as_string())
     }
 
-    /// After an update, the new version and its notes for the What's new pill, until [`Self::mark_seen`]. None on a
+    /// After an update, the new version and the one before it for the What's new pill, until [`Self::mark_seen`]. None on a
     /// first install (it just remembers the version), when nothing changed, after a rollback and in a dev build, as
     /// today's `noteVersion`. `settings` is the app's settings folder.
-    // shortcut: the notes are this version's only, from Velopack's manifest, and stay empty until publishing passes
-    // `vpk pack --releaseNotes` (#888); the releases skipped since `last` need their notes from the feed then too.
     pub fn whats_new(&self, settings: &Path) -> Option<WhatsNew> {
-        let (manager, located) = self.0.app.as_ref().ok()?;
+        let (_, located) = self.0.app.as_ref().ok()?;
         let now = located.get_manifest_version();
         let last = std::fs::read_to_string(settings.join(LAST_SEEN)).ok();
         match last.as_deref().map(|v| semver::Version::parse(v.trim())) {
             Some(Ok(last)) if last < now => Some(WhatsNew {
                 version: now.to_string(),
-                notes: manager.get_current_release_notes_markdown().unwrap_or_default(),
+                from: last.to_string(),
             }),
             Some(Ok(last)) if last == now => None,
             _ => {
@@ -128,13 +126,13 @@ impl VelopackUpdater {
     }
 }
 
-/// What the What's new pill shows: the version updated to and its release notes (plain text, never markup).
+/// What the What's new pill shows: the version updated to, and the one seen before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WhatsNew {
     /// The version now running.
     pub version: String,
-    /// Its release notes as written (Markdown source shown as text).
-    pub notes: String,
+    /// The version you came from.
+    pub from: String,
 }
 
 /// Remembers that an install of `version` is starting, so the next launch can tell whether it worked.
@@ -1008,7 +1006,7 @@ mod tests {
         std::fs::write(settings.join(LAST_SEEN), "0.0.0").unwrap();
         let shown = WhatsNew {
             version: "0.0.1".into(),
-            notes: "Faster joins.".into(),
+            from: "0.0.0".into(),
         };
         assert_eq!(updater.whats_new(&settings), Some(shown.clone()));
         assert_eq!(updater.whats_new(&settings), Some(shown), "until it's dismissed");
