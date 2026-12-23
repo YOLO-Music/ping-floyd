@@ -561,7 +561,6 @@ impl Shell {
         let p = self.person(id)?.clone();
         let shown = people::presence_of(p.presence.as_ref());
         let about = p.profile.as_ref().and_then(|x| x.about.clone()).unwrap_or_default();
-        let chip_row = chips(&p).into_iter().map(chip);
         let line = people::shown_line(&p);
         let (id1, p2) = (p.id.clone(), p.clone());
         // today's card buttons are drawn in --text, not the icon buttons' muted
@@ -586,7 +585,18 @@ impl Shell {
             })
             .ok();
         });
-        let voice = super::ears::card_voice(&self.people, self.view_feed(), &p.id, now_ms()).map(|mut vm| {
+        let voice_vm = super::ears::card_voice(&self.people, self.view_feed(), &p.id, now_ms());
+        // today's delay chip sits after the voice channel's
+        let mut chip_vms = chips(&p);
+        if let Some(text) = voice_vm.as_ref().and_then(|v| v.delay.clone()) {
+            let after =
+                |c: &people::Chip| !matches!(c.tone, people::Tone::Amber | people::Tone::Red | people::Tone::Green);
+            let at = chip_vms.iter().position(after).unwrap_or(chip_vms.len());
+            let tone = people::Tone::Plain;
+            chip_vms.insert(at, people::Chip { text, tone });
+        }
+        let chip_row = chip_vms.into_iter().map(chip);
+        let voice = voice_vm.map(|mut vm| {
             let now = std::time::Instant::now();
             vm.ringing = (self.rang.as_ref()).is_some_and(|(id, until)| *id == p.id && now < *until);
             super::ears::draw_card_voice(&vm, &p.id, &p.name, &on, window, cx)

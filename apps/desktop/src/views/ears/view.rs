@@ -438,9 +438,6 @@ pub fn card_voice(
     cx: &mut App,
 ) -> CardVoice {
     let mut above = div().flex().flex_col().gap_2();
-    if let Some(d) = &vm.delay {
-        above = above.child(div().text_color(rgb(pal().muted)).child(d.clone()));
-    }
     if let Some(g) = &vm.graph {
         above = above.child(graph("card", g, window, cx));
     }
