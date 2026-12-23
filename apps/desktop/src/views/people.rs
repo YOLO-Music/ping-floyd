@@ -408,8 +408,8 @@ pub(crate) fn who_is<'a>(people: &'a [PersonVm], from: Option<&MemberId>, name: 
 /// A chat byline's picture and styled name; a click opens their card (yours: your profile).
 pub(crate) fn byline(
     people: &[PersonVm],
-    from: Option<&MemberId>,
-    name: &str,
+    // the sender, and the colour a selected name is written in
+    (from, name, ink): (Option<&MemberId>, &str, Option<gpui::Hsla>),
     key: &str,
     this: gpui::WeakEntity<Shell>,
     // where the picture's top sits against the name's line, CSS px
@@ -431,6 +431,7 @@ pub(crate) fn byline(
         .child(
             styled_name(name, who.and_then(|p| p.profile.as_ref()))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
+                .when_some(ink, gpui::Styled::text_color)
                 // `strong[role=button]:hover`: only a name that opens a card
                 .when(who.is_some(), |d| d.hover(gpui::Styled::underline)),
         );

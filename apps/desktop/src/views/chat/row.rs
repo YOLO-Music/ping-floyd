@@ -1,5 +1,5 @@
 //! One message's row in the channel: its head, body, poll and tools.
-use super::select::{At, Part, seg, words};
+use super::select::{At, Part, recolor, seg, words};
 use super::*;
 use crate::widgets::motion::{Ease, T_1, T_2};
 use crate::widgets::tokens::{self as t, u};
@@ -326,7 +326,9 @@ pub(super) fn message_row(
     if !cont {
         // the picture stays at the row's top, over the reply's line too
         let top = if m.reply.is_some() { 2. - 13. * t::LH - 2. } else { 2. };
-        let by = crate::views::people::byline(&ctx.people.members, m.from.as_ref(), &m.name, &key, this.clone(), top);
+        let ink = at.ink(seg::NAME, m.name.len());
+        let who = (m.from.as_ref(), m.name.as_str(), ink);
+        let by = crate::views::people::byline(&ctx.people.members, who, &key, this.clone(), top);
         row = row.child(message_head(by, m, Some(&at)));
     } else if hovered || lit {
         // a message under the one before: its time in the gutter
@@ -364,7 +366,13 @@ pub(super) fn message_row(
                 .text_color(rgb(p.muted))
                 .child(crate::widgets::icon("forward", 14., rgb(p.muted)))
                 .child({
-                    let styled = gpui::StyledText::new(said).with_highlights([(from..from + f.name.len(), name)]);
+                    let mut runs = vec![(from..from + f.name.len(), name)];
+                    if let Some(sel) = at.selected(seg::FWD, said.len())
+                        && let Some(color) = crate::palette::selection().1
+                    {
+                        runs = recolor(runs, &sel, color);
+                    }
+                    let styled = gpui::StyledText::new(said).with_highlights(runs);
                     let layout = styled.layout().clone();
                     at.mark(seg::FWD, 0, layout, styled.into_any_element())
                 }),
@@ -429,7 +437,7 @@ pub(super) fn message_row(
         ));
     }
     if !m.reactions.is_empty() {
-        row = row.child(reactions(ctx, m, cx));
+        row = row.child(reactions(ctx, m, &at, cx));
     }
     if m.delivery == Delivery::Failed {
         let (t, k, c) = (this.clone(), key.clone(), channel.to_owned());
@@ -501,10 +509,11 @@ fn flash(ctx: &RowCtx, key: &str, window: &mut Window, cx: &App) -> Option<gpui:
 
 #[allow(clippy::many_single_char_names)] // m, p, t, k, c: message, palette, shell, key, channel
 /// The chips under a message; your own click's chip pops as it comes back.
-fn reactions(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> gpui::Div {
+fn reactions(ctx: &RowCtx, m: &MessageVm, at: &At, cx: &mut App) -> gpui::Div {
     let p = pal();
     let mut chips = div().flex().flex_wrap().gap(t::S_1).mt(t::S_1);
-    for r in &m.reactions {
+    for (i, r) in (0..).zip(&m.reactions) {
+        let dragged = at.clone();
         let (t, k, e) = (ctx.this.clone(), m.key.clone(), r.emoji.clone());
         let pop = r.mine
             && ctx
@@ -537,16 +546,30 @@ fn reactions(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> gpui::Div {
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(t::S_1)
                 .text_size(t::FS_MD)
                 .font_features(crate::views::rich::tabular())
+                // selected as its words are, over the chip's own ground
                 .child(
-                    crate::views::rich::emoji_picture(&ctx.rich, &r.emoji, &ctx.chat.emoji, 16., cx)
-                        .unwrap_or_else(|| div().child(r.emoji.clone()).into_any_element()),
+                    at.boxed(
+                        seg::REACT + i,
+                        reaction_text(r).len(),
+                        div()
+                            .when_some(at.ink(seg::REACT + i, reaction_text(r).len()), Styled::text_color)
+                            .flex()
+                            .items_center()
+                            .gap(t::S_1)
+                            .child(
+                                crate::views::rich::emoji_picture(&ctx.rich, &r.emoji, &ctx.chat.emoji, 16., cx)
+                                    .unwrap_or_else(|| div().child(r.emoji.clone()).into_any_element()),
+                            )
+                            .child(count.clone()),
+                    ),
                 )
-                .child(count.clone())
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
+                    if dragged.dragged() {
+                        return;
+                    }
                     t.update(cx, |s, cx| s.react(&k, &e, cx)).ok();
                 });
         if pop {
@@ -620,6 +643,12 @@ pub(super) fn parts(
         ));
     }
     out.extend(rich.parts(m, &bc));
+    card_parts(m, &mut out);
+    out
+}
+
+/// The poll's and the reactions' words, under a channel's message or the song chat's.
+pub(in crate::views) fn card_parts(m: &MessageVm, out: &mut Vec<Part>) {
     if let Some(p) = &m.poll {
         out.push(Part::new(seg::POLL, p.question.clone()));
         for (i, o) in (0..).zip(&p.options) {
@@ -629,9 +658,12 @@ pub(super) fn parts(
         out.push(Part::new(seg::POLL_FOOT, poll_foot(p)));
     }
     for (i, r) in (0..).zip(&m.reactions) {
-        out.push(Part::new(seg::REACT + i, format!("{} {}", r.emoji, r.who.len())));
+        out.push(Part::new(seg::REACT + i, reaction_text(r)));
     }
-    out
+}
+
+fn reaction_text(r: &pf_core::ReactionVm) -> String {
+    format!("{} {}", r.emoji, r.who.len())
 }
 
 fn poll_foot(p: &PollVm) -> String {

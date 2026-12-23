@@ -237,6 +237,17 @@ pub fn icon_btn(
     label: impl Into<gpui::SharedString>,
     pressed: Option<bool>,
 ) -> Eased {
+    icon_btn_sized(id, name, label, pressed, 20.)
+}
+
+/// [`icon_btn`] with its icon at `size` CSS px (a file card's is 18).
+pub fn icon_btn_sized(
+    id: impl Into<gpui::ElementId>,
+    name: &'static str,
+    label: impl Into<gpui::SharedString>,
+    pressed: Option<bool>,
+    size: f32,
+) -> Eased {
     let p = pal();
     let warn = match (pressed, name) {
         (Some(true), "phone-off") => Some(RED),
@@ -247,7 +258,7 @@ pub fn icon_btn(
     let color = warn.unwrap_or(if lit { p.text } else { p.muted });
     // a ghost's icon brightens under the pointer, as its text would
     let text = p.text;
-    let mut i = icon(name, 20., rgb(color));
+    let mut i = icon(name, size, rgb(color));
     if color == p.muted {
         i = i.group_hover("icon-btn", move |s| s.text_color(rgb(text)));
     }
