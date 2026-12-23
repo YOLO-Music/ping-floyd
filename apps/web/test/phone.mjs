@@ -3987,7 +3987,7 @@ try {
   await typeIn(b, 'hi @');
   check('mentions: @ lists everyone and the room\'s people; a pick writes @name', (await b.until(`return $$('#suggest li').length >= 2`)) && (await b.evaluate(`$$('#suggest button').find((x) => /everyone/.test(x.textContent)).click(); return true`)) && (await b.until(`return $('.composer textarea').value === 'hi @everyone '`)));
   await b.evaluate(`const i = $('.composer textarea'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer [aria-label="Emoji"]').click()`);
-  await b.until(`return !!$('.emoji-grid button')`);
+  await b.until(`return $$('.sheet .emoji-group').length > 3`); // the first group draws first, the rest a frame later
   check('emoji picker: one list with group headings, a search and ×; a pick inserts the emoji', (await b.evaluate(`return $$('.sheet .emoji-group').length > 3 && !!$('[aria-label="Close emoji"]')`)) && (await b.evaluate(`$('.emoji-grid button').click(); return true`)) && (await b.until(`return !$('.sheet') && $('.composer textarea').value.length > 0 && !/^[\\x00-\\x7f]/.test($('.composer textarea').value)`)));
   await b.evaluate(`const i = $('.composer textarea'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); const dt = new DataTransfer(); dt.setData('text/html', '<p>one <b>two</b></p><script>evil()</script><p>three</p>');
     i.focus(); i.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))`);
