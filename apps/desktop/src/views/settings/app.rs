@@ -334,7 +334,7 @@ impl Shell {
             )
             .into_any_element(),
             div()
-                .child(super::spot("Audio quality", beside_picker(
+                .child(super::spot("Audio quality", beside_us_picker(
                     plain(
                         "Audio quality",
                         "What you send friends. Max by default; High or Data saver for a weak or mobile upload",
@@ -343,7 +343,7 @@ impl Shell {
                 )))
                 .children(self.loss_hint())
                 .into_any_element(),
-            beside_picker(
+            beside_us_picker(
                 plain("Output", "Where you hear friends, and your own Hear and Solo"),
                 self.output_setting(),
             )

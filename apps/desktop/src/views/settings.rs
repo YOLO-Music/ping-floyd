@@ -273,6 +273,24 @@ pub(super) fn beside_picker(words: gpui::Div, picker: impl IntoElement) -> gpui:
         )
 }
 
+/// [`beside`] for User settings' own pickers (`#user-settings .us-row button.ui-picker`): 55% of the row at most.
+pub(super) fn beside_us_picker(words: gpui::Div, picker: impl IntoElement) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_x(t::S_3)
+        .py(t::S_2)
+        .child(words.flex_1().min_w(px(0.)))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w(gpui::relative(0.55))
+                .child(picker),
+        )
+}
+
 /// Today's `.us-row + .us-row`: rows stacked with a hairline between them.
 pub(super) fn ruled(rows: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::Div {
     let line = rgba(pal().line);
