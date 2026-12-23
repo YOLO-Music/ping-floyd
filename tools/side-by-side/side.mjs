@@ -50,12 +50,13 @@ const up = async (url) => {
 await up(site);
 
 // three friends: a picture, a colour and font, a status; Robin was first, so is the admin
-const pic = (a, b) => `data:image/png;base64,${png(a, b)}`;
-function png(a, b) {
+// a JPEG, as the app sends: the room drops anything else
+const pic = (a, b) => `data:image/jpeg;base64,${jpeg(a, b)}`;
+function jpeg(a, b) {
   const f = path.join(tmp, 'p.svg');
   fs.writeFileSync(f, `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128" fill="${a}"/><circle cx="64" cy="52" r="26" fill="${b}"/><ellipse cx="64" cy="122" rx="44" ry="36" fill="${b}"/></svg>`);
-  execFileSync('sips', ['-s', 'format', 'png', f, '--out', `${f}.png`], { stdio: 'ignore' }); // shortcut: Mac only, as Next's smoke input is
-  return fs.readFileSync(`${f}.png`).toString('base64');
+  execFileSync('sips', ['-s', 'format', 'jpeg', f, '--out', `${f}.jpg`], { stdio: 'ignore' }); // shortcut: Mac only, as Next's smoke input is
+  return fs.readFileSync(`${f}.jpg`).toString('base64');
 }
 const room = 'demo';
 const join = async (name, more = []) => {
@@ -66,21 +67,26 @@ const join = async (name, more = []) => {
   for (const m of more) await c.send(m);
   return c;
 };
-const robin = await join('Robin', [{ t: 'avatar', pic: pic('#7c3aed', '#fde68a') }, { t: 'profile', profile: { color: '#4ade80', about: 'Bass and bad jokes' } }]);
-const sam = await join('Sam Rivers', [{ t: 'profile', profile: { color: '#c084fc', font: 'hand' } }, { t: 'status', status: 'Restringing', emoji: '🎸', presence: 'dnd' }]);
+const robin = await join('Robin', [{ t: 'avatar', pic: pic('#7c3aed', '#fde68a') }, { t: 'profile', profile: { color: 'green', about: 'Bass and bad jokes' } }]);
+const sam = await join('Sam Rivers', [{ t: 'profile', profile: { color: 'purple', font: 'hand' } }, { t: 'status', status: 'Restringing', emoji: '🎸', presence: 'dnd' }]);
 const jo = await join('Jo', [{ t: 'status', presence: 'idle' }]);
 const bots = { robin, sam, jo, join };
-const say = (c, text, more = {}) => c.send({ t: 'chat', channel: 'general', text, ...more });
+// waits for the room's own copy, so messages land in the order said
+const say = async (c, text, more = {}) => {
+  await c.send({ t: 'chat', channel: 'general', text, ...more });
+  for (let m; (m = await c.next('chat', 4000)); ) if (more.poll ? m.msg.poll : m.msg.text === text) return m.msg; // a poll is stored as its own text
+  throw new Error(`the room never took: ${text}`);
+};
 if (scene.room) await scene.room(bots, sleep, say);
 else {
   await say(robin, 'Rehearsal moved to **8 pm**, bring the _new_ strings');
-  await say(robin, 'and the `capo`');
-  await say(sam, 'On it! See https://example.com/setlist :guitar:');
-  await say(jo, 'I can bring the small amp too, it fits in the car and is a lot easier to carry up those stairs than the big one was last time');
+  await say(robin, 'and the `capo`'); // grouped under the first
+  const link = await say(sam, 'On it! See https://example.com/setlist :guitar:');
+  await say(jo, 'I can bring the small amp too, it fits in the car and is a lot easier to carry up those stairs than the big one was last time', {
+    reply: { id: link.id, name: 'Sam Rivers', text: link.text }
+  });
   await say(jo, 'Which song first?', { poll: { question: 'Which song first?', options: ['Harbour lights', 'Slow fade'] } });
-  await sleep(300);
-  const id = (await robin.next('chat', 1000))?.id;
-  if (id) await sam.send({ t: 'react', channel: 'general', id, emoji: '👍' });
+  await sam.send({ t: 'react', channel: 'general', id: link.id, emoji: '👍' });
 }
 await sleep(400);
 

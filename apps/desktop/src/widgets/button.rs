@@ -1,71 +1,47 @@
 //! The app's buttons: the main action, the quiet one, their small size, and the icon buttons.
-use gpui::{InteractiveElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled, div, rgb};
+use gpui::{
+    InteractiveElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled, div, rgb, rgba,
+};
 
 use super::a11y::focus_ring;
 use super::icon;
 use super::lamp::lamp_look;
+use super::motion::{Eased, Motion as _};
+use super::tokens as t;
 use crate::mixer::look::{self, LED_AMBER, ink};
-use crate::palette::{RED, away_from, current as pal};
+use crate::palette::{RED, brightness, current as pal};
 
-/// A labelled button a screen reader can find and press.
-pub fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    focus_ring(
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label)
-            .focusable()
-            .tab_stop(true)
-            .px_3()
-            .py_1()
-            .text_center() // a stretched button's words sit in its middle
-            .rounded(gpui::rems(6. / 16.))
-            .text_color(rgb(pal().on_accent)),
-    )
-    .child(label)
-    .cursor_pointer()
-    .bg(rgb(pal().accent))
-    .hover(|s| s.bg(rgb(away_from(pal().accent, pal().on_accent, 0.12))))
-    .active(|s| s.bg(rgb(away_from(pal().accent, pal().on_accent, 0.22))))
+/// A labelled button a screen reader can find and press: today's `button` (the accent).
+pub fn button(id: &'static str, label: &'static str) -> Eased {
+    filled(id, label, pal().accent, pal().on_accent)
 }
 
-/// A button that is not the main action.
-pub fn quiet(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
+/// A button that is not the main action (`.btn-secondary`).
+pub fn quiet(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> Eased {
     pick(id, label, false)
 }
 
-/// The quietest button: no fill until the pointer is on it, for what sits under the main action.
-pub fn ghost(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
-    quiet(id, label)
+/// The quietest button (`.btn-ghost`): no fill until the pointer is on it, for what sits under the main action.
+pub fn ghost(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> Eased {
+    let p = pal();
+    filled(id, label, p.secondary, p.muted)
         .bg(gpui::transparent_black())
-        .text_color(rgb(pal().muted))
+        .hover_ease(move |s| s.bg(rgba(p.line_2)).text_color(rgb(p.text)))
 }
 
 /// One of a set: the accent when picked, under the pointer too; [`quiet`] otherwise.
-pub fn pick(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
-    on: bool,
-) -> gpui::Stateful<gpui::Div> {
-    let (fill, ink) = if on {
-        (pal().accent, pal().on_accent)
-    } else {
-        (pal().row, pal().text)
-    };
-    filled(id, label, fill, ink)
+pub fn pick(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, on: bool) -> Eased {
+    let p = pal();
+    filled(id, label, if on { p.accent } else { p.secondary }, p.on_accent)
 }
 
-/// The button that deletes or ends something: red, under the pointer too.
-pub fn danger(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
-    filled(id, label, pal().error, pal().bg)
+/// The button that deletes or ends something (`.btn-danger`).
+pub fn danger(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> Eased {
+    filled(id, label, pal().red, pal().on_accent)
 }
 
-fn filled(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
-    fill: u32,
-    ink: u32,
-) -> gpui::Stateful<gpui::Div> {
+/// today's `button`: padding 8 12, radius 6, `filter: brightness(1.1)` under the pointer.
+fn filled(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, fill: u32, ink: u32) -> Eased {
     let label = label.into();
     focus_ring(
         div()
@@ -74,17 +50,16 @@ fn filled(
             .aria_label(label.clone())
             .focusable()
             .tab_stop(true)
-            .px_3()
-            .py_1()
-            .text_center()
-            .rounded(gpui::rems(6. / 16.))
+            .px(t::S_3)
+            .py(t::S_2)
+            .text_center() // a stretched button's words sit in its middle
+            .rounded(t::R_SM)
             .text_color(rgb(ink)),
     )
     .child(label)
     .cursor_pointer()
     .bg(rgb(fill))
-    .hover(move |s| s.bg(rgb(away_from(fill, ink, 0.1))))
-    .active(move |s| s.bg(rgb(away_from(fill, ink, 0.2))))
+    .hover_ease(move |s| s.bg(rgb(brightness(fill, 1.1))))
 }
 
 /// The small size of `button` and `quiet`, for toolbar rows: `small(quiet(..))`.
@@ -134,11 +109,7 @@ pub fn tool_text(id: impl Into<gpui::ElementId>, text: &'static str, label: &str
 }
 
 /// The icon buttons' face: bare until hovered, filled while `on`. Add what it shows as a child.
-pub fn face_btn(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
-    on: bool,
-) -> gpui::Stateful<gpui::Div> {
+pub fn face_btn(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, on: bool) -> Eased {
     let p = pal();
     let b = focus_ring(div().id(id))
         .role(Role::Button)
@@ -146,14 +117,14 @@ pub fn face_btn(
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
-        .size(gpui::rems(32. / 16.))
+        .size(t::CTL_MD)
         .flex_none()
-        .rounded(gpui::rems(6. / 16.))
+        .rounded(t::R_SM)
         .flex()
         .items_center()
         .justify_center()
         .text_color(rgb(if on { p.text } else { p.muted }))
-        .hover(move |s| s.bg(rgb(p.row)));
+        .hover_ease(move |s| s.bg(rgba(p.line_2)).text_color(rgb(p.text)));
     if on { b.bg(rgb(p.row)) } else { b }
 }
 
@@ -164,7 +135,7 @@ pub fn icon_btn(
     name: &'static str,
     label: impl Into<gpui::SharedString>,
     pressed: Option<bool>,
-) -> gpui::Stateful<gpui::Div> {
+) -> Eased {
     let p = pal();
     let warn = match (pressed, name) {
         (Some(true), "phone-off") => Some(RED),

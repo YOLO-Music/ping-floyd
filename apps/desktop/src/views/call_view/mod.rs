@@ -12,6 +12,7 @@ use gpui::{
     Styled, StyledImage, Window, canvas, div, img, px, rgb, rgba, transparent_black,
 };
 
+use crate::widgets::tokens::{FS_2XL, FS_SM, u};
 use pf_core::jam::state::JamCmd;
 use pf_core::people::ink_on;
 use pf_core::{Command, PeopleVm};
@@ -63,37 +64,22 @@ fn tint(color: u32) -> u32 {
 }
 
 fn avatar(t: &TileVm, size: f32) -> gpui::Div {
-    let dot = (size * 0.3).max(8.);
-    // the status dot sits on the picture's corner, ringed in the tile's own colour so it reads on any picture
-    let status = div()
-        .absolute()
-        .right(gpui::rems(-1. / 16.))
-        .bottom(gpui::rems(-1. / 16.))
-        .size(px(dot))
-        .rounded_full()
-        .border_2()
-        .border_color(rgb(tint(t.color)))
-        .bg(rgb(super::people::dot_color(t.shown)));
+    // ringed in the tile's own colour (`.ptile .avatar`), so it reads on any picture
+    let status = super::people::status_dot(t.shown, size, tint(t.color));
+    let face = div().relative().flex_none().size(u(size));
     if let Some(i) = t.pic.as_deref().and_then(super::people::pic_image) {
-        return div()
-            .relative()
-            .flex_none()
-            .size(px(size))
-            .child(gpui::img(i).size_full().rounded_full())
-            .child(status);
+        return face.child(gpui::img(i).size_full().rounded_full()).child(status);
     }
-    div()
-        .relative()
-        .flex_none()
-        .size(px(size))
-        .rounded_full()
+    face.rounded_full()
         .flex()
         .items_center()
         .justify_center()
         .bg(rgb(t.color))
         .text_color(rgb(ink_on(t.color)))
-        .text_size(px(size * 0.45))
+        // .avatar.mini in the sidebar, .avatar's own on a tile
+        .text_size(if size <= 24. { FS_SM } else { FS_2XL })
         .font_weight(gpui::FontWeight::BOLD)
+        .line_height(gpui::relative(1.))
         .child(t.initial.clone())
         .child(status)
 }

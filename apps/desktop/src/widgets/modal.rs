@@ -7,6 +7,8 @@ use gpui::{
 };
 
 use super::button::{danger, icon_btn, quiet};
+use super::motion::{Enter, Motion as _, T_3};
+use super::tokens as t;
 use crate::palette::current as pal;
 
 /// The dim layer behind a dialog: the card sits in its middle and the room under it takes no input.
@@ -18,16 +20,17 @@ pub fn scrim() -> gpui::Div {
         .flex()
         .items_center()
         .justify_center()
-        .bg(rgba(0x0000_0099))
+        .bg(rgba(0x0000_00b3)) // dialog::backdrop
 }
 
 /// A dialog's card, `width` pixels at 100% zoom: add its rows as children.
 pub fn card(width: f32) -> gpui::Div {
     div()
         .w(gpui::rems(width / 16.))
-        .p(gpui::rems(24. / 16.))
-        .rounded(gpui::rems(12. / 16.))
-        .bg(rgb(pal().panel)) // not `deep`: in a light theme it is the quiet buttons' own grey
+        .p(t::S_5)
+        .rounded(t::R_LG)
+        .bg(rgb(pal().bg))
+        .shadow(t::elev_3())
         .text_color(rgb(pal().text))
         .flex()
         .flex_col()
@@ -63,7 +66,14 @@ pub fn modal(
             div()
                 .flex()
                 .items_center()
-                .child(div().flex_1().text_size(gpui::rems(18. / 16.)).child(title))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(t::FS_XL)
+                        .line_height(gpui::relative(t::LH_TIGHT))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(title),
+                )
                 .child(icon_btn("dialog-x", "x", "Close", None).on_click(move |_, w, cx| x(w, cx))),
         )
         .child(crate::widgets::scroll(
@@ -79,8 +89,10 @@ pub fn modal(
                 .gap_2()
                 .child(body),
         ));
+    let card = card.enter(Enter::RISE, T_3);
     scrim()
         .id("scrim")
+        .enter(Enter::FADE, T_3)
         .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| {
             if outside {
                 away(w, cx);
@@ -112,8 +124,11 @@ pub fn question(
                 cx.stop_propagation();
             }
         })
+        .enter(Enter::FADE, T_3)
         .child(
             card(420.)
+                .id("confirm-card")
+                .enter(Enter::RISE, T_3)
                 // untrusted names arrive as plain text children
                 .child(text)
                 .child(

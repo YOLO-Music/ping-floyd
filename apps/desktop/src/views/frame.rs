@@ -69,6 +69,8 @@ impl Shell {
     /// The sidebar: room name and its buttons, channels, voice channels, then the voice panel and your row.
     #[allow(clippy::too_many_lines)]
     pub(super) fn render_sidebar(&mut self, window: &gpui::Window, narrow: bool, cx: &mut Context<Self>) -> gpui::Div {
+        // Aubergine's sidebar is dark in a light theme
+        let _side = crate::palette::side_scope();
         let p = pal();
         let this = cx.weak_entity();
         let room = self.current.clone().unwrap_or_default();
@@ -221,7 +223,7 @@ impl Shell {
         });
 
         let update = update.items_center();
-        let mut me_panel = div().flex().flex_col().bg(rgb(p.deep));
+        let mut me_panel = div().flex().flex_col().bg(rgb(p.panel_2));
         // the dock has every call control: while it shows, this keeps the status only
         let dock = self.call_shown();
         // the connection's state stays put above your row, never scrolled away under the channel list
@@ -315,6 +317,7 @@ impl Shell {
             .flex()
             .flex_col()
             .bg(rgb(p.panel))
+            .text_color(rgb(p.text))
             .child(header)
             .child(crate::widgets::scroll("sidebar-bar", scroll))
             .children(update_wanted.then(|| div().px_2().child(update)))

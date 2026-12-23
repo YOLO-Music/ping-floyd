@@ -118,10 +118,10 @@ fn choices<T: Copy + PartialEq + 'static>(
 
 /// `el` with its click, or dimmed and dead while `off`.
 fn live(
-    el: gpui::Stateful<gpui::Div>,
+    el: crate::widgets::motion::Eased,
     off: bool,
     h: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
+) -> crate::widgets::motion::Eased {
     if off {
         el.opacity(0.4).aria_disabled(true)
     } else {

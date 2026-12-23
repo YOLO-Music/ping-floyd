@@ -3,6 +3,7 @@ use gpui::{InteractiveElement as _, ParentElement as _, Role, StatefulInteractiv
 
 use pf_core::notice::Tone;
 
+use super::motion::{Eased, Enter, Motion as _, T_2};
 use crate::mixer::look;
 
 /// A status line in `color`'s readable form for the theme.
@@ -17,7 +18,7 @@ pub fn notice(id: impl Into<gpui::ElementId>, color: u32, text: String) -> gpui:
 }
 
 /// A room's notice line: an error in red, a wait in the caution colour, anything else in plain text.
-pub fn line(id: impl Into<gpui::ElementId>, text: String) -> gpui::Stateful<gpui::Div> {
+pub fn line(id: impl Into<gpui::ElementId>, text: String) -> Eased {
     let p = crate::palette::current();
     let (icon, color) = match pf_core::notice::tone(&text) {
         Tone::Info => (Some("info"), p.text),
@@ -34,4 +35,5 @@ pub fn line(id: impl Into<gpui::ElementId>, text: String) -> gpui::Stateful<gpui
         .text_color(rgb(color))
         .children(icon.map(|i| super::icon(i, 16., rgb(color))))
         .child(div().flex_1().min_w_0().child(text))
+        .enter(Enter::DROP, T_2)
 }

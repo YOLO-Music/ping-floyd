@@ -15,6 +15,8 @@ use gpui::{
 
 use super::a11y::{FocusRule, disclosure, focus_ring};
 use super::lamp::lamp_look;
+use super::motion::{Enter, Motion as _, T_2};
+use super::tokens as t;
 use super::{TextInput, icon};
 use crate::mixer::look;
 use crate::palette::current as pal;
@@ -353,7 +355,7 @@ impl Picker {
                 if f.small {
                     d.h(gpui::rems(22. / 16.)).bg(rgb(pal().row))
                 } else {
-                    d.min_h(px(36.))
+                    d.min_h(t::u(36.))
                 }
             })
             .flex()
@@ -448,7 +450,7 @@ impl Picker {
             .gap_2()
             .px_2()
             .py_1()
-            .rounded(px(4.))
+            .rounded(t::R_XS)
             .when(picked, |d| d.bg(look::tint(pal().accent, 0.3)))
             .when(self.lit("row ", &r.key), |d| d.bg(rgb(pal().row)))
             .child(
@@ -465,11 +467,11 @@ impl Picker {
                     .when(!r.note.is_empty(), |d| d.child(muted(r.note.clone())))
                     .children(r.disabled.clone().map(muted)),
             );
-        row = if r.disabled.is_some() {
+        let off = r.disabled.is_some();
+        row = if off {
             row.opacity(0.5).aria_disabled(true)
         } else {
-            row.hover(|s| s.bg(rgb(pal().row)))
-                .on_click(cx.listener(move |p, _, w, cx| p.pick(key.clone(), w, cx)))
+            row.on_click(cx.listener(move |p, _, w, cx| p.pick(key.clone(), w, cx)))
         };
         let chips = (r.chips.iter().enumerate().filter(|_| picked)).map(|(k, c)| {
             let named = c.label.clone();
@@ -489,6 +491,7 @@ impl Picker {
                 .on_click(cx.listener(move |p, _, w, cx| (p.on_pick)(Picked::Chip(k), w, cx)))
         });
         let chips: Vec<_> = chips.collect();
+        let row = row.hover_ease(move |s| if off { s } else { s.bg(rgb(pal().row)) });
         div().child(row).when(!chips.is_empty(), |d| {
             d.child(
                 div()
@@ -538,9 +541,9 @@ impl Picker {
                         .gap_2()
                         .px_2()
                         .py_1()
-                        .rounded(px(4.))
+                        .rounded(t::R_XS)
                         .when(self.lit("fold ", h), |d| d.bg(rgb(pal().row)))
-                        .hover(|s| s.bg(rgb(pal().row)))
+                        .hover_ease(|s| s.bg(rgb(pal().row)))
                         .child(icon("chevron-right", 14., rgb(pal().muted)))
                         .child(div().flex_1().child(h.to_owned()))
                         .child(div().text_color(rgb(pal().muted)).child(count.to_string()))
@@ -565,7 +568,7 @@ impl Picker {
             .flex()
             .flex_col()
             .min_h(px(0.))
-            .max_h(px(320.))
+            .max_h(t::u(320.))
             .overflow_y_scroll()
             .accessibility_id(super::SCROLLS)
             .track_scroll(&self.scroll)
@@ -584,11 +587,10 @@ impl Picker {
             .flex_col()
             .gap_1()
             .p_1()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(rgb(look::line()))
-            .shadow(vec![look::shadow(4., 16., 0.35, false)])
-            .bg(rgb(pal().bg))
+            .rounded(t::R_MD)
+            .shadow(t::elev_2())
+            .bg(rgb(pal().float))
+            .enter(Enter::POPOVER, T_2)
             .text_color(rgb(pal().text))
             .text_size(gpui::rems(12. / 16.))
             .on_key_down(cx.listener(move |p, e: &gpui::KeyDownEvent, w, cx| {

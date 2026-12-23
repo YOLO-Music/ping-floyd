@@ -119,7 +119,7 @@ impl NotifyUi {
 }
 
 /// A segment of a segmented control: a pressed toggle that keeps its one name.
-fn segment(id: impl Into<gpui::ElementId>, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+fn segment(id: impl Into<gpui::ElementId>, label: &'static str, on: bool) -> crate::widgets::motion::Eased {
     crate::widgets::button::pick(id, label, on).aria_toggled(on.into())
 }
 

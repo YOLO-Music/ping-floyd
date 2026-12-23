@@ -105,7 +105,8 @@ impl Render for Shell {
             .relative()
             .bg(rgb(pal().bg))
             .text_color(rgb(pal().text))
-            .text_size(gpui::rems(15. / 16.)) // today's --fs-base
+            .text_size(crate::widgets::tokens::FS_BASE)
+            .line_height(gpui::relative(crate::widgets::tokens::LH))
             .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.zoom(Some(true), cx)))
             .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.zoom(Some(false), cx)))
             .on_action(cx.listener(|s, _: &ZoomReset, _, cx| s.zoom(None, cx)))
