@@ -190,8 +190,12 @@ struct Banner<'a> {
 
 fn shape(text: &str, font_px: f32, window: &mut Window) -> ShapedLine {
     let mut font = gpui::font(".SystemUIFont");
-    // a step under CSS's 800: GPUI picks the system font's heavier cut for it
-    font.weight = FontWeight::BOLD;
+    // CSS's 800: Segoe UI has no 800 and Chrome takes its Black; on a Mac, GPUI picks the heavier cut for Bold
+    font.weight = if cfg!(windows) {
+        FontWeight::BLACK
+    } else {
+        FontWeight::BOLD
+    };
     let run = TextRun {
         len: text.len(),
         font,

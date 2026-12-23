@@ -268,6 +268,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true # a failed script must not cost the next run its half-hour build
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -293,6 +295,9 @@ jobs:
         run: |
           node tools/side-by-side/side.mjs --out pictures/room
           node tools/side-by-side/side.mjs tools/side-by-side/baby.mjs --out pictures/baby
+      # rust-windows lints the workspace after a merge; this covers what's Windows-only here before one
+      - if: ${{ !cancelled() }}
+        run: cargo clippy -p pf-win -p pf-desktop --all-targets -- -D warnings
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

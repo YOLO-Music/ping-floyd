@@ -510,16 +510,22 @@ fn inked(pic: &RgbaImage, least: u32) -> RgbaImage {
 fn stamp(text: &str, window: &mut Window, cx: &mut App) -> Option<Base> {
     const F: u32 = 320;
     let face = if text.is_ascii() {
-        // yellow, outlined, heavy. shortcut: Arial Black squeezed to the width of today's San Francisco Black, which
-        // GPUI's SVG renderer can't pick; draw SF's own glyphs when GPUI can rasterize them
+        // yellow, outlined, heavy: today's system font at 900, which on Windows is Segoe UI Black.
+        // shortcut: elsewhere Arial Black squeezed to the width of today's San Francisco Black, which GPUI's SVG
+        // renderer can't pick; draw SF's own glyphs when GPUI can rasterize them
+        let (family, squeeze, baseline) = if cfg!(windows) {
+            ("Segoe UI", 1.0, 914)
+        } else {
+            ("Arial Black", 0.86, 855)
+        };
         let w = F * 2;
         let svg = format!(
             "<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{F}'>\
-             <g transform='translate({x} 0) scale(0.86 1)'><text y='{y}' text-anchor='middle' \
-             font-family='Arial Black' font-weight='900' font-size='{F}' letter-spacing='-12.8' fill='#ffd23f' \
+             <g transform='translate({x} 0) scale({squeeze} 1)'><text y='{y}' text-anchor='middle' \
+             font-family='{family}' font-weight='900' font-size='{F}' letter-spacing='-12.8' fill='#ffd23f' \
              stroke='#1b1b1f' stroke-width='8' stroke-linejoin='round'>{t}</text></g></svg>",
             x = w / 2,
-            y = F * 855 / 1000,
+            y = F * baseline / 1000,
             t = text.replace('&', "&amp;").replace('<', "&lt;"),
         );
         svg_bmp(&svg, (w, F), cx)?
