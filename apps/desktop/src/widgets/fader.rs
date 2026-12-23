@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use crate::mixer::look;
+use crate::widgets::tokens::u;
 
 /// The fader's bottom: −∞ (fader.ts `FLOOR`).
 pub const FLOOR_DB: f64 = -60.0;
@@ -19,6 +20,8 @@ pub const FADER_W: f32 = 34.0;
 /// Its height when there is room: the row it sits in is this tall and may shrink to [`FADER_MIN`] (the fader, its scale
 /// and the meter beside it each fill that row).
 pub const FADER_H: f32 = 240.0;
+/// The cap, and the well it rides in (fader.css `--fader-cap-*`, `--fader-well`).
+const WELL: f32 = 6.0;
 /// The least it shrinks to, so the mixer fits a 640 × 440 window without scrolling.
 pub const FADER_MIN: f32 = 60.0;
 /// The dB scale's width.
@@ -173,12 +176,12 @@ pub fn fader(
             }
         })
         .focus_visible(|s| s.shadow(vec![look::ring()]))
-        .w(px(FADER_W))
+        .w(u(FADER_W))
         .h_full()
-        .min_h(px(FADER_MIN))
+        .min_h(u(FADER_MIN))
         .flex_none()
         .relative()
-        .rounded(px(5.))
+        .rounded(u(5.))
         .child(
             canvas(
                 move |b, _, _| track.set(b),
@@ -203,9 +206,9 @@ pub fn fader(
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .left(px((FADER_W - 6.) / 2.))
-                .w(px(6.))
-                .rounded(px(3.))
+                .left(u((FADER_W - WELL) / 2.))
+                .w(u(WELL))
+                .rounded(u(3.))
                 .bg(rgb(look::well_color()))
                 .border_1()
                 .border_color(rgb(look::line()))
@@ -217,7 +220,7 @@ pub fn fader(
                         .left_0()
                         .right_0()
                         .h(gpui::relative(frac))
-                        .rounded(px(3.))
+                        .rounded(u(3.))
                         .bg(look::tint(lit, 0.85)),
                 ),
         )
@@ -229,7 +232,7 @@ pub fn fader(
                 .right_0()
                 .top(gpui::relative(zero))
                 .h(px(1.))
-                .bg(rgb(crate::palette::pal().muted)),
+                .bg(rgb(crate::palette::pal().text_2)),
         )
         .child(cap(frac, held))
 }
@@ -249,7 +252,7 @@ fn metal(lift: bool) -> gpui::Div {
         (top, bottom)
     };
     div()
-        .rounded(px(5.))
+        .rounded(u(5.))
         .border_1()
         .border_color(rgb(rim))
         .bg(gpui::linear_gradient(
@@ -271,16 +274,16 @@ fn cap(frac: f32, held: bool) -> impl IntoElement {
         .absolute()
         .left_0()
         .bottom(gpui::relative(frac))
-        .mb(px(-11.))
-        .w(px(FADER_W))
-        .h(px(22.));
+        .mb(u(-11.))
+        .w(u(FADER_W))
+        .h(u(22.));
     for y in [3.0, 6.0, 9.0] {
         c = c.child(
             div()
                 .absolute()
-                .top(px(y))
-                .left(px(4.))
-                .right(px(4.))
+                .top(u(y))
+                .left(u(4.))
+                .right(u(4.))
                 .h(px(1.))
                 .bg(look::tint(0x00_0000, 0.18)),
         );
@@ -288,10 +291,10 @@ fn cap(frac: f32, held: bool) -> impl IntoElement {
     c.child(
         div()
             .absolute()
-            .top(px(9.))
-            .left(px(2.))
-            .right(px(2.))
-            .h(px(2.))
+            .top(u(9.))
+            .left(u(2.))
+            .right(u(2.))
+            .h(u(2.))
             .bg(rgb(0x1b_1d20)),
     )
 }
@@ -343,9 +346,11 @@ pub fn scale(travel: impl Into<Travel>) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |b, (), window, cx| {
+            let z = f32::from(window.rem_size()) / 16.;
             let h = f32::from(b.size.height);
             let font = window.text_style().font();
-            for (db, label) in marks(max, limit, h) {
+            // which numbers fit is worked out in design px; they're drawn at the zoom
+            for (db, label) in marks(max, limit, h / z) {
                 let y = b.top() + px((1.0 - fraction(db, max) as f32) * h);
                 let zero = db == 0.0;
                 let color = rgb(if zero { text } else { muted });
@@ -357,21 +362,21 @@ pub fn scale(travel: impl Into<Travel>) -> impl IntoElement {
                     underline: None,
                     strikethrough: None,
                 };
-                let line = window.text_system().shape_line(label.into(), px(10.), &[run], None);
+                let line = window.text_system().shape_line(label.into(), px(10. * z), &[run], None);
                 let at = point(
-                    b.right() - px(if zero { 11. } else { 8. }) - line.width,
-                    b.top() + px(label_y(db, max, h) - 6.),
+                    b.right() - px(if zero { 11. } else { 8. } * z) - line.width,
+                    b.top() + px((label_y(db, max, h / z) - 6.) * z),
                 );
                 // a label that can't be painted is left out: the tick still marks the place
-                let _ = line.paint(at, px(12.), TextAlign::Left, None, window, cx);
-                let w = px(if zero { 9. } else { 5. });
+                let _ = line.paint(at, px(12. * z), TextAlign::Left, None, window, cx);
+                let w = px(if zero { 9. } else { 5. } * z);
                 window.paint_quad(fill(Bounds::new(point(b.right() - w, y), size(w, px(1.))), color));
             }
         },
     )
-    .w(px(SCALE_W))
+    .w(u(SCALE_W))
     .h_full()
-    .min_h(px(FADER_MIN))
+    .min_h(u(FADER_MIN))
     .flex_none()
 }
 

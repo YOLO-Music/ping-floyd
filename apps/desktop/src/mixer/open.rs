@@ -106,6 +106,14 @@ pub(crate) fn main_window(cx: &App) -> Option<WindowHandle<Shell>> {
     cx.windows().into_iter().find_map(|w| w.downcast::<Shell>())
 }
 
+/// The main window's zoom applies to the app's other windows too: call first in their render.
+pub(crate) fn follow_zoom(window: &mut Window, cx: &App) {
+    if let Some(zoom) = main_window(cx).and_then(|h| h.read(cx).ok().map(Shell::zoom_pct)) {
+        #[allow(clippy::cast_precision_loss)] // a percentage
+        window.set_rem_size(gpui::px(16. * zoom as f32 / 100.));
+    }
+}
+
 /// An app shortcut pressed in this window runs in the main one, brought forward first when it opens something there.
 pub(crate) fn to_main<A: gpui::Action + Clone>(raise: bool) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     move |a, _, cx| {

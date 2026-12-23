@@ -5,14 +5,14 @@ use gpui::{
     Styled as _, div, point, px, relative, rgb,
 };
 
-use crate::palette::{AMBER as P_AMBER, GREEN as P_GREEN, RED as P_RED, pal, reach_contrast};
+use crate::palette::{pal, reach_contrast};
 use crate::widgets::fader::{FLOOR_DB, fraction};
 
-/// Lamp and LED colours (design: To call green, Mute amber, Hear blue, Solo accent).
-pub const LED_GREEN: u32 = P_GREEN;
-pub const LED_AMBER: u32 = P_AMBER;
-pub const LED_RED: u32 = P_RED;
-pub const LED_LISTEN: u32 = 0x4e_a1ff;
+/// The LED colours (tokens.css `--led-*`, the same in every theme).
+pub const LED_GREEN: u32 = 0x3e_cf6e;
+pub const LED_AMBER: u32 = 0xf2_b33d;
+pub const LED_RED: u32 = 0xef_4d4d;
+pub const LED_LISTEN: u32 = 0x00_a8fc;
 /// A lamp's, and the name plate's, height.
 pub const LAMP_H: f32 = 26.0;
 /// The strip's rows share these heights so every strip, and the To call bus, lines up on the same rows.
@@ -45,18 +45,31 @@ pub fn mix(a: u32, b: u32, k: f32) -> u32 {
     })
 }
 
-/// The light themes: their wells go darker than the strip, not lighter.
+/// The light themes.
 #[must_use]
 pub fn light() -> bool {
-    let bg = pal().bg;
-    let lum = [16, 8, 0].iter().map(|s| f64::from((bg >> s) & 0xff)).sum::<f64>() / 3.0;
-    lum > 144.0
+    pal().light()
 }
 
-/// A status colour for text: the pastel as is on a dark theme, darkened on a light one (where it's unreadable).
+/// Today's `--*-text` token for an LED or the accent: what a label in that colour is written in.
+fn token_text(c: u32) -> Option<u32> {
+    let p = pal();
+    [
+        (LED_GREEN, p.positive),
+        (LED_AMBER, p.caution),
+        (LED_RED, p.led_red_text),
+        (LED_LISTEN, p.led_listen_text),
+        (p.led_low, p.led_low_text),
+        (p.accent, p.accent_text),
+    ]
+    .into_iter()
+    .find_map(|(led, text)| (led == c).then_some(text))
+}
+
+/// A status colour for text: its token, else the colour, darkened on a light theme.
 #[must_use]
 pub fn ink(c: u32) -> u32 {
-    if light() { mix(c, 0x00_0000, 0.5) } else { c }
+    token_text(c).unwrap_or_else(|| if light() { mix(c, 0x00_0000, 0.5) } else { c })
 }
 
 /// `c` at `alpha`.
@@ -101,22 +114,25 @@ pub fn shadow(y: f32, blur: f32, alpha: f32, inset: bool) -> BoxShadow {
     }
 }
 
-/// The well's colour: darker than the strip in both themes.
+/// `--well`.
 #[must_use]
 pub fn well_color() -> u32 {
-    mix(pal().panel, 0x00_0000, if light() { 0.12 } else { 0.45 })
+    pal().well
 }
 
-/// A hairline between surfaces.
+/// A hairline between surfaces: `--line-2` as it looks on a strip.
 #[must_use]
 pub fn line() -> u32 {
-    mix(pal().panel, pal().text, 0.14)
+    let p = pal();
+    #[allow(clippy::cast_precision_loss)] // an alpha byte
+    let alpha = (p.line_2 & 0xff) as f32 / 255.;
+    mix(p.panel, p.line_2 >> 8, alpha)
 }
 
-/// A lamp's text colour: `c` pulled toward the text colour until it reads on the strip (the design's `*-text` tokens).
+/// A lamp's text: the colour's `--*-text` token; another colour is pulled toward the text until it reads.
 #[must_use]
 pub fn lamp_text(c: u32) -> u32 {
-    reach_contrast(c, pal().panel, 4.5, if light() { 0x00_0000 } else { 0xff_ffff })
+    token_text(c).unwrap_or_else(|| reach_contrast(c, pal().panel, 4.5, if light() { 0x00_0000 } else { 0xff_ffff }))
 }
 
 /// A meter bar `w` px wide and as tall as its row (`_h`, the fader's nominal height, is unused now): zones coloured by position, a segment mask, a peak line and the clip LED. `max` is
@@ -161,12 +177,12 @@ pub fn meter(
         .aria_numeric_value(now_db.max(FLOOR_DB))
         .aria_min_numeric_value(FLOOR_DB)
         .aria_max_numeric_value(max)
-        .w(px(w))
+        .w(crate::widgets::tokens::u(w))
         .h_full()
-        .min_h(px(super::super::widgets::fader::FADER_MIN))
+        .min_h(crate::widgets::tokens::u(super::super::widgets::fader::FADER_MIN))
         .flex_none()
         .relative()
-        .rounded(px(3.))
+        .rounded(crate::widgets::tokens::u(3.))
         .bg(rgb(well_color()))
         .border_1()
         .border_color(rgb(line()))
@@ -179,7 +195,7 @@ pub fn meter(
                 .right_0()
                 .h(relative(at(now_db)))
                 .overflow_hidden()
-                .rounded_b(px(2.))
+                .rounded_b(crate::widgets::tokens::u(2.))
                 .child(stack),
         )
         // the segment mask: 2 px gaps every 3 px over the whole bar, one cheap quad each
@@ -187,12 +203,13 @@ pub fn meter(
             gpui::canvas(
                 |_, _, _| (),
                 move |b, (), window, _| {
+                    let z = f32::from(window.rem_size()) / 16.;
                     let gap = rgb(mix(well_color(), 0x00_0000, if light() { 0. } else { 0.4 }));
-                    let size = gpui::size(b.size.width - px(2.), px(2.));
-                    let mut y = b.bottom() - px(4.);
+                    let size = gpui::size(b.size.width - px(2.), px(2. * z));
+                    let mut y = b.bottom() - px(4. * z);
                     while y > b.top() {
                         window.paint_quad(gpui::fill(gpui::Bounds::new(point(b.left() + px(1.), y), size), gap));
-                        y -= px(3.);
+                        y -= px(3. * z);
                     }
                 },
             )
@@ -206,17 +223,17 @@ pub fn meter(
                 .left_0()
                 .right_0()
                 .bottom(relative(at(held_db)))
-                .h(px(2.))
+                .h(crate::widgets::tokens::u(2.))
                 .bg(rgb(pal().text))
                 .shadow(vec![glow(pal().text, 4., 0.5)]),
         );
     }
     let mut led = div()
         .absolute()
-        .top(px(2.))
-        .left(px((w - 10.) / 2.))
-        .w(px(8.))
-        .h(px(5.))
+        .top(crate::widgets::tokens::u(2.))
+        .left(crate::widgets::tokens::u((w - 10.) / 2.))
+        .w(crate::widgets::tokens::u(8.))
+        .h(crate::widgets::tokens::u(5.))
         .rounded(px(1.))
         .bg(rgb(if clip {
             LED_RED
@@ -244,7 +261,7 @@ pub fn ring() -> BoxShadow {
 /// A rounded recess for slots and readouts.
 pub fn well() -> gpui::Div {
     div()
-        .rounded(px(6.))
+        .rounded(crate::widgets::tokens::u(6.))
         .bg(rgb(well_color()))
         .border_1()
         .border_color(rgb(line()))

@@ -229,7 +229,7 @@ impl MixerWindow {
                                 .role(Role::Status)
                                 .aria_label(format!("Input {n}: sent direct, no mixing. Add an input to mix"))
                                 .px_1()
-                                .rounded(px(4.))
+                                .rounded(crate::widgets::tokens::u(4.))
                                 .bg(rgb(look::mix(pal().panel, pal().accent, 0.25)))
                                 .text_color(rgb(pal().text))
                                 .child("Direct"),
@@ -252,7 +252,7 @@ impl MixerWindow {
                             .tab_stop(true)
                             .map(focus_ring)
                             .px_1()
-                            .rounded(px(4.))
+                            .rounded(crate::widgets::tokens::u(4.))
                             .font_weight(gpui::FontWeight::BOLD)
                             .bg(if on {
                                 look::tint(GREEN, 0.35)
@@ -405,7 +405,7 @@ impl MixerWindow {
         if show.effects {
             // the rack: filled slots and one empty below, Logic-style
             let mut rack = look::well()
-                .p(px(2.))
+                .p(crate::widgets::tokens::u(2.))
                 .id(("rack", id.0))
                 .debug_selector(move || format!("rack-{}", id.0))
                 .role(Role::List)

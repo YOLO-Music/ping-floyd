@@ -21,19 +21,14 @@ pub(in crate::views::jam) fn paint_groups(
         if !group.folded {
             continue;
         }
-        for (i, t) in song
-            .tracks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| group.tracks.contains(&t.id))
-        {
+        for t in song.tracks.iter().filter(|t| group.tracks.contains(&t.id)) {
             for c in &t.clips {
                 let (x0, x1) = (g.x(c.start), g.x(c.end()));
                 if x1 < 0.0 || x0 > g.width {
                     continue;
                 }
                 let (a, b) = (x0.max(0.0) as f32, x1.min(g.width) as f32);
-                rect((a, y + 6., b - a, h - 12.), alpha(color_of(t, i), 0.35));
+                rect((a, y + 6., b - a, h - 12.), alpha(color_of(t), 0.35));
             }
         }
     }

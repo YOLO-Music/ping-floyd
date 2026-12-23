@@ -45,7 +45,7 @@ impl JamView {
             .w(u(5.))
             .h_full()
             .rounded_sm()
-            .bg(rgb(color_of(t, i)));
+            .bg(rgb(color_of(t)));
         if self.read_only() {
             return bar.into_any_element();
         }

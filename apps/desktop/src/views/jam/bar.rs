@@ -9,7 +9,7 @@ use crate::widgets::button::{quiet, small, tool_btn};
 use crate::widgets::lamp::lamp;
 use gpui::{
     ClickEvent, Context, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
-    Toggled, div, prelude::*, px, rgb,
+    Toggled, div, prelude::*, rgb,
 };
 use pf_core::jam::state::JamCmd;
 use pf_core::jam::vm::TrackSize;
@@ -30,7 +30,7 @@ pub(in crate::views) fn chip(
     on: bool,
     color: u32,
     h: f32,
-) -> gpui::Stateful<gpui::Div> {
+) -> crate::widgets::motion::Eased {
     lamp(id, tip, "", on, color)
         .role(Role::Button)
         .flex_none()
@@ -46,7 +46,7 @@ pub(in crate::views) fn fx_chip(
     tip: String,
     text: &'static str,
     on: bool,
-) -> gpui::Stateful<gpui::Div> {
+) -> crate::widgets::motion::Eased {
     chip(id, tip, on, pal().accent, 18.)
         .text_size(u(10.))
         .text_color(rgb(if on { pal().accent } else { pal().muted }))
@@ -129,7 +129,12 @@ impl JamView {
             .h(u(42.))
             .px(u(4.))
             .rounded(u(9.))
-            .bg(rgb(LCD_BG))
+            // a dark teal well in every theme (jam-design.md)
+            .bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(rgb(crate::mixer::look::mix(LCD_BG, 0, 0.3)), 0.),
+                gpui::linear_color_stop(rgb(LCD_BG), 1.),
+            ))
             .border_1()
             .border_color(tint(0x00_0000, 0.5))
             .shadow(vec![shadow(1., 4., 0.6, true)])
@@ -359,7 +364,7 @@ impl JamView {
                 ("XL", TrackSize::Xl),
             ]
             .map(|(label, z)| {
-                lamp(
+                crate::widgets::lamp::lamp(
                     ("jam-height", z as usize),
                     format!(
                         "Every track {label}: {} px (Alt + wheel; {})",
@@ -523,7 +528,7 @@ impl JamView {
 
     /// The control bar spans the inspector too.
     pub(super) fn bar_width(&self) -> f32 {
-        let inspector = if self.inspector { un(px(inspector::WIDTH)) } else { 0.0 };
+        let inspector = if self.inspector { inspector::WIDTH } else { 0.0 };
         un(self.bounds.get().size.width) + HEAD_W + inspector
     }
 }

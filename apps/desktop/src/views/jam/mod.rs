@@ -7,6 +7,7 @@
 // comparing them exactly is right
 #![allow(clippy::many_single_char_names, clippy::float_cmp)]
 mod add_track;
+mod arrive;
 mod bounce;
 #[cfg(test)]
 mod chat_tests;
@@ -111,7 +112,7 @@ const GREEN: u32 = 0x0043_d17a;
 const LCD_TEXT: u32 = 0x00df_f3ff;
 const LCD_BG: u32 = 0x000b_1a22;
 const MONO: &str = if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" };
-/// Track colors (today's `JAM_COLORS`): a track's own `color`, else one picked by its maker's name.
+/// Track colors (today's `JAM_COLORS`): a track's own `color`, else its maker's name colour.
 const COLORS: [u32; 12] = [
     0x00ff_7b7b,
     0x00ff_9f43,
@@ -127,13 +128,11 @@ const COLORS: [u32; 12] = [
     0x00c7_ccd4,
 ];
 
-fn color_of(t: &model::Track, i: usize) -> u32 {
-    let by =
-        t.by.bytes()
-            .fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(usize::from(b)));
-    // by the track's id, not its place: it keeps its colour when a track above moves or goes
-    let n = t.id.as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(i);
-    COLORS[t.color.unwrap_or(by.wrapping_add(n)) % COLORS.len()]
+fn color_of(t: &model::Track) -> u32 {
+    match t.color {
+        Some(c) => COLORS[c % COLORS.len()],
+        None => pf_core::people::color_of(&t.by),
+    }
 }
 
 /// `hex` at `a` (0–1) opacity.
@@ -253,6 +252,11 @@ pub struct JamView {
     pub(crate) popped: bool,
     geo: Geo,
     y0: f32,
+    /// Regions and waveforms still on their way in (today's `.jam-clipw.new` and `canvas.drawn`).
+    arrivals: (arrive::Arrivals, arrive::Arrivals, arrive::Arrivals),
+    /// A track header just let go: its id, the top it was let go at, and when; then how much of the glide is left.
+    landing: Option<(String, f32, gpui::Instant)>,
+    glide: f32,
     sel: BTreeSet<String>,
     /// The last of the core's id moves followed (`ids`).
     ids_seen: u64,
@@ -441,6 +445,9 @@ impl JamView {
             popped: false,
             geo: Geo::default(),
             y0: 0.,
+            arrivals: Default::default(),
+            landing: None,
+            glide: 0.,
             sel: BTreeSet::new(),
             ids_seen: 0,
             since: 0,
@@ -627,9 +634,10 @@ mod tests {
             stereo: true,
             clips: Vec::new(),
         };
-        assert_eq!(color_of(&t(Some(2), "x"), 5), COLORS[2]);
-        // one maker's neighbouring tracks differ
-        assert_ne!(color_of(&t(None, "Sam"), 0), color_of(&t(None, "Sam"), 1));
+        assert_eq!(color_of(&t(Some(2), "x")), COLORS[2]);
+        assert_eq!(color_of(&t(Some(14), "x")), COLORS[2]);
+        // else today's `colorOf(t.by)`: the maker's name colour
+        assert_eq!(color_of(&t(None, "Sam")), pf_core::people::color_of("Sam"));
         assert_eq!(alpha(0x0011_2233, 1.0), rgba(0x1122_33ff));
     }
 }

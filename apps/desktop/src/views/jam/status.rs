@@ -5,6 +5,7 @@ use super::model::RATE;
 use super::{FOLD_W, JamView, keymap, u};
 use crate::palette::pal;
 use crate::widgets::MenuItem;
+use crate::widgets::motion::{Enter, Motion as _, T_3};
 use gpui::{
     ClickEvent, Context, CursorStyle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::*, rgb,
@@ -28,7 +29,7 @@ impl JamView {
     /// Move N takes to Google Drive (with its progress and Cancel), and the takes the room won't take: Retry, Save to a
     /// file, Discard (#1007).
     #[allow(clippy::too_many_lines)] // one flat element tree
-    pub(super) fn render_transfers(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+    pub(super) fn render_transfers(&self, cx: &mut Context<Self>) -> Option<crate::widgets::motion::Eased> {
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         if let Some(m) = self.vm.moving {
             let line = if m.cancel {
@@ -182,6 +183,7 @@ impl JamView {
         (!rows.is_empty()).then(|| {
             div()
                 .id("jam-transfers")
+                .enter(Enter::RISE, T_3)
                 .role(Role::Group)
                 .aria_label("Transfers")
                 .flex()
@@ -194,7 +196,7 @@ impl JamView {
         })
     }
 
-    pub(super) fn render_status(&self) -> Option<gpui::Stateful<gpui::Div>> {
+    pub(super) fn render_status(&self) -> Option<crate::widgets::motion::Eased> {
         let o = self.vm.open.as_ref();
         let mut lines: Vec<String> = Vec::new();
         lines.extend(self.status.clone());
@@ -217,6 +219,7 @@ impl JamView {
             let line = lines.join("  ·  ");
             div()
                 .id("jam-status")
+                .enter(Enter::RISE, T_3)
                 .role(Role::Status)
                 .aria_label(line.clone())
                 .px_2()

@@ -11,15 +11,17 @@ use crate::widgets::Slider;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::chip::radio_chip;
 use crate::widgets::icon;
+use crate::widgets::motion::{Enter, Motion as _, T_2};
 use crate::widgets::notice::notice;
 use crate::widgets::rename::Rename;
 use crate::widgets::resets;
 use crate::widgets::slider_capped;
 use crate::widgets::switch::switch;
+use crate::widgets::tokens::{R_MD, elev_3};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Role, StatefulInteractiveElement,
-    Styled, WeakEntity, Window, anchored, deferred, div, point, px, rgb,
+    Styled, WeakEntity, Window, anchored, deferred, div, point, px, rgb, rgba,
 };
 use pf_core::{AudioDeviceVm, COLORS, MixerCommand as C, NoiseMode, StripVm};
 use std::time::Instant;
@@ -182,6 +184,7 @@ impl MixerWindow {
         i: usize,
         rows: Rows,
         strip: Bounds<Pixels>,
+        closing: bool,
         this: &WeakEntity<MixerWindow>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -194,7 +197,13 @@ impl MixerWindow {
                 if button.get().contains(&e.position) {
                     cx.stop_propagation(); // else the name's own button opens it again
                 }
-                t.update(cx, |m, cx| m.toggle(Open::Settings(id), cx)).ok();
+                t.update(cx, |m, cx| {
+                    // not while it's already on its way out
+                    if m.open == Some(Open::Settings(id)) {
+                        m.toggle(Open::Settings(id), cx);
+                    }
+                })
+                .ok();
             })
             .w(gpui::rems(SETTINGS_W / 16.))
             .max_h(window.viewport_size().height - px(16.))
@@ -202,11 +211,13 @@ impl MixerWindow {
             .accessibility_id(crate::widgets::SCROLLS)
             .occlude()
             .p_2()
-            .rounded(px(8.))
+            .rounded(R_MD)
             .border_1()
-            .border_color(rgb(look::line()))
-            .shadow(vec![look::shadow(4., 16., 0.35, false)])
-            .bg(rgb(pal().bg));
+            .border_color(rgba(pal().line_2))
+            .shadow(elev_3())
+            .bg(rgb(pal().deep))
+            .enter(Enter::POPOVER, T_2)
+            .leaving(closing);
         // right of the strip, or left where there's no room
         deferred(
             anchored()

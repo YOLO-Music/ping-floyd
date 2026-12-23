@@ -41,12 +41,8 @@ pub(super) fn pinned(id: &'static str, title: &'static str, bar: (u32, u32)) -> 
         .px_2()
         .pt_2()
         .pb_1() // the strips' bottom padding, so the foot rows line up
-        .rounded(px(10.))
-        .bg(gpui::linear_gradient(
-            180.,
-            gpui::linear_color_stop(rgb(pal().panel), 0.),
-            gpui::linear_color_stop(rgb(look::mix(pal().panel, 0x00_0000, 0.08)), 1.),
-        ))
+        .rounded(crate::widgets::tokens::u(10.))
+        .bg(crate::widgets::strip::card_fill())
         .border_1()
         .border_color(rgb(look::line()))
         .shadow(vec![look::shadow(
@@ -61,9 +57,9 @@ pub(super) fn pinned(id: &'static str, title: &'static str, bar: (u32, u32)) -> 
                 gpui::linear_color_stop(rgb(bar.0), 0.),
                 gpui::linear_color_stop(rgb(bar.1), 1.),
             ))
-            .mt(px(-8.))
-            .mx(px(-8.))
-            .mb(px(4.)),
+            .mt(crate::widgets::tokens::u(-8.))
+            .mx(crate::widgets::tokens::u(-8.))
+            .mb(crate::widgets::tokens::u(4.)),
         )
         .child(
             div()
@@ -76,7 +72,7 @@ pub(super) fn pinned(id: &'static str, title: &'static str, bar: (u32, u32)) -> 
 pub(super) fn track_chip(name: &'static str, strips: usize) -> impl IntoElement {
     div()
         .px_1()
-        .rounded(px(6.))
+        .rounded(crate::widgets::tokens::u(6.))
         .text_size(gpui::rems(11. / 16.))
         .bg(rgb(if strips > 0 { pal().row } else { pal().bg }))
         .text_color(rgb(if strips > 0 { pal().text } else { pal().muted }))
@@ -103,7 +99,7 @@ pub(super) fn console(
             div()
                 .when(!open, |d| d.h_full().flex_none())
                 .when(open, |d| d.flex_grow(1.).flex_shrink_0())
-                .min_h(px(if compact { ROWS_COMPACT } else { ROWS_MIN }))
+                .min_h(crate::widgets::tokens::u(if compact { ROWS_COMPACT } else { ROWS_MIN }))
                 .flex()
                 .child(lane)
                 .child(pinned),
@@ -119,7 +115,7 @@ pub(super) fn lane(compact: bool) -> gpui::Stateful<gpui::Div> {
         .min_w(px(0.))
         .flex()
         .items_stretch()
-        .gap(px(if compact { 4. } else { 6. }))
+        .gap(crate::widgets::tokens::u(if compact { 4. } else { 6. }))
         .p_2()
 }
 
@@ -143,7 +139,7 @@ impl MixerWindow {
         }
         // the window less everything else a strip shows. Never so short that the scale loses a number that matters.
         let rest = self.fit(window).1;
-        (f32::from(window.viewport_size().height) - rest * strip::zoom(window)).clamp(SHORTEST, TALLEST)
+        (f32::from(window.viewport_size().height) / strip::zoom(window) - rest).clamp(SHORTEST, TALLEST)
     }
 
     /// The empty slots each rack shows past its own, in a window taller than the longest fader takes.
@@ -232,8 +228,8 @@ impl MixerWindow {
                     .flex()
                     .flex_none()
                     .debug_selector(|| "fader-master".into())
-                    .gap(px(look::FADER_GAP))
-                    .h(px(height))
+                    .gap(crate::widgets::tokens::u(look::FADER_GAP))
+                    .h(crate::widgets::tokens::u(height))
                     .child(fader::scale(fader::Travel { top, limit: 6.0 }))
                     .child(look::meter(
                         "master-meter",
@@ -252,9 +248,9 @@ impl MixerWindow {
                             .role(Role::Meter)
                             .aria_label("Protect gain reduction")
                             .aria_numeric_value(f64::from(self.reduction))
-                            .w(px(6.))
+                            .w(crate::widgets::tokens::u(6.))
                             .h_full()
-                            .rounded(px(3.))
+                            .rounded(crate::widgets::tokens::u(3.))
                             .overflow_hidden()
                             .bg(rgb(look::well_color()))
                             .child(
@@ -282,7 +278,7 @@ impl MixerWindow {
                             look::LED_GREEN,
                         )
                         .flex_none()
-                        .when(compact, |d| d.h(px(look::TAG_H))) // two full lamps spill past a compact foot
+                        .when(compact, |d| d.h(crate::widgets::tokens::u(look::TAG_H))) // two full lamps spill past a compact foot
                         .on_click(sends(this, MixerCommand::Protect(!m.protect))),
                     ),
             )

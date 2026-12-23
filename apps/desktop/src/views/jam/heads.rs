@@ -39,6 +39,23 @@ pub(super) fn slots(rows: &[Row], lifted: Option<(usize, f32, f32)>) -> Vec<f32>
     out
 }
 
+impl JamView {
+    /// Each row's y as drawn: a header just let go still on its way to its place.
+    pub(super) fn tops(&self, rows: &[Row]) -> Vec<f32> {
+        let mut tops = slots(rows, self.lifted());
+        if let (Some((id, from, _)), Some(s)) = (&self.landing, &self.song)
+            && let Some(i) = s
+                .tracks
+                .iter()
+                .position(|t| t.id.as_u64().is_some_and(|n| id.parse() == Ok(n)))
+            && let Some(top) = tops.get_mut(i)
+        {
+            *top += (from - *top) * self.glide;
+        }
+        tops
+    }
+}
+
 /// The number beside a volume fader in the track heads.
 pub(super) fn db_value(db: f64) -> gpui::Div {
     div()
@@ -91,7 +108,7 @@ impl JamView {
         (m_text, s_text): (&'static str, &'static str),
         i: usize,
         cx: &mut Context<Self>,
-    ) -> (gpui::Stateful<gpui::Div>, gpui::Stateful<gpui::Div>) {
+    ) -> (crate::widgets::motion::Eased, crate::widgets::motion::Eased) {
         let (op, ro) = (mute_op(t), self.read_only());
         let mute = lamp(
             (m_id, i),
@@ -137,7 +154,7 @@ impl JamView {
         let ro = self.read_only();
         // a lifted header follows the pointer while the others slide into the places they would take
         let lifted = self.lifted().filter(|(f, ..)| *f < rows.len());
-        let slots = slots(rows, lifted);
+        let slots = self.tops(rows);
         // the lifted one is added last, so it paints over the rows it passes
         let order = (0..s.tracks.len().min(rows.len())).filter(|k| Some(*k) != lifted.map(|l| l.0));
         for i in order.chain(lifted.map(|l| l.0)) {
@@ -178,7 +195,7 @@ impl JamView {
                 },
                 window,
                 cx,
-                color_of(t, i),
+                color_of(t),
             )
             .debug_selector(move || format!("jam-volume-{i}"))
             .flex_1()
@@ -219,7 +236,7 @@ impl JamView {
                     .size(u(12.))
                     .rounded_full()
                     .border_2()
-                    .border_color(rgb(color_of(t, i)))
+                    .border_color(rgb(color_of(t)))
                     .opacity(0.35 + 0.65 * (phase() * std::f32::consts::TAU).sin().abs())
             });
             let rec = self.track_recording(t).then(|| {

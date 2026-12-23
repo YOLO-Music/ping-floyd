@@ -138,7 +138,7 @@ impl JamView {
             start: c.start,
             bpm: s.bpm,
             beats: (s.beats as i64).max(1),
-            color: color_of(t, ti),
+            color: color_of(t),
             sound,
             name: t.name.clone(),
         })
