@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Entity, FocusHandle, InteractiveElement as _, IntoElement as _, ListAlignment, ListState,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, list,
-    prelude::FluentBuilder as _, px, rgb, rgba,
+    prelude::FluentBuilder as _, px, rgb,
 };
 use pf_core::chat::emoji::{self, Emoji};
 
@@ -134,7 +134,8 @@ fn cell(
         .text_size(t::FS_2XL)
         .rounded(t::R_SM)
         .when(on, |d| d.bg(rgb(pal().accent)))
-        .hover(|d| d.bg(rgba(pal().wash_1)))
+        .hover(|d| d.bg(rgb(pal().row)))
+        .focus_visible(|s| super::a11y::focused(s).bg(rgb(pal().row)))
         .on_click(move |_, w, cx| pick(&value, w, cx))
         .when_some(held, |d, f| d.track_focus(&f))
         .on_key_down(move |k, window, cx| {

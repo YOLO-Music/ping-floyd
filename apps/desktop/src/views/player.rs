@@ -522,7 +522,7 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
         .rounded_full()
         .bg(rgb(on.accent))
         .child(crate::widgets::icon(glyph, 16., rgb(on.on_accent)))
-        .hover_ease(move |s| s.bg(rgb(on.accent_hover)))
+        .hover_ease(move |s| s.bg(rgb(crate::palette::brightness(on.accent, 1.1))))
         .on_click(move |_, _, cx| {
             let rr = rr.clone();
             t.update(cx, |s, cx| s.riff_press(&rr, cx)).ok();

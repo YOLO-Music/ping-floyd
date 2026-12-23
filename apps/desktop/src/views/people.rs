@@ -762,6 +762,7 @@ impl Shell {
         let pic = focus_ring(
             div()
                 .id("me-pic")
+                .rounded_full()
                 .role(Role::Button)
                 .aria_label("Your status")
                 .aria_description(shown.label())

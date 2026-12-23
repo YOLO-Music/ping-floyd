@@ -728,6 +728,7 @@ fn tools_bar(ctx: &Rc<RowCtx>, m: &MessageVm, low: bool) -> impl IntoElement {
         crate::widgets::a11y::focus_ring(div().id(SharedString::from(id)))
             .group(group.clone())
             .role(Role::Button)
+            .tooltip(crate::widgets::tooltip::tip(label.clone()))
             .aria_label(SharedString::from(label))
             .focusable()
             .cursor_pointer()

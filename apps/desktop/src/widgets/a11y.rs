@@ -4,8 +4,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, BoxShadow, FocusHandle, Global, InteractiveElement, ParentElement, Pixels, Role, SharedString,
-    StatefulInteractiveElement, Styled, Toggled, Window, canvas, div, point, px, rgb,
+    App, Bounds, FocusHandle, Global, InteractiveElement, ParentElement, Pixels, Role, SharedString,
+    StatefulInteractiveElement, Styled, Toggled, Window, canvas, div, px, rgb,
 };
 
 use crate::palette::pal;
@@ -80,26 +80,57 @@ pub fn tab(back: bool, window: &mut Window, cx: &mut App) {
     window.dispatch_action(Box::new(Reveal), cx);
 }
 
-/// Draws the focus ring (keyboard focus only) on a focusable element. Every focusable control uses it. An inset
-/// shadow, not a border: tabbing never moves the layout by 2 px. It also tells [`tab`] where the control is.
-pub fn focus_ring<E: StatefulInteractiveElement + Styled + ParentElement>(e: E) -> E {
+/// Set as a text background while a control has keyboard focus (nothing shows: it's clear), so that
+/// [`focus_ring`]'s canvas, a child, can tell.
+const FOCUSED: gpui::Hsla = gpui::Hsla {
+    h: 0.5,
+    s: 0.5,
+    l: 0.5,
+    a: 0.,
+};
+
+/// For a control that restyles itself under keyboard focus: `.focus_visible` again replaces [`focus_ring`]'s, so
+/// begin its style with this.
+pub fn focused(s: gpui::StyleRefinement) -> gpui::StyleRefinement {
+    s.text_bg(FOCUSED)
+}
+
+/// Draws the focus ring (keyboard focus only) on a focusable element, as today's `:focus-visible`: 2 px, 2 px off it,
+/// taking no room. Inside instead where that would be cut off. Every focusable control uses it. It also tells [`tab`]
+/// where the control is. Round controls set their `rounded_full()` before the call: the ring takes the radius it has
+/// then.
+pub fn focus_ring<E: StatefulInteractiveElement + Styled + ParentElement>(mut e: E) -> E {
+    let radius = e.style().corner_radii.top_left;
     let at = Rc::new(Cell::new(Bounds::default()));
     let seen = at.clone();
-    let place = canvas(move |b, _, _| seen.set(b), |_, (), _, _| {});
-    e.child(place.absolute().inset_0().size_full())
+    let ring = canvas(
+        move |b, _, _| seen.set(b),
+        move |b, (), window, _| {
+            if window.text_style().background_color != Some(FOCUSED) {
+                return;
+            }
+            let rem = window.rem_size() / 16.;
+            let r = radius.map_or(rem * 6., |r| r.to_pixels(window.rem_size()));
+            let out = b.dilate(rem * 4.);
+            let clip = window.content_mask().bounds;
+            let fits = clip.contains(&out.origin) && clip.contains(&out.bottom_right());
+            let (b, r) = if fits { (out, r + rem * 4.) } else { (b, r) };
+            window.paint_quad(gpui::quad(
+                b,
+                r.min(b.size.width / 2.).min(b.size.height / 2.),
+                gpui::transparent_black(),
+                rem * 2.,
+                rgb(pal().focus),
+                gpui::BorderStyle::Solid,
+            ));
+        },
+    );
+    e.child(ring.absolute().inset_0().size_full())
         .on_action(move |_: &Reveal, _, cx| {
             cx.set_global(Revealing(at.get()));
             cx.propagate();
         })
-        .focus_visible(|s| {
-            s.shadow(vec![BoxShadow {
-                color: rgb(pal().focus).into(),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(2.),
-                inset: true,
-            }])
-        })
+        .focus_visible(focused)
 }
 
 /// What screen readers say once, as a status region. Keep one in the window's root and call [`Announcer::say`] from

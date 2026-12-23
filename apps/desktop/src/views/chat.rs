@@ -641,7 +641,7 @@ impl Shell {
             .shadow(t::elev_2())
             .child(crate::widgets::icon("arrow-down", 16., rgb(p.on_accent)))
             .child(text)
-            .hover_ease(move |s| s.bg(rgb(p.accent_hover)))
+            .hover_ease(move |s| s.bg(rgb(crate::palette::brightness(p.accent, 1.1))))
             .enter(Enter::Settle, T_2)
             .on_click(cx.listener(|s, _, _, cx| {
                 s.list.scroll_to_end();

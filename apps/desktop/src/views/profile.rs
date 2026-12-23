@@ -714,6 +714,7 @@ impl Shell {
         focus_ring(
             div()
                 .id(SharedString::from(format!("color-{}", key.unwrap_or("none"))))
+                .rounded_full()
                 .role(Role::RadioButton)
                 .aria_label(key.unwrap_or("Default colour").to_string())
                 .aria_selected(on)
