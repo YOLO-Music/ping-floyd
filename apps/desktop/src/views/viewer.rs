@@ -365,7 +365,7 @@ fn bar(link: &str) -> impl IntoElement {
 /// Today's `.viewer-x`: a round × on a dark chip, top right.
 fn close_x(this: &WeakEntity<Rich>) -> impl IntoElement {
     let t = this.clone();
-    focus_ring(div().id("viewer-close"))
+    focus_ring(div().id("viewer-close").rounded_full())
         .role(Role::Button)
         .aria_label("Close")
         .focusable()

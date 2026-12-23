@@ -419,7 +419,13 @@ pub(crate) fn byline(
     )
     .cursor_pointer()
     .on_click(move |_, w, cx| {
-        this.update(cx, |s, cx| s.open_person(&id, w, cx)).ok();
+        this.update(cx, |s, cx| {
+            // a drag that started on the name selects it
+            if !s.chat_fx.select.dragged() {
+                s.open_person(&id, w, cx);
+            }
+        })
+        .ok();
     })
 }
 
@@ -763,6 +769,7 @@ impl Shell {
         let pic = focus_ring(
             div()
                 .id("me-pic")
+                .rounded_full()
                 .role(Role::Button)
                 .aria_label("Your status")
                 .aria_description(shown.label())
