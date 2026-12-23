@@ -686,10 +686,11 @@ button.live-tag { position: relative; padding: 0 6px; min-height: 0; min-width: 
   .sheet.w-share { width: min(900px, 90vw); }
   .sheet.w-camera { width: min(560px, 94vw); }
   .sheet.w-sound { width: min(520px, 94vw); }
+  .sheet.w-share, .sheet.w-camera, .sheet.w-sound { max-height: calc(100dvh - 32px); } /* today's dialogs */
 }
 /* camera and share stay centred cards on a phone, as today's */
 @media (max-width: 700px) {
-  .sheet.centred { margin: auto; width: calc(100% - 32px); border-radius: var(--r-lg); --from: var(--rise); }
+  .sheet.centred { margin: auto; width: calc(100% - 32px); max-height: calc(100dvh - 32px); border-radius: var(--r-lg); --from: var(--rise); }
   .sheet.centred .grip { display: none; }
   .sheet.centred .sheet-body { padding-block: var(--s-4); }
 }

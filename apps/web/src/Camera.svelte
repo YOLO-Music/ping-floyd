@@ -105,7 +105,7 @@
 
 <style>
   .cam-preview { position: relative; }
-  .cam-preview video { max-height: 45vh; background: var(--video-bg); }
+  .cam-preview video { width: 100%; aspect-ratio: 16/9; max-height: 50vh; object-fit: contain; background: var(--video-bg); }
   .cam-starting { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; }
   .dialog-buttons :global(svg) { width: 18px; height: 18px; vertical-align: -4px; }
 </style>
