@@ -761,6 +761,10 @@ impl Shell {
             .role(Role::ListItem)
             .aria_label(format!("{name}: {}", l.text))
             .group(row)
+            // today's `.messages li:hover` band, the list's whole width
+            .mx(u(-16.))
+            .px(u(16.))
+            .hover(|s| s.bg(rgb(pal().hover)))
             .py(u(2.))
             .when(!cont, Styled::mt_4))
         .child(div().flex().gap_4().child(pic).child(body))
