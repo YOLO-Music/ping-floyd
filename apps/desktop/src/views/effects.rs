@@ -402,7 +402,11 @@ impl RoomFx {
                     } => self.gallery.picture(art, *w, *rot, *mirror, window, cx),
                     _ => None,
                 };
-                paint::Cmd { draw, picture }
+                paint::Cmd {
+                    draw,
+                    picture,
+                    lines: Vec::new(),
+                }
             })
             .collect();
         Some(paint::element(cmds, z))
@@ -459,7 +463,25 @@ impl RoomFx {
                     }
                     _ => None,
                 };
-                paint::Cmd { draw, picture }
+                let lines = match &draw {
+                    Draw::Banner { text, baby, rattle, .. } => {
+                        art::lines(text, paint::most(*baby, rattle.is_some(), view.w), window)
+                            .iter()
+                            .filter_map(|l| {
+                                self.gallery.picture(
+                                    &scene::Art::Words(l.as_str().into()),
+                                    88.0,
+                                    0.0,
+                                    false,
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .collect()
+                    }
+                    _ => Vec::new(),
+                };
+                paint::Cmd { draw, picture, lines }
             })
             .collect();
         #[cfg(feature = "smoke")]

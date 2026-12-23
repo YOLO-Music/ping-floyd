@@ -49,11 +49,12 @@ pub const CTL_LG: Rems = u(40.);
 /// --disabled
 pub const DISABLED: f32 = 0.45;
 
+/// A `box-shadow` as CSS writes it: GPUI's blur is the sigma, which is half of CSS's.
 fn shadow(y: f32, blur: f32, spread: f32, color: u32) -> BoxShadow {
     BoxShadow {
         color: rgba(color).into(),
         offset: point(px(0.), px(y)),
-        blur_radius: px(blur),
+        blur_radius: px(blur / 2.),
         spread_radius: px(spread),
         inset: false,
     }

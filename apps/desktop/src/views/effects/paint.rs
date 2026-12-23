@@ -1,13 +1,18 @@
 //! Puts a frame's [`Draw`]s on the window: pictures, gradients, paths and the banners' text. One canvas with no hit
 //! box and nothing in the accessibility tree.
 #![allow(clippy::many_single_char_names)] // x, y, w, h
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)] // pixels and colours
 use gpui::{
-    AnyElement, App, Background, Bounds, BoxShadow, ContentMask, Corners, FontWeight, IntoElement as _, LineCap,
-    LineJoin, ParentElement as _, PathBuilder, PathStyle, Pixels, Rgba, ShapedLine, StrokeOptions, Styled as _,
-    TextRun, Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px, rgba, size,
+    AnyElement, Background, Bounds, BoxShadow, ContentMask, Corners, IntoElement as _, LineCap, LineJoin,
+    ParentElement as _, PathBuilder, PathStyle, Pixels, Rgba, StrokeOptions, Styled as _, Window, canvas, div, fill,
+    linear_color_stop, linear_gradient, point, px, rgba, size,
 };
 
-use super::art::Picture;
+use super::art::{Picture, SPACE};
 use super::scene::Draw;
 
 const RAINBOW: [u32; 6] = [0xe4_0303, 0xff_8c00, 0xff_ed00, 0x00_8026, 0x00_4dff, 0x75_0787];
@@ -17,6 +22,8 @@ const PASTEL: [u32; 5] = [0xa7_d8ff, 0xff_b3c7, 0xff_e08a, 0xc3_f0ca, 0xd7_c4ff]
 pub(super) struct Cmd {
     pub draw: Draw,
     pub picture: Option<Picture>,
+    /// A banner's words, a picture a line.
+    pub lines: Vec<Picture>,
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
@@ -61,9 +68,9 @@ pub(super) fn element(cmds: Vec<Cmd>, zoom: f32) -> AnyElement {
     let layers = layers.into_iter().map(move |(o, run)| {
         let c = canvas(
             |_, _, _| (),
-            move |bounds, (), window, cx| {
+            move |bounds, (), window, _| {
                 let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-                paint(&run, origin, zoom, window, cx);
+                paint(&run, origin, zoom, window);
             },
         )
         .absolute()
@@ -86,7 +93,7 @@ fn path(pts: &[(f32, f32)], mut b: PathBuilder, closed: bool, color: Rgba, windo
     }
 }
 
-fn paint(cmds: &[Cmd], origin: (f32, f32), zoom: f32, window: &mut Window, cx: &mut App) {
+fn paint(cmds: &[Cmd], origin: (f32, f32), zoom: f32, window: &mut Window) {
     let (ox, oy) = origin;
     let moved = |pts: &[(f32, f32)]| pts.iter().map(|(x, y)| (x + ox, y + oy)).collect::<Vec<_>>();
     for c in cmds {
@@ -155,15 +162,10 @@ fn paint(cmds: &[Cmd], origin: (f32, f32), zoom: f32, window: &mut Window, cx: &
                 path(&moved(pts), b, *closed, ink(*color, *o), window);
             }
             Draw::Banner {
-                text,
-                y,
-                scale,
-                baby,
-                rattle,
-                ..
+                y, scale, baby, rattle, ..
             } => banner(
                 &Banner {
-                    text,
+                    lines: &c.lines,
                     mid: ox + f32::from(window.viewport_size().width) / 2.0,
                     top: oy + y,
                     scale: *scale,
@@ -172,14 +174,13 @@ fn paint(cmds: &[Cmd], origin: (f32, f32), zoom: f32, window: &mut Window, cx: &
                     rattle: rattle.and(c.picture.as_ref()),
                 },
                 window,
-                cx,
             ),
         }
     }
 }
 
 struct Banner<'a> {
-    text: &'a str,
+    lines: &'a [Picture],
     mid: f32,
     top: f32,
     scale: f32,
@@ -188,75 +189,41 @@ struct Banner<'a> {
     rattle: Option<&'a Picture>,
 }
 
-fn shape(text: &str, font_px: f32, window: &mut Window) -> ShapedLine {
-    let mut font = gpui::font(".SystemUIFont");
-    // CSS's 800: Segoe UI has no 800 and Chrome takes its Black; on a Mac, GPUI picks the heavier cut for Bold
-    font.weight = if cfg!(windows) {
-        FontWeight::BLACK
-    } else {
-        FontWeight::BOLD
-    };
-    let run = TextRun {
-        len: text.len(),
-        font,
-        color: rgba(0xffff_ffff).into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    window
-        .text_system()
-        .shape_line(text.to_owned().into(), px(font_px), &[run], None)
-}
-
-/// Words wrapped to `most` px, as CSS does: as many on each line as fit.
-fn wrap(text: &str, font_px: f32, most: f32, window: &mut Window) -> Vec<ShapedLine> {
-    let mut lines = Vec::new();
-    let mut held = String::new();
-    for word in text.split_whitespace() {
-        let next = if held.is_empty() {
-            word.to_owned()
-        } else {
-            format!("{held} {word}")
-        };
-        if !held.is_empty() && f32::from(shape(&next, font_px, window).width) > most {
-            lines.push(shape(&held, font_px, window));
-            word.clone_into(&mut held);
-        } else {
-            held = next;
-        }
-    }
-    lines.push(shape(&held, font_px, window));
-    lines
-}
-
-/// The dark pill with a many-coloured border (`.beth-banner`, `.baby-banner`), its words centred.
-fn banner(b: &Banner<'_>, window: &mut Window, cx: &mut App) {
-    // the page's width, and its sizes drawn `zoom` times as large
-    let view = f32::from(window.viewport_size().width) / b.zoom;
-    let full = if b.baby {
+/// A banner's font size on a page `view` px wide.
+fn font_size(baby: bool, view: f32) -> f32 {
+    if baby {
         (view * 0.045).clamp(20.0, 40.0)
     } else {
         (view * 0.06).clamp(22.0, 44.0)
-    };
-    // whole even sizes only: each new size is a new set of glyphs kept
-    let font_px = ((full * b.zoom * b.scale) / 2.0).round().max(1.0) * 2.0;
-    let k = font_px / full;
+    }
+}
+
+/// The most a banner's line holds, em: baby talk's wraps at 90 % of the page, less its edges and rattles.
+pub(super) fn most(baby: bool, rattles: bool, view: f32) -> f32 {
+    if !baby {
+        return f32::INFINITY;
+    }
+    (view * 0.9 - 56.0) / font_size(baby, view) - if rattles { 2.0 * (1.0 + SPACE) } else { 0.0 }
+}
+
+/// The dark pill with a many-coloured border (`.beth-banner`, `.baby-banner`), its words centred.
+fn banner(b: &Banner<'_>, window: &mut Window) {
+    // the page's width, and its sizes drawn `zoom` times as large
+    let view = f32::from(window.viewport_size().width) / b.zoom;
+    let full = font_size(b.baby, view);
+    let k = b.zoom * b.scale;
+    let font_px = full * k;
     let (pad_x, pad_y, edge) = (24.0 * k, 12.0 * k, 4.0 * k);
     let line_h = font_px * 1.4;
-    let rattles = if b.rattle.is_some() { 2.0 * font_px } else { 0.0 };
-    let lines = if b.baby {
-        let most = view * 0.9 * font_px / full - 2.0 * (pad_x + edge) - rattles;
-        wrap(b.text, font_px, most, window)
+    let rattles = if b.rattle.is_some() {
+        2.0 * (1.0 + SPACE) * font_px
     } else {
-        vec![shape(b.text, font_px, window)]
+        0.0
     };
-    let text_w = lines.iter().map(|l| f32::from(l.width)).fold(0.0, f32::max);
-    // the words' own space beside each rattle
-    let gap = if b.rattle.is_some() { font_px * 0.25 } else { 0.0 };
-    let w = text_w + rattles + 2.0 * gap + 2.0 * (pad_x + edge);
+    let text_w = b.lines.iter().map(|l| l.kx).fold(0.0, f32::max) * font_px;
+    let w = text_w + rattles + 2.0 * (pad_x + edge);
     #[allow(clippy::cast_precision_loss)] // a line or two
-    let h = line_h * lines.len() as f32 + 2.0 * (pad_y + edge);
+    let h = line_h * b.lines.len() as f32 + 2.0 * (pad_y + edge);
     // it grows about its middle, where it would sit full size
     let full_h = h * b.zoom / k;
     let (x, y) = (b.mid - w / 2.0, b.top + (full_h - h) / 2.0);
@@ -267,7 +234,8 @@ fn banner(b: &Banner<'_>, window: &mut Window, cx: &mut App) {
         &[BoxShadow {
             color: rgba(0x0000_00aa).into(),
             offset: point(px(0.0), px(8.0 * k)),
-            blur_radius: px(32.0 * k),
+            // GPUI's is the sigma, half of CSS's 32 px
+            blur_radius: px(16.0 * k),
             spread_radius: px(0.0),
             inset: false,
         }],
@@ -278,18 +246,33 @@ fn banner(b: &Banner<'_>, window: &mut Window, cx: &mut App) {
     let inner = rect(x + edge, y + edge, w - 2.0 * edge, h - 2.0 * edge);
     window.paint_quad(fill(inner, rgba(0x1e1f_22ff)).corner_radii(Corners::all(px(12.0 * k))));
     let r = (16.0 * k).min(w / 2.0);
-    // the gradient runs across, so each end is one colour
-    for (from, color) in [(x, colors[0]), (x + w - r, colors[colors.len() - 1])] {
-        let mask = ContentMask {
-            bounds: rect(from, y, r, h),
-        };
-        window.with_content_mask(Some(mask), |window| {
-            let ring = fill(rect(x, y, w, h), rgba(0))
-                .corner_radii(radius)
-                .border_widths(px(edge))
-                .border_color(rgba((color << 8) | 0xff));
-            window.paint_quad(ring);
-        });
+    let ends = r / (w / (colors.len() - 1) as f32);
+    let last = colors.len() - 1;
+    for (left, from, to) in [(x, colors[0], colors[1]), (x + w, colors[last], colors[last - 1])] {
+        // round its corners the border is drawn in slices, each its own colour of the gradient
+        for i in 0..8u8 {
+            let at = (f32::from(i) + 0.5) / 8.0;
+            let mix = |s: u32| {
+                let c = |c: u32| ((c >> s) & 0xff) as f32;
+                ((c(from) + (c(to) - c(from)) * at * ends).round() as u32) << s
+            };
+            let step = r / 8.0;
+            let off = if left > x {
+                -step * f32::from(i + 1)
+            } else {
+                step * f32::from(i)
+            };
+            let mask = ContentMask {
+                bounds: rect(left + off, y, step, h),
+            };
+            window.with_content_mask(Some(mask), |window| {
+                let ring = fill(rect(x, y, w, h), rgba(0))
+                    .corner_radii(radius)
+                    .border_widths(px(edge))
+                    .border_color(rgba(((mix(16) | mix(8) | mix(0)) << 8) | 0xff));
+                window.paint_quad(ring);
+            });
+        }
     }
     #[allow(clippy::cast_precision_loss)] // 4 or 5 parts
     let parts = (colors.len() - 1) as f32;
@@ -312,11 +295,8 @@ fn banner(b: &Banner<'_>, window: &mut Window, cx: &mut App) {
         });
     }
     let mut line_y = y + edge + pad_y;
-    for line in &lines {
-        let at = point(px(b.mid - f32::from(line.width) / 2.0), px(line_y));
-        if let Err(e) = line.paint(at, px(line_h), gpui::TextAlign::Left, None, window, cx) {
-            tracing::debug!("an effect's banner: {e}");
-        }
+    for line in b.lines {
+        image(line, b.mid, line_y + line_h / 2.0, font_px, font_px, window);
         line_y += line_h;
     }
     if let Some(p) = b.rattle {

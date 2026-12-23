@@ -98,14 +98,17 @@ pub(super) struct View {
 pub(super) enum Art {
     Emoji(Rc<str>),
     Stamp(Rc<str>),
+    /// A line of a banner.
+    Words(Rc<str>),
     Drop(u8),
     Warm(u16),
     Space(u16),
     Light(u8),
     Bubble,
     Steam,
-    Flake,
-    Star,
+    /// A snowflake's dot and a star's, by size in tenths: their glow is as wide round a big one as a small one.
+    Flake(u8),
+    Star(u8),
     Rays(u8),
     Flame,
     Paci,
@@ -503,7 +506,9 @@ fn moving(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, fade: f32, out: &mut 
             let o = kf(p, e, &[(0.0, 0.0), (0.08, 1.0), (0.7, 1.0), (1.0, 0.0)]);
             let scale = 0.2 + 0.9 * k;
             let (x, y) = (w / 2.0 + b.bx * m * k, h / 2.0 + b.by * m * k);
-            push(emoji(), x, y, f * scale, b.r * k, o);
+            // its first keyframe has no `rotate`, so CSS mixes the two as matrices: the short way round, no full turns
+            let r = (b.r + 180.0).rem_euclid(360.0) - 180.0;
+            push(emoji(), x, y, f * scale, r * k, o);
         }
         Kind::Sweep | Kind::Zig => {
             let e = if kind == Kind::Zig { LINEAR } else { EASE_IN_OUT };
@@ -587,8 +592,8 @@ fn moving(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, fade: f32, out: &mut 
             let o = kf(p, EASE, &[(0.0, 0.0), (0.2, 1.0), (0.4, 0.3), (0.6, 1.0), (1.0, 0.0)]);
             let scale = kf(p, EASE, &[(0.0, 0.2), (0.2, 1.0), (0.6, 1.0), (1.0, 0.5)]);
             let rot = kf(p, EASE, &[(0.6, 0.0), (1.0, 40.0)]);
-            let (a, size) = small(b, f);
-            push(a, b.x * w + size / 2.0, b.y * h + size / 2.0, size * scale, rot, o);
+            let (a, size, dot) = small(b, f);
+            push(a, b.x * w + dot / 2.0, b.y * h + dot / 2.0, size * scale, rot, o);
         }
         Kind::Settle => {
             let x = kf(
@@ -608,8 +613,8 @@ fn moving(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, fade: f32, out: &mut 
                 &[(0.0, 0.0), (0.2, b.r * 0.25), (0.38, b.r * 0.6), (0.55, b.r)],
             );
             let o = kf(p, LINEAR, &[(0.0, 0.0), (0.05, 1.0), (0.9, 1.0), (1.0, 0.0)]);
-            let (a, size) = small(b, f);
-            push(a, b.x * w + size / 2.0 + x, -1.2 * f + size / 2.0 + y, size, rot, o);
+            let (a, size, dot) = small(b, f);
+            push(a, b.x * w + dot / 2.0 + x, -1.2 * f + dot / 2.0 + y, size, rot, o);
         }
         Kind::Flames => {
             let e = EASE_IN_OUT;
@@ -736,19 +741,27 @@ fn moving(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, fade: f32, out: &mut 
     }
 }
 
-/// A star, a snowflake, or the emoji itself: its picture and size.
-fn small(b: &Bit, f: f32) -> (Art, f32) {
+/// A star, a snowflake, or the emoji itself: its picture, the picture's size, and its own (a dot's picture holds the
+/// glow around it).
+fn small(b: &Bit, f: f32) -> (Art, f32, f32) {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a size step
+    let tenths = (b.s * 10.0).round() as u8;
     match &*b.p {
-        // the picture holds the glow around the dot
-        ".star" => (Art::Star, 4.0 * b.s * STAR_GLOW),
-        ".flake" => (Art::Flake, 9.0 * b.s * FLAKE_GLOW),
-        _ => (Art::Emoji(b.p.clone()), f),
+        ".star" => {
+            let dot = 4.0 * f32::from(tenths) / 10.0;
+            (Art::Star(tenths), dot + 2.0 * STAR_GLOW, dot)
+        }
+        ".flake" => {
+            let dot = 9.0 * f32::from(tenths) / 10.0;
+            (Art::Flake(tenths), dot + 2.0 * FLAKE_GLOW, dot)
+        }
+        _ => (Art::Emoji(b.p.clone()), f, f),
     }
 }
 
-/// How much wider a star's and a flake's pictures are than their dots, for the glow.
-pub(super) const STAR_GLOW: f32 = 4.0;
-pub(super) const FLAKE_GLOW: f32 = 2.0;
+/// How far a star's and a flake's glows reach (`0 0 6px`, `0 0 4px`): three sigmas, a CSS blur being two.
+pub(super) const STAR_GLOW: f32 = 9.0;
+pub(super) const FLAKE_GLOW: f32 = 6.0;
 /// The steam puff's picture: 34 px plus its blur.
 pub(super) const STEAM_BOX: f32 = 66.0;
 
@@ -908,8 +921,8 @@ fn still(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, out: &mut Vec<Draw>) {
                 ".bubble" => push(Art::Bubble, x + 18.0 * b.s, y + 18.0 * b.s, 36.0 * b.s),
                 ".steam" => push(Art::Steam, x + 17.0, y + 17.0, STEAM_BOX),
                 _ => {
-                    let (a, size) = small(b, f);
-                    push(a, x + size / 2.0, y + size / 2.0, size);
+                    let (a, size, dot) = small(b, f);
+                    push(a, x + dot / 2.0, y + dot / 2.0, size);
                 }
             }
         }
