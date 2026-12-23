@@ -358,6 +358,7 @@ impl Shell {
                 .into_any_element()
         });
         Extras {
+            now: Some(crate::widgets::motion::now(cx)),
             stage: self.stage(true, window, cx).map(IntoElement::into_any_element),
             cameras,
             live,

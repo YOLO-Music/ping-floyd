@@ -807,7 +807,7 @@ impl Element for Glide {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let now = cx.background_executor().now();
+        let now = now(cx);
         let dur = if cx.reduce_motion() { Duration::ZERO } else { T_2 };
         // without the scroll offset, so scrolling doesn't count as a move
         let at = bounds.origin - window.element_offset();

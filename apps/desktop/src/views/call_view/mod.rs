@@ -117,6 +117,8 @@ fn bars(id: SharedString, level: u8, text: &str, colors: [u32; 3]) -> gpui::Stat
 /// What screen share and camera (#1002) add to the call view.
 #[derive(Default)]
 pub struct Extras {
+    /// The motion clock, when the shell has it (a smoke run can hold it).
+    pub now: Option<Instant>,
     /// The shares: they fill the area and the tiles become a strip under them.
     pub stage: Option<AnyElement>,
     /// Each camera that's on, drawn in its person's tile (yours mirrored).
@@ -470,7 +472,7 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
         .bg(rgb(pal().well))
         .text_color(rgb(pal().text))
         .child(head);
-    let tiles = left.merge(&s.channel, &s.tiles, Instant::now());
+    let tiles = left.merge(&s.channel, &s.tiles, x.now.unwrap_or_else(Instant::now));
     if let Some(stage) = x.stage.take() {
         let mut strip = div()
             .id("call-strip")
