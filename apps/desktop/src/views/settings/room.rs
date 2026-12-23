@@ -494,7 +494,7 @@ impl Shell {
         let all_on = m.off.is_empty() && m.custom.iter().all(|c| c.on);
         let all_off = m.off.len() == MAGIC_DEFS.len() && m.custom.iter().all(|c| !c.on);
         let tools = div()
-            .py(t::S_1)
+            .py(t::u(2.5))
             .mb(t::S_1)
             .flex()
             .items_center()
@@ -531,7 +531,7 @@ impl Shell {
                     )),
             );
         // today's `.mw-group-h`
-        let group = |name: &str| heading(name).mt(t::S_2).mb(t::u(2.));
+        let group = |name: &str| heading(name).mt(t::u(6.)).mb(t::u(3.5));
         let mut mine = div().flex().flex_col().child(group("This room’s"));
         for (i, c) in m.custom.iter().enumerate() {
             let (word, on) = (c.word.clone(), c.on);
