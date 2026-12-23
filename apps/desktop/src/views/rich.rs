@@ -353,7 +353,7 @@ impl Rich {
     pub(super) fn parts(&self, m: &MessageVm, ctx: &BodyCtx<'_>) -> Vec<Part> {
         let mut out = Vec::new();
         // shortcut: a link-only message whose pictures failed shows its link, but doesn't copy it
-        if says_text(m, false) && !(media::only_links(&m.text) && !media::pics_of(&m.text, None).is_empty()) {
+        if says_text(m, false) && (!media::only_links(&m.text) || media::pics_of(&m.text, None).is_empty()) {
             let blocks = pf_core::chat::format(&m.text, ctx.names);
             let mut n = Counter::default();
             for b in &blocks {

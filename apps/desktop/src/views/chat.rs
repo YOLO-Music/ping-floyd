@@ -727,7 +727,7 @@ impl Shell {
     pub(super) fn selection(&self, cx: &App) -> Option<String> {
         let msgs = self.open_messages();
         let rich = self.compose.rich.read(cx);
-        let cont = |i| self.rows.iter().any(|r| *r == Row::Message { index: i, cont: true });
+        let cont = |i| self.rows.contains(&Row::Message { index: i, cont: true });
         self.chat_fx.select.text(|i| {
             msgs.get(i)
                 .map_or_else(Vec::new, |m| row::parts(m, cont(i), &self.chat, &self.people, rich))

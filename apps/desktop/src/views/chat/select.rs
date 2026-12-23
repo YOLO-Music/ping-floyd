@@ -109,7 +109,7 @@ fn word(text: &str, at: usize) -> Range<usize> {
     text.split_word_bound_indices()
         .map(|(i, w)| i..i + w.len())
         .find(|r| at < r.end)
-        .or_else(|| text.split_word_bound_indices().last().map(|(i, w)| i..i + w.len()))
+        .or_else(|| text.split_word_bound_indices().next_back().map(|(i, w)| i..i + w.len()))
         .unwrap_or(0..0)
 }
 
@@ -134,7 +134,7 @@ enum Side {
 fn pick(boxes: &[Bounds<Pixels>], p: Point<Pixels>) -> Option<(usize, Side)> {
     let on_line = |b: &Bounds<Pixels>| p.y >= b.top() && p.y < b.bottom();
     let line = || boxes.iter().enumerate().filter(|(_, b)| on_line(b));
-    if let Some((i, _)) = line().filter(|(_, b)| p.x >= b.left()).last().or_else(|| line().next()) {
+    if let Some((i, _)) = line().rfind(|(_, b)| p.x >= b.left()).or_else(|| line().next()) {
         return Some((i, Side::In));
     }
     match boxes.iter().rposition(|b| b.bottom() <= p.y) {
@@ -274,13 +274,13 @@ impl State {
                 let x = if p.x < f.bounds.center().x { 0 } else { f.len };
                 x..x
             }
-            (Some(l), Side::In) => match clicks {
+            (Some(layout), Side::In) => match clicks {
                 1 => {
-                    let x = byte_at(l, p, false).min(f.len);
+                    let x = byte_at(layout, p, false).min(f.len);
                     x..x
                 }
-                2 => word(&l.text(), byte_at(l, p, true)),
-                _ => line(&l.text(), byte_at(l, p, true)),
+                2 => word(&layout.text(), byte_at(layout, p, true)),
+                _ => line(&layout.text(), byte_at(layout, p, true)),
             },
         };
         let pos = |at| Pos {
