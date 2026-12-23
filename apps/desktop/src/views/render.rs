@@ -105,6 +105,12 @@ impl Render for Shell {
         let confirm = (!self.confirm_in_song())
             .then(|| self.render_confirm(window, cx))
             .flatten();
+        // GIFs under a dialog stand still (the dialog's own, painted after the second marker, play)
+        let covered = self.settings_ui.is_some()
+            || self.modal.is_some()
+            || self.confirm.is_some()
+            || self.dialog_open()
+            || self.compose.rich.read(cx).viewer.is_some();
         let overlays = self.render_overlays(window, cx);
         let viewer = rich::viewer_overlay(&self.compose.rich, window, cx);
         let root = div()
@@ -129,6 +135,7 @@ impl Render for Shell {
             .capture_any_mouse_down(cx.listener(|s, _, _, _| s.people_input()))
             .flex()
             .flex_col()
+            .child(super::anim::cover(covered))
             .child(crate::widgets::title_bar::title_bar(bar, window))
             .child(div().flex_1().min_h(px(0.)).child(body));
         let share = (in_room && !self.adding)
@@ -145,6 +152,7 @@ impl Render for Shell {
             .children(card)
             .children(share)
             .children(pill)
+            .child(super::anim::cover(false))
             .children(settings)
             .children(self.render_signin_hint(cx))
             .children(self.render_whats_new(cx))

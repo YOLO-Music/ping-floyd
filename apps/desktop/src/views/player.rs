@@ -88,7 +88,7 @@ pub(super) fn board_sound_plays(me: Option<&MemberId>, from: &MemberId, friends_
 }
 
 /// `played / whole`. The whole is rounded as the room's "Riff (m:ss)" text is, and reached at the end.
-fn times(at: f64, length: f64) -> String {
+pub(super) fn times(at: f64, length: f64) -> String {
     let whole = length.round();
     format!("{} / {}", clock(if at >= length { whole } else { at }), clock(whole))
 }
@@ -516,13 +516,7 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
     };
     let (t, rr) = (this.clone(), r.clone());
     let (keys, rk) = (this.clone(), r.clone());
-    let on = pal();
-    // today's `.riff-play`: a round accent button
-    let button = crate::widgets::button::face_btn(SharedString::from(format!("riff-play-{key}")), label, false)
-        .rounded_full()
-        .bg(rgb(on.accent))
-        .child(crate::widgets::icon(glyph, 16., rgb(on.on_accent)))
-        .hover_ease(move |s| s.bg(rgb(crate::palette::brightness(on.accent, 1.1))))
+    let button = round_play(format!("riff-play-{key}"), label.into(), glyph)
         .on_click(move |_, _, cx| {
             let rr = rr.clone();
             t.update(cx, |s, cx| s.riff_press(&rr, cx)).ok();
@@ -542,47 +536,10 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
             keys.update(cx, |s, cx| s.riff_seek(&rk, to, cx)).ok();
             cx.stop_propagation();
         });
-    let n = r.peaks.len().max(1);
-    let mut bars = div()
-        .id(SharedString::from(format!("riff-bar-{key}")))
-        .role(Role::Slider)
-        .aria_label("Riff position")
-        .flex()
-        .items_center()
-        .h(u(32.))
-        .w(u(200.))
-        .flex_shrink_1()
-        .min_w(u(40.))
-        // `.riff-wave`: a narrow column squeezes the bars rather than pushing the time out
-        .overflow_hidden();
-    // the unplayed part: --muted at 55% (45% of a darker grey on light)
-    let unplayed = if pal().light() { 0x5c5e_6673 } else { 0x949b_a48c };
-    for (i, p) in r.peaks.iter().enumerate() {
-        let at = (i as f32 + 0.5) / n as f32;
-        let (t, rr) = (this.clone(), r.clone());
-        bars = bars.child(
-            div()
-                .id(SharedString::from(format!("riff-{key}-{i}")))
-                .cursor_pointer()
-                .flex_1()
-                .min_w(gpui::px(0.))
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_click(move |_, _, cx| {
-                    let rr = rr.clone();
-                    t.update(cx, |s, cx| s.riff_seek(&rr, at, cx)).ok();
-                })
-                .child(
-                    div()
-                        .w(u(2.))
-                        .h(u(3. + 26. * p.clamp(0., 1.) as f32))
-                        .rounded_full()
-                        .bg(if at <= frac { rgb(pal().accent) } else { rgba(unplayed) }),
-                ),
-        );
-    }
+    let (t, rr) = (this.clone(), r.clone());
+    let bars = wave(key, "Riff position", &r.peaks, frac, move |at, cx| {
+        t.update(cx, |s, cx| s.riff_seek(&rr, at, cx)).ok();
+    });
     let at = if mine {
         now.at as f64 / RATE as f64
     } else {
@@ -615,6 +572,71 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
                 .child(time),
         )
         .into_any_element()
+}
+
+/// Today's `.riff-play`: a round accent button.
+pub(super) fn round_play(id: String, label: SharedString, glyph: &'static str) -> Eased {
+    let on = pal();
+    crate::widgets::button::face_btn(SharedString::from(id), label, false)
+        .rounded_full()
+        .bg(rgb(on.accent))
+        .child(crate::widgets::icon(glyph, 16., rgb(on.on_accent)))
+        .hover_ease(move |s| s.bg(rgb(crate::palette::brightness(on.accent, 1.1))))
+}
+
+/// Today's `.riff-wave` (riff.ts `paint`): a bar a peak, as tall as it is of the loudest (1 to 32 px), played ones in
+/// the accent; a click on one goes there. No peaks yet: a flat line.
+pub(super) fn wave(
+    key: &str,
+    label: &'static str,
+    peaks: &[f64],
+    frac: f32,
+    seek: impl Fn(f32, &mut gpui::App) + Clone + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let mut bars = div()
+        .id(SharedString::from(format!("riff-bar-{key}")))
+        .role(Role::Slider)
+        .aria_label(label)
+        .flex()
+        .items_center()
+        .h(u(32.))
+        .w(u(200.))
+        .flex_shrink_1()
+        .min_w(u(40.))
+        // a narrow column squeezes the bars rather than pushing the time out
+        .overflow_hidden();
+    // the unplayed part: --muted at 55% (45% of a darker grey on light)
+    let unplayed = if pal().light() { 0x5c5e_6673 } else { 0x949b_a48c };
+    let peaks = if peaks.is_empty() { &[0.][..] } else { peaks };
+    let n = peaks.len();
+    for (i, h) in heights(peaks).enumerate() {
+        let at = (i as f32 + 0.5) / n as f32;
+        let seek = seek.clone();
+        bars = bars.child(
+            div()
+                .id(SharedString::from(format!("riff-{key}-{i}")))
+                .cursor_pointer()
+                .flex_1()
+                .min_w(gpui::px(0.))
+                .h_full()
+                .flex()
+                .items_center()
+                .pr(gpui::px(1.))
+                .on_click(move |_, _, cx| seek(at, cx))
+                .child(div().w_full().min_w(gpui::px(1.)).h(u(h)).bg(if at <= frac {
+                    rgb(pal().accent)
+                } else {
+                    rgba(unplayed)
+                })),
+        );
+    }
+    bars
+}
+
+/// Each peak's bar, CSS px: of the loudest (a quiet riff still shows its shape; silence stays flat).
+fn heights(peaks: &[f64]) -> impl Iterator<Item = f32> + '_ {
+    let top = peaks.iter().fold(0.1f64, |a, &p| a.max(p));
+    peaks.iter().map(move |p| ((p / top) as f32 * 32.).max(1.))
 }
 
 /// Beside the bars: why there's nothing to play, or `0:12 / 0:42`.

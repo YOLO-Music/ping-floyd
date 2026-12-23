@@ -92,14 +92,14 @@ pub(super) fn shimmer((w, h): (f32, f32)) -> AnyElement {
         .absolute()
         .top_0()
         .h_full()
-        .w(u(w * 0.6))
+        .w(u(w * 1.2)) // `.pic.loading`: a gradient three widths wide, its light 30% to 70%
         .flex()
         .child(half(p.panel, p.raised))
         .child(half(p.raised, p.panel))
         .with_animation(
             "shimmer",
             Animation::new(Duration::from_millis(1200)).repeat(),
-            move |d, x| d.left(u(w * (1.6 * x - 0.6))),
+            move |d, x| d.left(u(w * (2. * x - 1.1))),
         );
     div()
         .relative()

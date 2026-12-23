@@ -3,6 +3,7 @@ use super::select::{At, Part, seg, words};
 use super::*;
 use crate::widgets::motion::{Ease, T_1, T_2};
 use crate::widgets::tokens::{self as t, u};
+use crate::widgets::tooltip::tip;
 use crate::widgets::{Enter, Motion as _};
 use gpui::rgba;
 
@@ -46,41 +47,44 @@ fn divider(id: impl Into<gpui::ElementId>, text: String, new: bool) -> AnyElemen
         .into_any_element()
 }
 
-/// The top of a channel (chat.js `channelStart`): a 68 px disc, the welcome, what this is.
-fn channel_start(name: &str) -> AnyElement {
+/// The top of a channel or a direct message (chat.js `channelStart`): a 68 px disc, the welcome, what this is.
+pub(in crate::views) fn channel_start(disc: impl IntoElement, title: String, line: String) -> gpui::Div {
     let p = pal();
     div()
-        .id("channel-start")
-        .px(t::S_4)
-        .pt(t::S_4)
-        .pb(t::S_2)
         .flex()
         .flex_col()
-        .child(
-            div()
-                .size(u(68.))
-                .mb(t::S_2)
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgb(p.row))
-                .child(crate::widgets::icon("hash", 40., rgb(p.text))),
-        )
+        .child(div().mb(t::S_2).flex().child(disc))
         .child(
             div()
                 .mb(t::S_1)
                 .text_size(t::FS_2XL)
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(rgb(p.header()))
-                .child(format!("Welcome to #{name}!")),
+                .child(title),
         )
-        .child(
-            div()
-                .text_color(rgb(p.muted))
-                .child(format!("This is the start of the #{name} channel.")),
-        )
-        .into_any_element()
+        .child(div().text_color(rgb(p.muted)).child(line))
+}
+
+fn hash_start(name: &str) -> AnyElement {
+    let p = pal();
+    let disc = div()
+        .size(u(68.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgb(p.row))
+        .child(crate::widgets::icon("hash", 40., rgb(p.text)));
+    channel_start(
+        disc,
+        format!("Welcome to #{name}!"),
+        format!("This is the start of the #{name} channel."),
+    )
+    .id("channel-start")
+    .px(t::S_4)
+    .pt(t::S_4)
+    .pb(t::S_2)
+    .into_any_element()
 }
 
 pub(super) fn render_row(ctx: &Rc<RowCtx>, i: usize, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -88,7 +92,7 @@ pub(super) fn render_row(ctx: &Rc<RowCtx>, i: usize, window: &mut Window, cx: &m
         return div().into_any_element();
     };
     match ctx.rows.get(i) {
-        Some(Row::Start) => channel_start(&ch.name),
+        Some(Row::Start) => hash_start(&ch.name),
         Some(Row::Day(ts)) => divider(("day", i), time::long_date(ts), false),
         Some(Row::New) => divider("new-line", "New".into(), true),
         Some(Row::Message { index, cont }) => {
@@ -102,15 +106,9 @@ pub(super) fn render_row(ctx: &Rc<RowCtx>, i: usize, window: &mut Window, cx: &m
     }
 }
 
-/// The line over a message: who, when, and whether it was edited or pinned. The song's chat draws it too.
+/// The line over a message: who, when, and whether it was pinned or edited. The song's chat draws it too.
 pub(in crate::views) fn message_head(by: impl IntoElement, m: &MessageVm, at: Option<&At>) -> gpui::Div {
-    let p = pal();
-    let small = |size, seg, text: String| {
-        div()
-            .text_size(size)
-            .text_color(rgb(p.muted))
-            .child(words(at, seg, text))
-    };
+    let color = if m.mentions_me { pal().text_2 } else { pal().muted };
     let by = match at {
         Some(at) => at.boxed(seg::NAME, m.name.len(), by),
         None => by.into_any_element(),
@@ -120,11 +118,42 @@ pub(in crate::views) fn message_head(by: impl IntoElement, m: &MessageVm, at: Op
         .items_baseline()
         .gap(t::S_2)
         .child(by)
-        .child(small(t::FS_SM, seg::TIME, time::clock(&m.ts)).when(m.mentions_me, |d| d.text_color(rgb(p.text_2))))
-        .when(m.edited, |d| {
-            d.child(small(t::FS_XS, seg::EDITED, "(edited)".into()).ml(u(-2.)))
-        })
-        .when(m.pinned, |d| d.child(crate::widgets::icon("pin", 13., rgb(p.muted))))
+        .child(when(&m.key, &m.ts, at).text_size(t::FS_SM).text_color(rgb(color)))
+        // `.edited, .pinned-mark { margin-left: 6px }`
+        .children(marks(m, at).map(|d| d.ml(u(-2.))))
+}
+
+/// A message's time: the whole date on hover.
+fn when(key: &str, ts: &pf_proto::Ms, at: Option<&At>) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(format!("time-{key}")))
+        .font_features(crate::views::rich::tabular())
+        .tooltip(tip(time::full(ts)))
+        .child(words(at, seg::TIME, time::clock(ts)))
+}
+
+/// The pin mark and "(edited)", in today's order, or neither.
+fn marks(m: &MessageVm, at: Option<&At>) -> Option<gpui::Div> {
+    let muted = rgb(pal().muted);
+    (m.edited || m.pinned).then(|| {
+        div()
+            .flex()
+            .items_center()
+            .gap(u(6.))
+            .text_size(t::FS_XS)
+            .text_color(muted)
+            .when(m.pinned, |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("pinned-{}", m.key)))
+                        .role(Role::Image)
+                        .aria_label("Pinned")
+                        .tooltip(tip("Pinned"))
+                        .child(crate::widgets::icon("pin", 13., muted)),
+                )
+            })
+            .when(m.edited, |d| d.child(words(at, seg::EDITED, "(edited)")))
+    })
 }
 
 /// The rainbow behind the party's message (`.messages li.beth`: six colours at a fifth, left to right), as five
@@ -153,6 +182,7 @@ fn reply_quote(key: &str, r: &pf_proto::Reply, at: At, this: WeakEntity<Shell>) 
         .id(SharedString::from(format!("quote-{key}")))
         .role(Role::Button)
         .aria_label("Show the message this replies to")
+        .tooltip(tip("Show the message this replies to"))
         .cursor_pointer()
         .relative()
         .w_full()
@@ -301,7 +331,7 @@ pub(super) fn message_row(
     } else if hovered || lit {
         // a message under the one before: its time in the gutter
         row = row.child(
-            div()
+            when(&key, &m.ts, None)
                 .absolute()
                 .left_0()
                 .top(u(5.))
@@ -309,24 +339,35 @@ pub(super) fn message_row(
                 .flex()
                 .justify_center()
                 .text_size(t::FS_XS)
-                .text_color(rgb(if m.mentions_me { p.text_2 } else { p.muted }))
-                .child(time::clock(&m.ts)),
+                .text_color(rgb(if m.mentions_me { p.text_2 } else { p.muted })),
         );
     }
+    // a follow-on line's marks have no head to sit in: a line of their own over the words
+    if cont {
+        row = row.children(marks(m, Some(&at)).map(|d| d.ml(u(6.)).h(u(20.))));
+    }
     if let Some(f) = &m.fwd {
+        let name = gpui::HighlightStyle {
+            font_weight: Some(gpui::FontWeight::BOLD),
+            ..gpui::HighlightStyle::default()
+        };
+        let said = format!("Forwarded from {} in #{}", f.name, f.channel);
+        let from = "Forwarded from ".len();
         row = row.child(
             div()
+                .id(SharedString::from(format!("fwd-{key}")))
+                .tooltip(tip(time::exact(&f.ts)))
                 .flex()
                 .items_center()
                 .gap(t::S_1)
                 .text_size(t::FS_SM)
                 .text_color(rgb(p.muted))
                 .child(crate::widgets::icon("forward", 14., rgb(p.muted)))
-                .child(words(
-                    Some(&at),
-                    seg::FWD,
-                    format!("Forwarded from {} in #{}", f.name, f.channel),
-                )),
+                .child({
+                    let styled = gpui::StyledText::new(said).with_highlights([(from..from + f.name.len(), name)]);
+                    let layout = styled.layout().clone();
+                    at.mark(seg::FWD, 0, layout, styled.into_any_element())
+                }),
         );
     }
     if ctx.editing.as_deref() == Some(&key) {
@@ -475,6 +516,7 @@ fn reactions(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> gpui::Div {
             crate::widgets::a11y::focus_ring(div().id(SharedString::from(format!("react-{}-{}", m.key, r.emoji))))
                 .role(Role::Button)
                 .aria_label(SharedString::from(format!("{} {}", r.emoji, r.who.join(", "))))
+                .tooltip(tip(r.who.join(", ")))
                 .aria_toggled(r.mine.into())
                 .focusable()
                 .cursor_pointer()
@@ -566,9 +608,10 @@ pub(super) fn parts(
     if !cont {
         out.push(Part::new(seg::NAME, m.name.clone()));
         out.push(Part::new(seg::TIME, time::clock(&m.ts)).glued(""));
-        if m.edited {
-            out.push(Part::new(seg::EDITED, "(edited)").glued(""));
-        }
+    }
+    if m.edited {
+        let edited = Part::new(seg::EDITED, "(edited)");
+        out.push(if cont { edited } else { edited.glued("") });
     }
     if let Some(f) = &m.fwd {
         out.push(Part::new(
@@ -602,6 +645,7 @@ fn poll_foot(p: &PollVm) -> String {
 }
 
 /// A poll and its votes; `send` takes the vote. The song's chat draws it too.
+#[allow(clippy::too_many_lines)] // one card, top to bottom
 pub(in crate::views) fn poll_card(
     send: impl Fn(Command, &mut App) + Clone + 'static,
     channel: &str,
@@ -621,11 +665,13 @@ pub(in crate::views) fn poll_card(
         .bg(rgb(p_.raised))
         .flex()
         .flex_col()
-        .child(div().mb(t::S_1).font_weight(gpui::FontWeight::SEMIBOLD).child(words(
-            at,
-            seg::POLL,
-            p.question.clone(),
-        )));
+        // `.messages p`'s margin wins over the poll's own: 2 px over the question and the count, none under
+        .child(
+            div()
+                .mt(u(2.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(words(at, seg::POLL, p.question.clone())),
+        );
     for (i, o) in p.options.iter().enumerate() {
         let n = o.who.len();
         let pct = if total == 0 { 0. } else { n as f32 / total as f32 };
@@ -638,6 +684,11 @@ pub(in crate::views) fn poll_card(
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{} {n}", o.text)))
             .aria_toggled(mine.into())
+            .tooltip(tip(if o.who.is_empty() {
+                "No votes yet".to_owned()
+            } else {
+                o.who.join(", ")
+            }))
             .focusable()
             .relative()
             .overflow_hidden()
@@ -703,7 +754,7 @@ pub(in crate::views) fn poll_card(
     }
     card.child(
         div()
-            .mt(u(6.))
+            .mt(u(2.))
             .text_size(t::FS_SM)
             .text_color(rgb(p_.muted))
             .child(words(at, seg::POLL_FOOT, poll_foot(p))),
@@ -723,7 +774,7 @@ fn tools_bar(ctx: &Rc<RowCtx>, m: &MessageVm, low: bool) -> impl IntoElement {
         crate::widgets::a11y::focus_ring(div().id(SharedString::from(id)))
             .group(group.clone())
             .role(Role::Button)
-            .tooltip(crate::widgets::tooltip::tip(label.clone()))
+            .tooltip(tip(label.clone()))
             .aria_label(SharedString::from(label))
             .focusable()
             .cursor_pointer()
