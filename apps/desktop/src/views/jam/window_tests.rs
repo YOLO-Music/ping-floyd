@@ -659,6 +659,7 @@ fn a_play_for_everyone_of_another_song_waits_while_you_record(cx: &mut TestAppCo
         changed: 0.,
         tracks: 1,
         news: false,
+        recording: Vec::new(),
         kept: false,
     }];
     h.window
@@ -682,6 +683,7 @@ fn a_play_for_everyone_of_another_song_waits_while_you_record(cx: &mut TestAppCo
         changed: 0.,
         tracks: 1,
         news: false,
+        recording: Vec::new(),
         kept: false,
     }];
     h.window
@@ -1265,6 +1267,7 @@ fn hidden_notes_show_no_pin_or_flag_until_named_or_linked(cx: &mut TestAppContex
             changed: 0.0,
             tracks: 2,
             news: false,
+            recording: Vec::new(),
             kept: false,
         }];
         j.open_at("s1", 4, cx);

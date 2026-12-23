@@ -303,6 +303,7 @@ mod tests {
                 changed: 0.0,
                 tracks: 0,
                 news: false,
+                recording: Vec::new(),
                 kept: false,
             });
             j.set_vm(list, cx);

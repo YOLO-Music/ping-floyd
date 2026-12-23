@@ -281,25 +281,19 @@ impl Shell {
             });
         let name = |text: String| div().flex_1().min_w(px(0.)).truncate().child(text);
         let el = match row {
-            Row::Song(_) => {
-                let (id, open) = (song.id.clone(), !song.expanded);
-                el.child(
+            // today's columns: `♫` where a channel's icon is, its name under theirs, the track count at the right edge;
+            // the fold chevron (ours) sits beside the count
+            Row::Song(_) => el
+                .child(
                     div()
-                        .id(SharedString::from(format!("fold-{}", song.id)))
-                        .debug_selector(|| format!("fold-{}", song.id))
-                        .rounded(gpui::rems(4. / 16.))
-                        .hover(|s| s.bg(rgb(pal().deep)))
-                        .child(icon(
-                            if song.expanded { "chevron-down" } else { "chevron-right" },
-                            16.,
-                            rgb(p.muted),
-                        ))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            cx.stop_propagation();
-                            s.fold_song(id.clone(), open, cx);
-                        })),
+                        .flex_none()
+                        .w(gpui::rems(18. / 16.))
+                        .flex()
+                        .justify_center()
+                        .child("♫"),
                 )
-                .child(name(format!("♫ {}", song.name)))
+                .child(name(song.name.clone()))
+                .children(rec_pill(&song.id, &song.recording))
                 .when(closed && count > 0, |d| {
                     d.child(
                         div()
@@ -311,19 +305,37 @@ impl Shell {
                             .child(icon("volume-2", 14., rgb(p.positive)))
                             .child(count.to_string()),
                     )
-                })
-            }
+                }),
             Row::Chat(_) => el
-                .pl(gpui::rems(28. / 16.))
+                .pl(gpui::rems(32. / 16.))
                 .child(icon("message-square", 16., rgb(p.muted)))
                 .child(name("Chat".into())),
             Row::Voice(_) => el
-                .pl(gpui::rems(28. / 16.))
+                .pl(gpui::rems(32. / 16.))
                 .child(icon("volume-2", 16., rgb(if song.here { p.positive } else { p.muted })))
                 .child(name("Jam voice".into())),
         };
-        let song_row = matches!(row, Row::Song(_));
+        let fold = matches!(row, Row::Song(_)).then(|| {
+            let (id, open) = (song.id.clone(), !song.expanded);
+            div()
+                .id(SharedString::from(format!("fold-{}", song.id)))
+                .debug_selector(|| format!("fold-{}", song.id))
+                .flex_none()
+                .rounded(gpui::rems(4. / 16.))
+                .hover(|s| s.bg(rgb(pal().deep)))
+                .child(icon(
+                    if song.expanded { "chevron-down" } else { "chevron-right" },
+                    16.,
+                    rgb(p.muted),
+                ))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.fold_song(id.clone(), open, cx);
+                }))
+        });
+        let song_row = fold.is_some();
         el.when(mentions > 0, |d| d.child(badge(mentions)))
+            .children(fold)
             // today's `.jam-count`: how many tracks it has
             .when(song_row, |d| {
                 d.child(
@@ -339,6 +351,31 @@ impl Shell {
             })
             .hover_ease(|s| s.bg(rgb(pal().raised)))
     }
+}
+
+/// Today's `.jam-rec-dot`: who is recording in the song, on its tooltip.
+fn rec_pill(song: &str, here: &[String]) -> Option<gpui::Stateful<gpui::Div>> {
+    let are = if here.len() > 1 || here.first().is_some_and(|n| n == "You") {
+        "are"
+    } else {
+        "is"
+    };
+    let who = format!("{} {are} recording", here.join(" and "));
+    (!here.is_empty()).then(|| {
+        div()
+            .id(SharedString::from(format!("rec-{song}")))
+            .aria_label(SharedString::from(who.clone()))
+            .flex_none()
+            .px(gpui::rems(5. / 16.))
+            .rounded(gpui::rems(4. / 16.))
+            .bg(rgb(pal().red))
+            .text_color(rgb(pal().on_accent))
+            .text_size(gpui::rems(11. / 16.))
+            .line_height(gpui::rems(1.))
+            .font_weight(gpui::FontWeight::BOLD)
+            .tooltip(crate::widgets::tooltip::tip(who))
+            .child("REC")
+    })
 }
 
 #[cfg(test)]
@@ -363,6 +400,7 @@ mod tests {
                 changed: 0.0,
                 tracks: 0,
                 news: false,
+                recording: Vec::new(),
                 kept: false,
             }],
             // `Some(false)`: opened, its doc still on the way

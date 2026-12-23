@@ -12,7 +12,7 @@ use gpui::{
     Styled, StyledImage, Window, canvas, div, img, px, rgb, rgba,
 };
 
-use crate::widgets::motion::{self, Eased, T_3, T_OUT};
+use crate::widgets::motion::{self, Eased, T_3, T_OUT, glide};
 use crate::widgets::tokens::{FS_2XL, FS_MD, FS_SM, FS_UI, FS_XS, R_LG, R_MD, R_SM, R_XS, u};
 use crate::widgets::{Enter, Motion as _};
 use pf_core::jam::state::JamCmd;
@@ -496,7 +496,7 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
     // a short last row starts at the left, as today's grid
     let mut grid = div().w(px(grid_w)).flex().flex_wrap().gap_2();
     for (t, leaving) in &tiles {
-        grid = grid.child(tile(t, w, &mut x, on, *leaving));
+        grid = grid.child(glide(("glide", t.id.0), tile(t, w, &mut x, on, *leaving)));
     }
     let m = measured.clone();
     // a resize re-fits the tiles on the next frame (today's ResizeObserver)
