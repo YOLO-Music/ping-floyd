@@ -6,7 +6,7 @@ const hover = (label, name) => [{ do: 'hover', label }, { do: 'wait', label: 'Me
 let others;
 
 export default {
-  saved,
+  saved: process.env.NOSAVED ? undefined : saved,
   async room({ robin, sam, jo, join }, sleep, say) {
     await say(robin, 'Hello');
     // a second room with a picture (its first member is its admin), and a third with letters
@@ -50,12 +50,12 @@ export default {
     talk();
     await sleep(1500);
     // a computer's web page has no live connection to other rooms (the desktop app has): their pill and count by hand
-    await page.run(`for (const [room, n] of [['band-2', 0], ['movie-night-3', 1]]) { const b = $(\`.rail-room[aria-label="\${room}"]\`); b.classList.add('unread'); if (n) b.append(Object.assign(document.createElement('span'), { className: 'rail-count', textContent: n })); }`);
+    await page.run(`for (const [room, n] of [['band-2', 0], ['movie-night-3', 1]]) { const b = $(\`.rail-room[aria-label="\${room}"]\`); if (!b) continue; b.classList.add('unread'); if (n) b.append(Object.assign(document.createElement('span'), { className: 'rail-count', textContent: n })); }`);
     await sleep(300);
     await page.shot('room');
     const at = (s) => page.run(`const e = $$(${JSON.stringify(s.split('~')[0])}).find((x) => x.textContent.includes(${JSON.stringify(s.split('~')[1] ?? '')})); if (!e) throw new Error(${JSON.stringify(s)}); const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
     for (const [name, sel] of [
-      ['hover-rail', '.rail-room[aria-label="band-2"]'],
+      ...(process.env.NOSAVED ? [] : [['hover-rail', '.rail-room[aria-label="band-2"]']]),
       ['hover-member', '#app li.tappable~Jo'],
       ['hover-channel', '#channels .channel~gear'],
       ['hover-me', '#me-pic'],
@@ -71,7 +71,7 @@ export default {
   next: [
     { do: 'wait', label: 'Messages', at: 4000 },
     { do: 'shot', path: 'SHOT/room.png' },
-    ...hover('band-2, new messages', 'hover-rail'),
+    ...(process.env.NOSAVED ? [] : hover('band-2, new messages', 'hover-rail')),
     ...hover('Jo', 'hover-member'),
     ...hover('# gear, 2 mentioning you', 'hover-channel'),
     ...hover('Your status', 'hover-me'),

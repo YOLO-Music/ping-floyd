@@ -409,14 +409,14 @@ impl Palette {
         self.channel_name.unwrap_or(self.muted)
     }
 
-    /// The voice bar's green and its Connecting amber: the darker text inks on a light theme (`[data-scheme="light"]`).
+    /// The voice bar's green and the amber of Connecting, the crown and the flask: the darker text inks on a light theme.
     #[must_use]
     pub fn voice_ok(&self) -> u32 {
         if self.light() { self.positive } else { self.green }
     }
 
     #[must_use]
-    pub fn voice_wait(&self) -> u32 {
+    pub fn amber(&self) -> u32 {
         if self.light() { self.caution } else { self.led_amber }
     }
 

@@ -310,7 +310,7 @@ impl Shell {
             } else {
                 let new = cx.listener(|s, _, _, cx| s.new_song(cx));
                 heading("Jams")
-                    .child(icon("flask-conical", 14., rgb(AMBER)))
+                    .child(icon("flask-conical", 14., rgb(p.amber())))
                     .child(head_add("add-jam", "New song", new))
             })
             .child(jam_row)

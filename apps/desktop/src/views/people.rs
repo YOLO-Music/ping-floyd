@@ -708,7 +708,7 @@ impl Shell {
             .text_color(rgb(pal().text_2))
             .when(p.is_me, |d| d.child("you"))
             .when(p.admin, |d| {
-                d.child(crate::widgets::icon("crown", 14., rgb(crate::palette::AMBER)))
+                d.child(crate::widgets::icon("crown", 14., rgb(pal().amber())))
             })
             .when(in_voice, |d| {
                 d.child(crate::widgets::icon("volume-2", 14., rgb(pal().muted)))
