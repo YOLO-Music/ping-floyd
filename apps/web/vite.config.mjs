@@ -23,6 +23,11 @@ export default {
       transformIndexHtml: (html) => (stamp ? html.replace('<meta name="build" content="dev">', `<meta name="build" content="${stamp.replace(/[^\w.-]/g, '')}">`) : html)
     },
     {
+      // after the stylesheet's link, before the module: the theme reads the CSS tokens and is set before the first paint
+      name: 'theme',
+      transformIndexHtml: { order: 'post', handler: () => [{ tag: 'script', attrs: { src: '/theme.js' }, injectTo: 'head' }] }
+    },
+    {
       // the release notes the What's new pill shows (the desktop's own file: one list of releases)
       name: 'whats-new',
       closeBundle() {
