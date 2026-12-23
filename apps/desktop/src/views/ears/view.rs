@@ -216,7 +216,7 @@ fn ears_popover(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
-    let (close, profile) = (on.clone(), on.clone());
+    let (close, profile, shut) = (on.clone(), on.clone(), on.clone());
     let id = vm.id.clone();
     let mut body = popover(
         "ears-pop",
@@ -257,13 +257,9 @@ fn ears_popover(
                     .text_ellipsis()
                     .child(vm.name.clone()),
             )
-            .child(
-                pressed(
-                    small(quiet("ears-profile", "Profile")).aria_label(format!("{}'s profile", vm.name)),
-                    move |w, cx| profile(CallAction::OpenProfile(id.clone()), w, cx),
-                )
-                .track_focus(first),
-            ),
+            .child(pressed(icon_btn("ears-close", "x", "Close", None), move |w, cx| {
+                shut(CallAction::CloseEars, w, cx);
+            })),
     );
     let mut rows = div().px_2().pb_2().flex().flex_col().gap_2();
     for f in &vm.faders {
@@ -281,7 +277,27 @@ fn ears_popover(
     if let Some(g) = &vm.graph {
         rows = rows.child(graph("ears", g, 40.0, window, cx));
     }
-    body = body.child(rows);
+    let foot = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .pb_2()
+        .child(
+            div()
+                .flex_1()
+                .text_size(gpui::rems(12. / 16.))
+                .text_color(rgb(pal().muted))
+                .child("Only changes what you hear."),
+        )
+        .child(
+            pressed(
+                small(quiet("ears-profile", "View profile")).aria_label(format!("{}'s profile", vm.name)),
+                move |w, cx| profile(CallAction::OpenProfile(id.clone()), w, cx),
+            )
+            .track_focus(first),
+        );
+    body = body.child(rows).child(foot);
     deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(body)).with_priority(1)
 }
 

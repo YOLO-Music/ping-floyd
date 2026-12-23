@@ -51,6 +51,9 @@ impl Render for Shell {
         }
         let dialog = self.render_dialog(cx);
         let in_room = screen(&self.room.phase, self.entered) == Screen::Room;
+        if in_room {
+            self.phone_frame(window);
+        }
         let page = if in_room && !self.adding {
             self.render_room(window, cx).into_any_element()
         } else {
@@ -60,7 +63,8 @@ impl Render for Shell {
             div()
                 .size_full()
                 .flex()
-                .child(self.render_rail(cx))
+                // the phone layout keeps the rail in its drawer
+                .children((!self.phone.narrow).then(|| self.render_rail(cx)))
                 .child(div().flex_1().min_w(px(0.)).h_full().child(page))
                 .into_any_element()
         } else {
