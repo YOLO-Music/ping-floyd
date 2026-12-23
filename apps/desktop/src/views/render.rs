@@ -129,8 +129,13 @@ impl Render for Shell {
             .flatten();
         // over the dialogs, under a question and a notice
         let effects = self.render_effects(window, cx);
+        // the person card dims everything, its ⋯ menu (an overlay) over it
+        let card = (in_room && !self.adding)
+            .then(|| self.render_people_overlays(window, cx))
+            .flatten();
         let (dx, dy) = self.notify_ui.fx.shaken();
         let root = Self::on_shortcut_actions(root, cx)
+            .children(card)
             .children(share)
             .children(pill)
             .children(settings)

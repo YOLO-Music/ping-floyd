@@ -7,27 +7,35 @@ use gpui::{
 use super::{Confirm, Shell, Then, pal};
 use crate::rooms::{is_room, room_id};
 use crate::settings_nav::Section;
-use crate::widgets::MenuItem;
 use crate::widgets::modal::question;
+use crate::widgets::{MenuItem, motion, tokens as t};
 
-/// The red @mention count on a rail icon's corner (99+ past 99).
+/// The red @mention count on a rail icon's corner (99+ past 99), ringed in the rail's colour (today's `.rail-count`).
 pub(super) fn mention_badge(n: u32) -> gpui::Div {
+    let p = pal();
     div()
         .absolute()
-        .right(px(-4.))
-        .bottom(px(-4.))
-        .min_w(px(18.))
-        .h(px(18.))
-        .px_1()
+        .right(t::u(-7.))
+        .bottom(t::u(-7.))
+        .p(t::u(3.))
         .rounded_full()
-        .flex()
-        .justify_center()
-        .items_center()
-        .bg(rgb(pal().error))
-        .text_color(rgb(pal().bg))
-        .text_size(px(11.))
-        .font_weight(gpui::FontWeight::BOLD)
-        .child(if n > 99 { "99+".to_string() } else { n.to_string() })
+        .bg(rgb(p.deep))
+        .child(super::frame::badge(n.min(99)).when(n > 99, |d| d.child("+")))
+}
+
+/// The pill on the rail's edge beside an icon: `v` of its 40 px (unread .2, hover .5, the room you're in 1).
+fn pill(key: usize, v: f32) -> impl IntoElement {
+    motion::tween(("rail-pill", key), v, motion::T_1, |v| {
+        div()
+            .absolute()
+            .left(t::u(-12.))
+            .top(t::u(24. - 20. * v))
+            .w(t::u(4.))
+            .h(t::u(40. * v))
+            .rounded_r(t::R_XS)
+            .bg(rgb(pal().hi_line))
+            .into_any_element()
+    })
 }
 
 /// A rail icon per room: its first letter, upper case, and a number from the second room that starts with it
@@ -59,6 +67,15 @@ pub(super) fn room_face(pic: Option<&str>, letter: String, round: gpui::Rems) ->
 }
 
 impl Shell {
+    fn rail_hover(&mut self, i: usize, over: bool, cx: &mut Context<Self>) {
+        if over {
+            self.rail_over = Some(i);
+        } else if self.rail_over == Some(i) {
+            self.rail_over = None;
+        }
+        cx.notify();
+    }
+
     /// What a saved room last said it looks like (#621, #622).
     pub(super) fn keep_look(&mut self, address: &str, name: Option<&str>, pic: Option<&str>) {
         if let Err(e) = self.saved.set_look(address, name, pic) {
@@ -318,63 +335,56 @@ impl Shell {
         for (i, ((addr, title), icon)) in rooms.iter().zip(titles).zip(icons).enumerate() {
             let pic = self.saved.pic(addr);
             let current = here.as_deref() == Some(room_id(addr).as_str());
-            let (t1, t2, t3) = (this.clone(), this.clone(), this.clone());
+            let (t0, t1, t2, t3) = (this.clone(), this.clone(), this.clone(), this.clone());
             let (a1, a2, a3) = (addr.clone(), addr.clone(), addr.clone());
+            let face = pic.map(str::to_owned);
             // today's rail: the room's colour and letter, a rounded square with a pill on the edge while it's this room
             let color = pf_core::people::color_of(&room_id(addr));
             let (unread, mentions) = if current { (false, 0) } else { self.lite_pill(addr) };
             let call = self.call_in(addr);
-            let pill = div()
-                .absolute()
-                .left(gpui::rems(-12. / 16.))
-                .top(px(if current { 4. } else { 20. }))
-                .w(gpui::rems(4. / 16.))
-                .h(px(if current { 40. } else { 8. }))
-                .rounded_r(gpui::rems(4. / 16.))
-                .bg(rgb(p.text));
-            let unread_pill = div()
-                .absolute()
-                .left(gpui::rems(-12. / 16.))
-                .top(px(20.))
-                .w(gpui::rems(4. / 16.))
-                .h(px(8.))
-                .rounded_r(gpui::rems(4. / 16.))
-                .bg(rgb(p.text));
-            rail = rail.child(
+            let label = super::voice_room::with_call(
+                call,
+                if current {
+                    format!("{title}, this room")
+                } else if mentions > 0 {
+                    format!("{title}, {mentions} mentions")
+                } else if unread {
+                    format!("{title}, new messages")
+                } else {
+                    title.clone()
+                },
+            );
+            let over = self.rail_over == Some(i);
+            let size = match () {
+                () if current => 1.,
+                () if over => 0.5,
+                () if unread => 0.2,
+                () => 0.,
+            };
+            // a rounded square while pointed at or open; the corner eases there, the picture's with it
+            let square = if current || over { 1. } else { 0. };
+            let icon_btn = motion::tween(("rail-shape", i), square, motion::T_1, move |v| {
+                let round = t::u(24. - 8. * v);
                 div()
                     .id(("rail-room", i))
-                    .relative()
-                    .when(current, |d| d.child(pill))
-                    .when(unread, |d| d.child(unread_pill))
-                    .when(mentions > 0, |d| d.child(mention_badge(mentions)))
-                    .when(call, |d| d.child(super::voice_room::call_mark()))
                     .role(Role::Button)
-                    .aria_label(super::voice_room::with_call(
-                        call,
-                        if current {
-                            format!("{title}, this room")
-                        } else if mentions > 0 {
-                            format!("{title}, {mentions} mentions")
-                        } else if unread {
-                            format!("{title}, new messages")
-                        } else {
-                            title.clone()
-                        },
-                    ))
-                    .tooltip(crate::widgets::tooltip::tip(title.clone()))
+                    .aria_label(label)
+                    .tooltip(crate::widgets::tooltip::tip(title))
                     .focusable()
                     .tab_stop(true)
-                    .flex_none()
-                    .size(gpui::rems(48. / 16.))
-                    .when(current, |d| d.rounded(gpui::rems(1.)))
-                    .when(!current, |d| d.rounded_full().hover(|s| s.rounded(gpui::rems(1.))))
+                    .cursor_pointer()
+                    .size(t::u(48.))
+                    .rounded(round)
                     .flex()
                     .justify_center()
                     .items_center()
                     .bg(rgb(color))
                     .text_color(rgb(pf_core::people::ink_on(color)))
                     .font_weight(gpui::FontWeight::BOLD)
-                    .child(room_face(pic, icon, gpui::rems(if current { 1. } else { 1.5 })))
+                    .child(room_face(face.as_deref(), icon, round))
+                    .on_hover(move |over, _, cx| {
+                        t0.update(cx, |s, cx| s.rail_hover(i, *over, cx)).ok();
+                    })
                     .on_click(move |_, _, cx| {
                         t1.update(cx, |s, cx| s.switch_to(&a1, cx)).ok();
                     })
@@ -390,34 +400,55 @@ impl Shell {
                             })
                             .ok();
                         }
-                    }),
+                    })
+                    .into_any_element()
+            });
+            rail = rail.child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(pill(i, size))
+                    .child(icon_btn)
+                    .when(mentions > 0, |d| d.child(mention_badge(mentions)))
+                    // the room on screen says so itself
+                    .when(call && !current, |d| d.child(super::voice_room::call_mark())),
             );
         }
-        let t = this.clone();
-        let rail = rail.child(
+        let (t, t0) = (this.clone(), this.clone());
+        let plus = self.rail_over == Some(usize::MAX);
+        let add = motion::tween("rail-add-shape", if plus { 1. } else { 0. }, motion::T_1, move |v| {
+            let (bg, green, white) = (pal().bg, pal().green_fill, pal().on_accent);
             div()
                 .id("rail-add")
                 .role(Role::Button)
                 .aria_label("Join another room")
                 .focusable()
                 .tab_stop(true)
-                .flex_none()
-                .size(gpui::rems(48. / 16.))
-                .rounded_full()
-                .hover(|s| s.rounded(gpui::rems(1.)))
+                .cursor_pointer()
+                .size(t::u(48.))
+                .rounded(t::u(24. - 8. * v))
                 .flex()
                 .justify_center()
                 .items_center()
-                .bg(rgb(p.bg))
-                .child(crate::widgets::icon("plus", 24., rgb(crate::palette::GREEN)))
+                .bg(rgb(crate::palette::mix(bg, green, f64::from(v))))
+                .child(crate::widgets::icon(
+                    "plus",
+                    24.,
+                    rgb(crate::palette::mix(pal().green, white, f64::from(v))),
+                ))
+                .on_hover(move |over, _, cx| {
+                    t0.update(cx, |s, cx| s.rail_hover(usize::MAX, *over, cx)).ok();
+                })
                 .on_click(move |_, _, cx| {
                     t.update(cx, |s, cx| {
                         s.adding = true;
                         cx.notify();
                     })
                     .ok();
-                }),
-        );
+                })
+                .into_any_element()
+        });
+        let rail = rail.child(div().flex_none().child(add));
         crate::widgets::scroll("rail-scroll", rail)
     }
 

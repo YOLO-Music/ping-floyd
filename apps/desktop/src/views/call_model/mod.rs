@@ -198,6 +198,8 @@ pub struct TileVm {
     pub color: u32,
     /// Their profile picture (a `data:` URL), drawn instead of the letter when it decodes.
     pub pic: Option<std::sync::Arc<str>>,
+    /// Their name's colour and font.
+    pub profile: Option<pf_proto::Profile>,
     pub speaking: bool,
     /// Their status dot on the avatar (Online, Idle, Do Not Disturb).
     pub shown: Shown,
@@ -470,6 +472,7 @@ fn tile(people: &PeopleVm, p: &PersonVm, feed: &CallFeed, with_me: bool) -> Tile
         initial: letter_of(&p.name),
         color: color_of(&p.name),
         pic: p.pic.clone(),
+        profile: p.profile.clone(),
         speaking: feed.speaking.contains(call),
         shown: presence_of(p.presence.as_ref()),
         connecting: with_me && !p.is_me && link.is_none(),

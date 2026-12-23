@@ -428,7 +428,7 @@ impl Shell {
             self.voice_ui.ringing = None;
         }
         let renaming = (list.iter()).find_map(|c| Some((c.name.clone(), self.renaming(true, &c.name)?.element())));
-        voice_list(&list, can_add, &on, renaming)
+        voice_list(&list, can_add, self.call_shown(), &on, renaming)
             .child(pop)
             .child(self.ring_pop(ring, on, cx))
     }
@@ -446,10 +446,17 @@ impl Shell {
         }
         let mut s = call_screen(&self.people, &self.voice_ui.feed)?;
         // a song's jam voice goes by the song's name
-        s.channel = self.voice_name(s.channel);
+        s.channel = self.voice_name(&s.channel);
         let me = s.tiles.iter().find(|t| t.you).map(|t| t.id.clone());
         let extras = self.call_extras(me, window, cx);
-        Some(call_area(&s, extras, &self.voice_ui.measured, &Self::on_action(cx)))
+        let mut left = self.voice_ui.left.borrow_mut();
+        Some(call_area(
+            &s,
+            extras,
+            &self.voice_ui.measured,
+            &mut left,
+            &Self::on_action(cx),
+        ))
     }
 }
 
