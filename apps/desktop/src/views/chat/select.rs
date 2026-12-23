@@ -7,9 +7,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
-    InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, SharedString, StyledText, TextLayout, Window, fill, point, px, rgb,
+    AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, GlobalElementId, HighlightStyle, Hitbox,
+    HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, SharedString, StyledText, TextLayout, Window, fill, point, px,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -378,6 +378,13 @@ impl At {
         })
     }
 
+    /// What a selected piece that isn't text runs (a name, a chip) writes itself in, if the highlight says so.
+    pub(in crate::views) fn ink(&self, seg: u32, len: usize) -> Option<gpui::Hsla> {
+        crate::palette::selection()
+            .1
+            .filter(|_| self.selected(seg, len).is_some())
+    }
+
     /// `child` draws `layout`'s text, which is segment `seg` from byte `base` on.
     pub(in crate::views) fn mark(&self, seg: u32, base: usize, layout: TextLayout, child: AnyElement) -> AnyElement {
         gpui::Element::into_any(Mark {
@@ -403,13 +410,47 @@ impl At {
     }
 }
 
+/// `runs` (sorted, apart) with `color` over the bytes `sel`: each cut at its ends, the gaps between them filled.
+pub(in crate::views) fn recolor(
+    runs: Vec<(Range<usize>, HighlightStyle)>,
+    sel: &Range<usize>,
+    color: gpui::Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    if sel.is_empty() {
+        return runs;
+    }
+    let mut cuts: Vec<usize> = runs.iter().flat_map(|(r, _)| [r.start, r.end]).collect();
+    cuts.extend([sel.start, sel.end]);
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out = Vec::new();
+    for w in cuts.windows(2) {
+        let &[a, b] = w else { continue };
+        let run = runs.iter().find(|(r, _)| r.start <= a && b <= r.end);
+        let selected = sel.start <= a && b <= sel.end;
+        if run.is_none() && !selected {
+            continue;
+        }
+        let mut style = run.map_or_else(HighlightStyle::default, |(_, s)| *s);
+        if selected {
+            style.color = Some(color);
+        }
+        out.push((a..b, style));
+    }
+    out
+}
+
 /// A plain string as selectable text where there is a selection (`at`), else as it is.
 pub(in crate::views) fn words(at: Option<&At>, seg: u32, text: impl Into<SharedString>) -> AnyElement {
     let text = text.into();
     let Some(at) = at else {
         return text.into_any_element();
     };
-    let styled = StyledText::new(text);
+    let len = text.len();
+    let mut styled = StyledText::new(text);
+    if let (Some(sel), Some(color)) = (at.selected(seg, len), crate::palette::selection().1) {
+        styled = styled.with_highlights(recolor(Vec::new(), &sel, color));
+    }
     let layout = styled.layout().clone();
     at.mark(seg, 0, layout, styled.into_any_element())
 }
@@ -482,12 +523,7 @@ impl Element for Mark {
             if from < end && to > start {
                 let a = if from > start { from.2 - self.base } else { 0 };
                 let b = if to < end { to.2 - self.base } else { len };
-                // the browser's own highlight (macOS), dark and light
-                let color = rgb(if crate::palette::pal().light() {
-                    0x00b3_d7fe
-                } else {
-                    0x003c_597a
-                });
+                let color = crate::palette::selection().0;
                 match &self.layout {
                     None => window.paint_quad(fill(bounds, color)),
                     Some(l) => {
@@ -845,6 +881,20 @@ mod tests {
             "two",
             "from a block's end"
         );
+    }
+
+    #[test]
+    fn selected_bytes_are_recoloured_across_runs_and_gaps() {
+        let bold = HighlightStyle {
+            font_weight: Some(gpui::FontWeight::BOLD),
+            ..HighlightStyle::default()
+        };
+        let got = recolor(vec![(2..6, bold)], &(4..9), gpui::white());
+        let got: Vec<_> = got
+            .iter()
+            .map(|(r, s)| (r.clone(), s.font_weight.is_some(), s.color == Some(gpui::white())))
+            .collect();
+        assert_eq!(got, [(2..4, true, false), (4..6, true, true), (6..9, false, true)]);
     }
 
     #[test]

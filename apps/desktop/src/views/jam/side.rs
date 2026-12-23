@@ -395,6 +395,7 @@ impl JamView {
                 div()
                     .text_size(u(13.))
                     .font_weight(gpui::FontWeight::BOLD)
+                    .when_some(at.ink(seg::NAME, m.name.len()), gpui::Styled::text_color)
                     .child(m.name.clone()),
                 m,
                 Some(&at),
@@ -453,7 +454,15 @@ impl JamView {
                         &format!("{} reacted {}", r.who.join(", "), r.emoji),
                     )
                     .when(r.mine, |d| d.bg(rgb(pal().accent)).text_color(rgb(pal().on_accent)))
-                    .child(at.boxed(seg::REACT + u32::try_from(k).unwrap_or(0), label.len(), label.clone()))
+                    .child({
+                        let n = seg::REACT + u32::try_from(k).unwrap_or(0);
+                        let ink = at.ink(n, label.len());
+                        at.boxed(
+                            n,
+                            label.len(),
+                            div().when_some(ink, gpui::Styled::text_color).child(label.clone()),
+                        )
+                    })
                     .on_click(cx.listener(move |s, _, _, _| {
                         if dragged.dragged() {
                             return;

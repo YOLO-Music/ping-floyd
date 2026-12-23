@@ -1,5 +1,5 @@
 //! One message's row in the channel: its head, body, poll and tools.
-use super::select::{At, Part, seg, words};
+use super::select::{At, Part, recolor, seg, words};
 use super::*;
 use crate::widgets::motion::{Ease, T_1, T_2};
 use crate::widgets::tokens::{self as t, u};
@@ -326,7 +326,9 @@ pub(super) fn message_row(
     if !cont {
         // the picture stays at the row's top, over the reply's line too
         let top = if m.reply.is_some() { 2. - 13. * t::LH - 2. } else { 2. };
-        let by = crate::views::people::byline(&ctx.people.members, m.from.as_ref(), &m.name, &key, this.clone(), top);
+        let ink = at.ink(seg::NAME, m.name.len());
+        let who = (m.from.as_ref(), m.name.as_str(), ink);
+        let by = crate::views::people::byline(&ctx.people.members, who, &key, this.clone(), top);
         row = row.child(message_head(by, m, Some(&at)));
     } else if hovered || lit {
         // a message under the one before: its time in the gutter
@@ -364,7 +366,13 @@ pub(super) fn message_row(
                 .text_color(rgb(p.muted))
                 .child(crate::widgets::icon("forward", 14., rgb(p.muted)))
                 .child({
-                    let styled = gpui::StyledText::new(said).with_highlights([(from..from + f.name.len(), name)]);
+                    let mut runs = vec![(from..from + f.name.len(), name)];
+                    if let Some(sel) = at.selected(seg::FWD, said.len())
+                        && let Some(color) = crate::palette::selection().1
+                    {
+                        runs = recolor(runs, &sel, color);
+                    }
+                    let styled = gpui::StyledText::new(said).with_highlights(runs);
                     let layout = styled.layout().clone();
                     at.mark(seg::FWD, 0, layout, styled.into_any_element())
                 }),
@@ -546,6 +554,7 @@ fn reactions(ctx: &RowCtx, m: &MessageVm, at: &At, cx: &mut App) -> gpui::Div {
                         seg::REACT + i,
                         reaction_text(r).len(),
                         div()
+                            .when_some(at.ink(seg::REACT + i, reaction_text(r).len()), Styled::text_color)
                             .flex()
                             .items_center()
                             .gap(t::S_1)
