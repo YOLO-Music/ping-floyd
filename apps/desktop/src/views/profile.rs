@@ -71,7 +71,7 @@ fn card_body(name: &str, pic: Option<&str>, shown: Shown, profile: Option<&Profi
         .child(ring)
         .child(
             styled_name(name, profile)
-                .pt(t::u(2.))
+                .pt(t::S_3) // today's .person-id
                 .text_size(t::FS_XL)
                 .line_height(gpui::relative(t::LH_TIGHT))
                 .font_weight(gpui::FontWeight::BOLD),

@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AccessibleAction, App, Bounds, DispatchPhase, ElementId, InteractiveElement, MouseButton, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, Role, StatefulInteractiveElement, Styled, Window, canvas, div, rgb,
@@ -272,6 +273,10 @@ fn thumb(frac: f32) -> gpui::Div {
         .size(gpui::rems(14. / 16.))
         .rounded_full()
         .bg(rgb(0xff_ffff)) // --knob, in every theme
+        // today's light ring, so a white knob shows on a white card
+        .when(crate::mixer::look::light(), |d| {
+            d.border_1().border_color(rgb(crate::palette::pal().secondary))
+        })
         .shadow(vec![crate::mixer::look::shadow(1., 3., 0.4, false)])
 }
 
