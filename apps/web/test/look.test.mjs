@@ -3,6 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chatRows, firstUnread } from '../src/chat-rows.js';
 import { railLabel } from '../src/room-label.js';
+import { memberGroups } from '../src/member-groups.js';
+import { search } from '../src/settings-nav.js';
 
 const at = (day, min) => new Date(2026, 0, day, 12, min).getTime();
 const msg = (key, ts, name = 'Jo', extra = {}) => ({ key, ts, name, from: name, mine: false, ...extra });
@@ -27,4 +29,17 @@ test('the first unseen is counted from others only', () => {
 
 test('room letters', () => {
   assert.deepEqual(['demo', 'band2', 'movie-night-3'].map(railLabel), ['D', 'B2', 'MN3']);
+});
+
+test('member groups: guests apart, invisible and seen-before under Offline', () => {
+  const m = (id, more = {}) => ({ id, who: `a:${id}`, guest: false, ...more });
+  const groups = memberGroups([m(1), m(2, { guest: true, who: 'g:2' }), m(3, { presence: 'invisible' })], [{ who: 'a:1', seen: 1 }, { who: 'a:8', seen: 1 }, { who: 'a:9', seen: 2 }]);
+  assert.deepEqual(groups.map(([t, rows]) => [t, rows.map((r) => r.id ?? r.who)]), [['Online', [1]], ['Guests', [2]], ['Offline', [3, 'a:9', 'a:8']]]);
+});
+
+test('settings search: every word, and Room settings only for an admin', () => {
+  assert.deepEqual([...new Set(search('room pass', true).map((h) => h.section))], ['access']);
+  assert.deepEqual(search('room pass', false), []);
+  assert.deepEqual(search('accent', false), [{ section: 'appearance', control: 'Accent colour' }]);
+  assert.deepEqual(search('  ', true), []);
 });

@@ -18,6 +18,7 @@ use crate::palette::pal;
 use crate::widgets::a11y::{disclosure, focus_ring};
 use crate::widgets::fader::{fader, scale};
 use crate::widgets::icon;
+use crate::widgets::motion::{Eased, Enter, Motion as _, T_3};
 use crate::widgets::strip::WIDTH;
 pub(super) use crate::widgets::strip::{fader_value, fader_zone, foot, frame, head_name, pan_row, peak_readout, plate};
 
@@ -39,13 +40,13 @@ fn mark(at: Rc<Cell<Bounds<Pixels>>>, redraw: bool) -> impl IntoElement {
 }
 
 /// The app's zoom: text is in rems, so the strips' widths grow with it.
-pub(super) fn zoom(window: &Window) -> f32 {
+pub(crate) fn zoom(window: &Window) -> f32 {
     f32::from(window.rem_size()) / 16.
 }
 
 /// Whether the window is short enough for compact strips (by size, no setting).
 pub(super) fn compact(window: &Window) -> bool {
-    f32::from(window.viewport_size().height) < COMPACT_BELOW
+    f32::from(window.viewport_size().height) / zoom(window) < COMPACT_BELOW
 }
 
 /// A small state lamp of a compact strip: it says what the hidden rows would.
@@ -55,11 +56,11 @@ fn tag(id: (&'static str, u32), label: String, text: &'static str, color: u32) -
         .role(Role::Status)
         .aria_label(label)
         .px_1()
-        .h(px(look::TAG_H))
+        .h(crate::widgets::tokens::u(look::TAG_H))
         .flex()
         .items_center()
-        .rounded(px(4.))
-        .text_size(px(10.))
+        .rounded(crate::widgets::tokens::u(4.))
+        .text_size(crate::widgets::tokens::u(10.))
         .font_weight(gpui::FontWeight::BOLD)
         .bg(look::tint(color, 0.35))
         .text_color(rgb(pal().text))
@@ -137,14 +138,14 @@ impl MixerWindow {
         head = head.child(
             div()
                 .flex_none()
-                .size(px(18.))
+                .size(crate::widgets::tokens::u(18.))
                 .rounded_full()
                 .flex()
                 .items_center()
                 .justify_center()
                 .bg(rgb(hex(&s.color)))
                 .text_color(rgb(pf_core::people::ink_on(hex(&s.color))))
-                .text_size(px(10.))
+                .text_size(crate::widgets::tokens::u(10.))
                 .font_weight(gpui::FontWeight::BOLD)
                 .child(n.to_string()),
         );
@@ -184,7 +185,11 @@ impl MixerWindow {
             );
         }
 
-        let z = zoom(window);
+        // its settings open beside it, over the console: the strip doesn't move, and its level stays in sight
+        let at = window
+            .use_keyed_state(("strip-at", id.0), cx, |_, _| Rc::new(Cell::new(Bounds::default())))
+            .read(cx)
+            .clone();
         let mut col = frame(("strip", id.0), hex(&s.color))
             .role(Role::Group)
             .aria_label(format!("Input {n}: {}", s.name))
@@ -194,12 +199,20 @@ impl MixerWindow {
                 if d.0 == id {
                     st.opacity(0.4) // the lifted strip's place
                 } else if d.2 < i {
-                    st.mr(px(32.))
+                    st.mr(crate::widgets::tokens::u(32.))
                 } else {
-                    st.pl(px(32.)).w(px(WIDTH * z + 32.)) // padding, not margin: the strip keeps the pointer under it
+                    st.pl(crate::widgets::tokens::u(32.))
+                        .w(crate::widgets::tokens::u(WIDTH + 32.)) // padding, not margin: the strip keeps the pointer under it
                 }
             })
-            .on_drop(cx.listener(move |m, d: &DragStrip, _, cx| m.move_strip(d.0, i, cx)))
+            .on_drop(cx.listener({
+                let at = at.clone();
+                move |m, d: &DragStrip, w, cx| {
+                    let from = w.mouse_position().x - at.get().center().x;
+                    m.landing = Some((d.0.0, from, cx.background_executor().now()));
+                    m.move_strip(d.0, i, cx);
+                }
+            }))
             .child(head);
         // the rows take what's left: the pan, fader and foot under them sit at the same height on every strip
         let upper = div().flex_1().flex().flex_col().child(self.rows(&s, i, rows, this, cx));
@@ -320,7 +333,7 @@ impl MixerWindow {
         ));
         let solo = lamp(("solo", id.0), format!("Input {n} solo"), "Solo", s.solo, pal().accent)
             .on_click(sends(this, C::Solo { strip: id, on: !s.solo }));
-        let row = |a: gpui::Stateful<gpui::Div>, b: gpui::Stateful<gpui::Div>| div().flex().gap_1().child(a).child(b);
+        let row = |a: Eased, b: Eased| div().flex().gap_1().child(a).child(b);
         let mut foot = foot(full)
             .debug_selector(move || format!("foot-{}", id.0))
             .child(div().flex().child(fader_value(s.fader_text.clone())));
@@ -332,9 +345,9 @@ impl MixerWindow {
         } else {
             // Mute and Hear stay; what the folded rows would say stays as small lamps
             let tags = div()
-                .h(px(look::TAG_H))
+                .h(crate::widgets::tokens::u(look::TAG_H))
                 .flex()
-                .gap(px(2.))
+                .gap(crate::widgets::tokens::u(2.))
                 .overflow_hidden()
                 .when(s.low_latency, |d| {
                     d.child(tag(
@@ -388,14 +401,19 @@ impl MixerWindow {
             foot.child(row(mute, ear)).child(tags)
         };
         col = col.child(foot);
-        // its settings open beside it, over the console: the strip doesn't move, and its level stays in sight
-        let at = window
-            .use_keyed_state(("strip-at", id.0), cx, |_, _| Rc::new(Cell::new(Bounds::default())))
-            .read(cx)
-            .clone();
+        if self.born.rising(id.0, cx) {
+            col = col.enter(Enter::RISE, T_3);
+        }
         col = col.relative().child(mark(at.clone(), open));
-        if open {
-            col = col.child(self.settings_panel(&s, i, rows.others(), at.get(), this, window, cx));
+        if let Some((_, from, since)) = self.landing.filter(|l| l.0 == id.0)
+            && let Some(left) = super::born::still_to_go(since, cx)
+        {
+            col = col.left(from * left);
+        }
+        // open, or just shut and fading out (today's popovers)
+        let closing = (self.shut.get(cx)).and_then(|(shut, closing)| (*shut == id.0).then_some(closing));
+        if let Some(closing) = closing {
+            col = col.child(self.settings_panel(&s, i, rows.others(), at.get(), closing, this, window, cx));
         }
         col.into_any_element()
     }
@@ -429,7 +447,7 @@ impl MixerWindow {
             ))
             .child(
                 div()
-                    .w(px(46.))
+                    .w(crate::widgets::tokens::u(46.))
                     .text_size(gpui::rems(11. / 16.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(pal().muted))
@@ -448,7 +466,7 @@ impl MixerWindow {
             }
             _ => look::well()
                 .px_2()
-                .min_h(px(24.))
+                .min_h(crate::widgets::tokens::u(24.))
                 .flex()
                 .items_center()
                 .text_size(gpui::rems(11. / 16.))

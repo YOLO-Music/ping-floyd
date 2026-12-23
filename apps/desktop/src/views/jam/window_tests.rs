@@ -2140,3 +2140,31 @@ fn only_a_guessed_track_waits(cx: &mut TestAppContext) {
     });
     assert_eq!(waits.unwrap(), (false, true, true));
 }
+
+/// 1100 x 720 at 150 % is 733 x 480 design px: the Console gives way, two tracks stay.
+#[gpui::test]
+fn the_console_leaves_room_for_two_tracks_in_a_small_window(cx: &mut TestAppContext) {
+    let h = shell("jam-mix-small", false, cx);
+    h.room.send_modify(|r| r.phase = Phase::Joined);
+    cx.run_until_parked();
+    set(&h, open(&json!([track(1, "ann"), track(2, "bo"), track(3, "cy")])), cx);
+    h.window
+        .update(cx, |s, _, cx| {
+            s.pane = Pane::Jam;
+            s.jam.update(cx, |j, cx| j.set_mix(true, cx));
+        })
+        .unwrap();
+    let mut v = VisualTestContext::from_window(h.window.into(), cx);
+    v.simulate_resize(gpui::size(px(733.), px(480.)));
+    v.run_until_parked();
+    v.update(|w, _| w.refresh());
+    v.run_until_parked();
+    let (tracks, row) = h
+        .window
+        .update(&mut v, |s, _, cx| {
+            let j = s.jam.read(cx);
+            (j.bounds.get().size.height, super::model::row_h(j.size()))
+        })
+        .unwrap();
+    assert!(tracks >= px(RULER_H + 2. * row), "{tracks:?} for rows of {row}");
+}

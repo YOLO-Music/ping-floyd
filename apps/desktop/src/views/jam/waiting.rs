@@ -12,6 +12,7 @@ use super::model::{RATE, Song};
 use super::xfer::Ghost;
 use super::{Ask, JamView, u};
 use crate::palette::pal;
+use crate::widgets::motion::{Enter, Motion as _, T_3};
 use crate::widgets::notice;
 
 /// Where each waiting take will land in `song`, drawn on the timeline.
@@ -68,7 +69,7 @@ impl JamView {
         !self.vm.waiting.is_empty() && std::mem::take(&mut self.waits_open)
     }
 
-    pub(super) fn render_waiting(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+    pub(super) fn render_waiting(&self, cx: &mut Context<Self>) -> Option<crate::widgets::motion::Eased> {
         let n = self.vm.waiting.len();
         // not over a take under way: its own files are still landing
         if n == 0 || self.rec.busy() {
@@ -83,6 +84,7 @@ impl JamView {
         };
         let panel = div()
             .id("jam-waiting")
+            .enter(Enter::RISE, T_3)
             .role(Role::Group)
             .aria_label("Takes waiting to upload")
             .debug_selector(|| "jam-waiting".into())
