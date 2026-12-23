@@ -214,6 +214,7 @@ impl Shell {
             .bg(rgb(p.panel))
             .text_color(rgb(p.text))
             .child(header)
+            .children(self.host_box())
             .child(crate::widgets::scroll("sidebar-bar", scroll))
             .children((!phone).then_some(me_panel))
     }
