@@ -127,13 +127,14 @@ impl Shell {
         let dialog = (self.modal.clone().map(|d| (d, false)))
             .or_else(|| self.left_modal.get(cx).map(|(d, _)| (d.clone(), true)));
         if let Some((d, closing)) = dialog {
-            (self.modal_typed, self.modal_wide) = (false, None); // the body says
+            (self.modal_typed, self.modal_wide, self.modal_sub) = (false, None, None); // the body says
             let inner = (d.body)(self, window, cx);
             let outside = !self.modal_typed;
             let close = cx.listener(|s, (): &(), w, cx| s.close_modal(w, cx));
             let width = self.modal_wide.unwrap_or(440.);
             out.push(modal(
                 d.title,
+                self.modal_sub,
                 inner,
                 &d.focus,
                 width,

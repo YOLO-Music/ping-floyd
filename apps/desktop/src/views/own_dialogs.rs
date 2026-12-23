@@ -272,6 +272,7 @@ impl Shell {
         let close = cx.listener(|s, (): &(), w, cx| s.close_status_emoji(w, cx));
         let dialog = crate::widgets::modal::modal(
             "Emoji".into(),
+            None,
             body,
             &self.people_ui.emoji_focus,
             420.,

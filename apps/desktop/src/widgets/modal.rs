@@ -67,6 +67,7 @@ pub fn card(width: f32) -> gpui::Div {
 /// (not over something typed, which it would lose).
 pub fn modal(
     title: SharedString,
+    sub: Option<&'static str>,
     body: AnyElement,
     focus: &FocusHandle,
     width: f32,
@@ -93,7 +94,13 @@ pub fn modal(
             // today's .dialog-head: the × sits out in the card's padding
             div()
                 .flex()
-                .items_center()
+                .map(|d| {
+                    if sub.is_some() {
+                        d.items_start()
+                    } else {
+                        d.items_center()
+                    }
+                })
                 .gap(t::S_3)
                 .mt(t::u(-6.))
                 .mr(t::u(-8.))
@@ -101,10 +108,21 @@ pub fn modal(
                 .child(
                     div()
                         .flex_1()
-                        .text_size(t::FS_XL)
-                        .line_height(gpui::relative(t::LH_TIGHT))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(title),
+                        .child(
+                            div()
+                                .text_size(t::FS_XL)
+                                .line_height(gpui::relative(t::LH_TIGHT))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        // today's `.dialog-sub`
+                        .children(sub.map(|s| {
+                            div()
+                                .mt(t::u(2.))
+                                .text_size(t::FS_MD)
+                                .text_color(rgb(pal().muted))
+                                .child(s)
+                        })),
                 )
                 .child(icon_btn("dialog-x", "x", "Close", None).on_click(move |_, w, cx| x(w, cx))),
         )

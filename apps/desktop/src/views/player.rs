@@ -2,30 +2,23 @@
 //! voices (`call::Cues`): a riff is `Kind::Riff` (one at a time), a board sound `Kind::Board` (3 at once, a fourth stops
 //! the oldest). Audio downloads and decodes off the UI thread into `settings/player/`; the pure rules are at the top
 //! and tested without ever playing a sound.
-use crate::widgets::motion::Eased;
 use crate::widgets::{Motion as _, tokens as t};
-use gpui::prelude::FluentBuilder as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, hsla,
-    pulsating_between, px, rems, rgb, rgba,
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, div, rgb, rgba,
 };
-use pf_core::{Command, RiffVm};
+use pf_core::RiffVm;
 use pf_engine::{Kind, Sound};
-use pf_proto::{BoardReq, MemberId};
+use pf_proto::MemberId;
 
 use super::{Shell, pal};
-use crate::widgets::button::icon_btn;
+use crate::widgets::TextInput;
 use crate::widgets::tokens::u;
-use crate::widgets::{
-    TextInput,
-    a11y::{focus_ring, reduced_motion},
-};
 
 const RATE: usize = 48_000;
 /// Board sounds playing at once; a fourth stops the oldest (soundboard.ts `MAX_PLAYING`).
@@ -142,13 +135,17 @@ pub(super) struct Player {
     /// Where a riff that isn't playing was moved to (its blob, 0 to 1): Play starts there.
     cued: Option<(String, f32)>,
     /// Board sounds playing, oldest first, with their address.
-    board: Vec<(Sound, String)>,
-    preview: Option<(String, Sound)>,
+    pub(super) board: Vec<(Sound, String)>,
+    pub(super) preview: Option<(String, Sound)>,
     ended: Option<Receiver<Sound>>,
     ticking: bool,
     pub(super) tab: Tab,
     pub(super) edit: bool,
     pub(super) query: Option<Entity<TextInput>>,
+    /// Counts the search box's keystrokes, so only the last one searches.
+    pub(super) typed: u32,
+    /// Today's `#sound-error`: a sound that couldn't be played.
+    pub(super) error: Option<String>,
 }
 
 /// What the rows need of the riff player each frame.
@@ -267,6 +264,13 @@ impl Shell {
             .partition(|(k, _)| k == key);
         self.player.wants = rest;
         let Some(Load::Ready(pcm)) = self.player.loads.get(key) else {
+            if mine.iter().any(|(_, w)| *w != Want::Riff) {
+                let board = self.room.board.iter();
+                let found = self.room.sounds.iter().flat_map(|v| &v.results);
+                if let Some(s) = board.chain(found).find(|s| s.url == key) {
+                    self.player.error = Some(format!("Couldn't play {}.", s.name));
+                }
+            }
             if mine.is_empty() {
                 return;
             }
@@ -284,6 +288,7 @@ impl Shell {
             return;
         };
         self.player.ended.get_or_insert_with(|| out.ended());
+        out.set_board_gain(self.prefs.sound_volume);
         match want {
             Want::Riff => {
                 self.stop_players(None, cx);
@@ -426,7 +431,7 @@ impl Shell {
         self.player_load(url.clone(), url, name, "mp3".into(), Want::Board, cx);
     }
 
-    fn board_preview(&mut self, url: String, cx: &mut Context<Self>) {
+    pub(super) fn board_preview(&mut self, url: String, cx: &mut Context<Self>) {
         if let (Some((u, s)), Some(out)) = (self.player.preview.take(), &self.voice_ui.cue_out) {
             out.stop(s);
             if u == url {
@@ -439,32 +444,7 @@ impl Shell {
         }
     }
 
-    /// The dock's Soundboard: the dialog, on Add sounds while the board is empty.
-    pub(super) fn open_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.player.tab = if self.room.board.is_empty() {
-            Tab::Add
-        } else {
-            Tab::Board
-        };
-        self.player.edit = false;
-        if self.player.query.is_none() {
-            let this = cx.weak_entity();
-            self.player.query = Some(cx.new(|cx| {
-                TextInput::new("Search sounds", "Search MyInstants", cx)
-                    .search()
-                    .on_submit(move |q, _, cx| {
-                        let q = q.to_owned();
-                        this.update(cx, |s, _| s.send_command(Command::Sounds { q })).ok();
-                    })
-            }));
-        }
-        if self.room.sounds.is_none() {
-            self.send_command(Command::Sounds { q: String::new() });
-        }
-        self.open_modal("Soundboard", board_body, window, cx);
-    }
-
-    fn stop_board(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stop_board(&mut self, cx: &mut Context<Self>) {
         if let Some(out) = &self.voice_ui.cue_out {
             out.stop_kind(Kind::Board);
         }
@@ -626,249 +606,6 @@ fn time_text(failed: bool, busy: bool, at: f64, length: f64) -> String {
     } else {
         times(at, length)
     }
-}
-
-fn segment(id: &'static str, label: &'static str, on: bool) -> Eased {
-    crate::widgets::segmented::face(id, label, on)
-        .role(Role::Tab)
-        .aria_toggled(on.into())
-        .flex_1()
-}
-
-/// A tile's colour by its name, as the old board's.
-fn hue(name: &str) -> gpui::Hsla {
-    let h = name
-        .bytes()
-        .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
-    hsla((h % 360) as f32 / 360., 0.45, 0.35, 1.)
-}
-
-fn board_body(s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
-    let this = cx.weak_entity();
-    let in_voice = super::in_voice(&s.people);
-    let tab = s.player.tab;
-    let playing = !s.player.board.is_empty() || s.player.preview.is_some();
-    let t = this.clone();
-    let tabs = crate::widgets::segmented::seg_track()
-        .flex_1()
-        .child(segment("board-tab", "Board", tab == Tab::Board).on_click({
-            let t = t.clone();
-            move |_, _, cx| {
-                t.update(cx, |s, cx| {
-                    s.player.tab = Tab::Board;
-                    cx.notify();
-                })
-                .ok();
-            }
-        }))
-        .child(segment("add-tab", "Add sounds", tab == Tab::Add).on_click({
-            let t = t.clone();
-            move |_, _, cx| {
-                t.update(cx, |s, cx| {
-                    s.player.tab = Tab::Add;
-                    cx.notify();
-                })
-                .ok();
-            }
-        }));
-    let mut head = div().flex().items_center().gap_2().child(tabs);
-    if tab == Tab::Board {
-        let on = s.player.edit;
-        let t = t.clone();
-        head = head.child(
-            icon_btn("board-edit", "pencil", "Edit", Some(on)).on_click(move |_, _, cx| {
-                t.update(cx, |s, cx| {
-                    s.player.edit = !s.player.edit;
-                    cx.notify();
-                })
-                .ok();
-            }),
-        );
-    }
-    if playing {
-        let t = t.clone();
-        head = head.child(
-            icon_btn("board-stop", "square", "Stop", None).on_click(move |_, _, cx| {
-                t.update(cx, Shell::stop_board).ok();
-            }),
-        );
-    }
-    let mut col = div().flex().flex_col().gap_2().child(head);
-    if !in_voice {
-        col = col.child(
-            div()
-                .text_size(rems(13. / 16.))
-                .text_color(rgb(pal().muted))
-                .child("Join a voice channel to play sounds for everyone there."),
-        );
-    }
-    col.child(if tab == Tab::Board {
-        tiles(s, &this, in_voice)
-    } else {
-        add_sounds(s, &this)
-    })
-    .into_any_element()
-}
-
-fn tiles(s: &Shell, this: &WeakEntity<Shell>, in_voice: bool) -> AnyElement {
-    if s.room.board.is_empty() {
-        return div()
-            .text_color(rgb(pal().muted))
-            .child("The board is empty. Add sounds from MyInstants.")
-            .into_any_element();
-    }
-    let mut grid = div().flex().flex_wrap().gap_2();
-    for (i, snd) in s.room.board.iter().enumerate() {
-        let lit = s.player.board.iter().any(|(_, u)| *u == snd.url);
-        let (t, url) = (this.clone(), snd.url.clone());
-        // today's tile: its colour washed over the surface, stronger under the pointer and while it plays
-        let (surface, c) = (gpui::Hsla::from(rgb(pal().panel)), hue(&snd.name));
-        let wash = move |k| crate::widgets::motion::mix(surface, c, k);
-        let mut tile = focus_ring(
-            div()
-                .id(("sound", i))
-                .role(Role::Button)
-                .aria_label(SharedString::from(format!("Play {}", snd.name)))
-                .focusable()
-                .tab_stop(true)
-                .cursor_pointer()
-                .flex_1()
-                .h(t::u(64.))
-                .px(t::u(10.))
-                .py(t::u(6.))
-                .rounded(t::R_MD)
-                .border_1()
-                .border_color(wash(0.45))
-                .bg(wash(if lit { 0.55 } else { 0.22 }))
-                .text_size(t::FS_UI)
-                .line_height(gpui::relative(t::LH_TIGHT))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                // dimmed where it can't play; not in Edit, which would dim Remove with it
-                .opacity(if in_voice || s.player.edit { 1. } else { 0.5 })
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap_1(),
-        )
-        .when(lit, |d| d.border_2().border_color(c))
-        .hover_ease(move |s| s.bg(wash(if lit { 0.55 } else { 0.34 })))
-        .on_click(move |_, _, cx| {
-            if in_voice {
-                let url = url.clone();
-                t.update(cx, |s, _| s.send_command(Command::PlaySound { url })).ok();
-            }
-        })
-        .child(
-            div()
-                .min_w(px(0.))
-                .overflow_hidden()
-                .text_center()
-                .line_clamp(2)
-                .child(snd.name.clone()),
-        );
-        if s.player.edit {
-            let (t, name, url) = (this.clone(), snd.name.clone(), snd.url.clone());
-            tile = tile.child(
-                icon_btn(("sound-x", i), "trash-2", "Remove", None)
-                    .size(rems(24. / 16.))
-                    .bg(rgb(pal().panel)) // the tile is the sound's own colour
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        let (name, url) = (name.clone(), url.clone());
-                        t.update(cx, |s, cx| {
-                            // the whole room's board, and an uploaded sound can't be fetched again
-                            let text = format!("Remove {name} from the room's soundboard?");
-                            let then = move |s: &mut Shell, _: &mut Context<Shell>| {
-                                s.send_command(Command::Board(BoardReq::Remove { name, url: Some(url) }));
-                            };
-                            s.ask(text, "Remove", then, cx);
-                        })
-                        .ok();
-                    }),
-            );
-        }
-        // today's `sb-pulse`: the ring around a playing tile breathes (still with reduced motion, as there)
-        let ring = (lit && !reduced_motion()).then(|| {
-            let breathe = Animation::new(Duration::from_secs(1))
-                .repeat()
-                .with_easing(pulsating_between(0., 1.));
-            let halo = div()
-                .absolute()
-                .inset(t::u(-6.))
-                .rounded(t::R_LG)
-                .border_4()
-                .border_color(c.opacity(0.4));
-            halo.with_animation(("sound-pulse", i), breathe, Styled::opacity)
-        });
-        let tile = if lit { tile } else { tile.lift(-1.) };
-        grid = grid.child(
-            div()
-                .relative()
-                .flex()
-                .flex_1()
-                .min_w(t::u(116.))
-                .max_w(t::u(170.))
-                .child(tile)
-                .children(ring),
-        );
-    }
-    grid.into_any_element()
-}
-
-fn add_sounds(s: &Shell, this: &WeakEntity<Shell>) -> AnyElement {
-    let mut col = div().flex().flex_col().gap_2();
-    if let Some(q) = &s.player.query {
-        col = col.child(q.clone());
-    }
-    let Some(v) = &s.room.sounds else {
-        return col.into_any_element();
-    };
-    if v.loading {
-        col = col.child(div().text_color(rgb(pal().muted)).child("Searching…"));
-    }
-    if let Some(e) = &v.error {
-        col = col.child(div().text_color(rgb(pal().error)).child(e.clone()));
-    }
-    for (i, snd) in v.results.iter().enumerate() {
-        let previewing = s.player.preview.as_ref().is_some_and(|(u, _)| *u == snd.url);
-        let added = s.room.board.iter().any(|b| b.url == snd.url);
-        let (t, url) = (this.clone(), snd.url.clone());
-        let preview = icon_btn(
-            ("preview", i),
-            if previewing { "square" } else { "play" },
-            if previewing { "Stop preview" } else { "Preview" },
-            None,
-        )
-        .on_click(move |_, _, cx| {
-            let url = url.clone();
-            t.update(cx, |s, cx| s.board_preview(url, cx)).ok();
-        });
-        let (t, name, url) = (this.clone(), snd.name.clone(), snd.url.clone());
-        let add = icon_btn(
-            ("add", i),
-            "plus",
-            if added { "On the board" } else { "Add to the board" },
-            None,
-        )
-        .opacity(if added { 0.4 } else { 1. })
-        .on_click(move |_, _, cx| {
-            if !added {
-                let (name, url) = (name.clone(), url.clone());
-                t.update(cx, |s, _| s.send_command(Command::Board(BoardReq::Add { name, url })))
-                    .ok();
-            }
-        });
-        col = col.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(preview)
-                .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(snd.name.clone()))
-                .child(add),
-        );
-    }
-    col.into_any_element()
 }
 
 #[cfg(test)]
