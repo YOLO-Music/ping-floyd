@@ -67,8 +67,7 @@
   const mirrored = $derived(camera.facing === 'user' || !phoneCamera);
 </script>
 
-<Sheet label="Camera" {onclose}>
-  <h2 class="sheet-title">Camera</h2>
+<Sheet label="Camera" title={camera.on ? 'Camera' : 'Turn on your camera'} {onclose}>
   <div class="cam-preview">
     {#if shown}
       <video class="cam-video" class:mine={mirrored} autoplay muted playsinline aria-label="Camera preview" {@attach (v) => { v.srcObject = shown; }}></video>

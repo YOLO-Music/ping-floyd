@@ -629,3 +629,8 @@ button.live-tag { position: relative; padding: 0 6px; min-height: 0; min-width: 
 .emoji-grid .react:hover { background: var(--hover, var(--wash-2)); filter: none; }
 .emoji-grid img.emoji { width: 28px; height: 28px; }
 @media (pointer: coarse) { .emoji-grid { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); } .emoji-grid .react { height: 44px; } }
+/* today's dialog head */
+.sheet-head { display: flex; align-items: flex-start; gap: var(--s-2); }
+.sheet-head > div { flex: 1; min-width: 0; }
+.sheet-head p { margin: 0; }
+.sheet-head .icon { flex: none; }

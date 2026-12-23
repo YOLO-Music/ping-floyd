@@ -10,9 +10,10 @@
   // opened it (a long press) picks nothing as it lifts; the focus goes back where it was.
   import { onMount } from 'svelte';
   import Notice from './Notice.svelte';
+  import Icon from '../Icon.svelte';
 
   // at: a computer opens it beside this rect; keep: only its own buttons close it; firm: a tap outside or a swipe doesn't
-  let { label, onclose, children, at = null, keep = false, firm = false, kind = '' } = $props();
+  let { label, onclose, children, at = null, keep = false, firm = false, kind = '', title = '', sub = '' } = $props();
   let dialog = $state();
   let body = $state();
   let armed = false; // a press went down on the sheet itself: only then does a click inside count
@@ -94,6 +95,13 @@
 >
   <div class="sheet-body" bind:this={body}>
     <div class="grip" aria-hidden="true"></div>
+    {#if title}
+      <!-- today's dialog head: the title, what it's for, × -->
+      <header class="sheet-head">
+        <div><h2 class="sheet-title">{title}</h2>{#if sub}<p class="hint">{sub}</p>{/if}</div>
+        <button type="button" class="icon" title="Close" aria-label="Close" onclick={sink}><Icon name="x" /></button>
+      </header>
+    {/if}
     {@render children()}
   </div>
   <div class="toasts"><Notice /></div><!-- the shell's is behind a modal dialog -->

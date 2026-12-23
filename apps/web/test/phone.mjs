@@ -3683,7 +3683,7 @@ try {
   await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
   check("a friend's people list shows your picture", await b.until(`return $$('.members .person').some((p) => p.textContent.includes('ann') && p.querySelector('img')?.src.startsWith('data:image/jpeg'))`));
   check("a friend's card for you shows About me", await b.until(`return /plays bass/.test($('.person-card .about')?.textContent ?? '')`));
-  await b.evaluate(`$$('.person-card button').find((x) => x.textContent === 'Close').click()`);
+  await b.evaluate(`$('.person-card [aria-label="Close"]').click()`);
   // the audio pickers
   check('Audio: Default is pressed; the microphones are chips', await a.until(`const g = $('[aria-label="Microphone"]'); return !!g && g.querySelector('.chip[aria-pressed="true"]').textContent === 'Default'`));
   const mics = await a.evaluate(`return $$('[aria-label="Microphone"] .chip').length`);
