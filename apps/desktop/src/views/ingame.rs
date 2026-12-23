@@ -14,18 +14,16 @@ use gpui::{
 use super::call_model::{Mic, call_screen};
 use super::{Shell, in_voice};
 use crate::ingame::{Corner, SIZE, place};
-use crate::mixer::look::LED_AMBER;
 use crate::palette::{GREEN, pal};
 use crate::platform;
+use crate::views::people::avatar;
 use crate::widgets::a11y::focus_ring;
-use crate::widgets::lamp::lamp;
 
 /// A person in the overlay.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Row {
     name: String,
-    initial: String,
-    color: u32,
+    pic: Option<std::sync::Arc<str>>,
     speaking: bool,
     mic: Mic,
 }
@@ -73,6 +71,29 @@ impl Overlay {
     }
 }
 
+/// Mute and Deafen as today's overlay shows them, `(id, name, icon, on, is Deafen)`: only when on, until it is live.
+fn buttons((muted, deafened): (bool, bool), live: bool) -> Vec<(&'static str, &'static str, &'static str, bool, bool)> {
+    let muted = muted || deafened;
+    let mut b = vec![
+        (
+            "overlay-mute",
+            "Mute",
+            if muted { "mic-off" } else { "mic" },
+            muted,
+            false,
+        ),
+        (
+            "overlay-deafen",
+            "Deafen",
+            if deafened { "headphone-off" } else { "headphones" },
+            deafened,
+            true,
+        ),
+    ];
+    b.retain(|b| live || b.3);
+    b
+}
+
 impl Render for Overlay {
     #[allow(clippy::too_many_lines)] // one card: rows, controls, Back to game
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -102,24 +123,15 @@ impl Render for Overlay {
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .when(right, gpui::Styled::self_end)
                 .child(
-                    // the talking ring: always 2 px, only its colour changes, so nothing moves
+                    // today's talking ring is outside the face (a box-shadow), so nothing moves
                     div()
-                        .size(px(28.))
-                        .rounded_full()
-                        .border_2()
-                        .border_color(if r.speaking { rgb(GREEN) } else { rgba(0) })
-                        .child(
-                            div()
-                                .size_full()
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .bg(rgb(r.color))
-                                .text_color(rgb(pal().text))
-                                .text_size(px(12.))
-                                .child(r.initial.clone()),
-                        ),
+                        .relative()
+                        .flex_none()
+                        .child(avatar(&r.name, r.pic.as_deref(), None, 28.))
+                        .when(r.speaking, |d| {
+                            let ring = div().absolute().top(px(-2.)).left(px(-2.)).size(px(32.));
+                            d.child(ring.rounded_full().border_2().border_color(rgb(GREEN)))
+                        }),
                 )
                 .child(
                     div()
@@ -133,15 +145,25 @@ impl Render for Overlay {
                     crate::widgets::icon(glyph, 16., rgb(p.error))
                 }))
         });
-        let (muted, deafened) = f.mic;
-        let mut controls = div().flex().gap_1();
-        for (id, name, on, deafen) in [
-            ("overlay-mute", "Mute", muted || deafened, false),
-            ("overlay-deafen", "Deafen", deafened, true),
-        ] {
-            let b = lamp(id, name.into(), name, on, LED_AMBER);
-            // click-through until live: only a live overlay ever gets the click
-            controls = controls.child(b.on_click(cx.listener(move |o, _, _, cx| o.press(deafen, cx))));
+        let mut controls = div().flex().items_center().gap_1();
+        for (id, name, glyph, on, deafen) in buttons(f.mic, f.live) {
+            // today's `.ov-btn`: a round 32 px chip, its icon red while on; click-through until live
+            let b = focus_ring(div().id(id))
+                .role(Role::Switch)
+                .aria_label(name)
+                .aria_toggled(on.into())
+                .focusable()
+                .tab_stop(true)
+                .cursor_pointer()
+                .size(px(32.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(p.chip))
+                .child(crate::widgets::icon(glyph, 16., rgb(if on { p.error } else { p.text })))
+                .on_click(cx.listener(move |o, _, _, cx| o.press(deafen, cx)));
+            controls = controls.child(b);
         }
         // see-through until live, when it gets today's chip and accent edge
         let mut card = div()
@@ -165,24 +187,27 @@ impl Render for Overlay {
             .when(f.live, |d| d.bg(rgba(p.chip)))
             .text_color(rgb(p.text))
             .text_size(px(13.))
-            .children(rows)
-            .child(controls);
+            .children(rows);
         if f.live {
-            card = card.child(
+            controls = controls.child(
                 focus_ring(div().id("overlay-done"))
                     .role(Role::Button)
                     .aria_label("Back to game")
                     .focusable()
                     .tab_stop(true)
                     .cursor_pointer()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(rgb(p.row))
+                    .h(px(32.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .bg(rgb(p.accent))
+                    .text_color(rgb(p.on_accent))
                     .child("Back to game")
                     .on_click(cx.listener(|o, _, _, cx| o.done(cx))),
             );
         }
+        card = card.child(controls);
         let mut col = div().size_full().flex().flex_col();
         if bottom {
             col = col.justify_end();
@@ -211,8 +236,7 @@ impl Shell {
             .flat_map(|c| c.tiles)
             .map(|t| Row {
                 name: t.name,
-                initial: t.initial,
-                color: t.color,
+                pic: t.pic,
                 speaking: t.speaking,
                 mic: t.mic,
             })
@@ -354,4 +378,18 @@ fn move_to(corner: Corner, window: &mut Window, cx: &mut gpui::App) {
         },
         None,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buttons_show_only_when_on_until_live() {
+        assert_eq!(buttons((false, false), false).len(), 0);
+        let ids = |v: Vec<(&'static str, &str, &str, bool, bool)>| v.iter().map(|b| b.0).collect::<Vec<_>>();
+        assert_eq!(ids(buttons((true, false), false)), ["overlay-mute"]);
+        assert_eq!(ids(buttons((false, true), false)), ["overlay-mute", "overlay-deafen"]);
+        assert_eq!(ids(buttons((false, false), true)), ["overlay-mute", "overlay-deafen"]);
+    }
 }

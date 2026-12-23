@@ -269,6 +269,7 @@ pub(crate) fn overlay(
     }
     Some(
         root.child(chip)
+            .child(crate::widgets::tooltip::Covers)
             .child(bar(&link))
             .child(close_x(this))
             .into_any_element(),

@@ -136,7 +136,7 @@ pub struct CallFeed {
     /// Our share and our camera are live (#1002): the dock's Share and Camera say Stop.
     pub sharing: bool,
     pub camera: bool,
-    /// Click for everyone is running, at this tempo: the dock's Click is a chip with it.
+    /// Click for everyone is running, at this tempo: a chip on the dock says so.
     pub click: Option<u32>,
 }
 
@@ -270,6 +270,8 @@ pub enum CallAction {
     CloseEars,
     /// Deafen's right-click or arrow, pressed there: the output devices.
     OutputMenu(gpui::Point<gpui::Pixels>),
+    /// Today's "⋯ More", pressed there: Click for everyone.
+    More(gpui::Point<gpui::Pixels>),
     /// What we hear of a friend, kept by their name.
     SetEars {
         name: String,
@@ -340,6 +342,7 @@ impl CallAction {
             | CallAction::Camera(_)
             | CallAction::Mixer
             | CallAction::OutputMenu(_)
+            | CallAction::More(_)
             | CallAction::Click(_)
             | CallAction::Soundboard => None,
         }
@@ -357,9 +360,9 @@ pub struct DockButton {
     pub action: CallAction,
 }
 
-/// The dock's buttons, in today's order: Mute, Deafen, Camera, Share (#1002), Soundboard, Click for everyone, Mixer, Leave.
+/// The dock's buttons, in today's order: Mute, Deafen, Camera, Share (#1002), Soundboard, Mixer, More, Leave.
 /// Each toggles only its own flag (Mute and then Deafen, undeafened, is still muted); Mute shows pressed while deafened.
-fn dock((muted, deafened): (bool, bool), (sharing, camera, click): (bool, bool, bool)) -> Vec<DockButton> {
+fn dock((muted, deafened): (bool, bool), (sharing, camera): (bool, bool)) -> Vec<DockButton> {
     vec![
         DockButton {
             id: "mute",
@@ -403,22 +406,18 @@ fn dock((muted, deafened): (bool, bool), (sharing, camera, click): (bool, bool, 
             action: CallAction::Soundboard,
         },
         DockButton {
-            id: "dock-click",
-            label: if click {
-                "Stop the click for everyone"
-            } else {
-                "Click for everyone"
-            },
-            pressed: Some(click),
-            apart: false,
-            action: CallAction::Click(!click),
-        },
-        DockButton {
             id: "dock-mixer",
             label: "Mixer",
             pressed: None,
             apart: false,
             action: CallAction::Mixer,
+        },
+        DockButton {
+            id: "dock-more",
+            label: "More",
+            pressed: None,
+            apart: false,
+            action: CallAction::More(gpui::Point::default()),
         },
         DockButton {
             id: "leave-voice",
@@ -506,7 +505,7 @@ pub fn call_screen(people: &PeopleVm, feed: &CallFeed) -> Option<CallScreen> {
         },
         alone: tiles.iter().all(|t| t.you),
         tiles,
-        dock: dock(mic, (feed.sharing, feed.camera, feed.click.is_some())),
+        dock: dock(mic, (feed.sharing, feed.camera)),
         click: feed.click,
     })
 }
@@ -813,13 +812,12 @@ pub(super) mod tests {
                 ("dock-camera", Some(false), false),
                 ("dock-share", Some(false), false),
                 ("dock-soundboard", None, false),
-                ("dock-click", Some(false), false),
                 ("dock-mixer", None, false),
+                ("dock-more", None, false),
                 ("leave-voice", None, true)
             ]
         );
         assert_eq!(s.dock[3].action, CallAction::Share(true));
-        assert_eq!(s.dock[5].action, CallAction::Click(true));
         let live = CallFeed {
             sharing: true,
             camera: true,
@@ -829,12 +827,8 @@ pub(super) mod tests {
         let d = call_screen(&r, &live).unwrap().dock;
         assert_eq!((d[3].label, d[2].label), ("Stop sharing", "Stop camera"));
         assert_eq!(
-            (&d[3].action, &d[2].action, &d[5].action),
-            (
-                &CallAction::Share(false),
-                &CallAction::Camera(false),
-                &CallAction::Click(false)
-            )
+            (&d[3].action, &d[2].action),
+            (&CallAction::Share(false), &CallAction::Camera(false))
         );
         assert_eq!(
             s.dock[0].action.command(),

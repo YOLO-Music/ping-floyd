@@ -11,6 +11,7 @@ pub mod banner;
 pub mod button;
 pub mod chip;
 pub mod emoji_grid;
+mod hang;
 pub mod icons;
 pub mod keybind;
 pub mod knob;
@@ -34,9 +35,9 @@ pub mod tokens;
 pub mod tooltip;
 
 pub use emoji_grid::{EmojiGrid, emoji_grid};
+pub use hang::{ByButton, by_button_at};
 pub use icons::icon;
 pub use list::{list, list_picking, list_picking_with, virtual_list};
-pub use menu::place as menu_place;
 pub use menu::{Menu, MenuItem, Tooltip, row_face};
 pub use motion::{Enter, Motion};
 pub use scroll::{SCROLLS, Scrollbar, scroll, scroll_list, scroll_tracked};

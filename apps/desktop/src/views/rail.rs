@@ -282,12 +282,27 @@ impl Shell {
         cx.notify();
     }
 
-    /// Leave this room (the door icon): back to the join screen; nothing auto-joins again this session.
+    /// Leave this room (the door icon, the rail's menu, the Danger zone): back to the join screen, nothing auto-joins
+    /// again this session. Always asks, as today; mid-take it asks to stop the take instead.
     pub(super) fn leave_room(&mut self, cx: &mut Context<Self>) {
-        self.unless_busy(
-            Some("You're in a call. Leave it and the room?".into()),
-            "Leave room",
-            Self::leave_view,
+        if self.jam.read(cx).taking() {
+            return self.ask_stop_take(None, cx);
+        }
+        let name = (self.current.as_deref()).map_or_else(String::new, |a| self.saved.title(a));
+        let call = if self.in_call() {
+            " You'll leave the call too."
+        } else {
+            ""
+        };
+        let ask = Some(format!("Leave {name}?{call}"));
+        let text = leave_question(ask, self.riff_unsent(), &self.jam.read(cx).uploading()).unwrap_or_default();
+        self.ask(
+            text,
+            "Leave",
+            |s, cx| {
+                s.riff_drop();
+                s.leave_view(cx);
+            },
             cx,
         );
     }
@@ -308,6 +323,14 @@ impl Shell {
             },
             cx,
         );
+    }
+
+    /// [`Self::open_settings`] for a gear: a one-column window starts at the list, as today.
+    pub(super) fn open_settings_menu(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.open_settings(section, cx);
+        if let Some(u) = &mut self.settings_ui {
+            u.list();
+        }
     }
 
     pub(super) fn open_settings(&mut self, section: Section, cx: &mut Context<Self>) {
@@ -373,7 +396,7 @@ impl Shell {
         items.extend(self.room_notify_items(&url, cx));
         items.push(MenuItem::separator());
         if current && self.am_admin() {
-            let open = act(|s, _, cx| s.open_settings(Section::Channels, cx));
+            let open = act(|s, _, cx| s.open_settings_menu(Section::Channels, cx));
             items.push(MenuItem::new("Room settings", open).icon("settings"));
         }
         if is_room(room) {
@@ -471,6 +494,8 @@ impl Shell {
                     .flex()
                     .justify_center()
                     .items_center()
+                    // today's `.rail-room.muted .avatar`: the whole face fades
+                    .when(muted, |d| d.opacity(0.45))
                     .bg(rgb(color))
                     .text_color(rgb(pf_core::people::ink_on(color)))
                     .font_weight(gpui::FontWeight::BOLD)
@@ -480,7 +505,6 @@ impl Shell {
                             .flex()
                             .justify_center()
                             .items_center()
-                            .when(muted, |d| d.opacity(0.45))
                             .child(room_face(face.as_deref(), icon, round)),
                     )
                     .on_hover(move |over, _, cx| {

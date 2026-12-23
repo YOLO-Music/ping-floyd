@@ -1,6 +1,7 @@
 //! The channel list, a row's menu and the header's tools.
 use super::*;
 use crate::widgets::button::face_btn;
+use crate::widgets::motion::{Eased, Motion as _};
 
 impl Shell {
     /// The channel list: each row bold and bright with a pill when unread, its @mention count, dimmed with a bell-off
@@ -333,6 +334,8 @@ impl Shell {
                 )
                 .into_any_element();
         }
+        // today's `.head-btn:hover`: the fainter --line wash
+        let head = |b: Eased| b.hover_ease(|s| s.bg(rgba(pal().line)).text_color(rgb(pal().text)));
         div()
             .flex()
             .flex_none()
@@ -355,19 +358,19 @@ impl Shell {
                         .child("🍼 Baby talk"),
                 )
             })
-            .child(
+            .child(head(
                 icon_btn("pins-btn", "pin", "Pinned messages", None)
                     .on_click(cx.listener(|s, _, w, cx| s.pins_dialog(w, cx))),
-            )
-            .child(
+            ))
+            .child(head(
                 icon_btn("inbox-btn", "at-sign", "Mentions", None)
                     .on_click(cx.listener(|s, _, w, cx| s.inbox_dialog(w, cx))),
-            )
-            .child(
+            ))
+            .child(head(
                 icon_btn("saved-btn", "bookmark", "Saved", None)
                     .on_click(cx.listener(|s, _, w, cx| s.saved_dialog(w, cx))),
-            )
-            .child(
+            ))
+            .child(head(
                 icon_btn("notify-btn", icon, bell, None)
                     .relative()
                     .when(dnd, |d| {
@@ -382,11 +385,11 @@ impl Shell {
                         )
                     })
                     .on_click(cx.listener(Self::bell_menu)),
-            )
-            .child(
+            ))
+            .child(head(
                 icon_btn("search-btn", "search", "Search", None)
                     .on_click(cx.listener(|s, _, w, cx| s.search_dialog(w, cx))),
-            )
+            ))
             .into_any_element()
     }
 

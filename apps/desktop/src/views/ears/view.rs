@@ -17,13 +17,14 @@ use super::{CardVoiceVm, Ears, EarsVm, FLOOR_DB, FaderVm, GraphVm, JAM_TIP, with
 use crate::mixer::look;
 use crate::palette::pal;
 use crate::views::call_model::CallAction;
-use crate::views::call_view::{GREEN, OnAction, TILE};
+use crate::views::call_view::{GREEN, OnAction};
+use crate::views::people::{avatar, styled_name};
 use crate::widgets::a11y::{FocusRule, focus_ring};
-use crate::widgets::button::{icon_btn, quiet, small};
+use crate::widgets::button::{icon_btn, link};
 use crate::widgets::lamp::lamp;
+use crate::widgets::tokens::{FS_MD, FS_SM, FS_XL, u};
 use crate::widgets::tooltip::tip;
 use crate::widgets::{Slider, icon, slider};
-use pf_core::people::ink_on;
 
 /// A volume fader's range: −∞ to 0 dB in 0.5 dB steps (no boost, as today).
 const VOLUME: Slider = Slider {
@@ -89,18 +90,20 @@ pub fn fader_row(
     let fader = fader(id.clone(), f, name, ears, on, window, cx).w_full();
     let mute = lamp(
         SharedString::from(format!("{id}-mute")),
-        // the name holds the words it shows (WCAG 2.5.3)
-        if key == "card" {
-            format!("Mute {n2} for me")
-        } else {
-            f.mute_label.clone()
-        },
-        if key == "card" { "Mute for me" } else { "Mute" },
+        f.mute_label.clone(),
+        "",
         f.muted,
         look::LED_AMBER,
     )
+    // today's `.ears-pop .lamp.ear-mute`: a 32 px icon
     .flex_none()
-    .px_2()
+    .w(u(32.))
+    .h(u(32.))
+    .child(icon(
+        if f.muted { "volume-x" } else { "volume-2" },
+        16.,
+        rgb(pal().text),
+    ))
     .on_click(move |_, w, cx| {
         b(
             CallAction::SetEars {
@@ -121,27 +124,98 @@ pub fn fader_row(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
-                .child(div().w(gpui::rems(76. / 16.)).child(f.title))
-                .child(mute)
-                .child(div().flex_1())
-                .child(div().text_xs().text_color(rgb(pal().muted)).child(f.value.clone())),
+                .gap(u(6.))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(FS_MD)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(f.title),
+                )
+                .child(mute),
         )
-        .child(fader)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(u(6.))
+                .child(div().flex_1().min_w(px(0.)).child(fader))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(FS_SM)
+                        .text_color(rgb(pal().text_2))
+                        .child(f.value.clone()),
+                ),
+        )
         // the hairline meter: what they send, before our fader (the card has none)
         .when(level_db.is_some(), |d| {
             d.child(
                 div()
-                    .w(gpui::rems(200. / 16.))
-                    .h(gpui::rems(2. / 16.))
+                    .w_full()
+                    .h(u(3.))
                     .bg(rgb(pal().row))
                     .child(div().h_full().w(gpui::relative(level)).bg(rgb(GREEN))),
             )
         })
 }
 
-/// A delay graph, `w` × `h`: hover for one sample, otherwise its low/avg/high.
-fn graph(key: &str, g: &GraphVm, h: f32, window: &mut Window, cx: &mut App) -> gpui::Div {
+/// The graph's line through `points` (0…1 across and up) in `bb`, `pad` px off its top and bottom.
+fn line_in(bb: Bounds<Pixels>, pad: f32, (x, y): (f32, f32)) -> Point<Pixels> {
+    let (w, h) = (f32::from(bb.size.width), f32::from(bb.size.height));
+    point(bb.left() + px(x * w), bb.bottom() - px(pad + y * (h - 2. * pad)))
+}
+
+fn stroke(points: &[(f32, f32)], width: f32, at: impl Fn((f32, f32)) -> Point<Pixels>, window: &mut Window) {
+    let mut path = PathBuilder::stroke(px(width));
+    for (i, p) in points.iter().enumerate() {
+        if i == 0 {
+            path.move_to(at(*p));
+        } else {
+            path.line_to(at(*p));
+        }
+    }
+    if let Ok(p) = path.build() {
+        window.paint_path(p, rgb(pal().accent));
+    }
+}
+
+/// Today's `.ears-ping`: the last minute as a bare line, the delay now beside it.
+fn spark(g: &GraphVm) -> gpui::Div {
+    let points = g.points.clone();
+    let plot = canvas(
+        |_, _, _| (),
+        move |bb, (), window, _| {
+            let z = f32::from(window.rem_size()) / 16.;
+            // the popover's own scale: the highest point reaches the top
+            stroke(&points, 1.5 * z, |(x, y)| line_in(bb, z, (x, y * 1.2)), window);
+        },
+    )
+    .size_full();
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .id("ears-graph")
+                .role(Role::Image)
+                .aria_label(g.summary.clone())
+                .flex_1()
+                .h(u(20.))
+                .child(plot),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(FS_SM)
+                .text_color(rgb(pal().text_2))
+                .child(format!("{} ms", g.last_ms())),
+        )
+}
+
+/// Today's `.person-graph`: the line over its axis, a cursor and dot on the sample under the pointer, its words below.
+fn graph(key: &str, g: &GraphVm, window: &mut Window, cx: &mut App) -> gpui::Div {
     let id = ElementId::Name(SharedString::from(format!("{key}-graph")));
     let hover = window
         .use_keyed_state(id.clone(), cx, |_, _| Rc::new(Cell::new(None::<f32>)))
@@ -149,27 +223,39 @@ fn graph(key: &str, g: &GraphVm, h: f32, window: &mut Window, cx: &mut App) -> g
         .clone();
     let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
     let text = hover.get().and_then(|x| g.at(x)).unwrap_or_else(|| g.summary.clone());
+    let pick = hover.get().and_then(|x| g.nearest(x));
     let points = g.points.clone();
-    let (b, hv, hv_out) = (bounds.clone(), hover.clone(), hover.clone());
+    let (measured, moved, left) = (bounds.clone(), hover.clone(), hover.clone());
     let plot = canvas(
-        move |bb, _, _| b.set(bb),
+        move |bb, _, _| measured.set(bb),
         move |bb, (), window, _| {
-            let at = |(x, y): (f32, f32)| -> Point<Pixels> {
-                point(
-                    bb.left() + px(x * f32::from(bb.size.width)),
-                    bb.bottom() - px(y * f32::from(bb.size.height)),
-                )
-            };
-            let mut path = PathBuilder::stroke(px(1.5));
-            for (i, p) in points.iter().enumerate() {
-                if i == 0 {
-                    path.move_to(at(*p));
-                } else {
-                    path.line_to(at(*p));
+            let z = f32::from(window.rem_size()) / 16.;
+            let at = |p| line_in(bb, 2. * z, p);
+            let axis = |from: Point<Pixels>, to: Point<Pixels>, window: &mut Window| {
+                let mut path = PathBuilder::stroke(px(z));
+                path.move_to(from);
+                path.line_to(to);
+                if let Ok(p) = path.build() {
+                    window.paint_path(p, rgb(pal().secondary));
                 }
+            };
+            axis(at((0., 0.)), at((1., 0.)), window);
+            let picked = pick.and_then(|i| points.get(i).copied());
+            if let Some((x, _)) = picked {
+                axis(line_in(bb, 0., (x, 0.)), line_in(bb, 0., (x, 1.)), window);
             }
-            if let Ok(p) = path.build() {
-                window.paint_path(p, rgb(pal().accent));
+            stroke(&points, 2. * z, at, window);
+            if let Some(p) = picked {
+                let (c, r) = (at(p), px(4. * z));
+                let dot = Bounds::from_corners(c - point(r, r), c + point(r, r));
+                window.paint_quad(gpui::quad(
+                    dot,
+                    r,
+                    rgb(pal().accent),
+                    px(2. * z),
+                    rgb(pal().bg),
+                    gpui::BorderStyle::Solid,
+                ));
             }
         },
     )
@@ -178,25 +264,26 @@ fn graph(key: &str, g: &GraphVm, h: f32, window: &mut Window, cx: &mut App) -> g
         .flex()
         .flex_col()
         .gap_1()
+        .mt_1()
+        .mb_3()
         .child(
             div()
                 .id(id)
                 .role(Role::Image)
                 .aria_label(g.summary.clone())
                 .w_full()
-                .h(px(h))
-                .bg(rgb(TILE))
-                .rounded_sm()
+                .h(u(72.))
+                .cursor(gpui::CursorStyle::Crosshair)
                 .on_mouse_move(move |e, window, _| {
                     let bb = bounds.get();
                     if bb.size.width > px(0.) {
-                        hv.set(Some(f32::from(e.position.x - bb.left()) / f32::from(bb.size.width)));
+                        moved.set(Some(f32::from(e.position.x - bb.left()) / f32::from(bb.size.width)));
                         window.refresh();
                     }
                 })
                 .on_hover(move |inside, window, _| {
                     if !inside {
-                        hv_out.set(None);
+                        left.set(None);
                         window.refresh();
                     }
                 })
@@ -225,42 +312,30 @@ fn ears_popover(
             close(CallAction::CloseEars, w, cx);
         },
     )
-    // today's `.ears-pop`: 320 px with the person's colour along its top
+    // today's `.ears-pop`: a 320 px card with their colour along its top
     .w(gpui::rems(320. / 16.))
-    .child(div().h(gpui::rems(3. / 16.)).bg(rgb(vm.color)))
+    .child(div().h(u(3.)).bg(rgb(vm.color)))
     .child(
         div()
-            .p_2()
+            .px_6()
+            .pt_5()
+            .pb_3()
             .flex()
             .items_center()
             .gap_2()
+            .child(avatar(&vm.name, vm.pic.as_deref(), None, 32.))
             .child(
-                div()
-                    .flex_none()
-                    .size(gpui::rems(32. / 16.))
-                    .text_size(gpui::rems(14. / 16.))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgb(vm.color))
-                    .text_color(rgb(ink_on(vm.color)))
-                    .child(vm.initial.clone()),
-            )
-            .child(
-                div()
+                styled_name(&vm.name, vm.profile.as_ref())
                     .flex_1()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(vm.name.clone()),
+                    .truncate()
+                    .text_size(FS_XL)
+                    .font_weight(gpui::FontWeight::SEMIBOLD),
             )
             .child(pressed(icon_btn("ears-close", "x", "Close", None), move |w, cx| {
                 shut(CallAction::CloseEars, w, cx);
             })),
     );
-    let mut rows = div().px_2().pb_2().flex().flex_col().gap_2();
+    let mut rows = div().px_6().flex().flex_col().gap(u(14.));
     for f in &vm.faders {
         rows = rows.child(fader_row(
             "ears",
@@ -274,14 +349,15 @@ fn ears_popover(
         ));
     }
     if let Some(g) = &vm.graph {
-        rows = rows.child(graph("ears", g, 40.0, window, cx));
+        rows = rows.child(spark(g));
     }
     let foot = div()
         .flex()
         .items_center()
         .gap_2()
-        .px_2()
-        .pb_2()
+        .px_6()
+        .pt_4()
+        .pb_6()
         .child(
             div()
                 .flex_1()
@@ -290,11 +366,11 @@ fn ears_popover(
                 .child("Only changes what you hear."),
         )
         .child(
-            pressed(
-                small(quiet("ears-profile", "View profile")).aria_label(format!("{}'s profile", vm.name)),
-                move |w, cx| profile(CallAction::OpenProfile(id.clone()), w, cx),
-            )
-            .track_focus(first),
+            link("ears-profile", "View profile")
+                .aria_label(format!("{}'s profile", vm.name))
+                .on_click(move |_, w, cx| profile(CallAction::OpenProfile(id.clone()), w, cx))
+                .text_size(FS_SM)
+                .track_focus(first),
         );
     body = body.child(rows).child(foot);
     deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(body)).with_priority(1)
@@ -362,11 +438,8 @@ pub fn card_voice(
     cx: &mut App,
 ) -> CardVoice {
     let mut above = div().flex().flex_col().gap_2();
-    if let Some(d) = &vm.delay {
-        above = above.child(div().text_color(rgb(pal().muted)).child(d.clone()));
-    }
     if let Some(g) = &vm.graph {
-        above = above.child(graph("card", g, 56.0, window, cx));
+        above = above.child(graph("card", g, window, cx));
     }
     if vm.jam_tip {
         above = above.child(div().text_xs().text_color(rgb(pal().muted)).child(JAM_TIP));

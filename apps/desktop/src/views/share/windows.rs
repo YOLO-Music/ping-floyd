@@ -1,8 +1,8 @@
 //! A share or camera in a window of its own.
 use super::{
-    AnyElement, App, Context, IntoElement, MemberId, ObjectFit, ParentElement, Preview, Render, ShareCommand,
-    SharedString, Shell, StatefulInteractiveElement, Styled, StyledImage, VideoKind, Window, button, div, img, mpsc,
-    pal, px, rgb,
+    AnyElement, App, Context, InteractiveElement, IntoElement, MemberId, ObjectFit, ParentElement, Preview, Render,
+    Role, ShareCommand, SharedString, Shell, StatefulInteractiveElement, Styled, StyledImage, VideoKind, Window,
+    button, div, img, mpsc, pal, px, rgb,
 };
 
 /// A click handler that opens a friend's share or camera in its own window, or full screen.
@@ -14,7 +14,7 @@ pub(super) fn open_friend(
 ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + use<> {
     let (id, this) = (id.clone(), cx.weak_entity());
     move |_, _, cx| {
-        this.update(cx, |s, cx| s.open_friend_win(id.clone(), kind, full, cx))
+        this.update(cx, |s, cx| s.open_friend_win(Some(id.clone()), kind, full, cx))
             .ok();
     }
 }
@@ -79,13 +79,44 @@ pub(in crate::views) struct FriendWin {
     pub(super) picture: Preview,
     pub(super) title: SharedString,
     pub(super) shell: gpui::WeakEntity<Shell>,
+    /// Takes Escape.
+    pub(super) focus: gpui::FocusHandle,
+    /// Opened full screen: today's Escape ends it, not just the full screen.
+    pub(super) only_full: bool,
 }
 
 impl Render for FriendWin {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let shell = self.shell.clone();
         let full = window.is_fullscreen();
+        // today's full screen is the video alone on black, until Escape
+        if self.only_full {
+            return div()
+                .id("full-video")
+                .role(Role::Image)
+                .aria_label(self.title.clone())
+                .track_focus(&self.focus)
+                .on_key_down(move |e, _, cx| {
+                    if e.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        shell.update(cx, crate::views::Shell::close_friend_win).ok();
+                    }
+                })
+                .relative()
+                .size_full()
+                .bg(rgb(0))
+                .text_color(rgb(0x00ff_ffff))
+                .child(video(&self.picture, "Waiting for their picture…"))
+                .into_any_element();
+        }
         div()
+            .track_focus(&self.focus)
+            .on_key_down(|e, w, cx| {
+                if e.keystroke.key == "escape" && w.is_fullscreen() {
+                    cx.stop_propagation();
+                    w.toggle_fullscreen();
+                }
+            })
             .size_full()
             .flex()
             .flex_col()
@@ -112,5 +143,6 @@ impl Render for FriendWin {
                         shell.update(cx, crate::views::Shell::close_friend_win).ok();
                     })),
             )
+            .into_any_element()
     }
 }

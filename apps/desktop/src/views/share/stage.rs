@@ -60,12 +60,13 @@ impl Shell {
             } else {
                 format!("Watching: {}", names.join(", "))
             };
-            let (popped, this) = (s.popped, cx.weak_entity());
+            let popped = s.popped;
             stage = stage.child(
                 tile("your-share".into(), "Your share")
-                    .child(video_box("own-video", picture).on_click(move |_, _, cx| {
-                        this.update(cx, |s, _| s.share_full_screen()).ok();
-                    }))
+                    .child(
+                        video_box("own-video", picture)
+                            .on_click(cx.listener(|s, _, _, cx| s.open_friend_win(None, VideoKind::Screen, true, cx))),
+                    )
                     .child(
                         caption()
                             .id("watchers")
@@ -80,14 +81,6 @@ impl Shell {
             stage = stage.child(self.friend_share(&id, window, cx));
         }
         Some(stage)
-    }
-
-    /// A click on your own picture: its window, full screen.
-    fn share_full_screen(&mut self) {
-        if self.share.vm.screen.as_ref().is_some_and(|s| !s.popped) {
-            self.share.full_next = true;
-            self.share_cmd(ShareCommand::PopOut(true));
-        }
     }
 
     /// A friend's share: a Watch card until you watch it (today's: nothing is sent to you before), then its picture
@@ -125,7 +118,7 @@ impl Shell {
             .share
             .friend_win
             .as_ref()
-            .is_some_and(|(w, kind, _)| w == id && *kind == VideoKind::Screen);
+            .is_some_and(|(w, kind, _)| w.as_ref() == Some(id) && *kind == VideoKind::Screen);
         let shown = if windowed {
             video(&None, "This share is in its own window.")
         } else {
@@ -150,6 +143,7 @@ impl Shell {
             .child(
                 crate::widgets::a11y::focus_ring(div().id("stop-watching"))
                     .role(Role::Button)
+                    .aria_label("Stop watching")
                     .focusable()
                     .tab_stop(true)
                     .cursor_pointer()
