@@ -95,6 +95,10 @@ fn member_line(row: gpui::Stateful<gpui::Div>, off: bool) -> crate::widgets::mot
         .gap_3()
         .px_2()
         .py(t::u(5.))
+        // a phone's: a finger's height, level with the headings
+        .when(super::frame::touch(), |d| {
+            d.min_h(t::u(48.)).px_0().text_size(t::FS_BASE)
+        })
         .rounded(t::R_XS)
         .text_color(rgb(if off { p.muted } else { p.text_2 }))
         // at once: today's `li` has no transition (only buttons do)
@@ -689,6 +693,7 @@ impl Shell {
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(pal().muted))
         .mx_2()
+        .when(super::frame::touch(), |d| d.mx_0())
         .mt_4()
         .mb_1()
         .child(div().ml(t::u(2.)).mr_2().flex_none().child(turn))
@@ -698,6 +703,7 @@ impl Shell {
 
     /// The member list (people.ts `renderMembers`): Online, Guests and Offline, each folding, an empty one hidden.
     pub(super) fn render_members(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let _touch = super::frame::touch_scope(self.phone.narrow);
         let g = people::groups(&self.people);
         let mut out = div()
             .id("members")
@@ -778,7 +784,13 @@ impl Shell {
             let pos = e.position();
             t.update(cx, |s, cx| s.open_status_menu(pos, w, cx)).ok();
         })
-        .child(avatar_on(pal().panel_2, &name, my.pic.as_deref(), Some(shown), 26.));
+        .child(avatar_on(
+            if self.phone.narrow { pal().panel } else { pal().panel_2 },
+            &name,
+            my.pic.as_deref(),
+            Some(shown),
+            if self.phone.narrow { 44. } else { 26. },
+        ));
         let t = cx.weak_entity();
         let name_el: AnyElement = if self.people_ui.renaming.is_some() {
             div()

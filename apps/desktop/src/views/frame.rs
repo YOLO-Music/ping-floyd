@@ -15,6 +15,25 @@ pub(super) use crate::widgets::button::icon_btn;
 use crate::widgets::motion::{Eased, T_2};
 use crate::widgets::{Enter, Motion, icon, tokens as t};
 
+thread_local!(static TOUCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// While it lives, rows and headings built here are a phone's 44 px touch targets (today's 700 px block).
+pub(super) struct TouchScope(bool);
+
+impl Drop for TouchScope {
+    fn drop(&mut self) {
+        TOUCH.set(self.0);
+    }
+}
+
+pub(super) fn touch_scope(on: bool) -> TouchScope {
+    TouchScope(TOUCH.replace(on))
+}
+
+pub(super) fn touch() -> bool {
+    TOUCH.get()
+}
+
 /// A sidebar section's caps heading (today's `h2`: 12 px bold muted, margin 16 8 4).
 pub(super) fn heading(text: &'static str) -> gpui::Div {
     div()
@@ -28,6 +47,7 @@ pub(super) fn heading(text: &'static str) -> gpui::Div {
         .line_height(gpui::relative(t::LH_TIGHT))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(pal().muted))
+        .when(touch(), |d| d.min_h(t::u(44.)))
         .child(text.to_uppercase())
 }
 
@@ -62,6 +82,7 @@ pub(super) fn channel_row(id: impl Into<gpui::ElementId>, on: bool) -> Eased {
         .py(t::u(6.))
         .rounded(t::R_SM)
         .cursor_pointer()
+        .when(touch(), |d| d.min_h(t::u(44.)))
         .when(on, |d| d.bg(rgb(p.row)))
         .hover_ease(move |s| s.bg(rgb(if on { p.row } else { p.raised })).text_color(rgb(p.text)))
 }
@@ -120,6 +141,8 @@ impl Shell {
     pub(super) fn render_sidebar(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> gpui::Div {
         // Aubergine's sidebar is dark in a light theme
         let _side = crate::palette::side_scope();
+        let phone = self.phone.narrow;
+        let _touch = touch_scope(phone);
         let p = pal();
         let this = cx.weak_entity();
         let room = self.current.clone().unwrap_or_default();
@@ -134,7 +157,7 @@ impl Shell {
             .pl(t::S_4)
             .pr_2()
             .py_2()
-            .min_h(gpui::rems(48. / 16.))
+            .min_h(t::u(if phone { 52. } else { 48. }))
             .bg(rgb(p.panel)) // a box-shadow with no fill of its own shows through it
             .shadow(t::hair())
             .children(pic.map(|i| gpui::img(i).flex_none().size(gpui::rems(28. / 16.)).rounded(t::R_MD)))
@@ -151,7 +174,7 @@ impl Shell {
                 icon_btn("room-settings", "settings", "Room settings", None)
                     .on_click(cx.listener(|s, _, _, cx| s.open_settings(Section::Channels, cx)))
             }))
-            .children(self.room.schedule.known.then(|| {
+            .children((self.room.schedule.known && !phone).then(|| {
                 icon_btn("events-btn", "calendar", "Scheduled jams", None)
                     .on_click(cx.listener(|s, _, w, cx| s.events_dialog(w, cx)))
             }))
@@ -204,11 +227,12 @@ impl Shell {
             .child(header)
             .child(crate::widgets::scroll("sidebar-bar", scroll))
             .children(update_wanted.then(|| div().px_2().child(update)))
-            .child(me_panel)
+            .children((!phone).then_some(me_panel))
     }
 
     /// The sidebar's Jams section (the phone's Jams tab): the jam room's row and the songs.
     pub(super) fn render_jams(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> gpui::Div {
+        let _touch = touch_scope(self.phone.narrow);
         let p = pal();
         let jam_on = self.pane == super::Pane::Jam && self.jam_window.is_none(); // popped out: the row brings that window up
         // today's Jams list's song look, on the one row (a muted song chat never: paint_unread tells the jam room)
@@ -355,6 +379,9 @@ impl Shell {
     pub(super) fn render_me_panel(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal();
         let mut me_panel = div().flex().flex_col().p_2().bg(rgb(p.panel_2));
+        if self.phone.narrow {
+            me_panel = me_panel.px(t::S_4).py(t::S_3).bg(rgb(p.panel));
+        }
         // the dock has every call control: while it shows, this keeps the status only
         let dock = self.call_shown();
         // today's phone People tab: your row alone (the call's controls are the bar at the bottom)

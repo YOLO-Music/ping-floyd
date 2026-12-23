@@ -108,6 +108,7 @@ impl Shell {
             }),
             CallAction::Mixer => self.toggle_mixer(cx),
             CallAction::OutputMenu(at) => self.output_menu(*at, window, cx),
+            CallAction::More(at) => self.more_menu(*at, window, cx),
             // the shared metronome lives in the jam room's core; the dock only starts and stops it
             // starting asks for the tempo and beats first (today's together popover); stopping needs no question
             CallAction::Click(true) => self.ask_click(window, cx),
@@ -261,6 +262,21 @@ impl Shell {
             }
         };
         self.ask(text, "Delete", then, cx);
+    }
+
+    /// Today's `#call-more`: what the bar has no room for. (Next has no Clip that.)
+    pub(in crate::views) fn more_menu(
+        &mut self,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.weak_entity();
+        let click = MenuItem::new("Click for everyone", move |w, cx| {
+            this.update(cx, |s, cx| s.ask_click(w, cx)).ok();
+        });
+        let items = vec![click.icon("timer").desc("A shared metronome for the call.")];
+        self.open_menu("More call controls", at, items, window, cx);
     }
 
     /// The Click button's prompt: tempo (20-300) and beats a bar (1-12), then everyone hears the click.
