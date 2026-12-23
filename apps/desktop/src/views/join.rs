@@ -439,7 +439,7 @@ impl Shell {
         );
         let t = this.clone();
         row = row.child(ghost("settings", "Settings").on_click(move |_, _, cx| {
-            t.update(cx, |s, cx| s.open_settings(Section::Appearance, cx)).ok();
+            t.update(cx, |s, cx| s.open_settings_menu(Section::Appearance, cx)).ok();
         }));
         card = card.child(row);
         if let Some(i) = &self.info {

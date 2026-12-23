@@ -69,8 +69,15 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Milliseconds on one clock for the whole run (when the card was last drawn on screen).
 fn clock_ms() -> u64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    #[cfg(test)]
+    if let Some(now) = TEST_CLOCK.get() {
+        return now;
+    }
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
+
+#[cfg(test)]
+thread_local!(static TEST_CLOCK: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) });
 
 /// The playing clip's look, drawn by its card.
 #[derive(Clone)]
@@ -738,6 +745,7 @@ mod tests {
     /// whether it paused itself.
     fn paused_after_a_while(scrolled: f32, draws: bool, cx: &mut gpui::TestAppContext) -> bool {
         let h = crate::views::harness::shell(&format!("clip{scrolled}{draws}"), false, cx);
+        TEST_CLOCK.set(Some(0)); // the test's own time: a busy machine changes nothing
         let image = ImageFrame::from_bgra(640, 360, vec![0; 640 * 360 * 4], Duration::ZERO).unwrap();
         let card = ClipCard {
             id: "a".into(),
@@ -771,11 +779,11 @@ mod tests {
         cx.run_until_parked();
         scroll.set_offset(gpui::point(px(0.), px(-scrolled)));
         for _ in 0..3 {
-            std::thread::sleep(Duration::from_millis(UNSEEN_MS / 2));
+            TEST_CLOCK.set(TEST_CLOCK.get().map(|t| t + UNSEEN_MS / 2));
             if draws {
                 view.update(cx, |_, _, cx| cx.notify()).unwrap(); // as each new picture does
+                cx.run_until_parked();
             }
-            cx.run_until_parked();
         }
         h.window
             .update(cx, |s, _, cx| {

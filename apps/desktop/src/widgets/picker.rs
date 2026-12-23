@@ -178,6 +178,8 @@ pub struct Picker {
     bare: bool,
     /// Where a bare list goes, if not where its owner draws it.
     put: Option<Point<Pixels>>,
+    /// The button a popup was clicked open from: it hangs off that.
+    by: Option<super::ByButton>,
     query: Entity<TextInput>,
     /// The highlighted line, by [`Line::id`]: a list that changes under it never moves it onto another.
     at: Option<String>,
@@ -217,6 +219,7 @@ impl Picker {
             left: Presence::default(),
             bare: false,
             put: None,
+            by: None,
             query,
             at: None,
             unfolded: HashSet::new(),
@@ -238,6 +241,7 @@ impl Picker {
     ) -> Self {
         let mut p = Self::new(on_pick, cx);
         (p.bare, p.put) = (true, at);
+        p.by = at.and_then(|at| super::by_button_at(at, cx));
         p.set(content);
         p.toggle(window, cx);
         p
@@ -766,17 +770,21 @@ impl Render for Picker {
         let target = self.searches().then_some(&field);
         self.focus.settle(window, cx, self.open, target);
         let face = (!self.bare).then(|| self.face(cx));
-        let at = self.put;
+        let (at, by) = (self.put, self.by.clone());
         let leaving = !self.open && self.left.get(cx).is_some();
         let list = (self.open || leaving).then(|| {
             let panel = self.panel(window, cx);
             // from the button's foot, over whatever is under it, and in the window
             // over a panel that is itself deferred (Song settings)
-            let list = anchored()
-                .anchor(Anchor::TopLeft)
-                .when_some(at, gpui::Anchored::position)
-                .snap_to_window_with_margin(px(8.))
-                .child(panel);
+            let list = match by {
+                Some(by) => by.hang(panel).into_any_element(),
+                None => anchored()
+                    .anchor(Anchor::TopLeft)
+                    .when_some(at, gpui::Anchored::position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(panel)
+                    .into_any_element(),
+            };
             div().h_0().child(deferred(list).with_priority(2))
         });
         div().flex().flex_col().children(face).children(list)

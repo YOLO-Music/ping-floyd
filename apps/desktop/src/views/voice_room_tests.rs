@@ -401,7 +401,14 @@ fn a_kick_from_the_room_on_screen_goes_back_to_the_call(cx: &mut TestAppContext)
 #[gpui::test]
 fn leaving_the_room_on_screen_goes_back_to_the_call(cx: &mut TestAppContext) {
     let (mut h, _a) = apart("vr-leave", cx);
-    h.window.update(cx, |s, _, cx| s.leave_room(cx)).unwrap();
+    h.window
+        .update(cx, |s, _, cx| {
+            s.leave_room(cx);
+            let ask = s.confirm.take().expect("leaving asks");
+            assert!(ask.text.starts_with("Leave ") && ask.yes == "Leave", "{}", ask.text);
+            (ask.then)(s, cx);
+        })
+        .unwrap();
     let sent = sent(&mut h);
     assert!(sent.contains(&Command::Leave) && !sent.contains(&Command::SetVoice(None)));
     assert_eq!(joins(&sent), [url("room-a")]);

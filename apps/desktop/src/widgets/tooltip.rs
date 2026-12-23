@@ -1,14 +1,45 @@
 //! A styled tooltip (the dock's, the bars'), not the OS's.
+use std::time::{Duration, Instant};
+
 use gpui::{
     AnyView, App, AppContext as _, Context, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, WeakEntity, Window, div, rgb,
+    RenderOnce, SharedString, Styled as _, WeakEntity, Window, div, rgb,
 };
 
 use super::motion::{Enter, Motion as _, T_2};
 use super::tokens as t;
 use crate::palette::current as pal;
 
-struct Tip(SharedString);
+/// The words, and when the tooltip came due.
+struct Tip(SharedString, Instant);
+
+/// gpui's wait before a tooltip shows.
+const DELAY: Duration = Duration::from_millis(500);
+
+/// When the newest dialog first showed.
+struct Covered(Instant);
+impl Global for Covered {}
+
+/// A child of anything that covers the window (a scrim, the settings page): a tooltip from behind never shows over it.
+#[derive(IntoElement)]
+pub struct Covers;
+
+impl RenderOnce for Covers {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let since = window.use_keyed_state("covers", cx, |_, cx| cx.background_executor().now());
+        let since = *since.read(cx);
+        if cx.try_global::<Covered>().is_none_or(|c| c.0 < since) {
+            cx.set_global(Covered(since));
+        }
+        div()
+    }
+}
+
+/// One due before the dialog showed, or so soon after that the pointer was on its owner already (gpui checks only
+/// the owner's place, not what is over it).
+fn behind_a_dialog(born: Instant, cx: &App) -> bool {
+    cx.try_global::<Covered>().is_some_and(|c| born < c.0 + DELAY)
+}
 
 /// The menu opened last: no tooltip shows while it is up (its button is still under the pointer).
 pub(super) struct OpenedMenu(pub(super) WeakEntity<super::Menu>);
@@ -20,7 +51,7 @@ fn under_a_menu(cx: &App) -> bool {
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if under_a_menu(cx) {
+        if under_a_menu(cx) || behind_a_dialog(self.1, cx) {
             return div().into_any_element();
         }
         div()
@@ -42,12 +73,30 @@ impl Render for Tip {
 /// For `.tooltip(tip("..."))`.
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
-    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+    move |_, cx| cx.new(|cx| Tip(text.clone(), cx.background_executor().now())).into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_tooltip_from_behind_a_dialog_stays_hidden(cx: &mut gpui::TestAppContext) {
+        let now = |cx: &mut gpui::TestAppContext| cx.executor().now();
+        let early = now(cx);
+        cx.executor().advance_clock(Duration::from_millis(100));
+        let shown = now(cx);
+        cx.update(|cx| cx.set_global(Covered(shown)));
+        // already up, or waiting when the dialog came
+        assert!(cx.read(|cx| behind_a_dialog(early, cx)));
+        cx.executor().advance_clock(Duration::from_millis(400));
+        let waiting = now(cx);
+        assert!(cx.read(|cx| behind_a_dialog(waiting, cx)));
+        // over one of the dialog's own controls
+        cx.executor().advance_clock(DELAY);
+        let inside = now(cx);
+        assert!(!cx.read(|cx| behind_a_dialog(inside, cx)));
+    }
 
     #[gpui::test]
     fn tooltips_are_off_only_while_a_menu_is_up(cx: &mut gpui::TestAppContext) {

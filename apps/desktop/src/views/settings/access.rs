@@ -58,9 +58,9 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_3()
-            .child(open)
-            .children(server.then(|| self.who_can_invite(this)))
-            .children(server.then(|| self.with_access(this)))
+            .child(super::spot("Anyone can join without a password", open))
+            .children(server.then(|| super::spot("Who can invite", self.who_can_invite(this))))
+            .children(server.then(|| super::spot("People with access", self.with_access(this))))
             .into_any_element()
     }
 

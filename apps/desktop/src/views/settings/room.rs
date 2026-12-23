@@ -53,8 +53,8 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_3()
-            .child(text)
-            .child(baby)
+            .child(super::spot("Text channels", text))
+            .child(super::spot("Babytalk", baby))
             .into_any_element()
     }
 
@@ -245,8 +245,8 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_3()
-            .child(name)
-            .child(picture)
+            .child(super::spot("Room name", name))
+            .child(super::spot("Room picture", picture))
             .into_any_element()
     }
 
@@ -724,26 +724,32 @@ impl Shell {
             .border_1()
             .border_color(rgb(pal().red))
             .child(ruled([
-                row(
+                super::spot(
                     "Leave this room",
-                    "Its invite brings you back",
-                    danger("set-leave", "Leave room").on_click(click(this, |s, cx| {
-                        s.close_settings(cx);
-                        s.leave_room(cx);
-                    })),
+                    row(
+                        "Leave this room",
+                        "Its invite brings you back",
+                        danger("set-leave", "Leave room").on_click(click(this, |s, cx| {
+                            s.close_settings(cx);
+                            s.leave_room(cx);
+                        })),
+                    ),
                 )
                 .into_any_element(),
-                row(
-                    "Delete this room",
-                    "Its chat, songs and settings, for everyone",
-                    danger("delete-room", "Delete room").on_click(click(this, move |s, cx| {
-                        s.ask(
-                            format!("Delete {room} for everyone? Its chat, songs and settings are gone for good."),
-                            "Delete",
-                            |s, _| s.admin(AdminReq::DeleteRoom),
-                            cx,
-                        );
-                    })),
+                super::spot(
+                    "Delete room",
+                    row(
+                        "Delete this room",
+                        "Its chat, songs and settings, for everyone",
+                        danger("delete-room", "Delete room").on_click(click(this, move |s, cx| {
+                            s.ask(
+                                format!("Delete {room} for everyone? Its chat, songs and settings are gone for good."),
+                                "Delete",
+                                |s, _| s.admin(AdminReq::DeleteRoom),
+                                cx,
+                            );
+                        })),
+                    ),
                 )
                 .into_any_element(),
             ]))
