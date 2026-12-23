@@ -5,7 +5,7 @@ use super::a11y::{Reveal, Revealing};
 use gpui::{
     AnyElement, App, Axis, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
     InspectorElementId, IntoElement, LayoutId, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollHandle, StatefulInteractiveElement, Window, fill, point, px, rgba, size,
+    Pixels, Point, Rems, ScrollHandle, StatefulInteractiveElement, Styled, Window, fill, point, px, rgba, size,
 };
 
 /// The track along the edge (its thumb alone takes the mouse), the thumb drawn in it, and the shortest a thumb gets.
@@ -37,16 +37,32 @@ pub fn scroll<E>(key: impl Into<ElementId>, el: E) -> Scrollbar
 where
     E: StatefulInteractiveElement + IntoElement + 'static,
 {
-    let build = move |h: ScrollHandle| {
-        let shown = h.clone();
-        el.track_scroll(&h)
-            .on_action(move |_: &Reveal, window, cx| {
-                reveal(&shown, window, cx);
-                cx.propagate(); // and any scroll around this one
-            })
-            .into_any_element()
+    Scrollbar::new(key, Box::new(move |h, _| tracked(el, &h)), None)
+}
+
+/// [`scroll`] for a list `pad` in from its sides: while it overflows, a scrollbar that stays gets its own room beside
+/// the rows ([`gutter`]), as a page's does.
+pub fn scroll_beside<E>(key: impl Into<ElementId>, pad: Rems, el: E) -> Scrollbar
+where
+    E: StatefulInteractiveElement + Styled + IntoElement + 'static,
+{
+    let build = move |h: ScrollHandle, right: Option<Pixels>| {
+        let el = el.px(pad);
+        tracked(if let Some(w) = right { el.pr(w) } else { el }, &h)
     };
-    Scrollbar::new(key, Box::new(build), None)
+    let mut bar = Scrollbar::new(key, Box::new(build), None);
+    bar.pad = Some(pad);
+    bar
+}
+
+fn tracked(el: impl StatefulInteractiveElement + IntoElement, h: &ScrollHandle) -> AnyElement {
+    let shown = h.clone();
+    el.track_scroll(h)
+        .on_action(move |_: &Reveal, window, cx| {
+            reveal(&shown, window, cx);
+            cx.propagate(); // and any scroll around this one
+        })
+        .into_any_element()
 }
 
 /// Scrolls so the control the keyboard moved to (its [`Revealing`] place) shows, with a little room around it.
@@ -89,13 +105,13 @@ fn shift(top: f32, bottom: f32, from: f32, to: f32) -> f32 {
 /// [`scroll`] for an element that already tracks `handle`.
 pub fn scroll_tracked(key: impl Into<ElementId>, handle: &ScrollHandle, el: impl IntoElement + 'static) -> Scrollbar {
     let el = el.into_any_element();
-    Scrollbar::new(key, Box::new(move |_| el), Some(Scrolled::Handle(handle.clone())))
+    Scrollbar::new(key, Box::new(move |_, _| el), Some(Scrolled::Handle(handle.clone())))
 }
 
 /// [`scroll`] for a `list` element and its state.
 pub fn scroll_list(key: impl Into<ElementId>, list: &ListState, el: impl IntoElement + 'static) -> Scrollbar {
     let el = el.into_any_element();
-    Scrollbar::new(key, Box::new(move |_| el), Some(Scrolled::List(list.clone())))
+    Scrollbar::new(key, Box::new(move |_, _| el), Some(Scrolled::List(list.clone())))
 }
 
 #[derive(Clone)]
@@ -174,7 +190,8 @@ struct State {
     over: bool,
 }
 
-type Build = Box<dyn FnOnce(ScrollHandle) -> AnyElement>;
+/// Given what to track, and the right padding while the scrollbar needs its own room.
+type Build = Box<dyn FnOnce(ScrollHandle, Option<Pixels>) -> AnyElement>;
 
 /// See [`scroll`].
 pub struct Scrollbar {
@@ -182,6 +199,9 @@ pub struct Scrollbar {
     build: Option<Build>,
     child: Option<AnyElement>,
     of: Option<Scrolled>,
+    /// [`scroll_beside`]'s padding, and whether this frame left the scrollbar room.
+    pad: Option<Rems>,
+    beside: bool,
 }
 
 impl Scrollbar {
@@ -198,6 +218,8 @@ impl Scrollbar {
             build: Some(build),
             child: None,
             of,
+            pad: None,
+            beside: false,
         }
     }
 }
@@ -262,7 +284,13 @@ impl Element for Scrollbar {
             _ => state.read(cx).handle.clone(),
         };
         if let Some(build) = self.build.take() {
-            self.child = Some(build(handle.clone()));
+            self.beside = handle.max_offset().y > px(0.); // last frame's: `prepaint` asks for another when it changed
+            let room = Some(gutter(cx)).filter(|w| self.beside && *w > 0.);
+            let right = self
+                .pad
+                .zip(room)
+                .map(|(pad, w)| pad.to_pixels(window.rem_size()) + px(w));
+            self.child = Some(build(handle.clone(), right));
         }
         self.of.get_or_insert(Scrolled::Handle(handle));
         let id = match &mut self.child {
@@ -285,6 +313,9 @@ impl Element for Scrollbar {
             c.prepaint(window, cx);
         }
         let Some(of) = &self.of else { return Vec::new() };
+        if self.pad.is_some() && (of.extent(Axis::Vertical).0 > px(0.)) != self.beside {
+            window.request_animation_frame();
+        }
         let view = of.viewport();
         [Axis::Vertical, Axis::Horizontal]
             .into_iter()

@@ -813,13 +813,16 @@ impl Shell {
     }
 
     /// The member list (people.ts `renderMembers`): Online, Guests and Offline, each folding, an empty one hidden.
-    pub(super) fn render_members(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_members(&self, pad: gpui::Rems, cx: &mut Context<Self>) -> impl IntoElement {
         let _touch = super::frame::touch_scope(self.phone.narrow);
         let g = people::groups(&self.people);
         let mut out = div()
             .id("members")
             .role(Role::List)
             .aria_label("People")
+            .flex_1()
+            .min_h(px(0.))
+            .py_2()
             .flex()
             .flex_col()
             .overflow_y_scroll();
@@ -857,7 +860,7 @@ impl Shell {
                 }));
             }
         }
-        crate::widgets::scroll("members-bar", out)
+        crate::widgets::scroll_beside("members-bar", pad, out)
     }
 
     /// Your own row: picture (the status menu), name (click to rename) and status line.

@@ -221,7 +221,6 @@ impl Shell {
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
-            .px_2()
             .child(heading("Text channels").children(add))
             .child(div().pb(t::u(1.)).child(channel_list))
             .child(voice_list)
@@ -237,7 +236,7 @@ impl Shell {
             .text_color(rgb(p.text))
             .child(header)
             .children(self.host_box())
-            .child(crate::widgets::scroll("sidebar-bar", scroll))
+            .child(crate::widgets::scroll_beside("sidebar-bar", t::S_2, scroll))
             .children((!phone).then_some(me_panel))
     }
 
@@ -509,8 +508,7 @@ impl Shell {
             .flex()
             .flex_col()
             .bg(rgb(pal().panel))
-            .p_2()
-            .child(self.render_members(cx))
+            .child(self.render_members(t::S_2, cx))
             .enter(Enter::FADE, T_2)
     }
 }
