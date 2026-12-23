@@ -12,7 +12,7 @@
   import Notice from './Notice.svelte';
 
   // at: a computer opens it beside this rect; keep: only its own buttons close it; firm: a tap outside or a swipe doesn't
-  let { label, onclose, children, at = null, keep = false, firm = false } = $props();
+  let { label, onclose, children, at = null, keep = false, firm = false, kind = '' } = $props();
   let dialog = $state();
   let body = $state();
   let armed = false; // a press went down on the sheet itself: only then does a click inside count
@@ -82,7 +82,7 @@
 </script>
 
 <dialog
-  class={['sheet', leaving && 'leaving']}
+  class={['sheet', kind, leaving && 'leaving']}
   aria-label={label}
   bind:this={dialog}
   {oncancel}

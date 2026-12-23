@@ -617,7 +617,7 @@ async function recording() {
       if (o?.method === 'POST' && String(u).includes('/jam/') && !window.__post) throw new TypeError('offline');
       return f(u, o); }`);
     await q.evaluate(`window.__call = 1`); // the call's mic is Chrome's fake device
-    await clickText(q, '.sidebar .chan', 'lounge');
+    await clickText(q, '.sidebar .chan', 'Lounge');
     await q.until(`return $$('.main button').some((b) => b.textContent.includes('Join'))`, 5000);
     await clickText(q, '.main button', 'Join');
     check('record: (fixture) in the call', await q.until(`return !!$('.voice-bar')`, 10000), await q.evaluate(`return $('.sidebar').textContent`));
@@ -671,7 +671,7 @@ async function recording() {
   await clickText(q, '.recorder .chip', 'Stop');
   await sleep(1500);
   await q.evaluate(`window.__call = 1`);
-  await clickText(q, '.sidebar .chan', 'lounge');
+  await clickText(q, '.sidebar .chan', 'Lounge');
   await q.until(`return $$('.main button').some((b) => b.textContent.includes('Join'))`, 5000);
   await clickText(q, '.main button', 'Join');
   await q.until(`return !!$('.voice-bar')`, 10000);
@@ -1347,12 +1347,12 @@ async function channelAdmin() {
   await sam.send({ t: 'admin', do: 'renamechannel', name: 'plans', to: 'riffs' });
   check('rename: two in a row by someone else: the view, draft and mute follow', await r.until(`return $('.top .title').textContent.includes('riffs') && $('.composer textarea').value === 'half a thought' && Object.keys(localStorage).some((k) => k.startsWith('mute:') && k.endsWith(':riffs')) && !!$('.sidebar .chan.here.muted')`, 10000), await r.evaluate(`return $('.top .title').textContent + ' | ' + $('.composer textarea').value + ' | ' + Object.keys(localStorage).filter((k) => k.startsWith('mute:'))`));
   await r.evaluate(`document.activeElement.blur()`);
-  await menu('.sidebar .chan', 'lounge');
+  await menu('.sidebar .chan', 'Lounge');
   await r.until(`return !!$('dialog .rows button')`);
   await clickText(r, 'dialog .rows button', 'Rename channel');
   await r.until(`return !!${field('Voice channel name')}`);
   await type('Voice channel name', 'studio', 'Enter');
-  check('rename: a voice channel too', await r.until(`return $$('.sidebar .voice-chan').some((b) => b.textContent.trim() === 'studio')`, 10000), await r.evaluate(`return $('.sidebar').textContent`));
+  check('rename: a voice channel too', await r.until(`return $$('.sidebar .voice-chan').some((b) => b.textContent.trim() === 'Studio')`, 10000), await r.evaluate(`return $('.sidebar').textContent`));
   await sam.send({ t: 'voice', joined: true, channel: 'studio' });
   await r.until(`return $$('.voice-person, .sidebar li').some((e) => /sam/.test(e.textContent))`, 10000);
   await clickText(r, '.members button', 'sam');
@@ -2479,7 +2479,7 @@ try {
   // --- Calls (#1125): the cues, Audio quality, delays, call states ---
   check('cues: B joining plays the knock on A (three thumps scheduled on Web Audio), never a sound', await a.until(`return __oscn === 3`), await a.evaluate(`return __oscn`));
   check('call states: the voice bar went amber while B was connecting, and clears once it is up', (await a.evaluate(`return __amber`)) && (await a.until(`return !$('.voice-bar.connecting')`)));
-  check('call grid: a tile per person tinted in their colour, "(you)" on yours', await a.evaluate(`return $$('.tile').length === 2 && $$('.tile').every((t) => /^#/.test(t.style.getPropertyValue('--tc'))) && $('.tile .you')?.textContent.trim() === '(you)'`), await a.evaluate(`return $$('.tile').map((t) => t.style.cssText + '|' + (t.querySelector('.you')?.textContent ?? '')).join(' ; ')`));
+  check('call grid: a tile per person tinted in their colour, "you" on yours', await a.evaluate(`return $$('.tile').length === 2 && $$('.tile').every((t) => /^#/.test(t.style.getPropertyValue('--tc'))) && $('.tile .you')?.textContent.trim() === 'you'`), await a.evaluate(`return $$('.tile').map((t) => t.style.cssText + '|' + (t.querySelector('.you')?.textContent ?? '')).join(' ; ')`));
   check('call states: with a friend here there is no "Waiting for friends"', await a.evaluate(`return !$('.waiting')`));
   const oscMute = await a.evaluate(`return __oscn`);
   await a.tap('.voice-bar button:nth-child(1)'); // Mute

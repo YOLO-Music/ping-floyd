@@ -11,7 +11,7 @@
   import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
 
-  let { onclose } = $props();
+  let { onclose, embedded = false } = $props();
   const vm = $derived(core.notifyVm);
   const url = $derived(session.url);
   const channel = $derived(ui.view.kind === 'channel' ? ui.view.name : null);
@@ -29,8 +29,7 @@
   }
 </script>
 
-<Sheet label="Notifications" {onclose}>
-  <h2 class="sheet-title">Notifications</h2>
+{#snippet body()}
   {#snippet bell(level, set)}
     <Segments label="Notify me about" options={vm.levels.map((l) => [l.key, l.name])} value={level} pick={set} />
   {/snippet}
@@ -81,4 +80,13 @@
   {:else}
     <div class="chips-row"><button class="chip" onclick={testNotification}><Icon name="bell" /> Send a test notification</button></div>
   {/if}
-</Sheet>
+{/snippet}
+
+{#if embedded}
+  {@render body()}
+{:else}
+  <Sheet label="Notifications" {onclose}>
+    <h2 class="sheet-title">Notifications</h2>
+    {@render body()}
+  </Sheet>
+{/if}

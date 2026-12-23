@@ -136,7 +136,7 @@ h3 { font-size: var(--fs-xs); font-weight: 700; line-height: var(--lh-tight); le
 .ears-muted svg { width: 14px; height: 14px; vertical-align: -2px; color: var(--red); }
 
 .behind { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr clamp(150px, 22vw, 220px); /* a narrow window keeps room to type (#587) */ grid-template-rows: auto 1fr auto; }
-.top { grid-column: 1 / -1; position: relative; z-index: 2; display: flex; align-items: center; gap: 2px; min-height: 48px; padding: var(--s-1) var(--s-2) var(--s-1) var(--s-4); padding-top: max(var(--s-1), env(safe-area-inset-top)); background: var(--bg); box-shadow: var(--hair); }
+.top { grid-column: 1 / -1; position: relative; z-index: 2; display: flex; align-items: center; gap: 2px; min-height: 45px; padding: 0 var(--s-2) 0 var(--s-4); padding-top: env(safe-area-inset-top); background: var(--bg); box-shadow: var(--hair); }
 .top button.icon svg { width: 20px; height: 20px; }
 .title svg { width: 18px; height: 18px; vertical-align: -3px; color: var(--muted); }
 .title { font-size: var(--fs-base); font-weight: 700; flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--header, var(--text)); }
@@ -177,8 +177,6 @@ h3 { font-size: var(--fs-xs); font-weight: 700; line-height: var(--lh-tight); le
 .voice-bar.side .leave { color: var(--danger-text); }
 .voice-bar.side .leave:hover { background: color-mix(in srgb, var(--red) 15%, transparent); }
 .voice-bar.side .mute, .voice-bar.side .deafen { display: none; } /* yours are in your row below */
-.side .voice-status { grid-area: 1 / 1 / 2 / 5; align-self: center; font-size: var(--fs-md); font-weight: 600; color: var(--green); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.side.connecting .voice-status { color: var(--led-amber); }
 .side .mixer-btn { grid-area: 1 / 5; }
 .side .leave { grid-area: 1 / 6; }
 .side .cam { grid-area: 2 / 1 / 3 / 3; }
@@ -187,7 +185,10 @@ h3 { font-size: var(--fs-xs); font-weight: 700; line-height: var(--lh-tight); le
 .me-row { display: flex; align-items: center; gap: 2px; margin: 0 calc(-1 * var(--s-2)) calc(-1 * var(--s-2)); padding: var(--s-2); background: var(--panel-2); position: sticky; bottom: calc(-1 * var(--s-2)); --dot-ring: var(--panel-2); }
 .me-row.alone { margin-top: auto; }
 .me-row .avatar { width: 26px; font-size: var(--fs-xs); }
-.me-row .me-name { flex: 1; min-width: 0; margin-left: 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+.me-row .me-who { flex: 1; display: grid; min-width: 0; margin-left: 4px; line-height: var(--lh-tight); }
+.me-row .me-who > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.me-row .me-name { font-weight: 600; }
+.me-row small { color: var(--muted); font-size: var(--fs-xs); }
 .me-row button.icon { width: var(--btn-icon); height: var(--btn-icon); padding: 0; flex: none; color: var(--text); }
 .me-row [aria-pressed='true'] { background: color-mix(in srgb, var(--red) 15%, transparent); color: var(--danger-text); }
 
@@ -286,10 +287,15 @@ button.who:active:not(:disabled) { scale: none; }
 
 /* ---------- voice ---------- */
 .voice-cards { display: grid; gap: var(--s-2); padding: var(--s-4); grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); animation: pf-fade var(--t-2) var(--ease); }
-.voice-card { background: var(--bg-2); border-radius: var(--r-md); padding: var(--s-3) 14px; display: grid; gap: var(--s-2); box-shadow: var(--elev-1); }
-.voice-card h3 { padding: 0; font-size: var(--fs-base); font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text); }
+/* today's voice card: the channel, up to three of who's in it, Join */
+.voice-card { background: var(--bg-2); border-radius: var(--r-md); display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 0 var(--s-2) 0 14px; box-shadow: var(--elev-1); }
+.voice-card h3 { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 0; font-size: var(--fs-base); font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text); }
+.voice-card h3 span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-card .who-in { display: flex; }
+.voice-card .who-in .avatar { width: 24px; font-size: var(--fs-xs); }
+.voice-card .who-in > span + span { margin-left: -6px; }
 .voice-card.picked { box-shadow: inset 0 0 0 2px var(--accent); }
-.voice-card .join-voice { background: var(--green-fill); font-weight: 600; min-height: 40px; }
+.voice-card .join-voice { background: var(--green-fill); font-weight: 600; min-height: 40px; padding: 0 var(--s-4); }
 .who-in { color: var(--muted); margin: 0; }
 .call { padding: var(--s-2); flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--s-2); background: var(--well); animation: pf-fade var(--t-2) var(--ease); }
 .grid { flex: 1; min-height: 0; display: grid; gap: var(--s-2); grid-template-columns: repeat(var(--cols, 1), var(--tile-w, 1fr)); grid-auto-rows: max-content; justify-content: safe center; align-content: safe center; overflow: auto; }
@@ -342,6 +348,20 @@ button.who:active:not(:disabled) { scale: none; }
 .person-who { display: grid; min-width: 0; flex: 1; }
 .person-who > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .you-tag { color: var(--muted); font-size: var(--fs-xs); font-weight: 400; }
+.tag-icon { display: inline-flex; flex: none; }
+.tag-icon svg { width: 14px; height: 14px; }
+.tag-icon.admin { color: var(--led-amber-text); }
+.tag-icon.voice { color: var(--green); }
+/* a group folds, with today's turning triangle */
+.member-group > summary { list-style: none; cursor: pointer; border-radius: var(--r-xs); }
+.member-group > summary::-webkit-details-marker { display: none; }
+.member-group h3::before { content: ""; display: inline-block; margin: 0 8px 1px 2px; border: 4px solid transparent; border-bottom: 0; border-top-color: currentColor; transition: transform var(--t-1) var(--ease); }
+.member-group:not([open]) h3::before { transform: rotate(-90deg); }
+@media (pointer: coarse), (max-width: 700px) { .member-group > summary { display: flex; align-items: center; min-height: 44px; } .member-group h3 { padding-block: 0; } }
+/* a phone's People tab: you, and the gear */
+.people-me { display: flex; align-items: center; gap: var(--s-3); padding: var(--s-1) var(--s-2) var(--s-3); --dot-ring: var(--bg); }
+.people-me .avatar { width: 44px; font-size: var(--fs-base); }
+.people-me .me-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
 .person .state svg { width: 14px; height: 14px; }
 .offline { display: flex; align-items: center; gap: var(--s-3); color: var(--muted); }
 li.offline:not(:has(.person)) { padding: 5px var(--s-2); }
@@ -575,3 +595,13 @@ button.live-tag { position: relative; padding: 0 6px; min-height: 0; min-width: 
 .whats-new-rel h4 { padding: var(--s-1) var(--s-2); margin: 0; color: var(--text-2); font-size: var(--fs-sm); }
 .whats-new-rel .notes { list-style: disc; padding: 0 var(--s-2) var(--s-2) 28px; line-height: var(--lh-read); }
 .whats-new-rel .notes li { margin: var(--s-1) 0; }
+
+/* today's voice head in the sidebar's panel: signal bars, the state, where */
+.voice-bar.side .voice-head { grid-area: 1 / 1 / 2 / 5; display: flex; align-items: center; gap: var(--s-2); min-width: 0; }
+.voice-head > svg { flex: none; width: 18px; height: 18px; margin: 0 4px 0 2px; color: var(--green); }
+.voice-bar.connecting .voice-head > svg { color: var(--led-amber); }
+.voice-bar.side .voice-status { display: grid; min-width: 0; line-height: var(--lh-tight); color: var(--green); font-weight: 600; font-size: var(--fs-sm); }
+.voice-bar.side.connecting .voice-status { color: var(--led-amber-text); }
+.voice-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-weight: 400; font-size: var(--fs-xs); }
+[data-scheme="light"] .voice-bar.side:not(.connecting) .voice-status, [data-scheme="light"] .voice-head > svg { color: var(--led-green-text); }
+@media (max-width: 700px) { .call { background: var(--bg); } } /* today's phone call: no well */
