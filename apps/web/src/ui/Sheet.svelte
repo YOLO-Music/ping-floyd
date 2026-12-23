@@ -18,6 +18,15 @@
   let armed = false; // a press went down on the sheet itself: only then does a click inside count
   let outside = false; // a press went down outside it (on the backdrop, which is the dialog element itself)
   let startY = null;
+  let leaving = $state(false);
+  // today's dialogs sink out: style.css plays .leaving, then it closes (reduced motion: at once)
+  function sink() {
+    if (leaving) return;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return onclose();
+    leaving = true;
+    // shortcut: a modal dialog holds the page for these 140 ms (--t-out); one still here after onclose said no, so it comes back
+    setTimeout(() => ((leaving = false), onclose()), 140);
+  }
 
   onMount(() => {
     const back = document.activeElement;
@@ -28,7 +37,7 @@
       if (stack.at(-1) !== me) return;
       if (keep) return history.pushState({ sheet: true }, ''); // Back again must not leave the page
       popped = true;
-      onclose();
+      sink();
       if (stack.length > 1) history.pushState({ sheet: true }, ''); // the ones under it still want Back
     };
     addEventListener('popstate', onPop);
@@ -54,7 +63,8 @@
 
   function oncancel(e) {
     e.preventDefault(); // Escape: we close it ourselves, so the page's state says so
-    onclose();
+    if (keep) onclose(); // it stays: nothing to sink
+    else sink();
   }
   function onpointerdown(e) {
     if (e.target === dialog) outside = true;
@@ -62,7 +72,7 @@
   }
   function onclickcapture(e) {
     if (e.target === dialog) {
-      if (outside && !firm) onclose();
+      if (outside && !firm) sink();
       return;
     }
     if (armed || e.detail === 0) return; // a key press (Enter, Space) on a focused row counts
@@ -72,7 +82,7 @@
 </script>
 
 <dialog
-  class="sheet"
+  class={['sheet', leaving && 'leaving']}
   aria-label={label}
   bind:this={dialog}
   {oncancel}
@@ -80,7 +90,7 @@
   {onpointerdown}
   {onclickcapture}
   ontouchstart={(e) => (startY = body.scrollTop > 0 ? null : e.touches[0].clientY)}
-  ontouchmove={(e) => startY !== null && !firm && e.touches[0].clientY - startY > 60 && ((startY = null), onclose())}
+  ontouchmove={(e) => startY !== null && !firm && e.touches[0].clientY - startY > 60 && ((startY = null), sink())}
 >
   <div class="sheet-body" bind:this={body}>
     <div class="grip" aria-hidden="true"></div>

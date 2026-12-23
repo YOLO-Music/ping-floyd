@@ -10,11 +10,11 @@ use pf_core::jam::together::TogetherEvent;
 use pf_core::{Apart, Command, Event, PeopleVm, Phase, RoomUrl, RoomVm};
 use tokio::sync::watch;
 
-use super::call_model::{CallFeed, my_channel, my_company};
+use super::call_model::{CallFeed, Status, call_screen, my_channel, my_company};
 use super::phase::{forgets_room, in_voice, problem_text};
 use super::{Pane, Shell, pal};
 use crate::rooms::room_id;
-use crate::widgets::icon;
+use crate::widgets::{icon, tokens as t};
 
 pub(super) struct VoiceRoom {
     /// The core's word on it; read through `Shell::apart_sync`.
@@ -400,24 +400,32 @@ impl Shell {
     }
 
     /// The voice panel's first line and where the call is; in another room it is a button back there.
-    pub(super) fn render_voice_where(&self, channel: String, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn render_voice_where(&self, channel: &str, cx: &mut Context<Self>) -> gpui::AnyElement {
         use gpui::IntoElement as _;
         let p = pal();
         let held = self.voice_room.held.as_ref();
         let title = held.map(|h| self.saved.title(&h.address));
         let up = held.is_none_or(|h| h.apart.room.borrow().phase == Phase::Joined);
-        let (state, color) = if up {
-            ("Voice connected", p.positive)
-        } else {
-            ("Reconnecting…", p.caution)
+        // today's: "Connecting…" until every call in the channel is up
+        let calls = call_screen(self.voice_people(), &self.voice_ui.feed).map(|s| s.status);
+        let (state, color) = match (up, calls) {
+            (false, _) => ("Reconnecting…", p.caution),
+            (true, Some(s @ Status::Connecting)) => (s.text(), p.caution),
+            _ => (Status::Connected.text(), p.positive),
         };
-        let at = self.voice_name(channel);
-        let at = title.as_ref().map_or_else(|| at.clone(), |t| format!("{at} / {t}"));
+        let room = (self.current.as_deref()).map_or_else(String::new, |r| self.saved.title(r));
+        let at = format!("{} / {}", self.voice_name(channel), title.clone().unwrap_or(room));
         let lines = div()
             .flex()
             .items_center()
             .gap_1()
-            .child(icon("signal", 18., rgb(color)))
+            .child(
+                div()
+                    .flex_none()
+                    .ml(t::u(2.))
+                    .mr(t::u(4.))
+                    .child(icon("signal", 18., rgb(p.positive))),
+            )
             .child(
                 div()
                     .flex_1()
@@ -429,18 +437,13 @@ impl Shell {
                             .id("voice-state")
                             .role(Role::Status)
                             .text_color(rgb(color))
-                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_size(t::FS_MD)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .truncate()
                             .aria_label(state)
                             .child(state),
                     )
-                    .child(
-                        div()
-                            .text_size(gpui::rems(12. / 16.))
-                            .text_color(rgb(p.muted))
-                            .truncate()
-                            .child(at),
-                    ),
+                    .child(div().text_size(t::FS_SM).text_color(rgb(p.text_2)).truncate().child(at)),
             );
         let Some(title) = title else {
             return lines.into_any_element();

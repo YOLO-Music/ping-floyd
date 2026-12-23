@@ -2,6 +2,9 @@
 //! voices (`call::Cues`): a riff is `Kind::Riff` (one at a time), a board sound `Kind::Board` (3 at once, a fourth stops
 //! the oldest). Audio downloads and decodes off the UI thread into `settings/player/`; the pure rules are at the top
 //! and tested without ever playing a sound.
+use crate::widgets::motion::Eased;
+use crate::widgets::{Motion as _, tokens as t};
+use gpui::prelude::FluentBuilder as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -10,7 +13,7 @@ use std::time::Duration;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement,
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, hsla,
-    pulsating_between, px, rems, rgb,
+    pulsating_between, px, rems, rgb, rgba,
 };
 use pf_core::{Command, RiffVm};
 use pf_engine::{Kind, Sound};
@@ -18,6 +21,7 @@ use pf_proto::{BoardReq, MemberId};
 
 use super::{Shell, pal};
 use crate::widgets::button::icon_btn;
+use crate::widgets::tokens::u;
 use crate::widgets::{
     TextInput,
     a11y::{focus_ring, reduced_motion},
@@ -491,6 +495,7 @@ fn fetch_decode(url: &str, dir: &std::path::Path, name: &str, ext: &str, cut: us
 
 // ---------- the views
 
+#[allow(clippy::too_many_lines)] // one card, top to bottom
 /// A riff's card in chat: play or pause, its peaks as the bar (click one to seek there) and the time.
 pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<Shell>) -> AnyElement {
     let mine = now.blob.as_deref() == Some(r.blob.as_str());
@@ -509,7 +514,13 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
     };
     let (t, rr) = (this.clone(), r.clone());
     let (keys, rk) = (this.clone(), r.clone());
-    let button = icon_btn(SharedString::from(format!("riff-play-{key}")), glyph, label, None)
+    let on = pal();
+    // today's `.riff-play`: a round accent button
+    let button = crate::widgets::button::face_btn(SharedString::from(format!("riff-play-{key}")), label, false)
+        .rounded_full()
+        .bg(rgb(on.accent))
+        .child(crate::widgets::icon(glyph, 16., rgb(on.on_accent)))
+        .hover_ease(move |s| s.bg(rgb(on.accent_hover)))
         .on_click(move |_, _, cx| {
             let rr = rr.clone();
             t.update(cx, |s, cx| s.riff_press(&rr, cx)).ok();
@@ -536,9 +547,12 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
         .aria_label("Riff position")
         .flex()
         .items_center()
-        .h(px(32.))
-        .flex_1()
-        .min_w(px(0.));
+        .h(u(32.))
+        .w(u(200.))
+        .flex_shrink_1()
+        .min_w(u(40.));
+    // the unplayed part: --muted at 55% (45% of a darker grey on light)
+    let unplayed = if pal().light() { 0x5c5e_6673 } else { 0x949b_a48c };
     for (i, p) in r.peaks.iter().enumerate() {
         let at = (i as f32 + 0.5) / n as f32;
         let (t, rr) = (this.clone(), r.clone());
@@ -557,10 +571,10 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
                 })
                 .child(
                     div()
-                        .w(px(2.))
-                        .h(px(3. + 26. * p.clamp(0., 1.) as f32))
+                        .w(u(2.))
+                        .h(u(3. + 26. * p.clamp(0., 1.) as f32))
                         .rounded_full()
-                        .bg(rgb(if at <= frac { pal().accent } else { pal().muted })),
+                        .bg(if at <= frac { rgb(pal().accent) } else { rgba(unplayed) }),
                 ),
         );
     }
@@ -570,21 +584,29 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
         f64::from(cued) * r.length
     };
     let time = time_text(failed, busy, at, r.length);
+    let p = pal();
     div()
+        .mt(t::S_1)
         .flex()
+        .self_start()
+        .max_w_full()
         .items_center()
-        .gap_2()
-        .p_2()
-        .rounded(rems(8. / 16.))
-        .bg(rgb(pal().panel))
-        .max_w(px(420.))
+        .gap(t::S_2)
+        .py(u(6.))
+        .pl(u(6.))
+        .pr(t::S_3)
+        .rounded(t::R_LG)
+        .shadow(t::elev_1())
+        .bg(rgb(p.panel))
         .child(button)
         .child(bars)
         .child(
             div()
                 .flex_none()
-                .text_size(rems(12. / 16.))
-                .text_color(rgb(pal().muted))
+                .whitespace_nowrap()
+                .text_size(t::FS_SM)
+                .text_color(rgb(p.muted))
+                .font_features(crate::views::rich::tabular())
                 .child(time),
         )
         .into_any_element()
@@ -601,8 +623,9 @@ fn time_text(failed: bool, busy: bool, at: f64, length: f64) -> String {
     }
 }
 
-fn segment(id: &'static str, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
-    focus_ring(
+fn segment(id: &'static str, label: &'static str, on: bool) -> Eased {
+    let p = pal();
+    let tab = focus_ring(
         div()
             .id(id)
             .role(Role::Tab)
@@ -611,13 +634,22 @@ fn segment(id: &'static str, label: &'static str, on: bool) -> gpui::Stateful<gp
             .focusable()
             .tab_stop(true)
             .cursor_pointer()
+            .flex_1()
+            .text_center()
             .px_3()
-            .py_1()
-            .rounded(rems(6. / 16.))
-            .bg(rgb(if on { pal().accent } else { pal().row }))
-            .text_color(rgb(if on { pal().on_accent } else { pal().text })),
+            .py_2()
+            .rounded(t::R_SM)
+            .text_size(t::FS_UI)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(rgb(if on { p.text } else { p.muted })),
     )
     .child(label)
+    .hover_ease(move |s| s.text_color(rgb(p.text)));
+    if on {
+        tab.bg(rgb(p.row)).shadow(t::elev_1())
+    } else {
+        tab
+    }
 }
 
 /// A tile's colour by its name, as the old board's.
@@ -634,10 +666,13 @@ fn board_body(s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) -> AnyElem
     let tab = s.player.tab;
     let playing = !s.player.board.is_empty() || s.player.preview.is_some();
     let t = this.clone();
-    let mut head = div()
+    let tabs = div()
+        .flex_1()
         .flex()
-        .items_center()
-        .gap_2()
+        .gap(t::u(2.))
+        .p_1()
+        .rounded(t::R_MD)
+        .bg(rgb(pal().deep))
         .child(segment("board-tab", "Board", tab == Tab::Board).on_click({
             let t = t.clone();
             move |_, _, cx| {
@@ -657,8 +692,8 @@ fn board_body(s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) -> AnyElem
                 })
                 .ok();
             }
-        }))
-        .child(div().flex_1());
+        }));
+    let mut head = div().flex().items_center().gap_2().child(tabs);
     if tab == Tab::Board {
         let on = s.player.edit;
         let t = t.clone();
@@ -708,6 +743,9 @@ fn tiles(s: &Shell, this: &WeakEntity<Shell>, in_voice: bool) -> AnyElement {
     for (i, snd) in s.room.board.iter().enumerate() {
         let lit = s.player.board.iter().any(|(_, u)| *u == snd.url);
         let (t, url) = (this.clone(), snd.url.clone());
+        // today's tile: its colour washed over the surface, stronger under the pointer and while it plays
+        let (surface, c) = (gpui::Hsla::from(rgb(pal().panel)), hue(&snd.name));
+        let wash = move |k| crate::widgets::motion::mix(surface, c, k);
         let mut tile = focus_ring(
             div()
                 .id(("sound", i))
@@ -716,30 +754,42 @@ fn tiles(s: &Shell, this: &WeakEntity<Shell>, in_voice: bool) -> AnyElement {
                 .focusable()
                 .tab_stop(true)
                 .cursor_pointer()
-                .px_3()
-                .py_2()
-                .rounded(rems(8. / 16.))
-                .border_2()
-                .border_color(if lit {
-                    rgb(pal().text).into()
-                } else {
-                    gpui::transparent_black()
-                })
-                .bg(hue(&snd.name))
-                .text_color(rgb(0x00ff_ffff))
+                .flex_1()
+                .min_w(t::u(116.))
+                .max_w(t::u(170.))
+                .h(t::u(64.))
+                .px(t::u(10.))
+                .py(t::u(6.))
+                .rounded(t::R_MD)
+                .border_1()
+                .border_color(wash(0.45))
+                .bg(wash(if lit { 0.55 } else { 0.22 }))
+                .text_size(t::FS_UI)
+                .line_height(gpui::relative(t::LH_TIGHT))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 // dimmed where it can't play; not in Edit, which would dim Remove with it
                 .opacity(if in_voice || s.player.edit { 1. } else { 0.5 })
                 .flex()
                 .items_center()
+                .justify_center()
                 .gap_1(),
         )
+        .when(lit, |d| d.border_2().border_color(c))
+        .hover_ease(move |s| s.bg(wash(if lit { 0.55 } else { 0.34 })))
         .on_click(move |_, _, cx| {
             if in_voice {
                 let url = url.clone();
                 t.update(cx, |s, _| s.send_command(Command::PlaySound { url })).ok();
             }
         })
-        .child(snd.name.clone());
+        .child(
+            div()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .text_center()
+                .line_clamp(2)
+                .child(snd.name.clone()),
+        );
         if s.player.edit {
             let (t, name, url) = (this.clone(), snd.name.clone(), snd.url.clone());
             tile = tile.child(

@@ -14,6 +14,7 @@ use super::call_view::voice_people;
 use super::frame::badge;
 use super::people::now_ms;
 use super::{Shell, pal};
+use crate::widgets::Motion as _;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::icon;
 
@@ -58,13 +59,13 @@ impl Shell {
     }
 
     /// What the voice panel calls where we are: a song's jam voice by its name.
-    pub(super) fn voice_name(&self, channel: String) -> String {
+    pub(super) fn voice_name(&self, channel: &str) -> String {
         let songs = self.voice_songs();
         let jam = songs.borrow();
         let song = channel.strip_prefix("jam:");
         match jam.songs.iter().find(|s| song == Some(s.id.as_str())) {
-            Some(s) => format!("♫ {}", s.name),
-            None => channel,
+            Some(s) => format!("♪ {}", s.name),
+            None => pf_core::people::voice_title(channel),
         }
     }
 
@@ -193,7 +194,14 @@ impl Shell {
             // the focus stays on the tree: the cursor's row is what a screen reader is told of
             let (id, row) = (song.id.clone(), *row);
             let picked = matches!(row, Row::Song(_)) && open.as_ref() == Some(&song.id);
-            let el = (Self::song_row(row, song, cx))
+            let tracks = self
+                .jam_vm
+                .borrow()
+                .songs
+                .iter()
+                .find(|s| s.id == id)
+                .map_or(0, |s| s.tracks);
+            let el = (Self::song_row(row, song, tracks, cx))
                 .when(picked, |d| d.bg(rgb(pal().row)))
                 .on_click(cx.listener(move |s, _, w, cx| s.press_song_row(&id, row, w, cx)))
                 .aria_selected(cursor == at)
@@ -214,7 +222,8 @@ impl Shell {
         Some(div().child(out.role(Role::Tree).aria_label("Songs")))
     }
 
-    fn song_row(row: Row, song: &SongNode, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    #[allow(clippy::too_many_lines)] // one row's three looks
+    fn song_row(row: Row, song: &SongNode, tracks: u32, cx: &mut Context<Self>) -> crate::widgets::motion::Eased {
         let p = pal();
         let count = song.voice.len();
         // what the row says, and whether it looks new
@@ -250,10 +259,9 @@ impl Shell {
             .items_center()
             .gap(gpui::rems(6. / 16.))
             .px_2()
-            .py(gpui::rems(4. / 16.))
-            .rounded(gpui::rems(4. / 16.))
+            .py(gpui::rems(6. / 16.))
+            .rounded(gpui::rems(6. / 16.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(pal().row)))
             .text_color(rgb(if bright || song.here && kind == "song-voice" {
                 p.text
             } else {
@@ -291,7 +299,7 @@ impl Shell {
                             s.fold_song(id.clone(), open, cx);
                         })),
                 )
-                .child(name(song.name.clone()))
+                .child(name(format!("♫ {}", song.name)))
                 .when(closed && count > 0, |d| {
                     d.child(
                         div()
@@ -314,7 +322,22 @@ impl Shell {
                 .child(icon("volume-2", 16., rgb(if song.here { p.positive } else { p.muted })))
                 .child(name("Jam voice".into())),
         };
+        let song_row = matches!(row, Row::Song(_));
         el.when(mentions > 0, |d| d.child(badge(mentions)))
+            // today's `.jam-count`: how many tracks it has
+            .when(song_row, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(gpui::rems(6. / 16.))
+                        .rounded(gpui::rems(8. / 16.))
+                        .bg(rgb(p.deep))
+                        .text_size(gpui::rems(11. / 16.))
+                        .text_color(rgb(p.muted))
+                        .child(tracks.to_string()),
+                )
+            })
+            .hover_ease(|s| s.bg(rgb(pal().raised)))
     }
 }
 

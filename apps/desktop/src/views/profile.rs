@@ -14,15 +14,15 @@ use pf_core::{Command, OfflineVm, PersonVm};
 use pf_proto::{AdminReq, MemberId, Ms, Presence, Profile};
 
 use super::Shell;
-use super::people::{avatar, days_ago, font_family, next_midnight, now_ms, styled_name};
+use super::people::{avatar, avatar_on, days_ago, font_family, next_midnight, now_ms, styled_name};
 use crate::me::avatar_from;
 use crate::palette::pal;
-use crate::widgets::MenuItem;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::icon_btn;
 use crate::widgets::button::pick;
-use crate::widgets::popover::popover_frame;
+use crate::widgets::motion::T_3;
 use crate::widgets::{EmojiGrid, emoji_grid};
+use crate::widgets::{Enter, MenuItem, Motion as _, icon, tokens as t};
 
 /// A dialog of ours that saves when it closes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,22 +47,54 @@ fn btn(id: impl Into<SharedString>, label: impl Into<SharedString>, primary: boo
     pick(gpui::ElementId::Name(id.into()), label.into(), primary)
 }
 
-/// A card's picture, over the band's edge, and name.
+/// A card's name, profile and what goes on it.
+type CardParts = (String, Option<Profile>, gpui::Div);
+
+/// A card's picture, ringed and over the band's edge, and name.
 fn card_body(name: &str, pic: Option<&str>, shown: Shown, profile: Option<&Profile>) -> gpui::Div {
     let ring = div()
-        .p_1()
+        .flex_none()
+        .self_start()
+        .ml(t::u(-6.))
+        .mt(t::u(30.))
+        .p(t::u(6.))
         .rounded_full()
-        .bg(rgb(pal().panel))
-        .w(gpui::rems(80. / 16.))
-        .child(avatar(name, pic, Some(shown), 72.));
+        .bg(rgb(pal().bg))
+        .child(avatar_on(pal().bg, name, pic, Some(shown), 80.));
     div()
-        .px_3()
-        .mt(gpui::rems(-36. / 16.))
+        .relative()
+        .px(t::S_5)
+        .pb(t::S_5)
         .flex()
         .flex_col()
         .gap_1()
         .child(ring)
-        .child(styled_name(name, profile).text_size(gpui::rems(18. / 16.)))
+        .child(
+            styled_name(name, profile)
+                .pt(t::u(2.))
+                .text_size(t::FS_XL)
+                .line_height(gpui::relative(t::LH_TIGHT))
+                .font_weight(gpui::FontWeight::BOLD),
+        )
+}
+
+/// A card's row of actions (today's `.person-actions`).
+fn actions() -> gpui::Div {
+    div().flex().items_center().gap_2().mt(t::S_2)
+}
+
+/// The card's main button, its icon before its words.
+fn message_btn() -> crate::widgets::motion::Eased {
+    btn("card-message", "Message", true)
+        .flex_1()
+        .h(t::CTL_MD)
+        .py_0()
+        .flex()
+        .flex_row_reverse()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .child(icon("message-circle", 16., rgb(pal().on_accent)))
 }
 
 /// One segment of a row of choices: lit when picked.
@@ -404,25 +436,29 @@ impl Shell {
             self.close_card(cx);
         }
         let open = self.people_ui.card.is_some() || offline.is_some();
+        // a card just closed is drawn on, fading, for `--t-out`
+        let now_open = open.then(|| (self.people_ui.card.clone(), self.people_ui.offline_card.clone()));
+        self.people_ui.shown_card.set(now_open, cx);
         let first = self.people_ui.card_focus.first.clone();
         self.people_ui.card_focus.settle(window, cx, open, Some(&first));
-        if let Some(o) = offline {
-            return Some(self.render_offline_card(&o, cx));
-        }
-        let id = self.people_ui.card.clone()?;
-        self.render_card(&id, window, cx)
+        let ((id, who), closing) = self.people_ui.shown_card.get(cx).map(|(c, l)| (c.clone(), l))?;
+        let offline = who.and_then(|who| self.people.offline.iter().find(|o| o.who == who).cloned());
+        let (name, profile, body) = match (offline, id) {
+            (Some(o), _) => self.offline_card_body(&o, cx),
+            (None, Some(id)) => self.card_parts(&id, window, cx)?,
+            (None, None) => return None,
+        };
+        Some(self.card_shell(&name, profile.as_ref(), body, closing, cx))
     }
 
     /// The card of someone in the Offline list: Message, and Invite to… (the invite waits for them, #548).
-    fn render_offline_card(&mut self, o: &OfflineVm, cx: &mut Context<Self>) -> AnyElement {
+    fn offline_card_body(&mut self, o: &OfflineVm, cx: &mut Context<Self>) -> CardParts {
         let (who, name) = (o.who.clone(), o.name.clone());
-        let message = btn("card-message", "Message", true)
-            .flex_1()
-            .on_click(cx.listener(move |s, _, _, cx| {
-                // an account's inbox key is its who
-                s.inbox.core.open(&who, &name);
-                s.open_conversation(Some(who.clone()), cx);
-            }));
+        let message = message_btn().on_click(cx.listener(move |s, _, _, cx| {
+            // an account's inbox key is its who
+            s.inbox.core.open(&who, &name);
+            s.open_conversation(Some(who.clone()), cx);
+        }));
         let (who, name) = (o.who.clone(), o.name.clone());
         let invite = (!self.invite_rooms(&o.who, cx).is_empty()).then(|| {
             btn("card-invite", "Invite to…", false).on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
@@ -432,8 +468,8 @@ impl Shell {
         });
         let body = card_body(&o.name, o.pic.as_deref(), Shown::Offline, None)
             .child(div().text_color(rgb(pal().muted)).child(last_seen(days_ago(o.seen.0))))
-            .child(div().flex().gap_2().py_2().child(message).children(invite));
-        self.card_shell(&o.name, None, body, cx)
+            .child(actions().child(message).children(invite));
+        (o.name.clone(), None, body)
     }
 
     /// The person card: a band in their colour, a bigger picture with its dot, name, status, about me, chips; Message
@@ -449,7 +485,7 @@ impl Shell {
         .detach();
     }
 
-    fn render_card(&mut self, id: &MemberId, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn card_parts(&mut self, id: &MemberId, window: &mut Window, cx: &mut Context<Self>) -> Option<CardParts> {
         let p = self.person(id)?.clone();
         let shown = people::presence_of(p.presence.as_ref());
         let about = p.profile.as_ref().and_then(|x| x.about.clone()).unwrap_or_default();
@@ -457,14 +493,12 @@ impl Shell {
         let line = people::shown_line(&p);
         let (id1, p2) = (p.id.clone(), p.clone());
         let more = icon_btn("card-more", "ellipsis", format!("More for {}", p.name), None)
-            .bg(rgb(pal().row))
+            .bg(rgb(pal().secondary))
             .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
                 let items = s.shared_items(&p2, false, cx);
                 s.open_menu(p2.name.clone(), e.position(), items, w, cx);
             }));
-        let message = btn("card-message", "Message", true)
-            .flex_1()
-            .on_click(cx.listener(move |s, _, _, cx| s.open_dm(&id1, cx)));
+        let message = message_btn().on_click(cx.listener(move |s, _, _, cx| s.open_dm(&id1, cx)));
         let t = cx.weak_entity();
         let on: super::call_view::OnAction = Rc::new(move |a, _, cx| {
             t.update(cx, |s, cx| {
@@ -483,40 +517,51 @@ impl Shell {
             vm.ringing = (self.rang.as_ref()).is_some_and(|(id, until)| *id == p.id && now < *until);
             super::ears::draw_card_voice(&vm, &p.id, &p.name, &on, window, cx)
         });
+        let (above, ring, volume) = voice.map_or((None, None, None), |v| (Some(v.above), v.ring, v.volume));
         let body = card_body(&p.name, p.pic.as_deref(), shown, p.profile.as_ref())
             .when(!line.is_empty() && shown != Shown::Offline, |d| {
-                d.child(div().text_color(rgb(pal().muted)).child(line))
+                d.child(div().text_size(t::FS_XS).text_color(rgb(pal().text_2)).child(line))
             })
-            .when(!about.is_empty(), |d| d.child(div().child(about)))
             .child(div().flex().flex_wrap().gap_1().children(chip_row))
+            .when(!about.is_empty(), |d| d.child(div().text_size(t::FS_UI).child(about)))
             .children(self.render_also_in(&p, cx))
+            .children(above)
             .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .py_2()
-                    .child(message)
+                actions()
+                    .child(message.when(volume.is_some(), |m| m.min_w(t::u(140.))))
+                    .children(ring)
                     .children(self.camera_full_screen(&p.id, cx))
+                    .children(volume)
                     .child(more),
-            )
-            .children(voice);
-        Some(self.card_shell(&p.name, p.profile.as_ref(), body, cx))
+            );
+        Some((p.name, p.profile, body))
     }
 
-    /// The card's frame: a band in their colour over `body`, where it was opened; a press outside or Escape closes it.
-    fn card_shell(&self, name: &str, profile: Option<&Profile>, body: gpui::Div, cx: &mut Context<Self>) -> AnyElement {
-        let card = popover_frame("person-card", name.to_owned())
+    /// The card's frame (today's `.person-dialog`): over the dimmed room, a band in their colour behind the picture; a
+    /// press outside, the × or Escape closes it.
+    fn card_shell(
+        &self,
+        name: &str,
+        profile: Option<&Profile>,
+        body: gpui::Div,
+        closing: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = pal();
+        let band = crate::palette::mix(p.bg, band_of(name, profile), 0.4);
+        let card = div()
+            .id("person-card")
+            .role(Role::Dialog)
+            .aria_label(name.to_owned())
             .track_focus(&self.people_ui.card_focus.first)
-            .w(gpui::rems(300. / 16.))
-            .text_size(gpui::rems(1.))
-            .pb_2()
-            .border_1()
-            .border_color(rgb(pal().row))
-            .on_mouse_down_out(cx.listener(|s, _, _, cx| {
-                if s.menu.is_none() && s.modal.is_none() && s.confirm.is_none() {
-                    s.close_card(cx);
-                }
-            }))
+            .relative()
+            .w(t::u(440.))
+            .max_w(gpui::relative(0.94))
+            .rounded(t::R_LG)
+            .overflow_hidden()
+            .bg(rgb(p.bg))
+            .shadow(t::elev_3())
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" && s.menu.is_none() {
                     s.close_card(cx);
@@ -525,23 +570,38 @@ impl Shell {
             }))
             .child(
                 div()
-                    .h(gpui::rems(48. / 16.))
-                    .rounded_t_lg()
-                    .bg(rgb(band_of(name, profile))),
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(t::u(76.))
+                    .rounded_t(t::R_LG)
+                    .bg(rgb(band)),
             )
-            .child(body);
-        match self.people_ui.card_at {
-            Some(at) => gpui::anchored()
-                .position(at)
-                .snap_to_window()
-                .child(card)
-                .into_any_element(),
-            None => card
-                .absolute()
-                .top(gpui::rems(48. / 16.))
-                .left(gpui::rems(210. / 16.))
-                .into_any_element(),
-        }
+            .child(body)
+            .child(
+                icon_btn("card-close", "x", "Close", None)
+                    .absolute()
+                    .top(t::S_3)
+                    .right(t::S_3)
+                    .on_click(cx.listener(|s, _, _, cx| s.close_card(cx))),
+            )
+            .enter(Enter::RISE, T_3)
+            .leaving(closing);
+        crate::widgets::modal::scrim()
+            .id("card-scrim")
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    if s.menu.is_none() && s.modal.is_none() && s.confirm.is_none() {
+                        s.close_card(cx);
+                    }
+                }),
+            )
+            .child(card)
+            .enter(Enter::FADE, T_3)
+            .leaving(closing)
+            .into_any_element()
     }
 
     fn status_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -782,20 +842,25 @@ impl Shell {
     }
 }
 
-/// One of the card's chips (voice, delay, Admin).
+/// One of the card's chips (voice, delay, Admin): today's `.ui-chip`, its colour tinting the surface under it.
 fn chip(c: people::Chip) -> gpui::Div {
-    let fg = match c.tone {
-        people::Tone::Green => pal().positive,
-        people::Tone::Amber => pal().caution,
-        people::Tone::Red => pal().error,
-        people::Tone::Plain | people::Tone::Low => pal().muted,
+    let p = pal();
+    let (lamp, ink) = match c.tone {
+        people::Tone::Green => (p.green, p.positive),
+        people::Tone::Amber => (crate::palette::AMBER, p.caution),
+        people::Tone::Red => (p.red, p.error),
+        people::Tone::Plain | people::Tone::Low => (p.text_2, p.text),
     };
     div()
-        .px_2()
-        .rounded_md()
-        .bg(rgb(pal().bg))
-        .text_color(rgb(fg))
-        .text_size(gpui::rems(12. / 16.))
+        .flex()
+        .items_center()
+        .h(t::u(20.))
+        .px(t::u(7.))
+        .rounded_full()
+        .bg(rgb(crate::palette::mix(p.panel, lamp, 0.2)))
+        .text_color(rgb(ink))
+        .text_size(t::FS_XS)
+        .font_weight(gpui::FontWeight::BOLD)
         .child(c.text)
 }
 

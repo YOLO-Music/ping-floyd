@@ -15,9 +15,14 @@ export const FONTS = [
   ['hand', 'Hand', '"Comic Sans MS", "Bradley Hand", cursive'],
   ['narrow', 'Narrow', '"Arial Narrow", "Roboto Condensed", sans-serif']
 ];
-export const COLORS = ['#f23f43', '#f0b232', '#23a55a', '#00a8fc', '#5865f2', '#eb459e'];
+// the keys the rooms take (rules.ts NAME_COLORS); style.css has each one's ink, dark and light
+export const COLORS = ['red', 'orange', 'gold', 'lime', 'green', 'teal', 'sky', 'blue', 'violet', 'purple', 'pink', 'silver'];
 
 export const presence = () => (PRESENCE.some(([k]) => k === localStorage.presence) ? localStorage.presence : 'online');
+/** Today's status badge (me.ts presenceOf): Invisible reads as Offline. */
+export const badgeOf = (p) => (p === 'idle' || p === 'dnd' ? p : p === 'invisible' ? 'offline' : 'online');
+/** A name drawn anywhere wears its owner's colour and font (style.css [data-name-color], [data-font]). */
+export const nameOf = (profile) => ({ 'data-name-color': profile?.color, 'data-font': profile?.font });
 export const statusText = () => localStorage.statusText ?? '';
 export function profile() {
   try {

@@ -293,6 +293,8 @@ pub struct Shell {
     joining: Option<Joining>,
     /// The room we're in, as the user typed it, and its URL.
     current: Option<String>,
+    /// The rail icon under the pointer (`usize::MAX`: the +), for its corner and pill.
+    rail_over: Option<usize>,
     current_url: Option<String>,
     /// Set once the room accepted this join: until then a retrying launch join stays on the join screen.
     entered: bool,
@@ -328,6 +330,7 @@ pub struct Shell {
     unread_held: Option<String>,
     /// Messages that arrived below the view while scrolled up (the jump pill says them).
     below: usize,
+    chat_fx: chat::ChatFx,
     offset_ms: i64,
     hovered: Option<String>,
     reply: Option<Reply>,

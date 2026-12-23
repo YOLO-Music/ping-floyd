@@ -23,10 +23,16 @@ use super::Shell;
 use super::viewer::Viewer;
 use crate::images::{Images, Load, size_of};
 use crate::palette::pal;
+use crate::widgets::tokens::{self as t, u};
+use gpui::{Animation, AnimationExt as _, prelude::FluentBuilder as _};
+
+mod parts;
+use parts::{Chips, caption, off, shimmer, token_style};
 
 /// A picture alone fits in this box; 2+ make a grid of squares.
-const ONE: (f32, f32) = (400., 300.);
-const TILE: f32 = 180.;
+const ONE: (f32, f32) = (320., 260.);
+/// A grid's picture (`.pics.grid`: two 160 px columns, 120 px high).
+const TILE: (f32, f32) = (160., 120.);
 
 #[cfg(target_os = "macos")]
 const MONO: &str = "Menlo";
@@ -128,10 +134,10 @@ impl Rich {
         };
         Some(
             img(gpui::ImageSource::Render(image.clone()))
-                .w(px(w))
-                .h(px(h))
+                .w(u(w))
+                .h(u(h))
                 .object_fit(ObjectFit::Cover)
-                .rounded_md()
+                .rounded(t::R_MD)
                 .into_any_element(),
         )
     }
@@ -195,7 +201,7 @@ impl Rich {
         let back = pics.iter().any(|(_, s)| s.text_back());
         // a file's card says its 📎 line and a poll's card its question (their own rows draw them)
         let has_card = m.file.is_some() || m.poll.is_some() || (m.riff.is_some() && !m.edited);
-        let mut col = div().flex().flex_col().gap_1().min_w(px(0.));
+        let mut col = div().flex().flex_col().min_w(px(0.));
         if !has_card && (!only || back) {
             let blocks = pf_core::chat::format(&m.text, ctx.names);
             let mut n = Counter::default();
@@ -222,13 +228,17 @@ impl Rich {
         match b {
             Block::Para(spans) => self.text(spans, key, n, chat, this, cx),
             Block::Heading(level, spans) => {
+                // 1.5, 1.25 and 1.1 em
                 let size = match level {
-                    1 => 20.,
-                    2 => 17.,
-                    _ => 15.,
+                    1 => 22.5,
+                    2 => 18.75,
+                    _ => 16.5,
                 };
                 div()
-                    .text_size(px(size))
+                    .mt(u(6.))
+                    .mb(u(2.))
+                    .text_size(u(size))
+                    .line_height(u(size * 1.3))
                     .font_weight(FontWeight::BOLD)
                     .child(self.text(spans, key, n, chat, this, cx))
                     .into_any_element()
@@ -236,24 +246,28 @@ impl Rich {
             Block::Quote(inner) => {
                 let rows: Vec<AnyElement> = inner.iter().map(|b| self.block(b, key, n, chat, this, cx)).collect();
                 div()
+                    .my(u(2.))
                     .flex()
                     .flex_col()
-                    .gap_1()
                     .border_l_4()
-                    .border_color(rgb(pal().row))
-                    .pl_2()
+                    .border_color(rgb(pal().secondary))
+                    .rounded(t::R_2XS)
+                    .pl(u(8.))
                     .children(rows)
                     .into_any_element()
             }
             Block::List { start, items } => {
                 let mut rows = Vec::with_capacity(items.len());
                 for (i, item) in items.iter().enumerate() {
-                    let mark = start.map_or_else(|| "•".to_string(), |s| format!("{}.", u64::from(s) + i as u64));
+                    // a 6 px disc, or the number
+                    let mark = start.map_or_else(
+                        || div().mt(u(8.)).size(u(6.)).rounded_full().bg(rgb(pal().text)),
+                        |s| div().child(format!("{}.", u64::from(s) + i as u64)),
+                    );
                     rows.push(
                         div()
                             .flex()
-                            .gap_2()
-                            .child(div().min_w(gpui::rems(1.)).text_color(rgb(pal().muted)).child(mark))
+                            .child(div().w(t::S_5).flex_none().flex().items_start().pl(u(5.)).child(mark))
                             .child(
                                 div()
                                     .flex_1()
@@ -262,7 +276,7 @@ impl Rich {
                             ),
                     );
                 }
-                div().flex().flex_col().children(rows).into_any_element()
+                div().my(u(2.)).flex().flex_col().children(rows).into_any_element()
             }
             Block::Code { lang, code } => self.code_block(lang, code, key, n, this),
         }
@@ -329,14 +343,23 @@ impl Rich {
         this: &WeakEntity<Self>,
     ) -> AnyElement {
         let text_id = n.next_text();
+        // the backgrounds are drawn here, rounded and padded as today's chips, not by the text
+        let (mut runs, mut chips) = (f.runs, Vec::new());
+        for (r, style) in &mut runs {
+            if let Some(color) = style.background_color.take() {
+                let pad = if f.mono.contains(r) { PAD.len() } else { 0 };
+                chips.push((r.start - pad..r.end + pad, color));
+            }
+        }
         let styled = StyledText::new(f.text.clone())
-            .with_highlights(f.runs)
+            .with_highlights(runs)
             .with_font_family_overrides(f.mono.into_iter().map(|r| (r, SharedString::new_static(MONO))));
         let links = visible_links(f.links, &hidden);
         let mut ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
         ranges.extend(hidden.iter().map(|(r, _)| r.clone()));
         let (this, key) = (this.clone(), key.to_string());
-        InteractiveText::new(ElementId::NamedInteger(format!("md-{key}").into(), text_id), styled)
+        let layout = styled.layout().clone();
+        let text = InteractiveText::new(ElementId::NamedInteger(format!("md-{key}").into(), text_id), styled)
             .on_click(ranges, move |i, window, cx| {
                 if let Some((_, to)) = links.get(i) {
                     let shell = this.upgrade().map(|r| r.read(cx).shell.clone());
@@ -349,7 +372,16 @@ impl Rich {
                     .ok();
                 }
             })
-            .into_any_element()
+            .into_any_element();
+        if chips.is_empty() {
+            return text;
+        }
+        // GPUI makes any Element an IntoElement only through this
+        gpui::Element::into_any(Chips {
+            text,
+            layout,
+            spans: chips,
+        })
     }
 
     fn code_block(&self, lang: &str, code: &str, key: &str, n: &mut Counter, this: &WeakEntity<Self>) -> AnyElement {
@@ -366,60 +398,79 @@ impl Rich {
         let all = 0..text.len();
         let copied = self.copied.as_deref() == Some(id.as_str());
         let (this, code, copy_id) = (this.clone(), code.to_string(), id.clone());
-        let copy = div()
-            .id(ElementId::Name(format!("copy-{id}").into()))
-            .role(Role::Button)
-            .aria_label(if copied { "Copied" } else { "Copy code" })
-            .focusable()
-            .tab_stop(true)
-            .px_1()
-            .text_color(rgb(pal().muted))
-            .cursor_pointer()
-            .child(if copied { "Copied" } else { "Copy" })
-            .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
-                let id = copy_id.clone();
-                this.update(cx, |r, cx| {
-                    r.copied = Some(id.clone());
-                    cx.notify();
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(Duration::from_secs(1)).await;
-                        this.update(cx, |r, cx| {
-                            if r.copied.as_deref() == Some(id.as_str()) {
-                                r.copied = None;
-                                cx.notify();
-                            }
-                        })
-                        .ok();
+        let p = pal();
+        let copy = crate::widgets::button::face_btn(
+            ElementId::Name(format!("copy-{id}").into()),
+            if copied { "Copied" } else { "Copy code" },
+            false,
+        )
+        .size(u(28.))
+        .child(crate::widgets::icon(
+            if copied { "check" } else { "copy" },
+            16.,
+            rgb(p.muted),
+        ))
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+            let id = copy_id.clone();
+            this.update(cx, |r, cx| {
+                r.copied = Some(id.clone());
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    this.update(cx, |r, cx| {
+                        if r.copied.as_deref() == Some(id.as_str()) {
+                            r.copied = None;
+                            cx.notify();
+                        }
                     })
-                    .detach();
+                    .ok();
                 })
-                .ok();
-            });
+                .detach();
+            })
+            .ok();
+        });
+        // a box that scrolls sideways, never wraps
+        let mut pre = div()
+            .id(ElementId::Name(format!("pre-{id}").into()))
+            .px(u(10.))
+            .py(t::S_2)
+            .overflow_x_scroll()
+            .whitespace_nowrap()
+            .text_size(t::FS_MD)
+            .line_height(gpui::relative(t::LH_READ))
+            .child(
+                StyledText::new(text)
+                    .with_highlights(runs)
+                    .with_font_family_overrides([(all, SharedString::new_static(MONO))]),
+            );
+        // the wheel still scrolls the chat
+        pre.style().restrict_scroll_to_axis = Some(true);
         div()
+            .my(t::S_1)
             .flex()
             .flex_col()
-            .rounded_md()
-            .bg(rgb(pal().deep))
+            .rounded(t::R_MD)
+            .overflow_hidden()
+            .bg(rgb(p.deep))
             .border_1()
-            .border_color(rgb(pal().row))
+            .border_color(rgb(p.well))
             .child(
                 div()
                     .flex()
                     .justify_between()
-                    .px_2()
-                    .pt_1()
-                    .text_size(gpui::rems(12. / 16.))
-                    .child(div().text_color(rgb(pal().muted)).child(lang.to_lowercase()))
+                    .items_center()
+                    .py(u(2.))
+                    .pl(u(10.))
+                    .pr(u(2.))
+                    .border_b_1()
+                    .border_color(rgb(p.well))
+                    .text_size(t::FS_XS)
+                    .text_color(rgb(p.muted))
+                    .child(lang.to_lowercase())
                     .child(copy),
             )
-            .child(
-                div().px_2().pb_2().child(
-                    StyledText::new(text)
-                        .with_highlights(runs)
-                        .with_font_family_overrides([(all, SharedString::new_static(MONO))]),
-                ),
-            )
+            .child(pre)
             .into_any_element()
     }
 
@@ -433,7 +484,7 @@ impl Rich {
                 let mut fig = div()
                     .flex()
                     .flex_col()
-                    .gap_0p5()
+                    .gap(u(2.))
                     .child(self.picture(p, s, grid, (key, i), this));
                 if only && !p.gif && !matches!(s, Shown::Off) {
                     fig = fig.child(caption(&p.host));
@@ -443,7 +494,8 @@ impl Rich {
                 }
                 fig
             });
-        div().flex().flex_wrap().gap_1().children(figs).into_any_element()
+        let row = div().mt(t::S_1).flex().flex_wrap().gap(t::S_1).children(figs);
+        row.when(grid, |d| d.max_w(u(TILE.0 * 2. + 4.))).into_any_element()
     }
 
     #[allow(clippy::many_single_char_names)] // pics.ts names: p, s, w, h
@@ -467,10 +519,11 @@ impl Rich {
         let natural = size_of(image);
         let (bw, bh) = fit_box((natural.width, natural.height), grid);
         let picture = img(gpui::ImageSource::Render(image.clone()))
-            .w(px(bw))
-            .h(px(bh))
+            .w(u(bw))
+            .h(u(bh))
             .object_fit(if grid { ObjectFit::Cover } else { ObjectFit::Contain })
-            .rounded_md();
+            .rounded(t::R_MD)
+            .bg(rgb(pal().panel));
         let label = if !p.name.is_empty() {
             p.name.clone()
         } else if p.q.is_empty() {
@@ -515,33 +568,42 @@ impl Rich {
         if let Some(t) = thumb {
             self.want(t, cx);
         }
+        let p_ = pal();
+        let site_line = div().text_size(t::FS_XS).text_color(rgb(p_.muted)).child(site);
+        let group = SharedString::from(format!("card-{key}"));
         let mut card = div()
             .id(ElementId::Name(format!("card-{key}").into()))
+            .group(group.clone())
             .role(Role::Link)
             .aria_label(title.clone())
             .cursor_pointer()
+            .mt(t::S_1)
             .flex()
             .flex_col()
-            .gap_1()
-            .max_w(gpui::rems(432. / 16.))
-            .p_2()
-            .rounded_md()
-            .bg(rgb(pal().deep))
+            .gap(u(2.))
+            .max_w(u(432.))
+            .px(t::S_3)
+            .pt(t::S_2)
+            .pb(u(10.))
+            .rounded(t::R_XS)
+            .bg(rgb(p_.panel))
+            .border_1()
             .border_l_4()
             .border_color(rgb(color))
-            .child(
-                div()
-                    .text_size(gpui::rems(12. / 16.))
-                    .text_color(rgb(pal().muted))
-                    .child(site),
-            );
+            .child(site_line);
         if let Some(a) = &p.author {
-            card = card.child(div().text_size(gpui::rems(12. / 16.)).child(a.clone()));
+            card = card.child(
+                div()
+                    .text_size(t::FS_SM)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(a.clone()),
+            );
         }
         card = card.child(
             div()
-                .text_color(rgb(pal().accent))
+                .text_color(rgb(p_.link))
                 .font_weight(FontWeight::SEMIBOLD)
+                .group_hover(group, gpui::Styled::underline)
                 .child(title),
         );
         if let Some(Load::Ready(image)) = thumb.and_then(|t| self.images.get(t)) {
@@ -549,13 +611,19 @@ impl Rich {
             let (w, h) = fit_box((s.width, s.height), false);
             card = card.child(
                 img(gpui::ImageSource::Render(image.clone()))
-                    .w(px(w))
-                    .h(px(h))
-                    .rounded_md(),
+                    .mt(u(6.))
+                    .w(u(w))
+                    .h(u(h))
+                    .rounded(t::R_XS),
             );
         }
         Some(card.on_click(move |_, _, cx| open_link(&link, cx)).into_any_element())
     }
+}
+
+/// Digits of one width (`font-variant-numeric: tabular-nums`).
+pub(crate) fn tabular() -> gpui::FontFeatures {
+    gpui::FontFeatures::new(gpui::FontFeatureTag::new(*b"tnum").map(|t| (t, 1)))
 }
 
 /// Per message: which text element and which spoiler this is (their ids and the revealed set count on them).
@@ -572,78 +640,13 @@ impl Counter {
     }
 }
 
-/// A size `natural` scaled to fit the picture's box (never up), or a grid's square.
+/// A size `natural` scaled to fit the picture's box (never up), or a grid's cell (CSS px).
 fn fit_box((w, h): (f32, f32), grid: bool) -> (f32, f32) {
     if grid {
-        return (TILE, TILE);
+        return TILE;
     }
     let s = (ONE.0 / w).min(ONE.1 / h).min(1.);
     (w * s, h * s)
-}
-
-fn shimmer((w, h): (f32, f32)) -> AnyElement {
-    div()
-        .w(px(w))
-        .h(px(h))
-        .rounded_md()
-        .bg(rgba(0xffff_ff10))
-        .into_any_element()
-}
-
-/// A picture that didn't load: the image-off mark and its site.
-fn off(host: &str, grid: bool, id: ElementId) -> AnyElement {
-    let (w, h) = if grid { (TILE, TILE) } else { (200., 80.) };
-    let site = if host.is_empty() {
-        "Couldn't load".to_string()
-    } else {
-        host.to_string()
-    };
-    div()
-        .id(id)
-        .w(px(w))
-        .h(px(h))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap_1()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(pal().row))
-        .text_color(rgb(pal().muted))
-        .role(Role::Image)
-        .aria_label("The picture didn't load")
-        .child(crate::widgets::icon("ban", 20., rgb(pal().muted)))
-        .child(div().text_size(gpui::rems(12. / 16.)).child(site))
-        .into_any_element()
-}
-
-fn caption(s: &str) -> AnyElement {
-    div()
-        .text_size(gpui::rems(12. / 16.))
-        .text_color(rgb(pal().muted))
-        .child(s.to_string())
-        .into_any_element()
-}
-
-/// highlight.rs's classes, today's dark colours (style.css `.tok-*`).
-fn token_style(class: &str) -> Option<HighlightStyle> {
-    let (c, italic) = match class {
-        "keyword" => (0x00ff_7b72, false),
-        "string" => (0x00a5_d6ff, false),
-        "number" | "meta" => (0x0079_c0ff, false),
-        "comment" => (0x008b_949e, true),
-        "fn" => (0x00d2_a8ff, false),
-        "type" => (0x00ff_a657, false),
-        "attr" | "add" => (0x007e_e787, false),
-        "del" => (0x00ff_a198, false),
-        _ => return None,
-    };
-    Some(HighlightStyle {
-        color: Some(rgb(c).into()),
-        font_style: italic.then_some(FontStyle::Italic),
-        ..HighlightStyle::default()
-    })
 }
 
 /// How a run looks: the marks around it.
@@ -665,6 +668,8 @@ struct Look {
 /// Inline spans flattened to one string with its runs.
 /// `Flat::emoji`'s key for a voice channel's speaker icon (not a `:name:`).
 const VOICE_ICON: &str = "icon:volume-2";
+/// What pads inline code (see [`Flat::push`]).
+const PAD: &str = "\u{202f}";
 
 #[derive(Default)]
 struct Flat {
@@ -679,10 +684,13 @@ struct Flat {
 
 impl Flat {
     fn push(&mut self, s: &str, look: Look) -> Range<usize> {
-        let r = self.text.len()..self.text.len() + s.len();
         if s.is_empty() {
-            return r;
+            return self.text.len()..self.text.len();
         }
+        // inline code is padded: a narrow no-break space each side, under its chip
+        let pad = if look.code { PAD } else { "" };
+        self.text.push_str(pad);
+        let r = self.text.len()..self.text.len() + s.len();
         self.text.push_str(s);
         if look != Look::default() {
             self.runs.push((r.clone(), style_of(look)));
@@ -690,6 +698,7 @@ impl Flat {
         if look.code {
             self.mono.push(r.clone());
         }
+        self.text.push_str(pad);
         r
     }
 
@@ -793,14 +802,18 @@ fn style_of(l: Look) -> HighlightStyle {
     if l.link {
         s.color = Some(rgb(pal().link).into());
     }
-    if let Some(me) = l.mention {
-        s.color = Some(rgb(if me { pal().focus } else { pal().accent }).into());
-        s.background_color = Some(rgba(if me { 0xf9e2_af30 } else { 0x89b4_fa30 }).into());
+    if l.mention.is_some() {
+        let p = pal();
+        s.color = Some(rgb(if p.light() { p.accent_text } else { p.mention_text }).into());
+        s.font_weight = Some(FontWeight::SEMIBOLD);
+        s.background_color = Some(rgba(0x5865_f24d).into());
     }
     if l.hidden {
-        // the same colour on both: a solid bar until it's clicked
-        s.color = Some(rgb(pal().row).into());
-        s.background_color = Some(rgb(pal().row).into());
+        let bar = rgb(pal().secondary);
+        // the letters in the bar's own colour (a clear colour would leave them as they were)
+        s.color = Some(bar.into());
+        s.background_color = Some(bar.into());
+        s.underline = None;
     }
     s
 }
@@ -1012,15 +1025,15 @@ mod tests {
     #[test]
     fn runs_cover_the_marks_and_links_are_clickable() {
         let f = flat_of("a **b** `c` [site](https://x.io) @Ann", &|_| false);
-        assert_eq!(f.text, "a b c site @Ann");
-        assert_eq!(f.links, vec![(6..10, Target::Web("https://x.io".into()))]);
-        assert_eq!(f.mono, vec![4..5]);
+        assert_eq!(f.text, "a b \u{202f}c\u{202f} site @Ann");
+        assert_eq!(f.links, vec![(12..16, Target::Web("https://x.io".into()))]);
+        assert_eq!(f.mono, vec![7..8]);
         let bold = f.runs.iter().find(|(r, _)| *r == (2..3)).unwrap();
         assert_eq!(bold.1.font_weight, Some(FontWeight::BOLD));
         assert!(
             f.runs
                 .iter()
-                .any(|(r, s)| *r == (11..15) && s.background_color.is_some()),
+                .any(|(r, s)| *r == (17..21) && s.background_color.is_some()),
             "a mention chip"
         );
         // runs never overlap and are in order (GPUI's highlights need that)
@@ -1039,8 +1052,8 @@ mod tests {
 
     #[test]
     fn pictures_fit_their_box_never_upscaled() {
-        assert_eq!(fit_box((800., 300.), false), (400., 150.));
+        assert_eq!(fit_box((640., 300.), false), (320., 150.));
         assert_eq!(fit_box((100., 50.), false), (100., 50.));
-        assert_eq!(fit_box((10., 1000.), true), (TILE, TILE));
+        assert_eq!(fit_box((10., 1000.), true), TILE);
     }
 }

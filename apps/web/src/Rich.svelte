@@ -5,6 +5,7 @@
   import { core, formatMessage } from './core.svelte.js';
   import { ui } from './page.svelte.js';
   import Linked from './Linked.svelte';
+  import Icon from './Icon.svelte';
   import Rich from './Rich.svelte';
 
   let { text, blocks = null } = $props();
@@ -65,26 +66,35 @@
     </svelte:element>
   {:else if b.t === 'code'}
     <div class="code-block">
-      <div class="code-head"><span>{b.c.lang}</span><button type="button" class="link" onclick={() => copy(b.c.code)}>Copy</button></div>
+      <div class="code-head"><span>{b.c.lang}</span><button type="button" class="code-copy" title="Copy" aria-label="Copy" onclick={() => copy(b.c.code)}><Icon name="copy" /></button></div>
       <pre class="code"><code>{b.c.code}</code></pre>
     </div>
   {/if}
 {/each}
 
 <style>
+  /* today's text blocks (renderer/style.css: code, .code-block, blockquote, .spoiler, .mention) */
   .para, .head { margin: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .head { font-size: 1.1em; }
   ul, ol { margin: 2px 0; padding-left: 24px; }
-  code { font-family: ui-monospace, Menlo, monospace; font-size: 0.9em; background: var(--bg-2, #2b2d31); padding: 1px 4px; border-radius: 4px; }
-  .code { margin: 2px 0; padding: 8px; overflow-x: auto; background: var(--bg-2, #2b2d31); border-radius: 6px; max-width: 100%; }
-  .code code { padding: 0; background: none; }
-  .code-head { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
-  .spoiler { background: var(--muted); color: transparent; border-radius: 4px; cursor: pointer; }
+  ul { list-style: disc; } ol { list-style: decimal; }
+  blockquote { margin: 2px 0; padding: 0 0 0 var(--s-3); box-shadow: inset 4px 0 var(--secondary); border-radius: var(--r-2xs); }
+  code { font-family: var(--mono); font-size: .9em; background: var(--bg-3); padding: 1px 4px; border-radius: var(--r-xs); }
+  .code-block { margin: 4px 0; border: 1px solid var(--well); border-radius: var(--r-md); background: var(--bg-3); max-width: 100%; overflow: hidden; }
+  .code-head { display: flex; justify-content: space-between; align-items: center; padding: 2px 2px 2px 10px; font-size: var(--fs-xs); color: var(--muted); border-bottom: 1px solid var(--well); }
+  .code-copy { display: grid; place-items: center; width: 28px; height: 28px; min-height: 0; padding: 0; background: none; color: var(--muted); }
+  .code-copy:hover { background: var(--line-2); color: var(--text); filter: none; }
+  .code-copy :global(svg) { width: 16px; height: 16px; }
+  @media (pointer: coarse) { .code-copy { width: 44px; height: 44px; } }
+  .code { margin: 2px 0; padding: var(--s-2) 10px; overflow-x: auto; background: var(--bg-3); border-radius: var(--r-md); max-width: 100%; }
+  .code-block .code { margin: 0; border-radius: 0; }
+  .code code { padding: 0; background: none; font: var(--fs-md)/var(--lh-read) var(--mono); }
+  .spoiler { background: var(--secondary); color: transparent; border-radius: var(--r-xs); cursor: pointer; }
   .spoiler :global(*) { color: transparent; }
-  .spoiler:global(.open), .spoiler:global(.open) :global(*) { background: none; color: inherit; }
-  .mention { background: rgba(88, 101, 242, 0.25); border-radius: 4px; padding: 0 3px; }
-  .mention.me { background: rgba(250, 166, 26, 0.3); }
+  .spoiler:global(.open), .spoiler:global(.open) :global(*) { background: var(--line); color: inherit; }
+  .mention { background: rgba(88, 101, 242, .3); color: var(--mention-text); border-radius: var(--r-xs); padding: 0 2px; font-weight: 600; }
+  :global([data-scheme="light"]) .mention { color: var(--accent-text); }
   .emoji { height: 1.4em; width: 1.4em; vertical-align: -0.3em; }
-  .chip-note { color: var(--muted); font-size: 12px; }
-  a { color: var(--link, #00a8fc); }
+  .chip-note { color: var(--muted); font-size: var(--fs-sm); }
+  a { color: var(--link); }
 </style>

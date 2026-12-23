@@ -14,6 +14,8 @@ macro_rules! icons {
 }
 
 icons!(
+    "arrow-down",
+    "image-off",
     "arrow-left",
     "arrow-right-to-line",
     "audio-lines",
@@ -92,6 +94,11 @@ icons!(
     "video",
     "video-off",
     "users",
+    "user-plus",
+    "phone",
+    "message-circle",
+    "calendar",
+    "caret-down",
     "volume-2",
     "volume-x",
     "x",

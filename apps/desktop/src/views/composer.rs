@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Point, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, WeakEntity, Window, div, rgb,
+    Point, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, rgb,
 };
 use pf_core::chat::compose::{self, Edit, Mark, Marks};
 use pf_core::chat::drafts::{Drafts, Recall, down_moves, right_edits, slow_down_restores, up_recalls};
@@ -19,8 +20,11 @@ use super::people::now_ms;
 use super::rich::Rich;
 use super::{Shell, pal};
 use crate::widgets::button::face_btn;
+use crate::widgets::motion::{Presence, T_2};
+use crate::widgets::tokens::{self as t, u};
 use crate::widgets::{Editor, MenuItem, TextInput};
 use crate::widgets::{EmojiGrid, emoji_grid};
+use crate::widgets::{Enter, Motion as _};
 
 mod pop;
 
@@ -70,7 +74,7 @@ pub(super) struct Compose {
     file: PathBuf,
     /// ↑ recall, while the box shows one of your messages.
     recall: Option<Recall>,
-    picker: Option<Picker>,
+    picker: Presence<Picker>,
     link: Option<LinkAsk>,
     /// The last text sent and when: a "Slow down" refusal puts it back.
     last_sent: Option<(String, Instant)>,
@@ -96,11 +100,18 @@ impl Compose {
             drafts,
             file,
             recall: None,
-            picker: None,
+            picker: Presence::default(),
             link: None,
             last_sent: None,
             rich,
         }
+    }
+}
+
+impl Compose {
+    /// The key of the message ↑ has in the box, lit in the list.
+    pub(super) fn recalled(&self) -> Option<String> {
+        self.recall.as_ref().map(|r| r.current().key.clone())
     }
 }
 
@@ -485,28 +496,33 @@ impl Shell {
                 })
         });
         window.focus(&search.focus_handle(cx), cx);
-        self.compose.picker = Some(Picker {
+        let picker = Picker {
             to: react.map_or(PickFor::Insert(into), PickFor::React),
             search,
             tab: 0,
-        });
+        };
+        self.compose.picker.set(Some(picker), cx);
         cx.notify();
     }
 
     fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(p) = self.compose.picker.take() {
+        if let Some(p) = self.compose.picker.open() {
             let into = match p.to {
                 PickFor::Insert(into) => into,
                 PickFor::React(_) => Which::Message,
             };
+            self.compose.picker.set(None, cx);
             window.focus(&self.editor(into).focus_handle(cx), cx);
             cx.notify();
         }
     }
 
     pub(super) fn pick_emoji(&mut self, e: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.compose.picker.take() else { return };
-        let into = match p.to {
+        let Some(to) = self.compose.picker.open().map(|p| p.to.clone()) else {
+            return;
+        };
+        self.compose.picker.set(None, cx);
+        let into = match to {
             PickFor::Insert(into) => {
                 self.editor(into).update(cx, |ed, cx| ed.insert(e, window, cx));
                 into
@@ -532,7 +548,7 @@ impl Shell {
     }
 
     fn render_emoji_picker(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let p = self.compose.picker.as_ref()?;
+        let (p, closing) = self.compose.picker.get(cx)?;
         let room = self.room_emoji();
         let rich = self.compose.rich.clone();
         let (tabbed, chosen) = (cx.weak_entity(), cx.weak_entity());
@@ -545,7 +561,7 @@ impl Shell {
             on_tab: Rc::new(move |i, _, cx| {
                 tabbed
                     .update(cx, |s, cx| {
-                        if let Some(p) = &mut s.compose.picker {
+                        if let Some(p) = s.compose.picker.open_mut() {
                             p.tab = i;
                         }
                         cx.notify();
@@ -571,27 +587,34 @@ impl Shell {
                 .absolute()
                 .bottom_full()
                 .right_0()
-                .w(gpui::rems(340. / 16.))
-                .p_2()
+                .mb(t::S_2)
+                .w(u(420.))
+                .max_w_full()
+                .p(t::S_3)
                 .flex()
                 .flex_col()
-                .gap_1()
-                .rounded(gpui::rems(8. / 16.))
-                .bg(rgb(pal().panel))
-                .occlude()
-                // stopped here, so a click on the button that opened it closes it rather than opening it again
-                .on_mouse_down_out(cx.listener(|s, _, w, cx| {
-                    s.close_picker(w, cx);
-                    cx.stop_propagation();
-                }))
-                .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| {
-                    if e.keystroke.key == "escape" {
-                        s.close_picker(w, cx);
-                        cx.stop_propagation();
-                    }
-                }))
+                .gap(t::S_2)
+                .rounded(t::R_LG)
+                .bg(rgb(pal().bg))
+                .shadow(t::elev_2())
+                .when(!closing, |d| {
+                    d.occlude()
+                        // stopped here, so a click on the button that opened it closes it rather than opening it again
+                        .on_mouse_down_out(cx.listener(|s, _, w, cx| {
+                            s.close_picker(w, cx);
+                            cx.stop_propagation();
+                        }))
+                        .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| {
+                            if e.keystroke.key == "escape" {
+                                s.close_picker(w, cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                })
                 .child(search)
                 .child(grid)
+                .enter(Enter::RISE, T_2)
+                .leaving(closing)
                 .into_any_element(),
         )
     }
@@ -602,11 +625,7 @@ impl Shell {
         let p = super::pal();
         let recording = self.riff_recording();
         let mic = box_btn("riff-btn", "Record a riff", recording)
-            .child(crate::widgets::icon(
-                "mic",
-                20.,
-                rgb(if recording { p.text } else { p.muted }),
-            ))
+            .child(box_icon("mic", if recording { p.red } else { p.muted }))
             .on_click(cx.listener(|s, _, _, cx| s.riff_button(cx)));
         // today: shown while you have commands of your own to run (an admin, or the room has none)
         let cmds = (self.am_admin() || !self.people.members.iter().any(|p| p.admin)).then(|| {
@@ -623,12 +642,12 @@ impl Shell {
         let hint =
             (self.chat.channels.get(self.channel)).map_or_else(|| "Message".into(), |c| format!("Message #{}", c.name));
         self.message.update(cx, |e, _| e.set_placeholder(hint));
-        let boxed = Self::box_keys(div().flex_1().min_w(gpui::rems(10.)).relative(), cx)
-            .child(self.message.clone())
-            .children(self.render_pop(cx));
+        let boxed = Self::box_keys(div().flex_1().min_w(gpui::rems(10.)), cx).child(self.message.clone());
         let mut buttons = self.box_buttons(Which::Message, cx);
+        if let Some(cmds) = cmds {
+            buttons.insert(1, cmds.into_any_element());
+        }
         buttons.push(mic.into_any_element());
-        buttons.extend(cmds.map(IntoElement::into_any_element));
         col.extend(self.boxed(Which::Message, boxed, buttons, window, cx));
         col
     }
@@ -652,10 +671,13 @@ impl Shell {
     fn box_buttons(&mut self, which: Which, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let p = super::pal();
         let clip = box_btn("file-btn", "Send a file", false)
-            .child(crate::widgets::icon("paperclip", 20., rgb(p.muted)))
+            .child(box_icon("paperclip", p.muted))
             .on_click(cx.listener(|s, _, _, cx| s.pick_files(cx)));
+        // words, not icons: quieter than the icons until hovered
         let gif = box_btn("gif-btn", "GIF", false)
             .font_weight(gpui::FontWeight::BOLD)
+            .text_size(t::FS_SM)
+            .text_color(rgb(if p.light() { p.muted } else { p.muted_2 }))
             .child("GIF")
             .on_click(cx.listener(|s, _, w, cx| s.gif_dialog(false, w, cx)));
         let aa = box_btn("aa", "Formatting", self.compose.bar)
@@ -666,10 +688,10 @@ impl Shell {
                 w.focus(&s.editor(which).focus_handle(cx), cx);
                 cx.notify();
             }));
-        let smiley = box_btn("emoji-btn", "Emoji", self.compose.picker.is_some())
-            .child(crate::widgets::icon("smile", 20., rgb(p.muted)))
+        let smiley = box_btn("emoji-btn", "Emoji", self.compose.picker.open().is_some())
+            .child(box_icon("smile", p.muted))
             .on_click(cx.listener(|s, _, w, cx| {
-                if s.compose.picker.is_some() {
+                if s.compose.picker.open().is_some() {
                     s.close_picker(w, cx);
                 } else {
                     s.open_picker(None, w, cx);
@@ -696,28 +718,44 @@ impl Shell {
         let ed = self.editor(which);
         let bar = self.compose.bar.then(|| {
             let active = ed.read(cx).active();
-            format_bar("format-bar", &ed, active).into_any_element()
+            format_bar("format-bar", &ed, active, false).into_any_element()
         });
         let picker = self.render_emoji_picker(cx);
-        // today's .composer: the width of the column
+        let pop = (which == Which::Message).then(|| self.render_pop(cx)).flatten();
+        // a quiet edge when the pointer put you there (it nearly always has the focus); the keyboard gets the ring
+        let edge = if !ed.focus_handle(cx).contains_focused(window, cx) {
+            gpui::transparent_black()
+        } else if window.last_input_was_keyboard() {
+            rgb(p.focus).into()
+        } else {
+            gpui::rgba(p.line_2).into()
+        };
+        // today's .composer: the width of the column; square on top under the reply or riff bar
+        let joined = which == Which::Message && (self.reply.is_some() || self.riff_unsent());
         let field = Self::drop_target(div(), cx)
             .relative()
             .w_full()
             .flex()
             .flex_wrap()
             .items_end()
-            .gap(gpui::rems(2. / 16.))
-            .pr(gpui::rems(6. / 16.))
-            .rounded(gpui::rems(8. / 16.))
-            .border_2()
-            .border_color(if ed.focus_handle(cx).contains_focused(window, cx) {
-                rgb(p.focus).into()
-            } else {
-                gpui::transparent_black()
-            })
+            .gap(u(2.))
+            .pr(u(6.))
+            .rounded(t::R_MD)
+            .when(joined, |d| d.rounded_t(u(0.)))
             .bg(rgb(p.input))
             .child(boxed)
             .children(buttons)
+            // the ring is an overlay: it takes no room
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(t::R_MD)
+                    .when(joined, |d| d.rounded_t(u(0.)))
+                    .border_1()
+                    .border_color(edge),
+            )
+            .children(pop)
             .children(picker);
         bar.into_iter().chain([field.into_any_element()]).collect()
     }
@@ -727,10 +765,17 @@ impl Shell {
 fn box_btn(id: &'static str, label: &'static str, on: bool) -> crate::widgets::motion::Eased {
     face_btn(SharedString::from(format!("fmt-{id}")), label, on)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .group("box-btn")
         .w_auto()
-        .min_w(gpui::rems(32. / 16.))
-        .my(gpui::rems(6. / 16.))
-        .px(gpui::rems(6. / 16.))
+        .min_w(t::CTL_MD)
+        .my(u(6.))
+        .px(u(6.))
+}
+
+/// A box button's icon: the text colour with the pointer on the button.
+fn box_icon(name: &'static str, color: u32) -> gpui::Svg {
+    let text = super::pal().text;
+    crate::widgets::icon(name, 20., rgb(color)).group_hover("box-btn", move |s| s.text_color(rgb(text)))
 }
 
 /// The Aa bar's toggles, every mark on the surface: (mark, label, what it shows, shortcut).
@@ -765,17 +810,28 @@ fn format(ed: &Entity<Editor>, mark: Mark, window: &mut Window, cx: &mut App) {
     window.focus(&ed.focus_handle(cx), cx);
 }
 
-/// The Aa bar over a box: every mark a toggle, pressed where the caret is.
-pub(super) fn format_bar(id: &'static str, ed: &Entity<Editor>, active: Marks) -> gpui::Stateful<gpui::Div> {
+/// Today's `.rich-bar`: its own raised strip over the message box, or (`inside`) a quiet one under an edit box.
+pub(super) fn format_bar(
+    id: &'static str,
+    ed: &Entity<Editor>,
+    active: Marks,
+    inside: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let p = pal();
     let mut bar = div()
         .id(id)
         .role(Role::Toolbar)
         .aria_label("Formatting")
         .flex()
         .flex_wrap()
-        .gap_0p5()
-        .px_1()
-        .bg(rgb(pal().panel));
+        .gap(u(2.))
+        .p(t::S_1)
+        .rounded(t::R_MD);
+    bar = if inside {
+        bar.mt(t::S_1).bg(gpui::rgba(p.wash_1))
+    } else {
+        bar.mb(t::S_1).bg(rgb(p.raised)).shadow(t::elev_1())
+    };
     for (mark, label, face, k) in BAR {
         let ed = ed.clone();
         bar = bar.child(
@@ -790,15 +846,29 @@ pub(super) fn format_bar(id: &'static str, ed: &Entity<Editor>, active: Marks) -
 /// A small toggle button: one fixed name, its pressed state on the surface. `face` is its text, or an icon's name.
 fn tool(id: &'static str, label: &'static str, face: &'static str, on: bool) -> crate::widgets::motion::Eased {
     let p = pal();
+    let tint = |alpha: u32| gpui::rgba((p.accent << 8) | alpha);
     let b = face_btn(SharedString::from(format!("fmt-{id}")), label, on)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .w_auto()
-        .h(gpui::rems(24. / 16.))
-        .min_w(gpui::rems(24. / 16.))
-        .px_2()
-        .text_color(rgb(p.text));
+        .h(u(32.))
+        .min_w(u(32.))
+        .px(t::S_1)
+        .border_1()
+        .border_color(if on { tint(0x99) } else { gpui::rgba(0) })
+        .when(on, |d| d.bg(tint(0x38)))
+        .text_color(rgb(if on { p.text } else { p.text_2 }));
+    // the letter looks like what it does
+    let b = match face {
+        "B" => b.font_weight(gpui::FontWeight::BOLD),
+        "I" => b.italic(),
+        "U" => b.underline(),
+        "S" => b.line_through(),
+        _ => b,
+    };
     match face {
-        "list" | "quote" | "eye-off" => b.child(crate::widgets::icon(face, 14., rgb(p.text))),
+        "list" | "quote" | "eye-off" => {
+            b.child(crate::widgets::icon(face, 18., rgb(if on { p.text } else { p.text_2 })))
+        }
         _ => b.child(face),
     }
 }

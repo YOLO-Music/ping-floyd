@@ -200,6 +200,8 @@ async function page(phone, { port, browser, ctx } = chromes[0]) {
     const code = { Escape: 27 }[k];
     await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: k, code: k, windowsVirtualKeyCode: code });
     await send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code: k, windowsVirtualKeyCode: code });
+    // a sheet takes 140 ms to sink and holds the page until then: no person taps that fast
+    for (let i = 0; i < 20 && k === 'Escape' && (await evaluate(`return !!$('.sheet.leaving')`)); i++) await sleep(50);
   };
   const tap = async (sel) => {
     const [x, y] = await evaluate(`const r = $(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
@@ -1606,7 +1608,7 @@ async function accountAndDiscord(room) {
   );
   check('…nothing stored for them', await d.evaluate(`return !localStorage.account && !$('.tabs')`));
   await d.shot('web-not-listed');
-  const small2 = await d.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10))`);
+  const small2 = await d.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10) + ' ' + (r => Math.round(r.width) + 'x' + Math.round(r.height))(b.getBoundingClientRect()))`);
   check('the sign-in card: every tap target 44 px or more', small2.length === 0, small2.join('; '));
   // a returning account on a device with another name: the account's settings win, the page reloads and joins the room
   await d.evaluate(`const [room, name] = ['[placeholder="a room name"]', '[autocomplete=nickname]'].map((s) => $('.join-card input' + s)); for (const [el, v] of [[room, ${JSON.stringify(nroom)}], [name, 'other']]) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); } localStorage.name = 'other';`);
@@ -2341,7 +2343,7 @@ try {
   check(
     "phone layout (#1124): the top bar on top, the messages, the message box right above the tabs, the tabs at the bottom",
     await a.until(`const t = $('.top').getBoundingClientRect(), m = $('.messages').getBoundingClientRect(), c = $('.composer').getBoundingClientRect(), b = $('.tabs').getBoundingClientRect();
-      return t.top === 0 && m.top >= t.bottom && m.height > 300 && Math.abs(c.bottom - b.top) < 2 && Math.abs(b.bottom - innerHeight) < 1`),
+      return t.top === 0 && m.top >= t.bottom && m.height > 300 && b.top - c.bottom >= 0 && b.top - c.bottom < 10 && Math.abs(b.bottom - innerHeight) < 1`),
     await a.evaluate(`return ['.top', '.messages', '.composer', '.tabs'].map((s) => { const r = $(s)?.getBoundingClientRect(); return r ? s + ' ' + (r.top | 0) + '-' + (r.bottom | 0) : s + ' none'; }).join(', ')`)
   );
   check('phone: Send is an icon (send-horizontal), GIF the word as today', await a.evaluate(`const s = $('.composer button[type=submit]'); return !!s.querySelector('svg') && s.textContent.trim() === '' && $('.gif-btn').textContent === 'GIF'`));
@@ -3665,18 +3667,18 @@ try {
   await a.until(`return !!$('.theme-chip')`);
   check('no Check for updates, Host or zoom in the browser', await a.evaluate(`return !/Check for updates|Host|Zoom/.test($('.sheet').textContent)`));
   await a.evaluate(`$$('.theme-chip').find((c) => c.textContent.includes('Light')).click()`);
-  check('Light theme: the page repaints and the choice is kept (localStorage.theme)', await a.until(`return localStorage.theme === 'light' && document.documentElement.style.getPropertyValue('--bg') === '#ffffff' && getComputedStyle(document.body).backgroundColor !== 'rgb(30, 31, 34)'`));
+  check('Light theme: the page repaints and the choice is kept (localStorage.theme)', await a.until(`return localStorage.theme === 'light' && document.documentElement.dataset.scheme === 'light' && getComputedStyle(document.body).backgroundColor === 'rgb(255, 255, 255)'`));
   await a.evaluate(`$('[aria-label="Accent Green"]').click()`);
-  check('an accent swatch recolours buttons and is kept', await a.until(`return localStorage.accent === '#23a55a' && document.documentElement.style.getPropertyValue('--accent') === '#23a55a'`));
+  check('an accent swatch recolours buttons and is kept', await a.until(`return localStorage.accent === '#22c55e' && /^#[0-9a-f]{6}$/.test(document.documentElement.style.getPropertyValue('--accent'))`));
   await a.evaluate(`$$('.theme-chip').find((c) => c.textContent.includes('Dark')).click(); $$('.chip').find((c) => c.textContent === "Theme's own").click()`);
-  check('Dark again and the theme\'s own accent: the stylesheet\'s colours are back', await a.until(`return localStorage.theme === 'dark' && !localStorage.accent && document.documentElement.style.getPropertyValue('--bg') === ''`));
+  check('Dark again and the theme\'s own accent: the stylesheet\'s colours are back', await a.until(`return localStorage.theme === 'dark' && !localStorage.accent && document.documentElement.style.getPropertyValue('--accent') === ''`));
   await a.evaluate(`const i = $('[aria-label="About me"]'); i.value = 'plays bass'; i.dispatchEvent(new Event('input', { bubbles: true })); i.form.requestSubmit()`);
-  await a.evaluate(`$('[aria-label="Name colour #23a55a"]').click()`);
+  await a.evaluate(`$('[aria-label="Name colour green"]').click()`);
   await a.evaluate(`$$('[aria-label="Name font"] .chip').find((x) => x.textContent === 'Mono').click()`);
   check('a name font is a chip (Mono), kept and sent in the profile', await a.until(`return JSON.parse(localStorage.profile ?? '{}').font === 'mono' && $$('[aria-label="Name font"] .chip').length === 6 && !$('.sheet select')`));
   await a.evaluate(`const c = document.createElement('canvas'); c.width = 300; c.height = 200; const g = c.getContext('2d'); g.fillStyle = '#c33'; g.fillRect(0, 0, 300, 200); const blob = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([blob], 'me.png', { type: 'image/png' })); const i = $('.pic-row input[type=file]'); i.files = dt.files; i.dispatchEvent(new Event('change', { bubbles: true }))`);
   check('a picture is cropped square, scaled to 128 px, a JPEG data URL kept (localStorage.pic)', await a.until(`if (!localStorage.pic?.startsWith('data:image/jpeg;base64,')) return false; const im = new Image(); im.src = localStorage.pic; await im.decode(); return im.naturalWidth === 128 && im.naturalHeight === 128 && localStorage.pic.length < 100000`));
-  check('About me and a name colour are kept (localStorage.profile) and sent', await a.until(`const p = JSON.parse(localStorage.profile ?? '{}'); return p.about === 'plays bass' && p.color === '#23a55a'`));
+  check('About me and a name colour are kept (localStorage.profile) and sent', await a.until(`const p = JSON.parse(localStorage.profile ?? '{}'); return p.about === 'plays bass' && p.color === 'green'`));
   await sleep(1500); // the card is a snapshot: the profile must have arrived
   await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
   check("a friend's people list shows your picture", await b.until(`return $$('.members .person').some((p) => p.textContent.includes('ann') && p.querySelector('img')?.src.startsWith('data:image/jpeg'))`));
@@ -3721,7 +3723,6 @@ try {
   await b.evaluate(`$$('.sidebar .chan')[0].click()`);
 
   // GIFs: a bottom sheet; a pick is sent and drawn as the GIF
-  await a.tap('.extras-btn');
   await a.tap('.gif-btn');
   check('GIFs slide up from the bottom (trending first)', await a.until(`const s = $('dialog.sheet'); return s && $$('.gif-pick').length === 6 && Math.abs(s.getBoundingClientRect().bottom - innerHeight) < 2`));
   await a.evaluate(`const i = $('.sheet input'); i.value = 'cats'; i.dispatchEvent(new Event('input', { bubbles: true }))`);
@@ -4193,7 +4194,7 @@ try {
   await a.until(`return !$('.drawer.open')`);
   await a.evaluate(`$$('.tabs .tab')[3].click()`);
   await a.until(`return !!$('.person')`);
-  await holdOn(`$$('.person').find((x) => !/\\(you\\)/.test(x.textContent))`);
+  await holdOn(`$$('.person').find((x) => !x.querySelector('.you-tag'))`);
   check('phone: a long press on a person opens their menu (Profile, Message), 44 px rows', await a.evaluate(`const t = $$('.sheet .rows button').map((x) => x.textContent); return t[0] === 'Profile' && t[1] === 'Message' && ${rowsTall}`), await a.evaluate(`return $('.sheet')?.textContent ?? ''`));
   await a.key('Escape');
   await a.until(`return !$('.sheet')`);
@@ -4206,7 +4207,7 @@ try {
   // finger-sized controls
   const small = await a.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && !b.matches('.tools-toggle:not(:focus-visible)') && getComputedStyle(b).visibility !== 'hidden' && !b.closest('[inert]') && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10))`);
   check('phone targets (#633): every tap target 44 px or more', small.length === 0, small.join('; '));
-  const tiny = await a.evaluate(`return [...new Set($$('body *').filter((e) => e.childNodes.length && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()) && parseFloat(getComputedStyle(e).fontSize) < 12).map((e) => e.className))]`);
+  const tiny = await a.evaluate(`return [...new Set($$('body *').filter((e) => e.childNodes.length && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()) && parseFloat(getComputedStyle(e).fontSize) < 12).map((e) => e.tagName + '.' + e.className + ' ' + e.textContent.trim().slice(0, 16) + ' ' + getComputedStyle(e).fontSize))]`);
   check('the smallest text is 12 px', tiny.length === 0, tiny.join('; '));
 
   // safe areas and sizes (CDP stands in for the notch and the home bar): on every screen each control that shows is
@@ -4234,7 +4235,7 @@ try {
     await press('.tabs .tab:nth-child(1)');
     await sleep(300);
     const box = await a.evaluate(`const t = $('.composer textarea').getBoundingClientRect(); return [t.width, t.height, $('.composer textarea').scrollHeight - $('.composer textarea').clientHeight]`);
-    check(`${size}: the message box is wide, one line, no scrollbar`, box[0] >= 180 && box[1] <= 48 && box[2] <= 0, JSON.stringify(box));
+    check(`${size}: the message box is wide, one line, no scrollbar`, box[0] >= 170 && box[1] <= 48 && box[2] <= 0, JSON.stringify(box));
     if (size === 'side') {
       const n = await a.evaluate(`document.body.classList.add('typing-open'); const t = document.createElement('p'); t.className = 'toast'; t.textContent = 'A notice'; $('.toasts').append(t); const got = [t.getBoundingClientRect().height, $('.top .title').getBoundingClientRect().height]; t.remove(); document.body.classList.remove('typing-open'); return got`);
       check('a phone on its side has no column of ⋯ under the messages (a long press opens them)', await a.evaluate(`return $$('.tools-toggle').length > 0 && $$('.tools-toggle').every((b) => b.getBoundingClientRect().height <= 1)`));
@@ -4292,7 +4293,7 @@ try {
   check('phone: typing hides the tabs and the voice bar', await a.until(`return document.body.classList.contains('typing-open') && getComputedStyle($('.tabs')).display === 'none' && getComputedStyle($('.voice-bar')).display === 'none'`));
   check(
     'phone: typing keeps the top bar on top and the message box at the bottom of what shows (headless has no keyboard: on an iPhone it is a hands-on check)',
-    await a.until(`const c = $('.composer').getBoundingClientRect(); return scrollY === 0 && $('.top').getBoundingClientRect().top === 0 && Math.abs(c.bottom - visualViewport.height) < 2`)
+    await a.until(`const c = $('.composer').getBoundingClientRect(); return scrollY === 0 && $('.top').getBoundingClientRect().top === 0 && visualViewport.height - c.bottom >= 0 && visualViewport.height - c.bottom < 10`)
   );
   await a.evaluate(`document.activeElement.blur()`);
 

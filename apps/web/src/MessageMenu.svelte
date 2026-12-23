@@ -35,14 +35,14 @@
     {/if}
   {/if}
   <div class="rows">
-    {#if there && onreply}<button onclick={() => act(onreply)}>Reply</button>{/if}
-    <button onclick={() => act((m) => navigator.clipboard?.writeText(m.text))}>Copy text</button>
+    {#if there && onreply}<button onclick={() => act(onreply)}><Icon name="reply" />Reply</button>{/if}
+    <button onclick={() => act((m) => navigator.clipboard?.writeText(m.text))}><Icon name="copy" />Copy text</button>
     {#if there}
-      {#if onpin}<button onclick={() => act(onpin)}>{m.pinned ? 'Unpin' : 'Pin'}</button>{/if}
-      <button onclick={() => act(unread)}>Mark unread</button>
-      {#if onsave}<button onclick={() => act(onsave)}>{saved ? 'Remove from Saved' : 'Save for later'}</button>{/if}
-      {#if onedit}<button onclick={() => act(onedit)}>Edit</button>{/if}
-      {#if ondelete}<button class="danger" onclick={() => act(ondelete)}>Delete</button>{/if}
+      {#if onpin}<button onclick={() => act(onpin)}><Icon name="pin" />{m.pinned ? 'Unpin' : 'Pin'}</button>{/if}
+      <button onclick={() => act(unread)}><Icon name="message-square" />Mark unread</button>
+      {#if onsave}<button onclick={() => act(onsave)}><Icon name="bookmark" />{saved ? 'Remove from Saved' : 'Save for later'}</button>{/if}
+      {#if onedit}<button onclick={() => act(onedit)}><Icon name="pencil" />Edit</button>{/if}
+      {#if ondelete}<button class="danger" onclick={() => act(ondelete)}><Icon name="trash-2" />Delete</button>{/if}
     {/if}
   </div>
 </Sheet>
