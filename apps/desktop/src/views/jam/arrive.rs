@@ -33,13 +33,12 @@ impl Arrivals {
         let mut moving = HashMap::new();
         for key in shown {
             // no allocation for one seen before: this runs on every frame of playback
-            let born = match self.at.get(key) {
-                Some(born) => *born,
-                None => {
-                    let born = (!(first && quiet_first)).then_some(now);
-                    self.at.insert(key.to_owned(), born);
-                    born
-                }
+            let born = if let Some(born) = self.at.get(key) {
+                *born
+            } else {
+                let born = (!(first && quiet_first)).then_some(now);
+                self.at.insert(key.to_owned(), born);
+                born
             };
             if let Some(born) = born {
                 let x = now.duration_since(born).as_secs_f32() / dur.as_secs_f32();
