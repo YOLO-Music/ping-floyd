@@ -209,14 +209,10 @@ fn titled_row(label: &str, help: &str, info: Option<gpui::AnyElement>, weight: g
         }))
 }
 
-/// [`named`] with today's `.us-row` weight: the name is not bold.
-pub(super) fn named_plain(label: &str, help: &str) -> gpui::Div {
-    titled_row(label, help, None, gpui::FontWeight::NORMAL)
-}
-
 /// Today's `.ui-row`: the name and help on the left, the control on the right, under it when both don't fit.
 pub(super) fn row(label: &str, help: &str, control: impl IntoElement) -> gpui::Div {
-    beside(named_plain(label, help), control)
+    // today's `.us-row`: its name is not bold
+    beside(titled_row(label, help, None, gpui::FontWeight::NORMAL), control)
 }
 
 /// A row's words on the left, its control on the right (under them when both don't fit).

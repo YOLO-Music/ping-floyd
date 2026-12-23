@@ -628,7 +628,7 @@ impl Shell {
                         .flex()
                         .gap(t::S_3)
                         .child(div().mt(t::u(2.)).child(crate::widgets::icon("log-in", 20., rgb(p.link))))
-                        .child(div().flex_1().line_height(gpui::relative(t::LH_READ)).child(
+                        .child(div().flex_1().min_w(gpui::px(0.)).line_height(gpui::relative(t::LH_READ)).child(
                             "New: sign in with Discord or a password to keep your rooms and settings on every device. Optional.",
                         )),
                 )

@@ -756,7 +756,11 @@ fn row(label: &str, help: &str, control: impl gpui::IntoElement) -> gpui::Div {
         .items_center()
         .gap(t::S_3)
         .py(t::S_2)
-        .child(super::settings::named_plain(label, help).flex_1().min_w(gpui::px(0.)))
+        .child(
+            (div().flex_1().min_w(gpui::px(0.)).line_height(gpui::relative(t::LH_TIGHT)))
+                .child(div().text_size(t::FS_MD).child(label.to_string()))
+                .child(div().mt(t::u(2.)).text_size(t::FS_SM).text_color(rgb(pal().muted)).child(help.to_string())),
+        )
         .child(div().flex_none().child(control))
 }
 
