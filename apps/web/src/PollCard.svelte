@@ -17,7 +17,7 @@
       <span class="count">{o.who.length}</span>
     </button>
   {/each}
-  <small>{p.closed ? 'Poll closed' : p.ends ? `Closes ${new Date(p.ends).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : `${total} vote${total === 1 ? '' : 's'}`}</small>
+  <small>{total} vote{total === 1 ? '' : 's'}{p.closed ? ' · closed' : p.ends ? ` · closes ${new Date(p.ends).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}` : ''}</small>
 </div>
 
 <style>

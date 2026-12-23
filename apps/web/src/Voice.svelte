@@ -4,7 +4,8 @@
   // A friend's tile opens the quick popover: your own mix of them.
   import { tick } from 'svelte';
   import Avatar from './Avatar.svelte';
-  import { badgeOf } from './me.js';
+  import { badgeOf, nameOf } from './me.js';
+  import MicBadge from './MicBadge.svelte';
   import { fade } from 'svelte/transition';
   import { core, send, myVoice, camera, myCamera, cameraOf, switchCamera, phoneCamera, lossHint, linkStats } from './core.svelte.js';
   import { colorOf } from './pkg/pf_wasm.js';
@@ -73,11 +74,9 @@
   {#if m.isMe ? camera.on : core.room.call.cameras.includes(m.callId)}{@render video(m)}{:else}
   <Avatar class={core.room.call.speaking.includes(m.callId) ? 'speaking' : ''} name={m.name} pic={m.pic} presence={badgeOf(m.presence)} />
   {/if}
-  <span class="who">{m.name}{#if m.isMe}<span class="you">{' you'}</span>{/if}</span>
+  <span class="who"><span class="tile-name" {...nameOf(m.profile)}>{m.name}</span>{#if m.isMe}<span class="you">{' you'}</span>{/if}<MicBadge member={m} />{#if connecting(m)}<span class="state">Connecting…</span>{/if}</span>
   {#if !m.isMe}<Delay id={m.callId} />{/if}
   <LiveTag member={m} />
-  {#if connecting(m)}<span class="state">Connecting…</span>{/if}
-  {#if m.deafened}<span class="state">deafened</span>{:else if m.muted}<span class="state">muted</span>{/if}
   {#if !m.isMe && m.ears.muted}<span class="state">muted for you</span>{/if}
 {/snippet}
 
@@ -86,7 +85,7 @@
     <ShareStage />
     <ul class="grid" {@attach fit}>
       {#each inChannel(here) as m (m.id)}
-        <li class="tile" class:ghost={m.ghost || connecting(m)} style:--tc={colorOf(m.name, m.profile?.color)} transition:fade={{ duration: 200 }}>
+        <li class="tile" class:ghost={m.ghost || connecting(m)} style:--tc={colorOf(m.name)} transition:fade={{ duration: 200 }}>
           {#if m.isMe}
             <div class="tile-body">{@render face(m)}</div>
             {#if camera.on && phoneCamera}

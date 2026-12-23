@@ -44,7 +44,7 @@
                 <Avatar name={p.name} pic={p.pic} presence={off ? 'offline' : badgeOf(p.presence)} />
                 <span class="person-who">
                   <span class="who" {...off ? {} : nameOf(p.profile)}>{p.name}</span>
-                  {#if p.status && !off}<span class="status">{p.emoji ?? ''} {p.status}</span>{/if}
+                  {#if (p.status || p.emoji) && !off}<span class="status">{p.emoji ?? ''} {p.status}</span>{/if}
                 </span>
                 {#if p.isMe}<span class="you-tag">you</span>{/if}
                 {#if p.admin}<span class="tag-icon admin" role="img" aria-label="Admin" title="Admin"><Icon name="crown" /></span>{/if}

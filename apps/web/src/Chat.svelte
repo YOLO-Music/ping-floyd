@@ -525,16 +525,17 @@
         {#if m.reply}<blockquote class="reply-quote"><strong>{m.reply.name}</strong>{m.reply.text}</blockquote>{/if}
         {#if !row.cont}<Avatar class={m.reply ? 'msg-avatar replied' : 'msg-avatar'} name={m.name} pic={who?.pic} onclick={() => openCard(m.name)} />{/if}
         <div class="msg-head">
-          {#if who?.id != null && !ui.phone}<button type="button" class="who" {...nameOf(who.profile)} onclick={() => openCard(m.name)}>{m.name}</button>{:else}<span class="who" {...nameOf(who?.profile)}>{m.name}</span>{/if}
-          <time datetime={new Date(m.ts).toISOString()} title={new Date(m.ts).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' })}>{timeOf(m.ts)}</time>
-          {#if m.pinned}<span class="tag">pinned</span>{/if}
+          {#if who?.id != null && !ui.phone}<button type="button" class="who" {...nameOf(who.profile)} onclick={() => openCard(m.name)}>{m.name}</button>{:else}<span class="who" {...nameOf(who?.profile)}>{m.name}</span>{/if}<time datetime={new Date(m.ts).toISOString()} title={new Date(m.ts).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' })}>{timeOf(m.ts)}</time>
+          {#if m.edited && !row.cont}<span class="edited">(edited)</span>{/if}
+          {#if m.pinned}<span class="pinned-mark" role="img" aria-label="pinned" title="Pinned"><Icon name="pin" /></span>{/if}
         </div>
+        {#if m.edited && row.cont}<div><span class="edited">(edited)</span></div>{/if}
         {#if m.fwd}<p class="fwd">Forwarded from {m.fwd.name}</p>{/if}
         {#if sticker}
           <Sticker {sticker} />
         {:else if g}
           <img class="pic gif" src={g.src} width={g.w} height={g.h} alt={g.q ? `GIF: ${g.q}` : 'GIF'} loading="lazy" referrerpolicy="no-referrer" />
-        {:else if m.text && !m.poll && !m.file && (!m.riff || m.edited)}<div class="text"><Rich text={m.text} />{#if m.edited}<span class="edited"> (edited)</span>{/if}</div>{/if}
+        {:else if m.text && !m.poll && !m.file && (!m.riff || m.edited)}<div class="text"><Rich text={m.text} /></div>{/if}
         {#if m.image && /^data:image\/(jpeg|gif);/.test(m.image.src)}
           <img class="pic" src={m.image.src} width={m.image.w} height={m.image.h} alt="" />
         {/if}
@@ -665,7 +666,7 @@
     <!-- after the message box: `.composer input` stays the message box -->
     <input type="file" hidden bind:this={picker} onchange={(e) => (e.target.files[0] && sendFile(e.target.files[0]), (e.target.value = ''))} />
     <!-- as today's composer: GIF is a word, Send is Lucide's send-horizontal (ISC) -->
-    <button type="button" class="clip-btn icon" title="Formatting" aria-label="Formatting" aria-pressed={aa} onclick={() => (aa = !aa)}><Icon name="a-large-small" /></button>
+    <button type="button" class="clip-btn icon" title="Formatting" aria-label="Formatting" aria-pressed={aa} onclick={() => (aa = !aa)}><span class="aa">Aa</span></button>
     <button type="button" class="clip-btn icon" title="Emoji" aria-label="Emoji" onclick={() => (emojis = true)}><Icon name="smile" /></button>
     <button type="button" class="gif-btn" title="Send a GIF" aria-label="Send a GIF" onclick={() => (picking = true)}>GIF</button>
     <!-- Lucide's paperclip (ISC) -->
@@ -749,10 +750,11 @@
   .composer textarea { min-width: 170px; } /* narrower than that, the buttons wrap under it */
   /* today's .composer-btn: ghost icons inside the field */
   .clip-btn, .gif-btn, .send { flex: none; min-width: 32px; min-height: 32px; height: 32px; margin: 6px 0; padding: 0 6px; display: grid; place-items: center; background: none; color: var(--muted); border-radius: var(--r-sm); }
+  .aa { font-weight: 600; letter-spacing: -0.02em; }
   .clip-btn:hover, .gif-btn:hover, .send:hover { color: var(--text); background: var(--line-2); filter: none; }
   .gif-btn { color: var(--muted-2); font-size: var(--fs-sm); font-weight: 700; letter-spacing: .5px; }
   .send { color: var(--accent-text); }
-  .clip-btn svg, .file-get svg, .send svg { width: 20px; height: 20px; }
+  .clip-btn :global(svg), .file-get :global(svg), .send :global(svg) { width: 20px; height: 20px; }
   @media (pointer: coarse) { .clip-btn, .gif-btn, .send { min-width: 44px; height: 44px; margin: 0; } }
   /* today's file card */
   .file-card { display: flex; align-items: center; gap: var(--s-3); max-width: 432px; margin-top: 4px; padding: 10px var(--s-2) 10px var(--s-3); background: var(--surface); border-radius: var(--r-md); box-shadow: var(--elev-1); }
