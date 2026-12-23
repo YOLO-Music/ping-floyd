@@ -22,7 +22,7 @@ impl Shell {
                 .on_submit(submit(t1, Self::join_another))
         });
         let address = cx.new(|cx| {
-            TextInput::new("Room", "your room name, an invite link, or a host's IP address", cx)
+            TextInput::new("Room", super::join::ROOM_HINT, cx)
                 .tall()
                 .on_submit(submit(t2, Self::join_another))
                 .on_change(move |text, _, cx| {

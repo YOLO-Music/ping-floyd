@@ -78,6 +78,11 @@ fn room_dialog(s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) -> AnyEle
     s.modal_wide = Some(400.);
     // today's: a click outside leaves it up
     s.modal_typed = true;
+    s.address
+        .update(cx, |t, _| t.set_placeholder("a room name, or an invite link"));
+    if s.invite_code(s.address.read(cx).text()).is_none() {
+        s.password.update(cx, |t, _| t.set_placeholder(""));
+    }
     let field = |name: &'static str, input: &gpui::Entity<TextInput>| {
         div()
             .flex()
@@ -99,7 +104,8 @@ fn room_dialog(s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) -> AnyEle
         .gap(t::S_3)
         .child(field("Room", &s.address))
         .child(field("Room password", &s.password))
-        .children(error)
+        // today's empty `#room-error` keeps its gap
+        .child(div().children(error))
         .child(
             div()
                 .flex()
@@ -677,6 +683,29 @@ fn leave_question(call: Option<String>, unsent_riff: bool, uploading: &[String])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Today's `#room-form`: a bad name or this room keeps the dialog up with why; another room closes it and joins.
+    #[gpui::test]
+    fn join_another_room_says_why_not_and_closes_to_join(cx: &mut gpui::TestAppContext) {
+        let h = super::super::harness::shell("room-dialog", false, cx);
+        h.window
+            .update(cx, |s, w, cx| {
+                s.name.update(cx, |t, cx| t.set_text("Alex", cx));
+                (s.entered, s.current) = (true, Some("band".into()));
+                s.open_room_dialog(w, cx);
+                for (typed, why) in [("no good", "Room names use"), ("Band", "in this room already")] {
+                    s.address.update(cx, |t, cx| t.set_text(typed, cx));
+                    s.join_another(cx);
+                    assert!(s.form_error.as_ref().is_some_and(|e| e.contains(why)), "{typed}");
+                    assert!(s.modal.is_some());
+                }
+                s.address.update(cx, |t, cx| t.set_text("garage", cx));
+                s.join_another(cx);
+                assert!(s.modal.is_none() && s.form_error.is_none());
+                assert_eq!(s.joining.as_ref().map(|j| j.address.as_str()), Some("garage"));
+            })
+            .unwrap();
+    }
 
     #[gpui::test]
     fn the_rooms_own_icon_brings_the_room_back(cx: &mut gpui::TestAppContext) {

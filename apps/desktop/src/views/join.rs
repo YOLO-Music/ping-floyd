@@ -25,6 +25,8 @@ pub(super) use account::JoinAccount;
 /// Today's `radial-gradient(ellipse 80% 60% at 50% 0%, rgba(88,101,242,.22), transparent 70%)`.
 const GLOW: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(200 0) scale(320 240)"><stop offset="0" stop-color="#5865f2" stop-opacity=".22"/><stop offset=".7" stop-color="#5865f2" stop-opacity="0"/></radialGradient><rect width="400" height="400" fill="url(#g)"/></svg>"##;
 
+pub(super) const ROOM_HINT: &str = "your room name, an invite link, or a host's IP address";
+
 impl Shell {
     /// A saved room typed in the Room box fills its password, unless one is typed.
     pub(super) fn fill_saved_password(&mut self, typed: &str, cx: &mut Context<Self>) {
@@ -70,6 +72,8 @@ impl Shell {
     pub(super) fn render_join(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         self.password_hint(cx);
+        // the rail's dialog says it shorter
+        self.address.update(cx, |t, _| t.set_placeholder(ROOM_HINT));
         let p = pal();
         let typed = self.address.read(cx).text().trim().to_string();
         let waiting =
