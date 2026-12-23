@@ -2,11 +2,12 @@
 //! typed back), Your rooms, room and password, Join, the launch join's quiet "Joining <room>…", and the update button.
 mod account;
 
-use std::sync::{Arc, OnceLock};
+use crate::widgets::motion::{Enter, Motion as _, T_2};
+use crate::widgets::tokens as t;
 
 use gpui::{
-    Context, Entity, FontWeight, Image, ImageFormat, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, rgb,
+    Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
+    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, rgb, rgba,
 };
 use pf_core::{AccountCommand, Phase};
 
@@ -19,16 +20,6 @@ use crate::update::update_box;
 use crate::widgets::TextInput;
 use crate::widgets::button::ghost;
 pub(super) use account::JoinAccount;
-
-/// The app's icon, decoded once.
-fn app_icon() -> Arc<Image> {
-    static ICON: OnceLock<Arc<Image>> = OnceLock::new();
-    ICON.get_or_init(|| {
-        let png = include_bytes!("../../../../build/icon.png");
-        Arc::new(Image::from_bytes(ImageFormat::PNG, png.to_vec()))
-    })
-    .clone()
-}
 
 impl Shell {
     /// A saved room typed in the Room box fills its password, unless one is typed.
@@ -79,23 +70,17 @@ impl Shell {
         let typed = self.address.read(cx).text().trim().to_string();
         let waiting =
             self.acct.launching() || matches!(self.room.phase, Phase::Connecting | Phase::Reconnecting { .. });
+        // today's `#connect-form.card`
         let mut card = div()
             .id("join-card")
-            .w(gpui::rems(420. / 16.))
+            .w(t::u(400.))
             .flex()
             .flex_col()
-            .gap_3()
-            .p_6()
-            .rounded(gpui::rems(1.))
-            .border_1()
-            .border_color(rgb(look::line()))
-            .bg(rgb(p.panel))
-            .shadow(vec![look::shadow(
-                12.,
-                40.,
-                if look::light() { 0.12 } else { 0.4 },
-                false,
-            )]);
+            .gap(t::S_4)
+            .p(t::S_6)
+            .rounded(t::R_LG)
+            .bg(rgb(p.bg))
+            .shadow(t::elev_3());
         let update = {
             let t = this.clone();
             update_box(&self.update, move |_, cx| {
@@ -104,10 +89,11 @@ impl Shell {
             .items_center()
             .text_center()
         };
+        // today's blurple glow from the top; GPUI has no radial gradient, so it fades straight down
         let backdrop = gpui::linear_gradient(
             180.,
-            gpui::linear_color_stop(rgb(look::mix(p.bg, p.accent, 0.22)), 0.),
-            gpui::linear_color_stop(rgb(p.bg), 0.7),
+            gpui::linear_color_stop(rgb(look::mix(p.deep, 0x58_65f2, 0.22)), 0.),
+            gpui::linear_color_stop(rgb(p.deep), 0.45),
         );
         // centred, and scrolled when it's taller than the window (a small window, zoom, a long Your rooms)
         let page = |card: gpui::Stateful<gpui::Div>| {
@@ -138,30 +124,32 @@ impl Shell {
             Some(typed.clone())
         };
         let face = room.and_then(|r| self.saved.pic(&r)).and_then(super::people::pic_image);
-        card = card.child(
-            div()
-                .flex()
-                .justify_center()
-                .items_center()
-                .gap_4()
-                .pb_2()
-                .child(
-                    gpui::img(face.unwrap_or_else(app_icon))
-                        .size(gpui::rems(56. / 16.))
+        card = card
+            .children(face.map(|i| {
+                div().flex().justify_center().child(
+                    gpui::img(i)
+                        .size(t::u(56.))
                         .flex_none()
-                        .rounded(gpui::rems(14. / 16.)),
+                        .rounded(t::u(14.)),
                 )
-                .child(
-                    div()
-                        .child(
-                            div()
-                                .text_size(gpui::rems(24. / 16.))
-                                .font_weight(FontWeight::BOLD)
-                                .child(crate::APP_NAME),
-                        )
-                        .child(div().text_color(rgb(p.muted)).child("Is there anybody out there?")),
-                ),
-        );
+            }))
+            .child(
+                div()
+                    .text_center()
+                    .text_size(t::u(32.))
+                    .line_height(gpui::relative(t::LH_TIGHT))
+                    .font_weight(FontWeight::BOLD)
+                    .child(crate::APP_NAME),
+            )
+            .child(
+                div()
+                    .mt(t::u(-8.))
+                    .mb(t::S_1)
+                    .text_center()
+                    .italic()
+                    .text_color(rgb(p.muted))
+                    .child("Is there anybody out there?"),
+            );
 
         // a join on its way (launch, a retry, a switch): only its status and Cancel, never the form (no flash of it)
         if waiting {
@@ -364,6 +352,42 @@ impl Shell {
                         })),
                 );
             }
+            if guest {
+                let t = this.clone();
+                let discord = vm.discord_on && !vm.private;
+                let (id, text) = if discord {
+                    ("discord", "Sign in with Discord")
+                } else {
+                    ("sign-in-pw", "Sign in with a password")
+                };
+                let go = move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                    t.update(cx, |s, cx| {
+                        if discord {
+                            s.discord_start(false, cx);
+                        } else {
+                            s.open_settings(Section::Account, cx);
+                        }
+                    })
+                    .ok();
+                };
+                card = if discord {
+                    card.child(quiet(id, text).flex().justify_center().py_2().on_click(go))
+                        .child(
+                            div()
+                                .text_center()
+                                .text_size(t::FS_SM)
+                                .text_color(rgb(p.muted))
+                                .child("Optional: you can join without an account."),
+                        )
+                } else {
+                    // today's `.account-link`
+                    let way = link(id, text)
+                        .self_center()
+                        .text_size(t::FS_MD)
+                        .font_weight(FontWeight::SEMIBOLD);
+                    card.child(way.on_click(go))
+                };
+            }
             if !self.saved.rooms.is_empty() {
                 card = card.child(
                     (div().flex().flex_col().gap_1())
@@ -387,43 +411,8 @@ impl Shell {
                         t.update(cx, Shell::join_another).ok();
                     }),
             );
-            if guest {
-                let t = this.clone();
-                let discord = vm.discord_on && !vm.private;
-                let (id, text) = if discord {
-                    ("discord", "Sign in with Discord")
-                } else {
-                    ("sign-in-pw", "Sign in with a password")
-                };
-                let way = quiet(id, text)
-                    .flex()
-                    .justify_center()
-                    .py_2()
-                    .on_click(move |_, _, cx| {
-                        t.update(cx, |s, cx| {
-                            if discord {
-                                s.discord_start(false, cx);
-                            } else {
-                                s.open_settings(Section::Account, cx);
-                            }
-                        })
-                        .ok();
-                    });
-                card = card.child(way).when(discord, |d| {
-                    d.child(
-                        div()
-                            .text_center()
-                            .text_size(gpui::rems(12. / 16.))
-                            .text_color(rgb(p.muted))
-                            .child("Optional: you can join without an account."),
-                    )
-                });
-            }
         }
-        let mut row = (div().flex().flex_wrap().justify_center().gap_1())
-            .pt_3()
-            .border_t_1()
-            .border_color(rgb(look::line()));
+        let mut row = (div().flex().flex_wrap().justify_center().gap_1()).text_size(t::FS_MD);
         if self.adding {
             let t = this.clone();
             row = row.child(ghost("back", "Back to the room").on_click(move |_, _, cx| {
@@ -580,17 +569,18 @@ impl Shell {
                 .role(Role::Group)
                 .aria_label("Sign in")
                 .absolute()
-                .bottom_4()
-                .right_4()
-                .w(gpui::rems(280. / 16.))
-                .p_3()
+                .bottom(t::S_4)
+                .right(t::S_4)
+                .w(t::u(360.))
+                .p(t::S_4)
                 .flex()
                 .flex_col()
-                .gap_2()
-                .rounded(gpui::rems(8. / 16.))
-                .bg(rgb(p.panel))
+                .gap(t::S_3)
+                .rounded(t::R_LG)
+                .bg(rgb(p.raised))
                 .border_1()
-                .border_color(rgb(p.row))
+                .border_color(rgba(p.line_2))
+                .shadow(t::elev_3())
                 .child(div().font_weight(FontWeight::BOLD).child("Sign in to keep your rooms"))
                 .child(
                     div()
@@ -600,6 +590,7 @@ impl Shell {
                 .child(
                     div()
                         .flex()
+                        .justify_end()
                         .gap_2()
                         .child(button("hint-sign-in", "Sign in").on_click(move |_, _, cx| {
                             t1.update(cx, |s, cx| {
@@ -617,6 +608,7 @@ impl Shell {
                             .ok();
                         })),
                 )
+                .enter(Enter::RISE, T_2)
                 .into_any_element(),
         )
     }
@@ -624,14 +616,14 @@ impl Shell {
 
 fn label(text: &'static str) -> impl IntoElement {
     div()
-        .text_size(gpui::rems(12. / 16.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(pal().muted))
+        .text_size(t::FS_MD)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(pal().text_2))
         .child(text)
 }
 
 pub(super) fn field(name: &'static str, input: &Entity<TextInput>) -> impl IntoElement {
-    div().flex().flex_col().gap_1().child(label(name)).child(input.clone())
+    div().flex().flex_col().gap(t::u(6.)).child(label(name)).child(input.clone())
 }
 
 pub(super) fn error_line(e: String) -> gpui::Stateful<gpui::Div> {
@@ -655,7 +647,9 @@ pub(super) fn link(id: &'static str, text: &'static str) -> gpui::Stateful<gpui:
             .focusable()
             .tab_stop(true)
             .text_color(rgb(pal().link))
-            .font_weight(FontWeight::BOLD)
+            .cursor_pointer()
+            .font_weight(FontWeight::MEDIUM)
+            .hover(|s| s.underline())
             .child(text),
     )
 }
