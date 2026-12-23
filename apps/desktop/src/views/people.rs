@@ -693,7 +693,7 @@ impl Shell {
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(pal().muted))
         .mx_2()
-        .when(super::frame::touch(), |d| d.mx_0())
+        .when(super::frame::touch(), Styled::mx_0)
         .mt_4()
         .mb_1()
         .child(div().ml(t::u(2.)).mr_2().flex_none().child(turn))
