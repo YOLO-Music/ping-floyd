@@ -167,6 +167,7 @@ impl Shell {
     }
 
     pub(super) fn status_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.modal_light = true; // today's `closedby="any"`
         self.modal_wide = Some(400.);
         let st = self.people_ui.me.me.status.clone();
         let now = key_of_presence(st.presence.as_ref());

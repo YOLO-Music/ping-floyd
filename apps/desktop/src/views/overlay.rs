@@ -50,6 +50,7 @@ impl Shell {
             this.update(cx, |s, cx| s.close_menu(w, cx)).ok();
         };
         let label = label.into();
+        let (at, above) = crate::widgets::menu_place(at, items.len(), window, cx);
         let menu = cx.new(|cx| Menu::new(label, items, close, cx));
         if std::mem::take(&mut self.menu_by_key) {
             menu.update(cx, |m, _| m.light_first());
@@ -63,7 +64,7 @@ impl Shell {
         self.left_menu.clear();
         self.menu = Some(OpenMenu {
             at,
-            above: false,
+            above,
             menu,
             leaving,
             back,
@@ -158,9 +159,10 @@ impl Shell {
         let dialog = (self.modal.clone().map(|d| (d, false)))
             .or_else(|| self.left_modal.get(cx).map(|(d, _)| (d.clone(), true)));
         if let Some((d, closing)) = dialog {
-            (self.modal_typed, self.modal_wide, self.modal_sub) = (false, None, None); // the body says
+            (self.modal_typed, self.modal_light, self.modal_wide, self.modal_sub) = (false, false, None, None); // the body says
             let inner = (d.body)(self, window, cx);
-            let outside = !self.modal_typed;
+            // today's `closedby="any"` dialogs alone close on a click outside, and none that would lose something typed
+            let outside = self.modal_light && !self.modal_typed;
             let close = cx.listener(|s, (): &(), w, cx| s.close_modal(w, cx));
             let width = self.modal_wide.unwrap_or(440.);
             out.push(modal(

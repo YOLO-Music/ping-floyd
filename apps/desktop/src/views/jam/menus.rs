@@ -1,9 +1,11 @@
 //! The jam room's popup menus: regions, takes, the ruler and tracks.
 use super::keymap::Do;
-use super::model::{Hit, RULER_H, gain_ops, hit, join_ops, rows, split_ops};
+use super::model::{Hit, RULER_H, gain_ops, hit, join_ops, move_ops, rows, split_ops, trim_ops};
 use super::{JamView, OpenMenu, keymap, model, notes};
 use crate::widgets::{Menu, MenuItem};
 use gpui::{App, AppContext as _, Context, Focusable, MouseDownEvent, Pixels, Point, SharedString, Window};
+use pf_core::jam::edit::Edge;
+use serde_json::Value;
 use std::collections::BTreeSet;
 
 pub(super) fn paste_item(me: &gpui::WeakEntity<JamView>, cx: &App) -> MenuItem {
@@ -38,10 +40,11 @@ impl JamView {
             .ok();
         };
         let label = label.into();
+        let (at, above) = crate::widgets::menu_place(at, items.len(), window, cx);
         let menu = cx.new(|cx| Menu::new(label, items, close, cx));
         let back = window.focused(cx);
         window.focus(&menu.focus_handle(cx), cx);
-        self.menu = Some(OpenMenu { at, menu, back });
+        self.menu = Some(OpenMenu { at, above, menu, back });
         cx.notify();
     }
 
@@ -61,17 +64,29 @@ impl JamView {
             }
         };
         let paste = paste_item(&me, cx);
-        let note = |label: &'static str, mode: notes::Mode| {
+        let note = |label: SharedString, mode: notes::Mode| {
             let me = me.clone();
             MenuItem::new(label, move |w, cx| {
                 me.update(cx, |s, cx| s.compose_note(mode.clone(), w, cx)).ok();
             })
+            .icon("pin")
         };
         let here = self.geo.at(x).max(0.0);
         let items = if y < RULER_H {
-            let mut items = vec![note("Add note here", notes::Mode::At(here, 0.0, None))];
+            // today's `rulerItems`
+            let first = note("Add note here".into(), notes::Mode::At(here, 0.0, None));
+            let mut items = vec![first.hint(keymap::hint(cx, Do::Note))];
             if let Some((a, b)) = self.cycle.filter(|_| self.cycle_on) {
-                items.push(note("Add note on the cycle", notes::Mode::At(a, b - a, None)));
+                let (from, to) = (s.bar_beat(a).0, s.bar_beat(b - 1.0).0);
+                let bars = if to > from {
+                    format!("bars {from}–{to}")
+                } else {
+                    format!("bar {from}")
+                };
+                items.push(note(
+                    format!("Add note on {bars}").into(),
+                    notes::Mode::At(a, b - a, None),
+                ));
             }
             items
         } else if let Hit::Region { t, c, .. } = hit(&s, &self.geo, &rows, &self.folders, x, y, self.y0) {
@@ -89,7 +104,7 @@ impl JamView {
             if let Some((t, _)) = s.tracks.iter().zip(&rows).find(|(_, r)| (r.y..r.y + r.h).contains(&at)) {
                 self.track = Some(t.id.to_string());
                 let on = Some((t.id.clone(), None));
-                items.insert(0, note("Add note here", notes::Mode::At(here, 0.0, on)));
+                items.insert(0, note("Add note here".into(), notes::Mode::At(here, 0.0, on)));
                 if t.instrument {
                     let (me, id) = (me.clone(), t.id.clone());
                     let new = MenuItem::new("New MIDI region here", move |w, cx| {
@@ -114,15 +129,48 @@ impl JamView {
             }
         };
         let note = me.clone();
-        let mut items = vec![
-            MenuItem::new("Split at the playhead", act(|s, cx| s.with_song(split_ops, cx)))
-                .hint(keymap::hint(cx, Do::Split))
-                .icon("scissors"),
-            MenuItem::new(
-                "Join with the next part",
-                act(|s, cx| s.with_song(|s, sel, _| join_ops(s, sel), cx)),
-            )
-            .icon("link"),
+        // today's `clipItems`: its rows that would change something here
+        let song = self.song.as_deref();
+        let at = self.now().round();
+        let picked = song.map_or_else(Vec::new, |s| model::picked(s, &self.sel));
+        let changes = |ops: &dyn Fn(&model::Song) -> Vec<Value>| song.is_some_and(|s| !ops(s).is_empty());
+        let mut items =
+            vec![MenuItem::new("Move to the playhead", act(|s, cx| s.with_song(move_ops, cx))).icon("magnet")];
+        if changes(&|s| split_ops(s, &self.sel, at)) {
+            let split = MenuItem::new("Split at the playhead", act(|s, cx| s.with_song(split_ops, cx)));
+            items.push(split.hint(keymap::hint(cx, Do::Split)).icon("scissors"));
+        }
+        if changes(&|s| join_ops(s, &self.sel)) {
+            let join = act(|s, cx| s.with_song(|s, sel, _| join_ops(s, sel), cx));
+            items.push(MenuItem::new("Join with the next part", join).icon("link"));
+        }
+        if changes(&|s| trim_ops(s, &self.sel, Edge::Start, at)) {
+            let trim = act(|s, cx| s.with_song(|s, sel, at| trim_ops(s, sel, Edge::Start, at), cx));
+            items.push(MenuItem::new("Trim start to the playhead", trim).icon("brackets"));
+        }
+        if changes(&|s| trim_ops(s, &self.sel, Edge::End, at)) {
+            let trim = act(|s, cx| s.with_song(|s, sel, at| trim_ops(s, sel, Edge::End, at), cx));
+            items.push(MenuItem::new("Trim end to the playhead", trim).icon("brackets"));
+        }
+        // one region's own: its bounce, and its dry copy through the rack
+        if let [(t, c)] = picked[..] {
+            let (me2, me3) = (me.clone(), me.clone());
+            let (tid, cid) = (t.id.clone(), c.id.clone());
+            if self.offers_bounce(c) {
+                let id = cid.clone();
+                let bounce = move |_: &mut Window, cx: &mut App| {
+                    me2.update(cx, |s, cx| s.bounce_region(&id, cx)).ok();
+                };
+                items.push(MenuItem::new("Bounce now", bounce).icon("file-audio"));
+            }
+            if self.offers_rebounce(c) {
+                let rebounce = move |_: &mut Window, cx: &mut App| {
+                    me3.update(cx, |s, cx| s.rebounce(&tid, &cid, cx)).ok();
+                };
+                items.push(MenuItem::new("Rebounce through the rack", rebounce).icon("repeat"));
+            }
+        }
+        items.extend([
             MenuItem::new("Copy", act(Self::copy))
                 .hint(keymap::hint(cx, Do::Copy))
                 .icon("copy"),
@@ -148,7 +196,7 @@ impl JamView {
                 .hint(keymap::hint(cx, Do::Delete))
                 .icon("trash-2")
                 .danger(),
-        ];
+        ]);
         let mut to = self.track_subs(cx);
         to.extend(self.upload_dry_item(cx));
         items.splice(items.len() - 2..items.len() - 2, to);

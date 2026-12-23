@@ -55,22 +55,24 @@ impl JamView {
             icon: Some(icon),
             ..Choice::default()
         };
-        let inputs =
-            (self.player.strips().into_iter()).map(|(k, n)| row("mic", format!("{INPUT}{k}"), format!("Record {n}")));
+        // today's `addTrackItems`: the inputs, then No input; with none, a plain Audio track
+        let mut audio: Vec<_> = (self.player.strips().into_iter())
+            .map(|(k, n)| row("mic", format!("{INPUT}{k}"), n))
+            .collect();
+        audio.push(if audio.is_empty() {
+            row("audio-lines", AUDIO.into(), "Audio track".into())
+        } else {
+            row("mic-off", AUDIO.into(), "No input".into())
+        });
         let section = |heading: &str, rows| Section {
             heading: heading.into(),
             rows,
             ..Section::default()
         };
         let mut sections = vec![
+            section("Audio track", audio),
             section(
-                "Audio",
-                std::iter::once(row("audio-lines", AUDIO.into(), "Audio track".into()))
-                    .chain(inputs)
-                    .collect(),
-            ),
-            section(
-                "Built-in instruments",
+                "Instrument",
                 SOUNDS
                     .map(|(kind, name)| {
                         let icon = if kind == "drums" { "metronome" } else { "music" };

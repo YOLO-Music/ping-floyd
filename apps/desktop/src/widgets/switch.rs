@@ -1,13 +1,13 @@
 //! An on/off setting, and the info button that holds its longer help.
 use gpui::{
-    ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Toggled, Window, div, rgb,
+    App, ClickEvent, Entity, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Toggled, Window, anchored, deferred, div,
+    prelude::FluentBuilder as _, px, rgb, rgba,
 };
 
 use super::a11y::focus_ring;
 use super::motion::{T_2, mix, tween};
 use super::tokens as t;
-use super::tooltip::tip;
 use crate::palette::{Palette, current as pal};
 
 /// Which of today's switches it is: a card's own (`input.ui-switch`), or one of User settings' bigger ones
@@ -89,6 +89,10 @@ pub fn switch_as(
     h: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let p = pal();
+    // `.us-row` words are bigger than the rest (see `views::settings::plain`)
+    let us = look != Look::Card;
+    let (size, lh) = if us { (t::FS_BASE, 1.4) } else { (t::FS_MD, t::LH_TIGHT) };
+    let quiet = if us { p.text_2 } else { p.muted };
     focus_ring(div().id(id))
         .role(Role::Switch)
         .aria_label(SharedString::from(label.to_string()))
@@ -108,21 +112,21 @@ pub fn switch_as(
                 .min_w(gpui::px(0.))
                 .child(
                     div()
-                        .text_size(t::FS_MD)
-                        .font_weight(if look == Look::Card {
-                            gpui::FontWeight::SEMIBOLD
-                        } else {
+                        .text_size(size)
+                        .font_weight(if us {
                             gpui::FontWeight::NORMAL
+                        } else {
+                            gpui::FontWeight::SEMIBOLD
                         })
-                        .line_height(gpui::relative(t::LH_TIGHT))
+                        .line_height(gpui::relative(lh))
                         .child(label.to_string()),
                 )
                 .children((!help.is_empty()).then(|| {
                     div()
                         .mt(t::u(2.))
                         .text_size(t::FS_SM)
-                        .line_height(gpui::relative(t::LH_TIGHT))
-                        .text_color(rgb(p.muted))
+                        .line_height(gpui::relative(lh))
+                        .text_color(rgb(quiet))
                         .child(help.to_string())
                 })),
         )
@@ -136,23 +140,86 @@ pub fn titled(id: &'static str, name: &'static str, help: &'static str) -> gpui:
     div().flex().gap_2().items_center().child(name).child(info(id, help))
 }
 
-/// The info button itself: `help` on hover and as its description.
+/// Today's `.ui-info`: an ⓘ whose click opens its longer help in a popover beside the label (`uiInfo`).
 pub fn info(id: &'static str, help: &'static str) -> impl IntoElement {
-    let p = pal();
-    focus_ring(div().id(id).rounded_full())
-        .role(Role::Note)
-        .aria_label("About this")
-        .aria_description(help)
-        .focusable()
-        .tab_stop(true)
-        .flex_none()
-        .size(gpui::rems(1.))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(super::icons::icon("info", 14., rgb(p.muted)))
-        .tooltip(tip(help))
+    Info { id, help }
+}
+
+#[derive(IntoElement)]
+struct Info {
+    id: &'static str,
+    help: &'static str,
+}
+
+impl RenderOnce for Info {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = pal();
+        let Self { id, help } = self;
+        let state = window.use_keyed_state(id, cx, |_, _| false);
+        let open = *state.read(cx);
+        let set = move |to: bool, state: &Entity<bool>, cx: &mut App| {
+            state.update(cx, |o, cx| {
+                *o = to;
+                cx.notify();
+            });
+        };
+        let (press, key, away) = (state.clone(), state.clone(), state);
+        let lit = move |s: StyleRefinement| s.bg(rgba(p.wash_2)).text_color(rgb(p.text));
+        let button = focus_ring(div().id(id))
+            .role(Role::Button)
+            .aria_label("About this")
+            .aria_description(help)
+            .aria_expanded(open)
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .flex_none()
+            .size(t::u(20.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(rgb(p.muted))
+            .when(open, |d| d.bg(rgba(p.wash_2)).text_color(rgb(p.text)))
+            .hover(lit)
+            .child(super::icons::icon("info", 14., rgb(p.muted)))
+            .on_click(move |_, _, cx| set(!open, &press, cx))
+            .on_key_down(move |e, _, cx| {
+                if open && e.keystroke.key == "escape" {
+                    set(false, &key, cx);
+                    cx.stop_propagation();
+                }
+            });
+        let pop = open.then(|| {
+            let card = div()
+                .id("info-pop")
+                .role(Role::Note)
+                .aria_label(help)
+                .occlude()
+                .max_w(t::u(280.))
+                .px(t::S_3)
+                .py(t::u(10.))
+                .rounded(t::R_MD)
+                .bg(rgb(p.float))
+                .shadow(t::elev_2())
+                .text_size(t::FS_SM)
+                .line_height(gpui::relative(t::LH))
+                .font_weight(gpui::FontWeight::NORMAL)
+                .text_color(rgb(p.text_2))
+                .child(help);
+            div()
+                .h_0()
+                .child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(card)).with_priority(2))
+        });
+        // a press anywhere but the button closes it
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(button)
+            .children(pop)
+            .when(open, |d| d.on_mouse_down_out(move |_, _, cx| set(false, &away, cx)))
+    }
 }
 
 #[cfg(test)]

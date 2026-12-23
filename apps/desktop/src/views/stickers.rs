@@ -18,7 +18,7 @@ use super::{Shell, pal};
 use crate::images::Load;
 use crate::widgets::TextInput;
 use crate::widgets::a11y::focus_ring;
-use crate::widgets::button::{button, icon_btn};
+use crate::widgets::button::{button, del_btn};
 use crate::widgets::motion::{Eased, Motion as _};
 use crate::widgets::segmented::segment;
 use crate::widgets::tokens::{self as t, u};
@@ -206,24 +206,23 @@ impl Shell {
     pub(super) fn sticker_settings(&self, this: &WeakEntity<Self>, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let list = self.chat.stickers.as_ref()?;
         let rich = self.compose.rich.clone();
-        let mut c = card("Stickers");
+        let mut rows = div().flex().flex_col();
         for (i, sticker) in list.iter().enumerate() {
             let name = sticker.name.clone();
             let picture = sticker_picture(&rich, sticker, TILE, cx);
-            c = c.child(
-                set_row(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(t::S_2)
-                        .py(t::S_1)
-                        .child(div().size(u(TILE)).children(picture))
-                        .child(name.clone()),
-                )
-                .child(
-                    icon_btn(("del-sticker", i), "trash-2", format!("Delete sticker {name}"), None).on_click(click(
-                        this,
-                        move |s, cx| {
+            rows =
+                rows.child(
+                    set_row(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(t::S_2)
+                            .py(t::S_1)
+                            .child(div().size(u(TILE)).children(picture))
+                            .child(name.clone()),
+                    )
+                    .child(del_btn(("del-sticker", i), format!("Delete sticker {name}")).on_click(
+                        click(this, move |s, cx| {
                             let n = name.clone();
                             s.ask(
                                 format!("Delete the sticker {n}? Messages that used it show text again."),
@@ -231,10 +230,9 @@ impl Shell {
                                 move |s, _| s.send_command(Command::Sticker(StickerReq::Remove { name: n })),
                                 cx,
                             );
-                        },
+                        }),
                     )),
-                ),
-            );
+                );
         }
         let form = self.settings_ui.as_ref().map(|u| &u.sticker);
         let chosen = form.and_then(|f| f.pic.as_ref().map(|(_, file)| file.clone()));
@@ -263,7 +261,9 @@ impl Shell {
                 s.send_command(Command::Sticker(StickerReq::Add { name, pic }));
             }));
         Some(
-            c.child(add_row(div().children(form.map(|f| f.name.clone())), pick, add))
+            card("Stickers")
+                .children((!list.is_empty()).then_some(rows))
+                .child(add_row(div().children(form.map(|f| f.name.clone())), pick, add))
                 .child(set_hint(
                     "A PNG, WebP or GIF (or JPEG), made at most 320 px and 256 KB. Up to 30.",
                 )),
