@@ -25,8 +25,8 @@ impl Render for Tip {
         }
         div()
             .id("tip")
-            .px(t::u(10.))
-            .py(t::u(6.))
+            .px(t::S_3)
+            .py(t::u(10.))
             .max_w(t::u(280.))
             .rounded(t::R_MD)
             .bg(rgb(pal().float))

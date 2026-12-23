@@ -45,6 +45,7 @@ pub fn modal(
     focus: &FocusHandle,
     width: f32,
     outside: bool,
+    closing: bool,
     close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let close = Rc::new(close);
@@ -63,9 +64,14 @@ pub fn modal(
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .max_h(gpui::relative(0.9))
         .child(
+            // today's .dialog-head: the × sits out in the card's padding
             div()
                 .flex()
                 .items_center()
+                .gap(t::S_3)
+                .mt(t::u(-6.))
+                .mr(t::u(-8.))
+                .mb(t::S_1)
                 .child(
                     div()
                         .flex_1()
@@ -89,10 +95,11 @@ pub fn modal(
                 .gap_2()
                 .child(body),
         ));
-    let card = card.enter(Enter::RISE, T_3);
+    let card = card.enter(Enter::RISE, T_3).leaving(closing);
     scrim()
         .id("scrim")
         .enter(Enter::FADE, T_3)
+        .leaving(closing)
         .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| {
             if outside {
                 away(w, cx);
@@ -109,6 +116,7 @@ pub fn question(
     yes: impl Into<Option<&'static str>>,
     red: bool,
     focus: &FocusHandle,
+    closing: bool,
     answer: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let answer = Rc::new(answer);
@@ -125,10 +133,12 @@ pub fn question(
             }
         })
         .enter(Enter::FADE, T_3)
+        .leaving(closing)
         .child(
             card(420.)
                 .id("confirm-card")
                 .enter(Enter::RISE, T_3)
+                .leaving(closing)
                 // untrusted names arrive as plain text children
                 .child(text)
                 .child(

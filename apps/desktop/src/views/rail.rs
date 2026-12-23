@@ -58,6 +58,16 @@ pub(super) fn room_face(pic: Option<&str>, letter: String, round: gpui::Rems) ->
     }
 }
 
+/// The "are you sure?" as drawn, kept while it fades.
+#[derive(Clone)]
+pub(super) struct Asked {
+    text: gpui::SharedString,
+    focus: gpui::FocusHandle,
+    yes: Option<&'static str>,
+    no: &'static str,
+    red: bool,
+}
+
 impl Shell {
     /// What a saved room last said it looks like (#621, #622).
     pub(super) fn keep_look(&mut self, address: &str, name: Option<&str>, pic: Option<&str>) {
@@ -427,6 +437,14 @@ impl Shell {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
+        if self.confirm.is_none() {
+            let Some((a, _)) = self.left_confirm.get(cx) else {
+                self.left_confirm.clear();
+                return None;
+            };
+            let a = a.clone();
+            return Some(question(a.text, a.no, a.yes, a.red, &a.focus, true, |_, _, _| {}));
+        }
         let live = self.confirm.as_ref()?.jam.then(|| self.jam.read(cx).question());
         if let Some(None) = live {
             // what it asked about is gone
@@ -445,9 +463,17 @@ impl Shell {
             c.back = window.focused(cx);
             window.focus(&c.focus, cx);
         }
-        let (text, focus, yes, no, red) = (c.text.clone(), c.focus.clone(), c.yes, c.no, !c.calm);
-        let answer = cx.listener(|s, ok: &bool, w, cx| {
+        let asked = Asked {
+            text: c.text.clone().into(),
+            focus: c.focus.clone(),
+            yes: allowed.then_some(c.yes),
+            no: c.no,
+            red: !c.calm,
+        };
+        let shown = asked.clone();
+        let answer = cx.listener(move |s, ok: &bool, w, cx| {
             let Some(c) = s.confirm.take() else { return };
+            s.left_confirm.dismiss(shown.clone(), cx);
             if let Some(f) = &c.back {
                 w.focus(f, cx);
             }
@@ -458,12 +484,14 @@ impl Shell {
                 d(s, cx);
             }
         });
+        let a = asked;
         Some(question(
-            text.into(),
-            no,
-            allowed.then_some(yes),
-            red,
-            &focus,
+            a.text,
+            a.no,
+            a.yes,
+            a.red,
+            &a.focus,
+            false,
             move |ok, w, cx| {
                 answer(&ok, w, cx);
             },

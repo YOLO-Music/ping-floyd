@@ -34,6 +34,7 @@ pub fn seg_track() -> gpui::Div {
     div()
         .flex()
         .flex_wrap()
+        .self_start() // `inline-flex`: as wide as its choices
         .gap(t::u(2.))
         .p(t::u(2.))
         .rounded(t::R_SM)

@@ -150,6 +150,7 @@ pub(super) fn link_picture(rich: &Entity<Rich>, src: &str, cx: &mut App) -> Opti
 }
 
 /// Room settings' "Add a sticker" form.
+#[derive(Clone)]
 pub(super) struct Form {
     name: Entity<TextInput>,
     /// The chosen picture (a data URL) and its file's name.

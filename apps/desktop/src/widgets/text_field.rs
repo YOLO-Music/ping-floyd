@@ -830,20 +830,21 @@ impl Render for TextInput {
             .child(
                 div()
                     // rems: the text scales with the zoom, so must its box (#1194)
-                    .h(gpui::rems(if self.tall { 40. } else { 30. } / 16.))
-                    .rounded(gpui::rems(if self.tall { 8. } else { 6. } / 16.))
+                    .h(gpui::rems(if self.tall { 40. } else { 34. } / 16.))
+                    .rounded(gpui::rems(if self.tall { 8. } else { 4. } / 16.))
                     .w_full()
-                    .px(gpui::rems(if self.tall { 11. } else { 7. } / 16.))
+                    .px(gpui::rems(if self.tall { 10. } else { 8. } / 16.))
                     .flex()
                     .items_center()
                     .overflow_hidden()
-                    .border_1()
-                    .border_color(rgb(if self.focus_handle.is_focused(window) {
-                        crate::palette::current().focus
+                    // today's `input`: the deepest surface, no edge until it has the focus
+                    .border_2()
+                    .border_color(if self.focus_handle.is_focused(window) {
+                        rgb(crate::palette::current().focus).into()
                     } else {
-                        crate::mixer::look::line()
-                    }))
-                    .bg(rgb(crate::palette::current().row))
+                        gpui::transparent_black()
+                    })
+                    .bg(rgb(crate::palette::current().deep))
                     .child(TextElement { input: cx.entity() }),
             )
     }

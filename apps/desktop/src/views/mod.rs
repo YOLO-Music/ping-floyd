@@ -342,6 +342,11 @@ pub struct Shell {
     /// The menu being opened came from Shift+F10 or the Menu key: light its first row.
     menu_by_key: bool,
     modal: Option<overlay::Modal>,
+    /// What just closed, drawn fading out (today's `--t-out`).
+    left_menu: crate::widgets::motion::Presence<overlay::OpenMenu>,
+    left_settings: crate::widgets::motion::Presence<settings::SettingsUi>,
+    left_modal: crate::widgets::motion::Presence<overlay::Modal>,
+    left_confirm: crate::widgets::motion::Presence<rail::Asked>,
     host_ui: host::HostUi,
     name: Entity<TextInput>,
     address: Entity<TextInput>,
