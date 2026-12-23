@@ -31,7 +31,10 @@ const VOLUME: Slider = Slider {
 };
 
 /// GPUI clicks a focused element on Enter and Space itself, so a click is all a lamp needs.
-fn pressed(el: gpui::Stateful<gpui::Div>, run: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
+fn pressed(
+    el: crate::widgets::motion::Eased,
+    run: impl Fn(&mut Window, &mut App) + 'static,
+) -> crate::widgets::motion::Eased {
     focus_ring(el).on_click(move |_, w, cx| run(w, cx))
 }
 

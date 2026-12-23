@@ -720,7 +720,7 @@ fn tile(
     says: &str,
     marker: serde_json::Value,
     this: &WeakEntity<Shell>,
-) -> gpui::Stateful<gpui::Div> {
+) -> crate::widgets::motion::Eased {
     quiet(id, icon.to_owned())
         .aria_label(format!("Preview {says}"))
         .on_click(click(this, move |s, cx| s.preview_magic(&marker, cx)))

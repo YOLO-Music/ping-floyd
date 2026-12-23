@@ -300,7 +300,7 @@ impl Shell {
                             .top_0()
                             .size(gpui::rems(7. / 16.))
                             .rounded_full()
-                            .bg(rgb(crate::palette::DND)),
+                            .bg(rgb(crate::palette::pal().red)),
                     )
                 })
                 .on_click(cx.listener(|s, _, w, cx| s.bell_dialog(w, cx))),

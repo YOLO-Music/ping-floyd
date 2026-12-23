@@ -387,7 +387,7 @@ impl ExportPopover {
         on: bool,
         set: impl Fn(&mut Self) + 'static,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> crate::widgets::motion::Eased {
         crate::widgets::button::pick(id, label, on)
             .role(Role::RadioButton)
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
@@ -439,7 +439,7 @@ pub async fn save_file(from: PathBuf, name: &str, cx: &mut gpui::AsyncApp) -> Re
 }
 
 /// A labelled row of segments.
-fn row(label: &'static str, items: Vec<gpui::Stateful<gpui::Div>>) -> gpui::Div {
+fn row(label: &'static str, items: Vec<crate::widgets::motion::Eased>) -> gpui::Div {
     div()
         .flex()
         .items_center()

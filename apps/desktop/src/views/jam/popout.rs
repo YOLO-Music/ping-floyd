@@ -152,6 +152,7 @@ impl Render for JamWindow {
             .relative()
             .flex()
             .flex_col()
+            .line_height(gpui::relative(crate::widgets::tokens::LH))
             .child(crate::widgets::title_bar::title_bar(title, window))
             .child(div().flex_1().min_h(px(0.)).child(self.jam.clone()))
             .children(over)

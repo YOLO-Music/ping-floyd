@@ -19,7 +19,7 @@ pub(super) fn btn(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     tip: &str,
-) -> gpui::Stateful<gpui::Div> {
+) -> crate::widgets::motion::Eased {
     small(quiet(id, label)).aria_label(SharedString::from(tip.to_owned()))
 }
 

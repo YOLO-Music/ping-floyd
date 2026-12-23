@@ -5,21 +5,25 @@ use gpui::{
     App, InteractiveElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, rgb,
 };
 
+use super::motion::{Eased, Enter, Motion as _, T_2};
+use super::tokens as t;
 use crate::palette::current as pal;
 
 /// The popover's look, 240 px wide, with no way to close it: [`popover`] unless you close it by your own rules.
-pub fn popover_frame(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
+pub fn popover_frame(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Eased {
     div()
         .id(id)
         .role(Role::Dialog)
         .aria_label(label.into())
         .occlude()
         .w(gpui::rems(240. / 16.))
-        .rounded_lg()
+        .rounded(t::R_MD)
         .overflow_hidden()
-        .bg(rgb(pal().panel))
+        .bg(rgb(pal().float))
+        .shadow(t::elev_2())
         .text_color(rgb(pal().text))
-        .text_sm()
+        .text_size(t::FS_MD)
+        .enter(Enter::POPOVER, T_2)
 }
 
 /// The popover's frame, 240 px wide: add its rows as children.
@@ -27,7 +31,7 @@ pub fn popover(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     close: impl Fn(&mut Window, &mut App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
+) -> Eased {
     let close = Rc::new(close);
     let esc = close.clone();
     popover_frame(id, label)
