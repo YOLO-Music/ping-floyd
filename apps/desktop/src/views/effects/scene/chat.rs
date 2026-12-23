@@ -32,7 +32,8 @@ pub(super) fn fall(layer: &Layer, t: f32, v: &View, out: &mut Vec<Draw>) {
         let (x, rot) = (b.x * v.w + b.dx * k, b.r * k);
         match layer.kind {
             Kind::Baby(_) => {
-                let y = -40.0 + 14.0 + (v.h + 32.0) * k;
+                // in the middle of a line 1.4 em high
+                let y = -40.0 + 19.6 + (v.h + 32.0) * k;
                 out.push(art(Art::Emoji(b.p.clone()), x + 14.0, y, 28.0, rot, 1.0));
             }
             Kind::Party => {

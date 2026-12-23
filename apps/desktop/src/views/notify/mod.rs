@@ -277,9 +277,10 @@ impl Shell {
             }
             cx.notify();
         }));
-        self.notify_ui.hidden = !window.is_visible();
+        // a test copy always shows: its pictures are taken on a locked screen too
+        self.notify_ui.hidden = !cfg!(feature = "smoke") && !window.is_visible();
         self.notify_ui.visibility = Some(cx.observe_window_visibility(window, |s, v, _, _| {
-            s.notify_ui.hidden = v == gpui::WindowVisibility::Hidden;
+            s.notify_ui.hidden = !cfg!(feature = "smoke") && v == gpui::WindowVisibility::Hidden;
         }));
     }
 
