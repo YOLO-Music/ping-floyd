@@ -401,6 +401,8 @@ impl Shell {
                     .flex()
                     .justify_center()
                     .items_center()
+                    // today's `.rail-room.muted .avatar`: the whole face fades
+                    .when(muted, |d| d.opacity(0.45))
                     .bg(rgb(color))
                     .text_color(rgb(pf_core::people::ink_on(color)))
                     .font_weight(gpui::FontWeight::BOLD)
@@ -410,7 +412,6 @@ impl Shell {
                             .flex()
                             .justify_center()
                             .items_center()
-                            .when(muted, |d| d.opacity(0.45))
                             .child(room_face(face.as_deref(), icon, round)),
                     )
                     .on_hover(move |over, _, cx| {
