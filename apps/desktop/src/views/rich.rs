@@ -9,8 +9,8 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, ElementId, Entity, FocusHandle, FontStyle, FontWeight, HighlightStyle,
     InteractiveElement, InteractiveText, IntoElement, ObjectFit, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, StyledText, UnderlineStyle, WeakEntity,
-    Window, div, img, px, rgb, rgba,
+    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, UnderlineStyle, WeakEntity, Window, div, px,
+    rgb, rgba,
 };
 use pf_core::chat::highlight;
 use pf_core::chat::media::{self, Pic, Shown};
@@ -99,7 +99,7 @@ impl Rich {
         self.images.want(src, cx, |r: &mut Self| &mut r.images);
     }
 
-    /// A room emoji's picture at `size` px, loading it first; `None` while it loads or when the room has no such one.
+    /// A room emoji's picture at `size` CSS px (it follows the zoom), loading it first; `None` while it loads or when the room has no such one.
     pub(crate) fn emoji(
         &mut self,
         key: &str,
@@ -118,10 +118,9 @@ impl Rich {
             return None;
         };
         Some(
-            img(gpui::ImageSource::Render(image.clone()))
-                .w(px(size))
-                .h(px(size))
-                .object_fit(ObjectFit::Contain)
+            super::anim::picture(image.clone(), ObjectFit::Contain, u(0.))
+                .w(u(size))
+                .h(u(size))
                 .into_any_element(),
         )
     }
@@ -133,11 +132,9 @@ impl Rich {
             return None;
         };
         Some(
-            img(gpui::ImageSource::Render(image.clone()))
+            super::anim::picture(image.clone(), ObjectFit::Cover, t::R_MD)
                 .w(u(w))
                 .h(u(h))
-                .object_fit(ObjectFit::Cover)
-                .rounded(t::R_MD)
                 .into_any_element(),
         )
     }
@@ -166,6 +163,18 @@ pub(crate) fn open_link(url: &str, cx: &App) {
 pub(crate) fn message_body(m: &MessageVm, ctx: &BodyCtx<'_>, rich: &Entity<Rich>, cx: &mut App) -> AnyElement {
     let weak = rich.downgrade();
     rich.update(cx, |r, cx| r.body(m, ctx, &weak, cx))
+}
+
+/// A text's markdown alone, without pictures or cards (a search result's).
+pub(crate) fn words(text: &str, key: &str, ctx: &BodyCtx<'_>, rich: &Entity<Rich>, cx: &mut App) -> AnyElement {
+    let weak = rich.downgrade();
+    rich.update(cx, |r, cx| {
+        let blocks = pf_core::chat::format(text, ctx.names);
+        let mut n = Counter::default();
+        let col = div().flex().flex_col().min_w(px(0.));
+        col.children(blocks.iter().map(|b| r.block(b, key, &mut n, ctx.chat, &weak, cx)))
+            .into_any_element()
+    })
 }
 
 impl Rich {
@@ -518,10 +527,10 @@ impl Rich {
         };
         let natural = size_of(image);
         let (bw, bh) = fit_box((natural.width, natural.height), grid);
-        let picture = img(gpui::ImageSource::Render(image.clone()))
+        let fit = if grid { ObjectFit::Cover } else { ObjectFit::Contain };
+        let picture = super::anim::picture(image.clone(), fit, t::R_MD)
             .w(u(bw))
             .h(u(bh))
-            .object_fit(if grid { ObjectFit::Cover } else { ObjectFit::Contain })
             .rounded(t::R_MD)
             .bg(rgb(pal().panel));
         let label = if !p.name.is_empty() {
@@ -626,11 +635,10 @@ impl Rich {
             // `.embed img`: 320 px wide, as tall as that makes it
             let (w, h) = (320., 320. * s.height / s.width.max(1.));
             card = card.child(
-                img(gpui::ImageSource::Render(image.clone()))
+                super::anim::picture(image.clone(), ObjectFit::Cover, t::R_XS)
                     .mt(u(6.))
                     .w(u(w))
-                    .h(u(h))
-                    .rounded(t::R_XS),
+                    .h(u(h)),
             );
         }
         // `width: fit-content`
@@ -681,6 +689,8 @@ struct Look {
     mention: Option<bool>,
     /// Inside a spoiler that isn't shown.
     hidden: bool,
+    /// Inside one that is: it keeps a faint ground (`.spoiler`).
+    spoiler: bool,
 }
 
 /// Inline spans flattened to one string with its runs.
@@ -814,6 +824,9 @@ fn style_of(l: Look) -> HighlightStyle {
         }),
         ..HighlightStyle::default()
     };
+    if l.spoiler {
+        s.background_color = Some(rgba(pal().line).into());
+    }
     if l.code {
         s.background_color = Some(rgb(pal().deep).into());
     }
@@ -878,6 +891,7 @@ fn flatten(spans: &[Span], look: Look, f: &mut Flat, spoilers: &mut usize, env: 
                     v,
                     Look {
                         hidden: look.hidden || !(env.shown)(i),
+                        spoiler: true,
                         ..look
                     },
                     f,
@@ -1065,7 +1079,11 @@ mod tests {
         let s = &hidden.runs.iter().find(|(r, _)| *r == (2..8)).unwrap().1;
         assert_eq!(s.color, s.background_color);
         let shown = flat_of("x ||secret|| y", &|_| true);
-        assert!(shown.runs.iter().all(|(r, _)| *r != (2..8)), "shown: plain text");
+        let s = &shown.runs.iter().find(|(r, _)| *r == (2..8)).unwrap().1;
+        assert!(
+            s.color.is_none() && s.background_color.is_some(),
+            "shown: plain text on a faint ground"
+        );
     }
 
     #[test]

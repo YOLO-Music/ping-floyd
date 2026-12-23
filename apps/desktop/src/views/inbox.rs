@@ -513,6 +513,23 @@ impl Shell {
             })
             .collect();
         let name = c.name.clone();
+        // `.channel-start`: their picture, what this is, and where the history is kept
+        let start = super::chat::channel_start(
+            avatar(&name, here.and_then(|h| h.pic.as_deref()), None, 68.),
+            name.clone(),
+            format!("This is the beginning of your direct message history with {name}."),
+        )
+        .pb(t::S_2)
+        .child(
+            div()
+                .mt(t::S_1)
+                .text_size(t::FS_MD)
+                .text_color(rgb(p.muted))
+                .child(format!(
+                    "{} Rooms pass direct messages on and never store them.",
+                    self.dms_kept(k)
+                )),
+        );
         let header = avatar(&c.name, here.and_then(|h| h.pic.as_deref()), None, 24.);
         div()
             .flex_1()
@@ -553,12 +570,7 @@ impl Shell {
                             .flex_col()
                             .px_4()
                             .py_4()
-                            // a short conversation sits on the message box, as a channel's does
-                            .child(div().flex_1())
-                            .child(div().text_color(rgb(p.muted)).child(format!(
-                                "{} Rooms pass direct messages on and never store them.",
-                                self.dms_kept(k)
-                            )))
+                            .child(start)
                             .children(rows),
                     )),
             )
@@ -590,7 +602,14 @@ impl Shell {
         }
     }
 
-    fn inbox_line(&self, name: &str, here: Option<&PersonVm>, l: &Line, cont: bool, cx: &mut gpui::App) -> gpui::Div {
+    fn inbox_line(
+        &self,
+        name: &str,
+        here: Option<&PersonVm>,
+        l: &Line,
+        cont: bool,
+        cx: &mut gpui::App,
+    ) -> gpui::Stateful<gpui::Div> {
         let who = if l.mine { self.me_person() } else { here };
         let name = who.map_or(if l.mine { "You" } else { name }, |p| p.name.as_str());
         let pic = who.and_then(|p| p.pic.as_deref());
@@ -632,13 +651,43 @@ impl Shell {
         if l.pictured && l.image.is_none() {
             body = body.child(div().text_color(rgb(pal().muted)).child("Picture (not kept)"));
         }
+        let row = SharedString::from(format!("dm-row-{}", l.id));
         let pic = if cont {
-            div().w(gpui::rems(40. / 16.)).flex_none().into_any_element()
+            // a line under the one before: its time in the gutter while the pointer is on it
+            div()
+                .w(u(40.))
+                .flex_none()
+                .relative()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("dm-time-{}", l.id)))
+                        .absolute()
+                        .left(u(-16.))
+                        .top(u(3.))
+                        .w(u(72.))
+                        .flex()
+                        .justify_center()
+                        .text_size(t::FS_XS)
+                        .text_color(rgb(pal().muted))
+                        .font_features(super::rich::tabular())
+                        .invisible()
+                        .group_hover(row.clone(), gpui::Styled::visible)
+                        .tooltip(crate::widgets::tooltip::tip(time::full(&ts)))
+                        .child(time::clock(&ts)),
+                )
+                .into_any_element()
         } else {
             avatar(name, pic, None, 40.).into_any_element()
         };
         // spaced as a channel's rows: 16 px between groups
-        (div().py(u(2.)).when(!cont, Styled::mt_4)).child(div().flex().gap_4().child(pic).child(body))
+        (div()
+            .id(row.clone())
+            .role(Role::ListItem)
+            .aria_label(format!("{name}: {}", l.text))
+            .group(row)
+            .py(u(2.))
+            .when(!cont, Styled::mt_4))
+        .child(div().flex().gap_4().child(pic).child(body))
     }
 }
 

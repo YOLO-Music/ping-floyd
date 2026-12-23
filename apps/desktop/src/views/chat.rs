@@ -3,7 +3,7 @@
 //! replies' quotes, polls, the jump pill and the New bar. Rows are a `gpui::list`: only the visible ones are built.
 mod row;
 use row::render_row;
-pub(super) use row::{message_head, poll_card, rainbow};
+pub(super) use row::{channel_start, message_head, poll_card, rainbow};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -374,6 +374,7 @@ impl Shell {
         self.open_modal(
             "Forward to",
             move |s, _, cx| {
+                s.modal_wide = Some(480.);
                 let mut col = div().flex().flex_col().gap_1();
                 for (i, c) in s.chat.channels.iter().enumerate() {
                     let (src, channel) = (src.clone(), c.name.clone());
@@ -415,6 +416,7 @@ impl Shell {
         self.open_modal(
             format!("Pinned in #{channel}"),
             move |s, _, cx| {
+                s.modal_wide = Some(480.); // `.pins-dialog`
                 let pins = s
                     .chat
                     .channels
@@ -430,7 +432,7 @@ impl Shell {
                 let mut col = div().flex().flex_col().gap_1();
                 for (i, p) in pins.into_iter().enumerate() {
                     let id = p.id.clone();
-                    let text = tools::quote_text(&p.text);
+                    let text = tools::untagged(&p.text).to_owned(); // whole, its lines kept (`.pin-item span`)
                     col = col.child(
                         card_row(("pin", i), format!("{}: {text}", p.name))
                             .child(

@@ -766,6 +766,7 @@ impl Shell {
         self.open_modal(
             "Mentions",
             move |s, _, cx| {
+                s.modal_wide = Some(600.); // `.search-dialog`
                 let Some(found) = s.chat.search.as_ref().filter(|f| f.q == q) else {
                     return div().child("Looking…").into_any_element();
                 };
@@ -782,14 +783,19 @@ impl Shell {
                         .child("Nobody has mentioned you here yet.")
                         .into_any_element();
                 }
-                let list = rows.into_iter().enumerate().map(|(i, r)| {
+                let words: Vec<_> = (rows.iter().enumerate())
+                    .map(|(i, r)| s.formatted(&r.hit.text, &format!("inbox-{i}"), cx))
+                    .collect();
+                let list = rows.into_iter().zip(words).enumerate().map(|(i, (r, text))| {
                     let label = format!("{} in #{}: {}", r.hit.name, r.hit.channel, r.hit.text);
                     let channel = r.hit.channel.clone();
                     let said = if r.new { format!("New: {label}") } else { label };
-                    super::find::hit_row(("inbox", i), said, &r.hit, r.new).on_click(cx.listener(move |s, _, w, cx| {
-                        s.close_modal(w, cx);
-                        s.notify_clicked(&Target::Channel(channel.clone()), cx);
-                    }))
+                    super::find::hit_row(("inbox", i), said, &r.hit, text, r.new).on_click(cx.listener(
+                        move |s, _, w, cx| {
+                            s.close_modal(w, cx);
+                            s.notify_clicked(&Target::Channel(channel.clone()), cx);
+                        },
+                    ))
                 });
                 div().flex().flex_col().gap_2().children(list).into_any_element()
             },

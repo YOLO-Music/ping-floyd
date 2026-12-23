@@ -116,7 +116,6 @@ const OWN_CONTROLS: &[(&str, usize)] = &[
     ("apps/desktop/src/views/player.rs", 3),
     ("apps/desktop/src/views/profile.rs", 2),
     ("apps/desktop/src/views/rail.rs", 2),
-    ("apps/desktop/src/views/saved.rs", 1),
     ("apps/desktop/src/views/settings/app.rs", 2),
     ("apps/desktop/src/views/share.rs", 1),
     ("apps/desktop/src/views/share/buttons.rs", 1),

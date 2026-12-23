@@ -76,6 +76,8 @@ pub(super) struct Cards {
     notes: HashMap<String, String>,
     /// The audio file playing (or paused): its id, where it is and its length in frames, paused.
     playing: Option<(String, usize, usize, bool)>,
+    /// Each audio file's waveform and length in seconds, from the first time it was decoded.
+    waves: HashMap<String, (Vec<f64>, f64)>,
     /// The room is a room server: its files are stored (a chip says "In the room" or "Direct").
     room_files: bool,
     /// The room's Google Drive is linked: our own files may be kept there.
@@ -99,6 +101,8 @@ pub(super) struct FilesUi {
     last: Option<(String, Vec<u8>)>,
     /// The playing file's sound on the engine's voices.
     sound: Option<(String, Sound)>,
+    /// Where an audio file that isn't playing was moved to (0 to 1): Play starts there.
+    cued: Option<(String, f32)>,
     /// The video file playing in its card.
     clip: Option<clip::Clip>,
     /// Counts clip starts: a load a later one overtook is dropped.
@@ -745,16 +749,29 @@ impl Shell {
         // decoded and handed to the voices (which copy it) off the UI thread; nothing is kept after it ends
         let started = cx.background_spawn(async move {
             let ch = pf_files::decode_48k_max(bytes, ext.as_deref(), PLAY_SECS)?;
-            Ok::<_, pf_files::Error>((ch.first().map_or(0, Vec::len), out.play(Kind::File, &ch)))
+            let frames = ch.first().map_or(0, Vec::len);
+            let wave = super::riff::peaks(&ch, 100);
+            Ok::<_, pf_files::Error>((frames, wave, out.play(Kind::File, &ch)))
         });
         cx.spawn(async move |this, cx| {
             let started = started.await;
             this.update(cx, |s, cx| match started {
-                Ok((frames, Some(sound))) => {
+                Ok((frames, wave, sound)) => {
+                    let secs = frames as f64 / 48_000.;
+                    Rc::make_mut(&mut s.files_ui.cards)
+                        .waves
+                        .insert(id.clone(), (wave, secs));
+                    let Some(sound) = sound else {
+                        return s.note(&id, "Other sounds are playing: try again", cx);
+                    };
                     s.stop_players(Some(Kind::File), cx); // one started while this decoded
+                    if let (Some((_, to)), Some(out)) =
+                        (s.files_ui.cued.take_if(|(c, _)| *c == id), &s.voice_ui.cue_out)
+                    {
+                        out.seek(sound, super::player::seek_frame(to, frames));
+                    }
                     s.start_playing(id, frames, sound, cx);
                 }
-                Ok((_, None)) => s.note(&id, "Other sounds are playing: try again", cx),
                 Err(e) => s.note(&id, format!("This file doesn't play here: {e}"), cx),
             })
             .ok();
@@ -836,6 +853,19 @@ impl Shell {
             out.seek(*sound, to);
         }
         self.player_tick(cx);
+    }
+
+    /// A click on an audio file's waveform: seeks it; one that isn't playing only moves its place.
+    fn player_seek_to(&mut self, id: &str, frac: f32, cx: &mut Context<Self>) {
+        if let (Some((pid, sound)), Some(out)) = (&self.files_ui.sound, &self.voice_ui.cue_out)
+            && pid == id
+            && let Some((.., frames, _)) = &self.files_ui.cards.playing
+        {
+            out.seek(*sound, super::player::seek_frame(frac, *frames));
+            return self.player_tick(cx);
+        }
+        self.files_ui.cued = Some((id.to_owned(), frac.clamp(0., 1.)));
+        cx.notify();
     }
 
     /// The outline while files are dragged over the chat, and where they go.
