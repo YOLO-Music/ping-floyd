@@ -314,12 +314,12 @@ impl Shell {
                 self.about_typed(&about, cx);
             }
             // the rest is saved as picked; a line typed and not sent is saved now (today's `statusTyped`)
-            Some(Pending::Status) => {
-                if self.people_ui.status_text.read(cx).text().trim() != self.people_ui.me.me.status.text {
-                    self.save_custom(cx);
-                }
+            Some(Pending::Status)
+                if self.people_ui.status_text.read(cx).text().trim() != self.people_ui.me.me.status.text =>
+            {
+                self.save_custom(cx);
             }
-            None => {}
+            Some(Pending::Status) | None => {}
         }
     }
 

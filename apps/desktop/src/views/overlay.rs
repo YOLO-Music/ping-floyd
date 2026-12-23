@@ -160,8 +160,7 @@ impl Shell {
             let close = cx.listener(|s, (): &(), w, cx| s.close_modal(w, cx));
             let width = self.modal_wide.unwrap_or(440.);
             out.push(modal(
-                d.title,
-                self.modal_sub,
+                (d.title, self.modal_sub),
                 inner,
                 &d.focus,
                 width,
@@ -277,7 +276,7 @@ mod tests {
         let h = shell("tab-trap", false, cx);
         cx.run_until_parked();
         let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
-        h.window.update(&mut v, |s, w, cx| s.open_board(w, cx)).unwrap();
+        h.window.update(&mut v, crate::views::Shell::open_board).unwrap();
         v.run_until_parked();
         for back in [false, true] {
             for n in 0..20 {

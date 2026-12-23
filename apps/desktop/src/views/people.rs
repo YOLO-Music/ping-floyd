@@ -230,7 +230,7 @@ fn initial_size(size: f32) -> gpui::Rems {
         s if s <= 34. => t::FS_UI,
         s if s <= 44. => t::FS_BASE,
         // the profile's own picture button
-        s if s == 56. => t::FS_2XL,
+        s if (s - 56.).abs() < 0.5 => t::FS_2XL,
         s if s <= 60. => t::FS_XL,
         _ => t::FS_2XL,
     }

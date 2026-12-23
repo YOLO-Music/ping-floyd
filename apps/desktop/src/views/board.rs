@@ -213,8 +213,30 @@ fn board_view(s: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> gpui::
     } else {
         grid.children((s.room.board.iter().enumerate()).map(|(i, snd)| tile(s, i, snd, wide, in_voice, &this)))
     };
+    // Next's own line: today's says nothing when you're in no voice channel
+    let hint = (!in_voice).then(|| {
+        div()
+            .px(t::S_2)
+            .text_size(t::FS_SM)
+            .text_color(rgb(p.muted))
+            .child("Join a voice channel to play sounds for everyone there.")
+    });
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .children(hint)
+        .child(crate::widgets::scroll("sound-grid-bar", grid))
+        .child(footer(s, editing, window, cx))
+}
+
+/// Your own volume, Stop while something plays, and Edit (today's `.sb-foot`).
+fn footer(s: &Shell, editing: bool, window: &mut Window, cx: &mut Context<Shell>) -> gpui::Div {
+    let p = pal();
+    let this = cx.weak_entity();
     let db = gain_db(s.prefs.sound_volume);
-    let to = this.clone();
+    let to = this;
     let set = move |db: f64, cx: &mut gpui::App| {
         to.update(cx, |s, cx| s.set_prefs(|p| p.sound_volume = db_gain(db as f32), cx))
             .ok();
@@ -248,7 +270,7 @@ fn board_view(s: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> gpui::
         )
         .tooltip(tip("Soundboard volume (only for you)"));
     let playing = !s.player.board.is_empty() || s.player.preview.is_some();
-    let foot = div()
+    div()
         .flex()
         .items_center()
         .gap(t::S_2)
@@ -269,23 +291,7 @@ fn board_view(s: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> gpui::
                 s.player.edit = !s.player.edit;
                 cx.notify();
             }))
-        }));
-    // Next's own line: today's says nothing when you're in no voice channel
-    let hint = (!in_voice).then(|| {
-        div()
-            .px(t::S_2)
-            .text_size(t::FS_SM)
-            .text_color(rgb(p.muted))
-            .child("Join a voice channel to play sounds for everyone there.")
-    });
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .children(hint)
-        .child(crate::widgets::scroll("sound-grid-bar", grid))
-        .child(foot)
+        }))
 }
 
 /// One sound: its colour (today's `colorOf` of its name) washed over the card; in Edit a red × on its corner.
@@ -367,37 +373,41 @@ fn tile(s: &Shell, i: usize, snd: &Sound, wide: f32, in_voice: bool, this: &Weak
             .border_color(c.opacity(0.4));
         halo.with_animation(("sound-pulse", i), breathe, Styled::opacity)
     });
-    let remove = editing.then(|| {
-        let (to, name, url) = (this.clone(), snd.name.clone(), snd.url.clone());
-        let label = format!("Remove {name} from the board");
-        focus_ring(div().id(("sound-x", i)))
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .focusable()
-            .tab_stop(true)
-            .cursor_pointer()
-            .absolute()
-            .top(t::u(-6.))
-            .right(t::u(-6.))
-            .size(t::u(24.))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(p.red))
-            .shadow(t::elev_1())
-            .child(icon("x", 14., rgb(p.on_accent)))
-            .tooltip(tip(label))
-            .on_click(move |_, _, cx| {
-                let (name, url) = (name.clone(), url.clone());
-                to.update(cx, |s, _| {
-                    s.send_command(Command::Board(BoardReq::Remove { name, url: Some(url) }));
-                })
-                .ok();
-            })
-            .enter(Enter::Pop, T_2)
-    });
+    let remove = editing.then(|| remove_button(i, snd, this));
     div().relative().child(face).children(ring).children(remove)
+}
+
+/// Edit's red × on a tile's corner: removes at once, as today.
+fn remove_button(i: usize, snd: &Sound, this: &WeakEntity<Shell>) -> impl IntoElement + use<> {
+    let p = pal();
+    let (to, name, url) = (this.clone(), snd.name.clone(), snd.url.clone());
+    let label = format!("Remove {name} from the board");
+    focus_ring(div().id(("sound-x", i)))
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .absolute()
+        .top(t::u(-6.))
+        .right(t::u(-6.))
+        .size(t::u(24.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgb(p.red))
+        .shadow(t::elev_1())
+        .child(icon("x", 14., rgb(p.on_accent)))
+        .tooltip(tip(label))
+        .on_click(move |_, _, cx| {
+            let (name, url) = (name.clone(), url.clone());
+            to.update(cx, |s, _| {
+                s.send_command(Command::Board(BoardReq::Remove { name, url: Some(url) }));
+            })
+            .ok();
+        })
+        .enter(Enter::Pop, T_2)
 }
 
 fn add_view(s: &Shell, cx: &mut Context<Shell>) -> gpui::Div {

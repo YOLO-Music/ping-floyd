@@ -66,8 +66,8 @@ pub fn card(width: f32) -> gpui::Div {
 /// The scrim and the dialog card on it; `close` runs for the close button, Escape and, with `outside`, a click outside
 /// (not over something typed, which it would lose).
 pub fn modal(
-    title: SharedString,
-    sub: Option<&'static str>,
+    // the title and, under it, today's `.dialog-sub`
+    (title, sub): (SharedString, Option<&'static str>),
     body: AnyElement,
     focus: &FocusHandle,
     width: f32,

@@ -170,7 +170,7 @@ impl Shell {
         presence.update(cx, |p, _| p.set(clear_content("Clear the status after", until, after)));
         let (until, after) = (st.status_until, self.people_ui.custom_after);
         custom.update(cx, |p, _| {
-            p.set(clear_content("Clear the custom status after", until, after))
+            p.set(clear_content("Clear the custom status after", until, after));
         });
         let row =
             |label: &str, picker: gpui::Entity<Picker>| beside_picker(named(label, ""), picker).into_any_element();
@@ -244,7 +244,7 @@ impl Shell {
     }
 
     pub(super) fn status_emoji_chosen(&mut self, e: &str, w: &mut Window, cx: &mut Context<Self>) {
-        self.people_ui.emoji_pick = e.to_owned();
+        e.clone_into(&mut self.people_ui.emoji_pick);
         self.save_custom(cx);
         self.close_status_emoji(w, cx);
     }
@@ -271,8 +271,7 @@ impl Shell {
             .into_any_element();
         let close = cx.listener(|s, (): &(), w, cx| s.close_status_emoji(w, cx));
         let dialog = crate::widgets::modal::modal(
-            "Emoji".into(),
-            None,
+            ("Emoji".into(), None),
             body,
             &self.people_ui.emoji_focus,
             420.,
@@ -552,7 +551,7 @@ mod tests {
     fn escape_closes_the_emoji_picker_before_the_status_dialog(cx: &mut TestAppContext) {
         let h = shell("status-emoji", false, cx);
         cx.update(|cx| cx.bind_keys(Vec::<gpui::KeyBinding>::new()));
-        h.window.update(cx, |s, w, cx| s.open_status_dialog(w, cx)).unwrap();
+        h.window.update(cx, Shell::open_status_dialog).unwrap();
         let mut v = VisualTestContext::from_window(h.window.into(), cx);
         v.run_until_parked();
         h.window
