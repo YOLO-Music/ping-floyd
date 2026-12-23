@@ -13,9 +13,7 @@ use pf_engine::Kind;
 use super::player::riff_card;
 use super::{Shell, button, pal};
 use crate::call::Recording;
-use crate::widgets::motion::T_2;
 use crate::widgets::tokens::{self as t, u};
-use crate::widgets::{Enter, Motion as _};
 
 const RATE: usize = 48_000;
 /// rules.ts `RIFF`: seconds at most, and the waveform's bars.
@@ -364,7 +362,7 @@ impl Shell {
     }
 
     /// The bar over the message box while recording or holding a take.
-    pub(super) fn riff_bar(&mut self, cx: &mut Context<Self>) -> Option<crate::widgets::motion::Eased> {
+    pub(super) fn riff_bar(&mut self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         if self.riffs.take.as_ref().is_some_and(|t| t.room != self.current_url) {
             self.riff_forget();
         }
@@ -413,7 +411,7 @@ impl Shell {
                 .child(div().h_full().w(gpui::relative(level)).rounded_full().bg(rgb(p.accent)));
             let stop = button("riff-stop", "Stop").on_click(cx.listener(|s, _, _, cx| s.riff_stop(cx)));
             let bar = bar.child(status(text)).child(meter).child(acts().child(stop));
-            return Some(bar.enter(Enter::RISE, T_2));
+            return Some(bar);
         }
         let take = self.riffs.take.as_ref()?;
         let text = match (take.sending, take.ready.is_some()) {
@@ -438,7 +436,7 @@ impl Shell {
                         .child(button("riff-send", send).on_click(cx.listener(|s, _, _, cx| s.riff_send(cx)))),
                 );
         }
-        Some(bar.enter(Enter::RISE, T_2))
+        Some(bar)
     }
 }
 

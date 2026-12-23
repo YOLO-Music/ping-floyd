@@ -54,10 +54,7 @@ pub(crate) fn icon_chip(
 }
 
 /// A small control of the console (a toolbar button or one choice of a row): the lamp's face, 22 px; `on` is picked.
-pub(crate) fn face<E>(e: E, on: bool) -> E
-where
-    E: FluentBuilder + gpui::StatefulInteractiveElement + gpui::Styled,
-{
+pub(crate) fn face(e: gpui::Stateful<gpui::Div>, on: bool) -> Eased {
     lamp_look(e, on, pal().accent)
         .flex_none()
         .h(gpui::rems(22. / 16.))

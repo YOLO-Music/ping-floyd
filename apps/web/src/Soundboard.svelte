@@ -16,7 +16,7 @@
   let removing = $state(null); // the sound asked about
 </script>
 
-<Sheet label="Soundboard" {onclose}>
+<Sheet label="Soundboard" title="Soundboard" sub="Everyone in your voice channel hears what you tap." {onclose}>
   <div class="mixer board">
     <div class="seg" role="group" aria-label="View">
       <button aria-pressed={!adding} onclick={() => (adding = false)}>Board</button>

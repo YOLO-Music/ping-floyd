@@ -154,8 +154,8 @@ pub fn knob(
             }
         })
         .focus_visible(|s| s.shadow(vec![look::ring()]))
-        .w(px(SIZE))
-        .h(px(SIZE))
+        .w(crate::widgets::tokens::u(SIZE))
+        .h(crate::widgets::tokens::u(SIZE))
         .flex_none()
         .relative()
         .rounded_full()
@@ -181,11 +181,12 @@ pub fn knob(
                     window.on_mouse_event(move |_: &MouseUpEvent, _, _, _| d.set(None));
                     // the arc: the whole sweep as a track, then the part from the centre to the value
                     let c = b.center();
-                    let r = f32::from(b.size.width) / 2.0 - 1.5;
+                    let z = f32::from(window.rem_size()) / 16.;
+                    let r = f32::from(b.size.width) / 2.0 - 1.5 * z;
                     let at = |a: f32, r: f32| point(c.x + px(r * a.cos()), c.y + px(r * a.sin()));
                     let arc = |from: f32, to: f32| {
                         let n = (((to - from).abs() * 12.0).ceil() as u32).max(1);
-                        let mut p = PathBuilder::stroke(px(2.5));
+                        let mut p = PathBuilder::stroke(px(2.5 * z));
                         p.move_to(at(from, r));
                         for i in 1..=n {
                             p.line_to(at(from + (to - from) * i as f32 / n as f32, r));
@@ -222,9 +223,9 @@ pub fn knob(
         .child(
             div()
                 .absolute()
-                .top(px(5.))
-                .left(px(5.))
-                .size(px(SIZE - 10.))
+                .top(crate::widgets::tokens::u(5.))
+                .left(crate::widgets::tokens::u(5.))
+                .size(crate::widgets::tokens::u(SIZE - 10.))
                 .rounded_full()
                 .bg(gpui::linear_gradient(
                     180.,
@@ -240,10 +241,11 @@ pub fn knob(
                 |_, _, _| (),
                 move |b, (), window, _| {
                     let c = b.center();
+                    let z = f32::from(window.rem_size()) / 16.;
                     let a = angle(value);
-                    let mut p = PathBuilder::stroke(px(2.));
-                    p.move_to(point(c.x + px(4.5 * a.cos()), c.y + px(4.5 * a.sin())));
-                    p.line_to(point(c.x + px(10.0 * a.cos()), c.y + px(10.0 * a.sin())));
+                    let mut p = PathBuilder::stroke(px(2. * z));
+                    p.move_to(point(c.x + px(4.5 * z * a.cos()), c.y + px(4.5 * z * a.sin())));
+                    p.line_to(point(c.x + px(10.0 * z * a.cos()), c.y + px(10.0 * z * a.sin())));
                     if let Ok(p) = p.build() {
                         window.paint_path(p, look::tint(thumb, 1.0));
                     }

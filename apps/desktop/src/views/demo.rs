@@ -138,6 +138,11 @@ impl Shell {
             while next < steps.len() {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
                 let st = &steps[next];
+                #[cfg(feature = "smoke")]
+                if steps.get(next + 1).is_some_and(|s| s["do"] == "frames") {
+                    // what this step sets off starts on a held clock, for the pictures after it
+                    super::drive::hold(cx);
+                }
                 if is_input(st) {
                     if joined_at.is_some_and(|t| due(st, t)) {
                         next += 1;
@@ -284,7 +289,7 @@ const JOIN_PATIENCE: u64 = 30_000;
 fn is_input(st: &serde_json::Value) -> bool {
     matches!(
         st["do"].as_str(),
-        Some("tap" | "hover" | "drag" | "scroll" | "type" | "key" | "wait" | "shot" | "fx" | "quit")
+        Some("tap" | "hover" | "drag" | "scroll" | "type" | "key" | "wait" | "shot" | "frames" | "fx" | "quit")
     )
 }
 

@@ -14,6 +14,7 @@ mod saved;
 mod scenes;
 mod song;
 pub(crate) use song::plays_for_picker;
+pub(crate) mod born;
 mod console;
 mod header;
 mod open;
@@ -21,13 +22,16 @@ mod rows;
 mod scan;
 mod settings;
 mod slots;
+use born::Born;
 mod strip;
+pub(crate) use strip::zoom;
 
+use crate::widgets::motion::{Enter, Motion as _, Presence, T_2};
 use console::{console, lane, pinned};
 use header::problem_line;
 pub use open::{MixerWiring, open};
 use open::{PLACE, Place};
-pub(crate) use open::{main_window, to_main};
+pub(crate) use open::{follow_zoom, main_window, to_main};
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -50,8 +54,8 @@ pub use self::saved::{FileStorage, flush_saves, save_on_quit};
 use crate::palette::{AMBER, GREEN, RED, pal};
 use crate::views::ears::Track;
 use crate::views::{
-    ChannelNext, ChannelPrev, FocusNext, FocusPrev, OpenSettings, OpenShortcuts, OpenSwitcher, Shell, UnreadNext,
-    UnreadPrev, ZoomIn, ZoomOut, ZoomReset,
+    ChannelNext, ChannelPrev, FocusNext, FocusPrev, OpenSettings, OpenShortcuts, OpenSwitcher, UnreadNext, UnreadPrev,
+    ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::widgets::a11y::{Announcer, FocusRule};
 use crate::widgets::chip::{chip, face, icon_chip, menu_row, picked_chip, x_chip};
@@ -107,13 +111,13 @@ impl Render for Ghost {
     /// A strip lifted off the lane: its name plate in its colour, a deep shadow.
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .w(px(crate::widgets::strip::WIDTH))
-            .h(px(look::LAMP_H + 8.))
+            .w(crate::widgets::tokens::u(crate::widgets::strip::WIDTH))
+            .h(crate::widgets::tokens::u(look::LAMP_H + 8.))
             .px_2()
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(10.))
+            .rounded(crate::widgets::tokens::u(10.))
             .bg(rgb(look::mix(pal().panel, self.1, 0.35)))
             .border_1()
             .border_color(look::tint(self.1, 0.8))
@@ -131,6 +135,11 @@ impl Render for Ghost {
 /// The mixer window's one view.
 #[allow(clippy::struct_excessive_bools)] // independent switches of one window
 pub struct MixerWindow {
+    /// The strip whose settings are open, or were just shut.
+    shut: Presence<u32>,
+    born: Born,
+    /// A strip just let go: which, how far the pointer was from its place, and when.
+    landing: Option<(u32, gpui::Pixels, Instant)>,
     commands: mpsc::UnboundedSender<MixerCommand>,
     pub(crate) vm: MixerVm,
     engine: Arc<Engine>,
@@ -320,6 +329,9 @@ impl MixerWindow {
             fx_status: None,
             fx_busy: false,
             daw_app: None,
+            shut: Presence::default(),
+            born: Born::default(),
+            landing: None,
             friends_view: pf_core::Storage::get(&w.saved, friends::VIEW).as_deref() == Some("friends"),
             friends: friends::Friends::default(),
             friend_meters: BTreeMap::new(),
@@ -693,10 +705,17 @@ impl Render for MixerWindow {
         if let Some(said) = self.voice.take_unsaid() {
             crate::platform::announce(window, &said);
         }
-        // the main window's zoom applies here too
-        if let Some(zoom) = main_window(cx).and_then(|h| h.read(cx).ok().map(Shell::zoom_pct)) {
-            #[allow(clippy::cast_precision_loss)] // a percentage
-            window.set_rem_size(px(16. * zoom as f32 / 100.));
+        follow_zoom(window, cx);
+        let settings = match self.open {
+            Some(Open::Settings(id)) => Some(id.0),
+            _ => None,
+        };
+        self.shut.set(settings, cx);
+        self.born.see(self.vm.strips.iter().map(|s| s.id.0), cx);
+        if (self.landing).is_some_and(|l| born::still_to_go(l.2, cx).is_none()) {
+            self.landing = None;
+        } else if self.landing.is_some() {
+            window.request_animation_frame();
         }
         // on open, or when what had the focus is no longer drawn (a removed strip)
         if !std::mem::take(&mut self.new_field) && !self.root.contains_focused(window, cx) {
@@ -787,7 +806,7 @@ impl Render for MixerWindow {
         } else {
             // zoomed far in for its width, the words would be cut off by To call: the + alone
             let narrow = f32::from(window.viewport_size().width) / strip::zoom(window) < 700.;
-            div().id("add-closed").child(
+            div().id("add-closed").eased().child(
                 icon_chip("add", "Add input".into(), "plus", if narrow { "" } else { "Add input" })
                     .track_focus(&self.add_focus)
                     .aria_disabled(!self.vm.can_add || self.vm.taking)
@@ -837,8 +856,18 @@ impl Render for MixerWindow {
             }))
             .child(self.render_header(cx))
             .children(self.render_scenes(cx));
+        // each view fades in when its tab is picked (today's `.console`, `.friends`)
+        let view = |id: &'static str| {
+            div()
+                .id(id)
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .enter(Enter::FADE, T_2)
+        };
         let mixer = if self.friends_view {
-            mixer.child(self.render_friends(window, cx))
+            mixer.child(view("friends-view").child(self.render_friends(window, cx)))
         } else {
             let compact = strip::compact(window);
             let lane = lane(compact)
@@ -859,7 +888,7 @@ impl Render for MixerWindow {
                 .children(strips)
                 .children(song)
                 .child(add);
-            mixer.child(console(
+            mixer.child(view("console-view").child(console(
                 self.grows(window),
                 compact,
                 crate::widgets::scroll_tracked("lane-bar", &self.lane, lane),
@@ -870,7 +899,7 @@ impl Render for MixerWindow {
                     f32::from(window.viewport_size().height) / strip::zoom(window) >= 640.,
                     cx,
                 ),
-            ))
+            )))
         };
         div()
             .size_full()

@@ -5,7 +5,7 @@
   import Avatar from './Avatar.svelte';
   import { badgeOf, nameOf } from './me.js';
   import { colorOf } from './pkg/pf_wasm.js';
-  import { ui, message } from './page.svelte.js';
+  import { ui, message, channelName } from './page.svelte.js';
   import { lite } from './lite.svelte.js';
   import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
@@ -49,8 +49,16 @@
   <Sheet label={card.name} onclose={close}>
     <div class="person-card" style:--band={colorOf(card.name, card.profile?.color)}>
       <Avatar class="big" name={card.name} pic={card.pic} presence={badgeOf(card.presence)} />
+      <button type="button" class="icon card-x" title="Close" aria-label="Close" onclick={close}><Icon name="x" /></button>
       <h3 {...nameOf(card.profile)}>{card.name}</h3>
       {#if card.status}<p>{card.emoji ?? ''} {card.status}</p>{/if}
+      <!-- today's chips: what's true of them now -->
+      <div class="tags">
+        {#if live.presence === 'idle'}<span class="amber">Idle</span>{:else if live.presence === 'dnd'}<span class="red">Do Not Disturb</span>{/if}
+        {#if live.voice}<span class="green">In {channelName(live.voice)}</span>{/if}
+        {#if live.admin}<span class="low">Admin</span>{/if}
+        {#if live.guest}<span>Guest</span>{/if}
+      </div>
       {#if card.profile?.about}<p class="about">{card.profile.about}</p>{/if}
       {#if rooms.length}
         <div class="chips-row also-in">
@@ -74,7 +82,6 @@
         {#if canRing}<button class="ring-btn" disabled={waiting} onclick={ring}><Icon name="bell" /> {waiting ? 'Ringing…' : 'Ring'}</button>{/if}
         {#if me()?.admin && inVoice}<button onclick={() => (send('admin', { do: 'disconnect', id: live.callId }), close())}>Disconnect from voice</button>{/if}
         {#if isBlocked(live.who)}<button onclick={() => setBlocked(live.who, live.name, false)}>Unblock</button>{/if}
-        <button onclick={close}>Close</button>
       </div>
       {#if inviteRooms.length}
         <div class="chips-row invite-to" role="group" aria-label="Invite to">
@@ -89,4 +96,13 @@
 <style>
   .also-in, .invite-to { align-items: center; justify-content: center; }
   .invite-to .hint { padding: 0; }
+  .person-card { position: relative; }
+  .card-x { position: absolute; top: var(--s-2); right: var(--s-2); }
+  .tags { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s-1); }
+  .tags:empty { display: none; }
+  .tags span { --lc: var(--text-2); --lt: var(--text); display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: var(--r-pill); background: color-mix(in srgb, var(--lc) 20%, var(--surface)); color: var(--lt); font-size: var(--fs-xs); font-weight: 700; letter-spacing: .04em; white-space: nowrap; }
+  .tags .green { --lc: var(--led-green); --lt: var(--led-green-text); }
+  .tags .amber { --lc: var(--led-amber); --lt: var(--led-amber-text); }
+  .tags .red { --lc: var(--led-red); --lt: var(--led-red-text); }
+  .tags .low { --lc: var(--led-low); --lt: var(--led-low-text); }
 </style>

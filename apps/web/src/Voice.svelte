@@ -73,7 +73,7 @@
   {#if m.isMe ? camera.on : core.room.call.cameras.includes(m.callId)}{@render video(m)}{:else}
   <Avatar class={core.room.call.speaking.includes(m.callId) ? 'speaking' : ''} name={m.name} pic={m.pic} presence={badgeOf(m.presence)} />
   {/if}
-  <span class="who">{m.name}{#if m.isMe}<span class="you">{' (you)'}</span>{/if}</span>
+  <span class="who">{m.name}{#if m.isMe}<span class="you">{' you'}</span>{/if}</span>
   {#if !m.isMe}<Delay id={m.callId} />{/if}
   <LiveTag member={m} />
   {#if connecting(m)}<span class="state">Connecting…</span>{/if}
@@ -84,7 +84,6 @@
 {#if here}
   <section class="call" class:sharing={core.room.call.shares.length > 0} class:alone={!inChannel(here).some((m) => !m.isMe)} aria-label={`In ${channelName(here)}`}>
     <ShareStage />
-    {#if !inChannel(here).some((m) => !m.isMe)}<p class="empty waiting" role="status">Waiting for friends to join…</p>{/if}
     <ul class="grid" {@attach fit}>
       {#each inChannel(here) as m (m.id)}
         <li class="tile" class:ghost={m.ghost || connecting(m)} style:--tc={colorOf(m.name, m.profile?.color)} transition:fade={{ duration: 200 }}>
@@ -99,13 +98,14 @@
         </li>
       {/each}
     </ul>
+    {#if !inChannel(here).some((m) => !m.isMe)}<p class="empty waiting" role="status">Waiting for friends to join…</p>{/if}
     {#if hint}<p class="chip loss-hint" role="status" title={rtt ? `Round trip to friends: ${rtt} ms` : undefined}><Icon name="triangle-alert" /> {hint}</p>{/if}
   </section>
 {:else}
-  {#if ui.phone && core.room.voiceChannels.length && !core.room.voiceChannels.some((c) => inChannel(c).length)}
+  {#if ui.phone && core.room.voiceChannels.length}
     <div class="voice-empty">
-      <span class="start-disc" aria-hidden="true"><Icon name="volume-2" /></span>
-      <h2>No one's talking yet</h2>
+      <span class="voice-disc" aria-hidden="true"><Icon name="volume-2" /></span>
+      <h2>{core.room.voiceChannels.some((c) => inChannel(c).length) ? 'Friends are talking' : "No one's talking yet"}</h2>
       <p>Join a voice channel to talk.</p>
     </div>
   {/if}
@@ -116,9 +116,10 @@
         class:picked={ui.preview === c}
         use:longpress={() => (menu = c)}
       >
-        <h3><Icon name="volume-2" /> {c}</h3>
-        <p class="who-in">{inChannel(c).map((m) => (m.isMe && core.people.elsewhere === c ? `${m.name} (on another device)` : m.name)).join(', ') || 'Nobody yet'}</p>
-        <button class="primary join-voice" onclick={() => joinVoice(c)}>{core.people.elsewhere === c ? 'Join here' : 'Join'}</button>
+        <h3><Icon name="volume-2" /> <span>{channelName(c)}</span></h3>
+        <span class="who-in" aria-hidden="true">{#each inChannel(c).slice(0, 3) as m (m.id)}<span title={m.name}><Avatar name={m.name} pic={m.pic} /></span>{/each}</span>
+        <span class="sr-only">{inChannel(c).map((m) => (m.isMe && core.people.elsewhere === c ? `${m.name} (on another device)` : m.name)).join(', ') || 'Nobody yet'}</span>
+        <button class="primary join-voice" aria-label={`${core.people.elsewhere === c ? 'Join here:' : 'Join'} ${channelName(c)}`} onclick={() => joinVoice(c)}>{core.people.elsewhere === c ? 'Join here' : 'Join'}</button>
       </li>
     {:else}
       <li class="empty">This room has no voice channels.</li>
@@ -127,12 +128,12 @@
 {/if}
 
 {#if menu}
-  <Sheet label={menu} onclose={() => (menu = null)}>
+  <Sheet label={channelName(menu)} onclose={() => (menu = null)}>
     <div class="rows">
       {#if here === menu}
         <button onclick={() => (send('setVoice', null), (menu = null))}>Leave voice</button>
       {:else}
-        <button onclick={() => (joinVoice(menu), (menu = null))}>{core.people.elsewhere === menu ? 'Join here' : `Join ${menu}`}</button>
+        <button onclick={() => (joinVoice(menu), (menu = null))}>{core.people.elsewhere === menu ? 'Join here' : `Join ${channelName(menu)}`}</button>
       {/if}
       <button onclick={() => copyLink(menu)}><Icon name="link" /> Copy link</button>
     </div>
@@ -141,8 +142,10 @@
 
 <style>
   .loss-hint { display: flex; align-items: center; gap: 6px; width: fit-content; margin: var(--s-2) auto; font-size: var(--fs-sm); color: var(--muted); }
-  .voice-empty { display: grid; justify-items: center; gap: var(--s-1); margin-top: auto; padding: var(--s-4); text-align: center; animation: pf-fade var(--t-2) var(--ease); }
-  .voice-empty h2 { font-size: var(--fs-lg); }
-  .voice-empty p { margin: 0; color: var(--muted); }
+  .voice-empty { display: grid; justify-items: center; gap: var(--s-1); margin-top: auto; padding: var(--s-5) var(--s-4) 0; text-align: center; color: var(--muted); animation: pf-fade var(--t-2) var(--ease); }
+  .voice-empty h2 { color: var(--text); font-size: var(--fs-lg); }
+  .voice-empty p { margin: 0; }
+  .voice-disc { display: grid; place-items: center; width: 64px; height: 64px; margin-bottom: var(--s-2); border-radius: 50%; background: var(--surface); }
+  .voice-disc :global(svg) { width: 32px; height: 32px; }
   .voice-empty + .voice-cards { margin-bottom: auto; }
 </style>

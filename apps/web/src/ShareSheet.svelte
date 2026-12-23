@@ -41,7 +41,7 @@
   const FPS = ['15', '30', '60'];
 </script>
 
-<Sheet label="Screen share" {onclose}>
+<Sheet label="Screen share" title="Share your screen" {onclose}>
   <div class="mixer share">
     <section class="card" aria-label="Watch">
       <h3>Watch</h3>

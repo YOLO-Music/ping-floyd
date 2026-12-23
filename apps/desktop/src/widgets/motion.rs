@@ -29,6 +29,21 @@ pub const T_2: Duration = Duration::from_millis(180);
 pub const T_3: Duration = Duration::from_millis(240);
 pub const T_OUT: Duration = Duration::from_millis(140);
 
+#[cfg(feature = "smoke")]
+thread_local! {
+    /// A smoke run's `frames` step holds the motion clock here (`views/drive.rs`).
+    pub(crate) static HELD: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// The motion clock: the app's, unless a smoke run holds it.
+pub fn now(cx: &App) -> Instant {
+    #[cfg(feature = "smoke")]
+    if let Some(at) = HELD.get() {
+        return at;
+    }
+    cx.background_executor().now()
+}
+
 /// A CSS `cubic-bezier(x1, y1, x2, y2)`.
 #[derive(Debug, Clone, Copy)]
 pub struct Ease(f32, f32, f32, f32);
@@ -125,7 +140,9 @@ impl Tween {
 pub enum Enter {
     /// Fades in from this many CSS px below (negative: above).
     Slide(f32),
-    /// pf-pop: grows from 60% (needs a set width and height, else it only fades).
+    /// pf-rise on `--ease`, not the emphasized one: an arriving message, the reply bar, the jump pill, the new bar.
+    Settle,
+    /// pf-pop: grows from 96% (needs a set width and height, else it only fades).
     Pop,
 }
 
@@ -138,7 +155,7 @@ impl Enter {
 
     fn ease(self) -> Ease {
         match self {
-            Self::Slide(0.0) => EASE,
+            Self::Slide(0.0) | Self::Settle => EASE,
             _ => EASE_EMPH,
         }
     }
@@ -164,7 +181,7 @@ impl<T> Presence<T> {
         if self.now.is_some() {
             self.left = None;
         } else if let Some(old) = old {
-            self.left = Some((old, cx.background_executor().now()));
+            self.left = Some((old, now(cx)));
         }
     }
 
@@ -199,7 +216,7 @@ impl<T> Presence<T> {
             return Some((v, false));
         }
         let (v, at) = self.left.as_ref()?;
-        let gone = cx.reduce_motion() || cx.background_executor().now().duration_since(*at) >= T_OUT;
+        let gone = cx.reduce_motion() || now(cx).duration_since(*at) >= T_OUT;
         (!gone).then_some((v, true))
     }
 }
@@ -417,7 +434,7 @@ fn scale(s: &mut StyleRefinement, k: f32, rem: Pixels) {
 impl Eased {
     /// Writes this frame's look into the element, and asks for the next frame while anything moves.
     fn step(&mut self, id: &GlobalElementId, window: &mut Window, cx: &mut App) {
-        let now = cx.background_executor().now();
+        let now = self::now(cx);
         let still = cx.reduce_motion();
         let dur = |d: Duration| if still { Duration::ZERO } else { d };
         let target = |on: bool| if on { 1. } else { 0. };
@@ -470,15 +487,20 @@ impl Eased {
         }
         self.offset = look.lift * h;
         let (inn, out) = (s.enter.value(now), s.leave.value(now));
-        match look.enter {
-            Some((Enter::Slide(y), _)) => {
+        let slide = match look.enter {
+            Some((Enter::Slide(y), _)) => Some(y),
+            Some((Enter::Settle, _)) => Some(8.),
+            _ => None,
+        };
+        match slide {
+            Some(y) => {
                 self.offset += y * (1. - inn) + y.clamp(-4., 4.) * out;
                 if inn < 1. {
                     style.opacity = Some(style.opacity.unwrap_or(1.) * inn);
                 }
             }
-            Some((Enter::Pop, _)) if inn < 1. => {
-                scale(style, 0.6 + 0.4 * inn, rem);
+            None if matches!(look.enter, Some((Enter::Pop, _))) && inn < 1. => {
+                scale(style, 0.96 + 0.04 * inn, rem);
                 style.opacity = Some(style.opacity.unwrap_or(1.) * inn);
             }
             _ => {}
@@ -656,7 +678,7 @@ impl Element for Tweened {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let now = cx.background_executor().now();
+        let now = self::now(cx);
         let (target, dur) = (self.target, if cx.reduce_motion() { Duration::ZERO } else { self.dur });
         let value = id.map_or(target, |id| {
             let (value, done) = window.with_element_state(id, |old: Option<Tween>, _| {

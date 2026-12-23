@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use gpui::{ClickEvent, Context, IntoElement, Role, SharedString, Styled, Window, div, prelude::*, px, rgb};
+use gpui::{ClickEvent, Context, IntoElement, Role, SharedString, Styled, Window, div, prelude::*, rgb};
 use pf_core::{MixerCommand, PlaysFor, SONG_MAX_DB};
 
 use super::instrument::Here;
@@ -81,7 +81,7 @@ impl JamView {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(WIDTH))
+            .w(crate::widgets::tokens::u(WIDTH))
             .h_full()
             .overflow_y_scroll()
             .accessibility_id(crate::widgets::SCROLLS)
@@ -121,9 +121,9 @@ impl JamView {
                 .flex()
                 .flex_1()
                 .flex_shrink_0()
-                .min_h(px(STRIPS_MIN))
-                .gap(px(6.))
-                .p(px(6.))
+                .min_h(crate::widgets::tokens::u(STRIPS_MIN))
+                .gap(crate::widgets::tokens::u(6.))
+                .p(crate::widgets::tokens::u(6.))
                 .border_t_1()
                 .border_color(rgb(look::line()))
                 .child(self.console_strip(i, true, window, cx))
@@ -199,7 +199,7 @@ impl JamView {
             .w(u(14.))
             .h(u(14.))
             .rounded(u(3.))
-            .bg(rgb(color_of(t, i)));
+            .bg(rgb(color_of(t)));
         col = col.child(row("Color").child(chip).when(!ro, |d| {
             let track = t.clone();
             d.child(
@@ -282,7 +282,7 @@ impl JamView {
     }
 
     /// Where the track goes: the song's output, with its own volume and Mute on this computer, and who hears it.
-    fn output_strip(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn output_strip(&self, window: &mut Window, cx: &mut Context<Self>) -> crate::widgets::motion::Eased {
         let (picker, _) = self.render_together(cx);
         let (plays_for, db, text, is_muted) = self.player.mixer_vms().map_or_else(
             || (PlaysFor::Me, 0.0, String::new(), false),
@@ -346,7 +346,7 @@ impl JamView {
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_h(px(TOP_MIN)) // never below its buttons: a short window takes from the fader
+                    .min_h(crate::widgets::tokens::u(TOP_MIN)) // never below its buttons: a short window takes from the fader
                     .gap_1()
                     .child(muted("Plays for"))
                     .children(picker.map(Styled::w_full))
@@ -356,7 +356,7 @@ impl JamView {
             .child(peak)
             .child(
                 fader_zone(look::FADER_YIELDS, FADER_H)
-                    .mt(px(super::mix::CAP_CLEAR))
+                    .mt(crate::widgets::tokens::u(super::mix::CAP_CLEAR))
                     .child(level)
                     .child(scale(f64::from(SONG_MAX_DB)))
                     .child(bar),

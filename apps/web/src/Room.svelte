@@ -20,7 +20,6 @@
   import Saved from './Saved.svelte';
   import NotifySheet from './NotifySheet.svelte';
   import Settings from './Settings.svelte';
-  import RoomSettings from './RoomSettings.svelte';
   import Jams from './Jams.svelte';
   import ShareSheet from './ShareSheet.svelte';
   import Camera from './Camera.svelte';
@@ -292,7 +291,7 @@
           <button class="icon speaker" aria-pressed={speaker.on} aria-label="Speaker" onclick={() => setSpeaker(!speaker.on)}><Icon name={speaker.on ? 'volume-2' : 'ear'} /></button>
         {/if}
         <button class="icon leave" aria-label="Leave voice" onclick={() => send('setVoice', null)}><Icon name="phone-down" /></button>
-        {#if side}<span class="voice-status"><Icon name={voiceIcon(here)} /> {channelName(here)}</span>{/if}
+        {#if side}<div class="voice-head"><Icon name="signal" /><span class="voice-status"><span aria-live="polite">{connecting ? 'Connecting…' : 'Voice connected'}</span><span class="voice-where">{channelName(here)} / {titleOf(session.address)}</span></span></div>{/if}
       </div>
 {/snippet}
 
@@ -337,7 +336,7 @@
       <ul>
         {#each core.room.voiceChannels as c (c)}
           <li>
-            {#if renaming?.voice && renaming.name === c}{@render field(true, c)}{:else}<button class="chan voice-chan" class:here={onCall && here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}><Icon name="volume-2" /> {c}</button>{/if}
+            {#if renaming?.voice && renaming.name === c}{@render field(true, c)}{:else}<button class="chan voice-chan" class:here={onCall && here === c} use:longpress={() => (voiceMenu = c)} onclick={() => pickVoice(c)}><Icon name="volume-2" /> {channelName(c)}</button>{/if}
             <VoiceList channel={c} />
           </li>
         {/each}
@@ -351,7 +350,7 @@
       {#if !ui.phone && self}
         <div class="me-row" class:alone={!side} role="group" aria-label="You">
           <Avatar name={self.name} pic={self.pic} presence={badgeOf(self.presence)} />
-          <span class="me-name" {...nameOf(self.profile)}>{self.name}</span>
+          <span class="me-who"><span class="me-name" {...nameOf(self.profile)}>{self.name}</span>{#if side && here}<small>In {channelName(here)}</small>{/if}</span>
           {#if side}
             <button class="icon" aria-pressed={self.muted} aria-label={self.muted ? 'Unmute' : 'Mute'} onclick={() => mic(!self.muted, self.deafened)}><Icon name={self.muted ? 'mic-off' : 'mic'} /></button>
             <button class="icon" aria-pressed={self.deafened} aria-label={self.deafened ? 'Undeafen' : 'Deafen'} onclick={() => mic(self.muted, !self.deafened)}><Icon name={self.deafened ? 'headphone-off' : 'headphones'} /></button>
@@ -397,7 +396,7 @@
       {#if ui.phone && ui.tab === 'jams'}
         <Jams />
       {/if}
-      {#if ui.phone && ui.tab === 'people'}<People />{/if}
+      {#if ui.phone && ui.tab === 'people'}<People me={self} onsettings={() => (more = 'settings')} />{/if}
     </main>
     {#if !ui.phone && !calling && !inSong && !inbox}<aside class="members"><People /></aside>{/if}
 
@@ -509,9 +508,9 @@
 {:else if more === 'saved'}
   <Saved onclose={() => (more = null)} />
 {:else if more === 'settings'}
-  <Settings onclose={() => (more = null)} onnotify={() => (more = 'notify')} />
+  <Settings onclose={() => (more = null)} onleave={() => ((more = null), leaveRoom())} />
 {:else if more === 'room'}
-  <RoomSettings onclose={() => (more = null)} />
+  <Settings start="room" onclose={() => (more = null)} onleave={() => ((more = null), leaveRoom())} />
 {:else if more === 'notify'}
   <NotifySheet onclose={() => (more = null)} />
 {:else if more === 'pins' || more === 'mentions'}

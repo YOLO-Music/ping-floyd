@@ -44,6 +44,11 @@ pub(super) struct Paint {
     pub(super) others: Vec<Other>,
     /// 0..1 round the ring and the shimmer.
     pub(super) phase: f32,
+    /// New regions on their way in, and waveforms fading in (0..1 by region key).
+    pub(super) rise: HashMap<String, f32>,
+    pub(super) drawn: HashMap<String, f32>,
+    /// Take folders just opened, fading in.
+    pub(super) opening: HashMap<String, f32>,
 }
 
 /// A rectangle in the canvas: from its origin, in pixels.
@@ -66,7 +71,12 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
     let st = Cell::new((0f32, 0f32));
     // nothing of the lanes paints above this (the ruler's foot while they're drawn)
     let floor = Cell::new(Pixels::MIN);
-    let mut q = |mut r: Bounds<Pixels>, c: Rgba| {
+    // (opacity, design px lower): what is on its way in
+    let fade = Cell::new((1f32, 0f32));
+    let mut q = |mut r: Bounds<Pixels>, mut c: Rgba| {
+        let (alpha, dy) = fade.get();
+        c.a *= alpha;
+        r.origin.y += u(dy);
         let cut = floor.get() - r.origin.y;
         if cut > Pixels::ZERO {
             if cut >= r.size.height {
@@ -161,7 +171,7 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             continue;
         }
         q(a.r(0., top + r.h - 1., w, 1.), rgb(pal().row));
-        let hue = color_of(t, ti);
+        let hue = color_of(t);
         let tab = if t.mute { mix(hue, 0x0080_8080, 0.5) } else { hue };
         for (ci, c) in t.clips.iter().enumerate() {
             let (x0, x1) = (g.x(c.start), g.x(c.end()));
@@ -173,6 +183,8 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             let bh = r.base - 3.;
             // rounded like Logic's: the gradient's end colour as the base, the gradient between the corners, a rounded tab
             let rad = REGION_R.min((rr - l) / 2.);
+            let rising = p.rise.get(&c.key).copied().unwrap_or(1.);
+            fade.set((rising, 8. * (1. - rising)));
             st.set((rad, 0.));
             q(a.r(l, top + 1., rr - l, bh), rgb(region_base(hue, t.mute)));
             q(a.r(l, top + 1., rr - l, NAME_H), rgb(tab));
@@ -188,13 +200,17 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             q(a.r(l, top + 1., rr - l, bh), alpha(hue, 0.85));
             st.set((0., 0.));
             let body = (top + 1. + NAME_H, bh - NAME_H);
+            let drawn = p.drawn.get(&c.key).copied().unwrap_or(1.);
+            fade.set((rising * drawn, 8. * (1. - rising)));
             wave(&mut q, a, p, c, None, span, body);
+            fade.set((rising, 8. * (1. - rising)));
             fades(&mut q, a, &g, c, span, body);
             if p.sel.contains(&c.key) {
                 st.set((rad, 2.));
                 q(a.r(l, top + 1., rr - l, bh), rgb(pal().text)); // white on dark, ink on light
                 st.set((0., 0.));
             }
+            fade.set((1., 0.));
             if let Some(done) = p.loading.get(&c.key) {
                 // still downloading: a pale band sweeps across under the name strip, a bar along the bottom
                 let (bw, y) = ((rr - l) * 0.3, top + 1. + NAME_H);
@@ -210,6 +226,7 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             if !p.folders.contains(&c.key) || c.lanes.len() < 2 {
                 continue;
             }
+            fade.set((p.opening.get(&c.key).copied().unwrap_or(1.), 0.));
             for (row, k) in (0..c.lanes.len()).rev().enumerate() {
                 let ly = top + r.base + row as f32 * LANE_H;
                 q(a.r(l, ly, rr - l, LANE_H - 1.), rgb(pal().panel));
@@ -227,6 +244,7 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
                     q(a.r(xa, ly, xb - xa, LANE_H - 1.), alpha(pal().accent, 0.35));
                 }
             }
+            fade.set((1., 0.));
         }
         for &(n0, n1, _) in p.bands.iter().filter(|b| b.2 == Some(ti)) {
             let (xa, xb) = (g.x(n0) as f32, g.x(n1) as f32);
@@ -248,7 +266,7 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
     } in &p.ghosts
     {
         let (y, bh) = ghost_row(&p.rows, ti);
-        let hue = ti.map_or(pal().accent, |i| color_of(&p.song.tracks[i], i));
+        let hue = ti.map_or(pal().accent, |i| color_of(&p.song.tracks[i]));
         let (x0, x1) = (g.x(s0), g.x(s0 + len).max(g.x(s0) + 24.));
         if x1 < 0.0 || x0 > g.width {
             continue;

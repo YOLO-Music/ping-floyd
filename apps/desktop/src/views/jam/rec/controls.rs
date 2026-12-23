@@ -4,8 +4,10 @@ use super::super::model::Track;
 use super::super::{JamView, btn, fx_chip, u};
 use super::arm::Arm;
 use super::{Phase, REC};
+use crate::mixer::look::mix;
 use crate::palette::pal;
-use crate::widgets::button::tool_btn;
+use crate::widgets::button::{record_key, tool_btn};
+use crate::widgets::motion::Motion as _;
 use crate::widgets::{MenuItem, TextInput};
 use gpui::{
     ClickEvent, Context, Focusable, IntoElement, Length, Role, StatefulInteractiveElement, Styled, Window, div,
@@ -98,7 +100,7 @@ impl JamView {
         };
         let on = self.rec.busy();
         let mut out = vec![
-            tool_btn("jam-rec", "circle", &tip, on, REC)
+            record_key("jam-rec", &tip, on, on && now_lights(cx).0, REC)
                 .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
                 .on_click(cx.listener(|s, _, _, cx| s.record(cx)))
                 .into_any_element(),
@@ -127,7 +129,7 @@ impl JamView {
                         .absolute()
                         .right(gpui::px(1.))
                         .bottom(gpui::px(0.))
-                        .text_size(gpui::px(9.))
+                        .text_size(crate::widgets::tokens::u(9.))
                         .child(n.to_string()),
                 )
             })
@@ -216,9 +218,9 @@ impl JamView {
                 .flex_none()
                 .items_center()
                 .gap_1()
-                .text_size(gpui::px(11.))
+                .text_size(crate::widgets::tokens::u(11.))
                 .child("Offset")
-                .child(div().w(gpui::px(44.)).child(field))
+                .child(div().w(crate::widgets::tokens::u(44.)).child(field))
                 .child("ms")
                 .into_any_element(),
         )
@@ -266,7 +268,7 @@ impl JamView {
         track: &str,
         i: usize,
         cx: &mut Context<Self>,
-    ) -> Option<gpui::Stateful<gpui::Div>> {
+    ) -> Option<crate::widgets::motion::Eased> {
         let (_, v) = self.player.strip_vm(key).filter(|(_, s)| s.low_latency)?;
         let key = key.to_owned();
         let title = format!("Effects on input {}", v.name);
@@ -307,6 +309,7 @@ impl JamView {
             let n = strips.iter().find(|s| &s.0 == k)?.1.clone();
             self.rec_quiet(k, cx).then_some(n)
         });
+        let pulse = (self.taking() && here.is_some()).then(|| now_lights(cx));
         let r = crate::widgets::lamp::lamp(
             ("jam-track-arm", i),
             format!("Record on {track}…"),
@@ -317,6 +320,17 @@ impl JamView {
         .flex_none()
         .w(u(24.))
         .h(h) // as tall as the M and S beside it
+        .map(|r| match pulse {
+            Some((lit, p)) => r
+                .selected_ease(true, move |s| {
+                    s.bg(rgb(mix(pal().panel, REC, 0.2 + 0.25 * p)))
+                        .shadow(vec![crate::mixer::look::glow(REC, 12., 0.4)])
+                        .border_color(rgb(REC))
+                        .text_color(rgb(pal().led_red_text))
+                })
+                .opacity(if lit { 1. } else { 0.7 }),
+            None => r,
+        })
         .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
             if s.rec.busy() {
                 s.status = Some("The arms wait for the take.".into());
@@ -410,5 +424,31 @@ impl JamView {
             extras: extras.into_iter().flatten().collect(),
             quiet,
         })
+    }
+}
+
+/// Today's recording lights are CSS `steps(2)` and `ease-in-out` over a second, worked from the clock: a take redraws
+/// every frame anyway (the playhead), so they cost none. Gives (lit, the pulse 0 to 1).
+fn lights(ms: u128) -> (bool, f32) {
+    #[allow(clippy::cast_precision_loss)] // under 1000
+    let x = (ms % 1000) as f32 / 1000.;
+    (x < 0.5, (1. - (x * std::f32::consts::TAU).cos()) / 2.)
+}
+
+pub(in crate::views::jam) fn now_lights(cx: &gpui::App) -> (bool, f32) {
+    static EPOCH: std::sync::OnceLock<gpui::Instant> = std::sync::OnceLock::new();
+    let now = cx.background_executor().now();
+    if cx.reduce_motion() {
+        return (true, 0.);
+    }
+    lights(now.duration_since(*EPOCH.get_or_init(|| now)).as_millis())
+}
+
+#[cfg(test)]
+mod light_tests {
+    #[test]
+    fn a_recording_light_is_on_half_of_each_second_and_breathes_once() {
+        assert!(super::lights(0).0 && super::lights(499).0 && !super::lights(500).0);
+        assert!(super::lights(1000).1 < 0.01 && super::lights(500).1 > 0.99);
     }
 }

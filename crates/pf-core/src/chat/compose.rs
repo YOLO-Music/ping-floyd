@@ -353,6 +353,39 @@ fn block(e: &Edit) -> Edit {
     Edit::new(&value, start + open.len(), end + open.len())
 }
 
+/// The ``` block around the selection.
+fn block_of(e: &Edit) -> Option<Span> {
+    spans(&e.value, 0)
+        .into_iter()
+        .find(|s| s.mark == Mark::Block && s.start <= e.start && e.end <= s.end)
+}
+
+/// The language line after a block's opening ```, its newline included ("" without one).
+fn lang_line(after: &str) -> &str {
+    let word = after.find(|c: char| !(c.is_ascii_alphanumeric() || "_+#-".contains(c)));
+    match word {
+        Some(i) if after[i..].starts_with('\n') => &after[..=i],
+        _ => "",
+    }
+}
+
+/// The language of the ``` block the caret is in ("" none); `None` when it's in none (composer.ts `mdLang`).
+#[must_use]
+pub fn block_lang(e: &Edit) -> Option<&str> {
+    let from = block_of(e)?.start + 3;
+    Some(lang_line(&e.value[from..]).trim_end())
+}
+
+/// The caret's block with `lang` as its language.
+#[must_use]
+pub fn set_lang(e: &Edit, lang: &str) -> Option<Edit> {
+    let from = block_of(e)?.start + 3;
+    let old = lang_line(&e.value[from..]).len();
+    let value = format!("{}{lang}\n{}", &e.value[..from], &e.value[from + old..]);
+    let shift = |p: usize| (p + lang.len() + 1).saturating_sub(old);
+    Some(Edit::new(&value, shift(e.start), shift(e.end)))
+}
+
 /// A quote, list or heading on the selected lines (a list numbered from 1), replacing another mark; off when all
 /// have it.
 #[allow(clippy::many_single_char_names)] // composer.ts's names: value, a, b
@@ -616,5 +649,17 @@ mod tests {
         ] {
             assert_eq!(md_link("t", bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_blocks_language_is_read_and_replaced_with_the_caret_kept() {
+        let e = Edit::new("```\nlet x\n```", 4, 4);
+        assert_eq!(block_lang(&e), Some(""));
+        let js = set_lang(&e, "js").expect("in a block");
+        assert_eq!((js.value.as_str(), js.start), ("```js\nlet x\n```", 6));
+        assert_eq!(block_lang(&js), Some("js"));
+        let plain = set_lang(&js, "").expect("in a block");
+        assert_eq!((plain.value.as_str(), plain.start), ("```\nlet x\n```", 4));
+        assert_eq!(block_lang(&Edit::new("no block", 1, 1)), None);
     }
 }
