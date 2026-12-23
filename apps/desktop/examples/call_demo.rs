@@ -165,7 +165,14 @@ impl Render for Demo {
                     .w(px(240.))
                     .p_2()
                     .bg(rgb(0x0031_3244))
-                    .child(call_view::voice_list(&list, true, true, &on, None)),
+                    .child(call_view::voice_list(
+                        &list,
+                        true,
+                        true,
+                        &on,
+                        None,
+                        &std::collections::BTreeSet::default(),
+                    )),
             )
             .child(div().flex_1().min_w(px(0.)).child(main))
             .children(card)

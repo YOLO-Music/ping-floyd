@@ -65,7 +65,7 @@ impl Shell {
         }
         match a {
             // our own channel again: only show the call
-            CallAction::JoinVoice(c) if mine.as_ref() == Some(c) => {}
+            CallAction::JoinVoice(c) if mine.as_ref() == Some(c) => self.phone.show_call(),
             // shortcut: opened by keyboard it sits at the pointer, not by the focused tile; anchor it to the element then
             CallAction::OpenEars(id) => {
                 self.voice_ui.ears_open = Some((id.clone(), at));
@@ -426,7 +426,7 @@ impl Shell {
         let list = crate::views::call_model::voice_list(&self.room.voice_channels, &self.people, self.view_feed());
         let can_add = can_add_voice(self.am_admin(), list.len());
         let renaming = (list.iter()).find_map(|c| Some((c.name.clone(), self.renaming(true, &c.name)?.element())));
-        voice_list(&list, can_add, self.call_shown(), &on, renaming)
+        voice_list(&list, can_add, self.call_shown(), &on, renaming, &self.live_rows())
     }
 
     /// The quick popover and the ring dialog: of the window, whichever layout draws the list.

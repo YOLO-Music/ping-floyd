@@ -289,7 +289,9 @@ const JOIN_PATIENCE: u64 = 30_000;
 fn is_input(st: &serde_json::Value) -> bool {
     matches!(
         st["do"].as_str(),
-        Some("tap" | "hover" | "drag" | "scroll" | "type" | "key" | "wait" | "shot" | "frames" | "fx" | "quit")
+        Some(
+            "tap" | "hover" | "drag" | "scroll" | "type" | "key" | "wait" | "shot" | "frames" | "fx" | "share" | "quit"
+        )
     )
 }
 

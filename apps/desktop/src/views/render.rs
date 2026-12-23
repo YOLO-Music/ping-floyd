@@ -70,21 +70,8 @@ impl Render for Shell {
         } else {
             page
         };
-        let pill = self.switching.as_ref().map(|to| {
-            div()
-                .id("switching")
-                .role(Role::Status)
-                .absolute()
-                .top(gpui::rems(40. / 16.))
-                .left(gpui::rems(72. / 16.))
-                .px_3()
-                .py_1()
-                .rounded_full()
-                .bg(rgb(pal().accent))
-                .text_color(rgb(pal().on_accent))
-                .aria_label(format!("Connecting to {to}…"))
-                .child(format!("Connecting to {to}…"))
-        });
+        let pill = (self.switching.as_ref())
+            .map(|to| super::room::top_pill("switching", format!("Connecting to {to}…").into()));
         let before = window.focused(cx);
         match &mut self.settings_ui {
             Some(ui) => {

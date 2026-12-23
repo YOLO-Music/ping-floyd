@@ -298,6 +298,7 @@ mod tests {
         jam.update(cx, |j, cx| {
             let mut list = pf_core::jam::vm::JamVm::default();
             list.songs.push(pf_core::jam::vm::SongRowVm {
+                bpm: 120,
                 id: "s1".into(),
                 name: "Blue".into(),
                 by: "Bo".into(),

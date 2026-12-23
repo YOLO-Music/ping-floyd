@@ -228,6 +228,7 @@ mod tests {
                 by: "b".into(),
                 changed: 1.0,
                 tracks: 2,
+                bpm: 120,
                 news: true,
                 recording: Vec::new(),
                 kept: false,
