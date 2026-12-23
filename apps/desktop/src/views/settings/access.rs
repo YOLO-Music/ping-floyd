@@ -124,7 +124,7 @@ impl Shell {
                 }),
             )
         });
-        card("Who can invite").child(div().flex().gap_1().children(row))
+        card("Who can invite").child(crate::widgets::segmented::seg_track().children(row))
     }
 
     fn with_access(&self, this: &WeakEntity<Self>) -> gpui::Div {

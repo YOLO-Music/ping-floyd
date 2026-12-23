@@ -293,6 +293,8 @@ pub struct Shell {
     joining: Option<Joining>,
     /// The room we're in, as the user typed it, and its URL.
     current: Option<String>,
+    /// The rail icon under the pointer (`usize::MAX`: the +), for its corner and pill.
+    rail_over: Option<usize>,
     current_url: Option<String>,
     /// Set once the room accepted this join: until then a retrying launch join stays on the join screen.
     entered: bool,
@@ -342,6 +344,12 @@ pub struct Shell {
     /// The menu being opened came from Shift+F10 or the Menu key: light its first row.
     menu_by_key: bool,
     modal: Option<overlay::Modal>,
+    /// What just closed, drawn fading out (today's `--t-out`).
+    left_menu: crate::widgets::motion::Presence<overlay::OpenMenu>,
+    left_settings: crate::widgets::motion::Presence<settings::SettingsUi>,
+    left_keys: crate::widgets::motion::Presence<(Option<shortcuts::Switcher>, Option<shortcuts::Shortcuts>)>,
+    left_modal: crate::widgets::motion::Presence<overlay::Modal>,
+    left_confirm: crate::widgets::motion::Presence<rail::Asked>,
     host_ui: host::HostUi,
     name: Entity<TextInput>,
     address: Entity<TextInput>,

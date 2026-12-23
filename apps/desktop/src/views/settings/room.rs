@@ -1,8 +1,12 @@
 //! Settings for the room: channels, people, looks, emoji, storage, magic words and delete.
 use super::*;
+use crate::widgets::button::{button, icon_btn};
+use crate::widgets::segmented::seg_track;
+use gpui::rgba;
 use serde_json::json;
 
 impl Shell {
+    #[allow(clippy::too_many_lines)] // one flat element tree
     pub(super) fn channels_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
         let mut text = card("Text channels");
         for (i, ch) in self.chat.channels.iter().enumerate() {
@@ -15,9 +19,9 @@ impl Shell {
                     .items_center()
                     .child(format!("# {name}"))
                     .child(
-                        quiet(("del-text", i), "Delete")
-                            .aria_label(format!("Delete {name}"))
-                            .on_click(click(this, move |s, cx| {
+                        icon_btn(("del-text", i), "trash-2", format!("Delete {name}"), None).on_click(click(
+                            this,
+                            move |s, cx| {
                                 let n = name.clone();
                                 s.ask(
                                     format!("Delete # {n}? Its messages go too."),
@@ -25,19 +29,29 @@ impl Shell {
                                     move |s, _| s.admin(AdminReq::DeleteChannel { name: n }),
                                     cx,
                                 );
-                            })),
+                            },
+                        )),
                     ),
             );
         }
-        text = text
-            .child(self.admin_in.text.clone())
-            .child(quiet("add-text", "Add text channel").on_click(click(this, |s, cx| {
-                let name = s.admin_in.text.read(cx).text().trim().to_string();
-                if !name.is_empty() {
-                    s.admin(AdminReq::NewChannel { name });
-                    s.admin_in.text.update(cx, |t, cx| t.set_text("", cx));
-                }
-            })));
+        text = text.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t::u(6.))
+                .child(div().flex_1().child(self.admin_in.text.clone()))
+                .child(
+                    button("add-text", "Add")
+                        .aria_label("Add text channel")
+                        .on_click(click(this, |s, cx| {
+                            let name = s.admin_in.text.read(cx).text().trim().to_string();
+                            if !name.is_empty() {
+                                s.admin(AdminReq::NewChannel { name });
+                                s.admin_in.text.update(cx, |t, cx| t.set_text("", cx));
+                            }
+                        })),
+                ),
+        );
         let mut voice = card("Voice channels");
         for (i, name) in self.room.voice_channels.iter().enumerate() {
             let name = name.clone();
@@ -49,9 +63,9 @@ impl Shell {
                     .items_center()
                     .child(name.clone())
                     .child(
-                        quiet(("del-voice", i), "Delete")
-                            .aria_label(format!("Delete {name}"))
-                            .on_click(click(this, move |s, cx| {
+                        icon_btn(("del-voice", i), "trash-2", format!("Delete {name}"), None).on_click(click(
+                            this,
+                            move |s, cx| {
                                 let n = name.clone();
                                 s.ask(
                                     format!("Delete {n}? Its people leave voice."),
@@ -59,19 +73,29 @@ impl Shell {
                                     move |s, _| s.admin(AdminReq::DeleteVoice { name: n }),
                                     cx,
                                 );
-                            })),
+                            },
+                        )),
                     ),
             );
         }
-        voice = voice
-            .child(self.admin_in.voice.clone())
-            .child(quiet("add-voice", "Add voice channel").on_click(click(this, |s, cx| {
-                let name = s.admin_in.voice.read(cx).text().trim().to_string();
-                if !name.is_empty() {
-                    s.admin(AdminReq::NewVoice { name });
-                    s.admin_in.voice.update(cx, |t, cx| t.set_text("", cx));
-                }
-            })));
+        voice = voice.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t::u(6.))
+                .child(div().flex_1().child(self.admin_in.voice.clone()))
+                .child(
+                    button("add-voice", "Add")
+                        .aria_label("Add voice channel")
+                        .on_click(click(this, |s, cx| {
+                            let name = s.admin_in.voice.read(cx).text().trim().to_string();
+                            if !name.is_empty() {
+                                s.admin(AdminReq::NewVoice { name });
+                                s.admin_in.voice.update(cx, |t, cx| t.set_text("", cx));
+                            }
+                        })),
+                ),
+        );
         let baby = card("Babytalk").child(switch(
             "babytalk",
             "Babytalk",
@@ -153,7 +177,11 @@ impl Shell {
             }
             c = c.child(row);
         }
-        c = c.child(quiet("unban", "Unban everyone").on_click(click(this, |s, _| s.admin(AdminReq::Unban))));
+        c = c.child(
+            quiet("unban", "Unban everyone")
+                .self_start()
+                .on_click(click(this, |s, _| s.admin(AdminReq::Unban))),
+        );
         div().flex().flex_col().gap_3().child(c).into_any_element()
     }
 
@@ -167,12 +195,16 @@ impl Shell {
             .child(muted(format!(
                 "Address: {address}. Invite links and passwords keep using it. Leave the name empty to show it."
             )))
-            .child(quiet("save-room-name", "Save name").on_click(click(this, |s, cx| {
-                let Some(u) = &s.settings_ui else { return };
-                let name = u.room_name.read(cx).text().trim().to_string();
-                s.notice = None;
-                s.admin(AdminReq::RoomName { name });
-            })));
+            .child(
+                quiet("save-room-name", "Save name")
+                    .self_start()
+                    .on_click(click(this, |s, cx| {
+                        let Some(u) = &s.settings_ui else { return };
+                        let name = u.room_name.read(cx).text().trim().to_string();
+                        s.notice = None;
+                        s.admin(AdminReq::RoomName { name });
+                    })),
+            );
         let now = self.room.pic.as_deref().and_then(crate::views::people::pic_image);
         let has = now.is_some();
         let mut picture = card("Room picture")
@@ -180,7 +212,11 @@ impl Shell {
             .child(muted(
                 "Shown in the rail and by the room's name. A PNG, JPEG or GIF, cut to a square and made small.".into(),
             ))
-            .child(quiet("room-pic-pick", "Choose picture…").on_click(click(this, |_, cx| Self::pick_room_pic(cx))));
+            .child(
+                quiet("room-pic-pick", "Choose picture…")
+                    .self_start()
+                    .on_click(click(this, |_, cx| Self::pick_room_pic(cx))),
+            );
         if has {
             picture = picture.child(
                 quiet("room-pic-remove", "Remove picture").on_click(click(this, |s, cx| {
@@ -423,16 +459,17 @@ impl Shell {
         };
         let all_on = m.off.is_empty() && m.custom.iter().all(|c| c.on);
         let all_off = m.off.len() == MAGIC_DEFS.len() && m.custom.iter().all(|c| !c.on);
-        let tools = card("Magic words")
-            .child(titled(
+        let tools = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(info(
                 "magic-help",
-                "A word in chat sets off an animation for everyone.",
-                "Those with message sounds on hear its sound too. Only admins see this list: finding them is the fun.",
+                "A word in chat sets off an animation for everyone. Those with message sounds on hear its sound too. Only admins see this list: finding them is the fun.",
             ))
+            .child(div().flex_1())
             .child(
-                div()
-                    .flex()
-                    .gap_2()
+                seg_track()
                     .child(choice(
                         "magic-all-on",
                         "All on",
@@ -456,24 +493,22 @@ impl Shell {
                         }),
                     )),
             );
+        let tools = card("Magic words").child(tools);
         let mut mine = card("This room's");
         for (i, c) in m.custom.iter().enumerate() {
             let (word, on) = (c.word.clone(), c.on);
             let (w1, w2) = (word.clone(), word.clone());
             let marker = json!({ "style": c.style, "emoji": c.emoji, "sound": c.sound });
             mine = mine.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
+                magic_row()
                     .child(
                         tile(("magic-play-mine", i), &c.emoji.join(""), &word, marker, this)
                             .debug_selector(move || format!("magic-play-mine-{i}")),
                     )
-                    .child(switch(
+                    .child(div().flex_1().min_w(px(0.)).child(switch(
                         ("magic-mine", i),
                         &format!("{word} {}", c.emoji.join("")),
-                        "",
+                        &format!("{} · {}", c.style, if c.sound.is_empty() { "silent" } else { &c.sound }),
                         on,
                         click(this, move |s, _| {
                             s.admin(AdminReq::Magic(MagicChange {
@@ -482,11 +517,6 @@ impl Shell {
                                 ..magic(MagicOp::Toggle)
                             }));
                         }),
-                    ))
-                    .child(div().text_color(rgb(p.muted)).child(format!(
-                        "{} · {}",
-                        c.style,
-                        if c.sound.is_empty() { "silent" } else { &c.sound }
                     )))
                     .child(
                         quiet(("magic-edit", i), "Edit")
@@ -532,7 +562,7 @@ impl Shell {
             return div().into_any_element();
         };
         let (style, sound) = (ui.magic_style, ui.magic_sound);
-        let mut styles = div().flex().flex_wrap().gap_1();
+        let mut styles = seg_track();
         for (i, (_, label)) in MAGIC_STYLES.iter().enumerate() {
             styles = styles.child(div().debug_selector(move || format!("magic-style-{i}")).child(choice(
                 ("magic-style", i),
@@ -550,7 +580,7 @@ impl Shell {
                 }),
             )));
         }
-        let mut sounds = div().flex().flex_wrap().gap_1();
+        let mut sounds = seg_track();
         for (i, (_, label)) in MAGIC_SOUNDS.iter().enumerate() {
             sounds = sounds.child(choice(
                 ("magic-sound", i),
@@ -575,17 +605,20 @@ impl Shell {
             .child(ui.magic_emoji.clone())
             .child(sounds)
             .children(editing.then(|| {
-                quiet("magic-cancel", "Cancel").on_click(click(this, |s, cx| {
-                    if let Some(u) = &mut s.settings_ui {
-                        u.magic_was = None;
-                        u.magic_word.update(cx, |t, cx| t.set_text("", cx));
-                        u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
-                    }
-                    cx.notify();
-                }))
+                quiet("magic-cancel", "Cancel")
+                    .self_start()
+                    .on_click(click(this, |s, cx| {
+                        if let Some(u) = &mut s.settings_ui {
+                            u.magic_was = None;
+                            u.magic_word.update(cx, |t, cx| t.set_text("", cx));
+                            u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
+                        }
+                        cx.notify();
+                    }))
             }))
             .child(
                 quiet("magic-preview", "Preview")
+                    .self_start()
                     .aria_label("Preview this magic word")
                     .debug_selector(|| "magic-preview".into())
                     .on_click(click(this, |s, cx| {
@@ -600,9 +633,9 @@ impl Shell {
                     })),
             )
             .child(
-                quiet("magic-add", if editing { "Save magic word" } else { "Add magic word" }).on_click(click(
-                    this,
-                    |s, cx| {
+                quiet("magic-add", if editing { "Save magic word" } else { "Add magic word" })
+                    .self_start()
+                    .on_click(click(this, |s, cx| {
                         let Some(u) = &s.settings_ui else { return };
                         let word = u
                             .magic_word
@@ -638,8 +671,7 @@ impl Shell {
                             u.magic_word.update(cx, |t, cx| t.set_text("", cx));
                             u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
                         }
-                    },
-                )),
+                    })),
             );
         let mut built = card("Built in");
         for (i, (id, words)) in MAGIC_DEFS.iter().enumerate() {
@@ -654,26 +686,19 @@ impl Shell {
             let play = tile(("magic-play", i), magic_icon(id), &label, marker, this)
                 .debug_selector(move || format!("magic-play-{i}"));
             let id = (*id).to_owned();
-            built = built.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(play)
-                    .child(div().flex_1().child(switch(
-                        ("magic-built", i),
-                        &label,
-                        "",
-                        on,
-                        click(this, move |s, _| {
-                            s.admin(AdminReq::Magic(MagicChange {
-                                id: Some(id.clone()),
-                                on: Some(!on),
-                                ..magic(MagicOp::Toggle)
-                            }));
-                        }),
-                    ))),
-            );
+            built = built.child(magic_row().child(play).child(div().flex_1().min_w(px(0.)).child(switch(
+                ("magic-built", i),
+                &label,
+                magic_says(&id),
+                on,
+                click(this, move |s, _| {
+                    s.admin(AdminReq::Magic(MagicChange {
+                        id: Some(id.clone()),
+                        on: Some(!on),
+                        ..magic(MagicOp::Toggle)
+                    }));
+                }),
+            ))));
         }
         div()
             .flex()
@@ -694,6 +719,9 @@ impl Shell {
             .gap_3()
             .child(
                 card("Delete room")
+                    // today's `.set-danger`
+                    .border_1()
+                    .border_color(rgb(pal().red))
                     .child("Deletes the room for everyone: its chat and its password.")
                     .child(
                         crate::widgets::button::danger("delete-room", "Delete room").on_click(click(
@@ -713,6 +741,17 @@ impl Shell {
     }
 }
 
+/// Today's `.mw-row`: a hairline over each.
+fn magic_row() -> gpui::Div {
+    div()
+        .flex()
+        .gap(t::S_3)
+        .items_center()
+        .py(t::u(2.))
+        .border_t_1()
+        .border_color(rgba(pal().line))
+}
+
 /// A word's tile: a click plays it for you only.
 fn tile(
     id: (&'static str, usize),
@@ -721,8 +760,39 @@ fn tile(
     marker: serde_json::Value,
     this: &WeakEntity<Shell>,
 ) -> crate::widgets::motion::Eased {
-    quiet(id, icon.to_owned())
+    let p = pal();
+    // today's `.mw-tile`: the word's emoji with a little play badge
+    crate::widgets::a11y::focus_ring(div().id(id))
+        .role(gpui::Role::Button)
         .aria_label(format!("Preview {says}"))
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .relative()
+        .flex_none()
+        .size(t::u(40.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(t::R_MD)
+        .bg(rgb(p.deep))
+        .text_size(t::FS_2XL)
+        .hover_ease(move |s| s.bg(rgb(p.row)))
+        .child(icon.to_owned())
+        .child(
+            div()
+                .absolute()
+                .right(t::u(-3.))
+                .bottom(t::u(-3.))
+                .size(t::u(18.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(rgb(p.accent))
+                .shadow(t::elev_1())
+                .child(crate::widgets::icon("play", 10., rgb(p.on_accent))),
+        )
         .on_click(click(this, move |s, cx| s.preview_magic(&marker, cx)))
 }
 
@@ -730,6 +800,41 @@ fn tile(
 fn typed_emoji(u: &SettingsUi, cx: &gpui::App) -> Vec<String> {
     let text = u.magic_emoji.read(cx).text();
     text.split_whitespace().map(str::to_owned).collect()
+}
+
+/// What a built-in word does, under its name (magic.ts `says`).
+fn magic_says(id: &str) -> &'static str {
+    match id {
+        "rain" => "Falling drops and a grey sky",
+        "storm" => "Rain, lightning, a shake and a rumble",
+        "snow" => "Flakes drift down and settle",
+        "pizza" => "Slices rain down",
+        "sun" => "Warm rays",
+        "rainbow" => "An arc sweeps across",
+        "fire" => "Flames rise from the bottom",
+        "love" => "Hearts float up",
+        "party" => "Confetti",
+        "birthday" => "Balloons rise and a cake pops up",
+        "money" => "Bills fall",
+        "ghost" => "Ghosts drift across",
+        "space" => "A starfield twinkles",
+        "bubbles" => "Bubbles rise and pop",
+        "earthquake" => "Everything shakes",
+        "disco" => "Coloured lights sweep",
+        "rocket" => "A rocket flies up",
+        "boom" => "A burst and a flash",
+        "taco" => "Tacos rain down",
+        "donut" => "Donuts rain down",
+        "cookie" => "Cookies rain down",
+        "icecream" => "Ice creams rain down",
+        "coffee" => "A cup steams",
+        "cheers" => "Two mugs clink",
+        "cat" => "A cat walks across",
+        "dog" => "A dog walks across",
+        "bees" => "A swarm zigzags across",
+        "gg" => "GG stamps in",
+        _ => "",
+    }
 }
 
 /// A built-in word's tile (magic.ts `MAGIC`'s `icon`).

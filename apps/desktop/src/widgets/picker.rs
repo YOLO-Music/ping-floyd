@@ -15,7 +15,7 @@ use gpui::{
 
 use super::a11y::{FocusRule, disclosure, focus_ring};
 use super::lamp::lamp_look;
-use super::motion::{Enter, Motion as _, T_2};
+use super::motion::{Enter, Motion as _, Presence, T_2};
 use super::tokens as t;
 use super::{TextInput, icon};
 use crate::mixer::look;
@@ -164,6 +164,8 @@ type OnPick = Rc<dyn Fn(Picked, &mut Window, &mut App)>;
 pub struct Picker {
     content: Content,
     open: bool,
+    /// The list just closed, drawn fading out.
+    left: Presence<()>,
     /// No button, only the list.
     bare: bool,
     /// Where a bare list goes, if not where its owner draws it.
@@ -204,6 +206,7 @@ impl Picker {
         Self {
             content: Content::default(),
             open: false,
+            left: Presence::default(),
             bare: false,
             put: None,
             query,
@@ -252,6 +255,7 @@ impl Picker {
             self.focus.opening(window, cx);
         } else {
             self.focus.closing();
+            self.left.dismiss((), cx);
         }
         cx.notify();
     }
@@ -591,6 +595,7 @@ impl Picker {
             .shadow(t::elev_2())
             .bg(rgb(pal().float))
             .enter(Enter::POPOVER, T_2)
+            .leaving(!self.open)
             .text_color(rgb(pal().text))
             .text_size(gpui::rems(12. / 16.))
             .on_key_down(cx.listener(move |p, e: &gpui::KeyDownEvent, w, cx| {
@@ -606,7 +611,7 @@ impl Picker {
                 cx.stop_propagation();
             }))
             .on_mouse_down_out(cx.listener(|p, e: &gpui::MouseDownEvent, w, cx| {
-                if p.button.get().contains(&e.position) {
+                if p.open && p.button.get().contains(&e.position) {
                     cx.stop_propagation(); // else the button opens it again
                 }
                 p.close(w, cx);
@@ -645,7 +650,8 @@ impl Render for Picker {
         self.focus.settle(window, cx, self.open, target);
         let face = (!self.bare).then(|| self.face(cx));
         let at = self.put;
-        let list = self.open.then(|| {
+        let leaving = !self.open && self.left.get(cx).is_some();
+        let list = (self.open || leaving).then(|| {
             let panel = self.panel(window, cx);
             // from the button's foot, over whatever is under it, and in the window
             // over a panel that is itself deferred (Song settings)

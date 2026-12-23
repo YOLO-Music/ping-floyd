@@ -83,7 +83,7 @@ impl Rich {
 
 /// The picker's two lists.
 pub(super) fn picker_tabs(stickers: bool, cx: &mut Context<Shell>) -> gpui::Div {
-    let mut tabs = div().flex().gap_1();
+    let mut tabs = crate::widgets::segmented::seg_track();
     for (id, label, want) in [("tab-gifs", "GIFs", false), ("tab-stickers", "Stickers", true)] {
         let go = cx.listener(move |s: &mut Shell, _: &gpui::ClickEvent, w, cx| s.gif_dialog(want, w, cx));
         tabs = tabs.child(segment(id, label, want == stickers, go));
@@ -150,6 +150,7 @@ pub(super) fn link_picture(rich: &Entity<Rich>, src: &str, cx: &mut App) -> Opti
 }
 
 /// Room settings' "Add a sticker" form.
+#[derive(Clone)]
 pub(super) struct Form {
     name: Entity<TextInput>,
     /// The chosen picture (a data URL) and its file's name.

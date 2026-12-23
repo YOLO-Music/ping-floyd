@@ -1,6 +1,5 @@
 //! The channel list, a row's menu and the header's tools.
 use super::*;
-use crate::widgets::tokens;
 
 impl Shell {
     /// The channel list: each row bold and bright with a pill when unread, its @mention count, dimmed with a bell-off
@@ -19,7 +18,7 @@ impl Shell {
                     .items_center()
                     .gap(gpui::rems(6. / 16.))
                     .px_2()
-                    .py(gpui::rems(5. / 16.))
+                    .py(gpui::rems(6. / 16.))
                     .child(icon("hash", 18., rgb(pal().muted)))
                     .child(field.element())
                     .into_any_element();
@@ -38,26 +37,17 @@ impl Shell {
             let label = format!("# {}{state}{}", c.name, if muted { ", muted" } else { "" });
             let name = c.name.clone();
             let draft = self.has_draft(&c.name);
-            div()
-                .id(("channel", i))
+            crate::views::frame::channel_row(("channel", i), picked == Some(i))
                 .role(Role::ListBoxOption)
                 .aria_label(SharedString::from(label))
                 .aria_position_in_set(i + 1)
                 .aria_size_of_set(count)
                 .aria_selected(picked == Some(i))
                 .relative()
-                .py(gpui::rems(5. / 16.))
-                .rounded(gpui::rems(4. / 16.))
-                .px_2()
-                .flex()
-                .items_center()
-                .gap(gpui::rems(6. / 16.))
-                .hover(|s| s.bg(rgb(pal().row)))
-                .when(picked == Some(i), |d| d.bg(rgb(pal().row)))
                 .text_color(rgb(if unread || picked == Some(i) {
                     pal().text
                 } else {
-                    pal().muted
+                    pal().channel_name()
                 }))
                 .when(muted, |d| d.opacity(0.6))
                 .when(unread, |d| {
@@ -65,7 +55,8 @@ impl Shell {
                         div()
                             .absolute()
                             .left(gpui::rems(-8. / 16.))
-                            .top(gpui::rems(12. / 16.))
+                            .top(gpui::relative(0.5))
+                            .mt(gpui::rems(-4. / 16.))
                             .w(gpui::rems(4. / 16.))
                             .h(gpui::rems(8. / 16.))
                             .rounded_r(gpui::rems(4. / 16.))
@@ -97,6 +88,7 @@ impl Shell {
         )
         .flex()
         .flex_col()
+        .gap(gpui::rems(1. / 16.))
         .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
             let k = e.keystroke.key.as_str();
             let next = match k {
@@ -237,7 +229,8 @@ impl Shell {
         }
     }
 
-    /// The header's tools: baby talk's chip, the mentions inbox, the bell (its icon the level) and Saved.
+    /// The header's tools, in today's order: baby talk's chip, pins, mentions, saved, the bell (its icon the level)
+    /// and search.
     pub(in crate::views) fn render_header_tools(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let url = self.here_url().unwrap_or_default();
         let channel = self
@@ -254,70 +247,59 @@ impl Shell {
             (None, Level::Mentions) => ("bell", Level::Mentions.name().to_owned()),
             (None, Level::All) => ("bell", "All messages".to_owned()),
         };
-        let tool = |id: &'static str, label: String| {
-            focus_ring(
-                div()
-                    .id(id)
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(label))
-                    .focusable()
-                    .tab_stop(true),
-            )
-            .px_2()
-            .relative()
-        };
+        let bell = format!("Notifications: {says}{}", if dnd { ", Do Not Disturb" } else { "" });
         div()
             .flex()
+            .flex_none()
             .items_center()
-            .gap_1()
+            .gap(gpui::rems(2. / 16.))
             .when(self.room.babytalk, |d| {
                 // today's .baby-chip
                 d.child(
                     div()
                         .id("babytalk-chip")
                         .role(Role::Status)
-                        .flex_none()
-                        .px(tokens::S_2)
-                        .py(tokens::u(2.))
+                        .mr(gpui::rems(6. / 16.))
+                        .py(gpui::rems(2. / 16.))
+                        .px_2()
                         .rounded_full()
-                        .bg(gpui::rgba(pal().wash_2))
-                        .text_size(tokens::FS_SM)
+                        .bg(rgba(pal().wash_2))
+                        .text_size(gpui::rems(12. / 16.))
+                        .whitespace_nowrap()
                         .aria_label("Baby talk is on")
                         .child("🍼 Baby talk"),
                 )
             })
             .child(
-                tool("inbox-btn", "Mentions".into())
-                    .child(crate::widgets::icon("at-sign", 18., rgb(pal().muted)))
+                icon_btn("pins-btn", "pin", "Pinned messages", None)
+                    .on_click(cx.listener(|s, _, w, cx| s.pins_dialog(w, cx))),
+            )
+            .child(
+                icon_btn("inbox-btn", "at-sign", "Mentions", None)
                     .on_click(cx.listener(|s, _, w, cx| s.inbox_dialog(w, cx))),
             )
             .child(
-                tool(
-                    "notify-btn",
-                    format!("Notifications: {says}{}", if dnd { ", Do Not Disturb" } else { "" }),
-                )
-                .child(crate::widgets::icon(icon, 18., rgb(pal().muted)))
-                .when(dnd, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .right_0()
-                            .top_0()
-                            .size(gpui::rems(7. / 16.))
-                            .rounded_full()
-                            .bg(rgb(crate::palette::pal().red)),
-                    )
-                })
-                .on_click(cx.listener(|s, _, w, cx| s.bell_dialog(w, cx))),
-            )
-            .child(
-                tool("saved-btn", "Saved".into())
-                    .child(crate::widgets::icon("bookmark", 18., rgb(pal().muted)))
+                icon_btn("saved-btn", "bookmark", "Saved", None)
                     .on_click(cx.listener(|s, _, w, cx| s.saved_dialog(w, cx))),
             )
             .child(
-                tool("search-btn", "Search".into())
-                    .child(crate::widgets::icon("search", 18., rgb(pal().muted)))
+                icon_btn("notify-btn", icon, bell, None)
+                    .relative()
+                    .when(dnd, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .right(gpui::rems(4. / 16.))
+                                .top(gpui::rems(4. / 16.))
+                                .size(gpui::rems(8. / 16.))
+                                .rounded_full()
+                                .bg(rgb(pal().red)),
+                        )
+                    })
+                    .on_click(cx.listener(|s, _, w, cx| s.bell_dialog(w, cx))),
+            )
+            .child(
+                icon_btn("search-btn", "search", "Search", None)
                     .on_click(cx.listener(|s, _, w, cx| s.search_dialog(w, cx))),
             )
     }

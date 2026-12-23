@@ -4,6 +4,7 @@
 //! shell's state, not its window's frames). Its hotkey (registered only while it shows) makes it live: it takes clicks
 //! and the focus so Mute and Deafen can be pressed; Back to game, Escape, the hotkey again or a click elsewhere hands
 //! them back. The window is the Windows half so far; the Mac's panel over full-screen Spaces comes with the Mac half.
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext as _, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Render, Role,
     StatefulInteractiveElement, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
@@ -85,6 +86,7 @@ impl Render for Overlay {
                 None if r.speaking => format!("{}, talking", r.name),
                 None => r.name.clone(),
             };
+            // today's `.ov-person`: a pill of its own, the name green while they talk
             div()
                 .id(("overlay-row", i))
                 .role(Role::ListItem)
@@ -92,6 +94,13 @@ impl Render for Overlay {
                 .flex()
                 .items_center()
                 .gap_2()
+                .max_w(px(216.))
+                .p_1()
+                .pr_3()
+                .rounded_full()
+                .bg(rgba(p.chip))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .when(right, gpui::Styled::self_end)
                 .child(
                     // the talking ring: always 2 px, only its colour changes, so nothing moves
                     div()
@@ -114,16 +123,15 @@ impl Render for Overlay {
                 )
                 .child(
                     div()
-                        .flex_1()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
+                        .min_w(px(0.))
+                        .truncate()
+                        .when(r.speaking, |d| d.text_color(rgb(p.positive)))
                         .child(r.name.clone()),
                 )
-                .children(
-                    r.mic
-                        .label()
-                        .map(|m| div().text_color(rgb(p.muted)).text_size(px(11.)).child(m)),
-                )
+                .children(r.mic.label().map(|m| {
+                    let glyph = if m == "Deafened" { "headphone-off" } else { "mic-off" };
+                    crate::widgets::icon(glyph, 16., rgb(p.error))
+                }))
         });
         let (muted, deafened) = f.mic;
         let mut controls = div().flex().gap_1();
@@ -135,6 +143,7 @@ impl Render for Overlay {
             // click-through until live: only a live overlay ever gets the click
             controls = controls.child(b.on_click(cx.listener(move |o, _, _, cx| o.press(deafen, cx))));
         }
+        // see-through until live, when it gets today's chip and accent edge
         let mut card = div()
             .id("overlay")
             .role(Role::Group)
@@ -147,11 +156,13 @@ impl Render for Overlay {
             }))
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1()
             .p_2()
             .w(px(SIZE.0))
-            .rounded_lg()
-            .bg(rgba(0x0000_00b3))
+            .rounded(px(12.))
+            .border_2()
+            .border_color(if f.live { rgb(p.accent) } else { rgba(0) })
+            .when(f.live, |d| d.bg(rgba(p.chip)))
             .text_color(rgb(p.text))
             .text_size(px(13.))
             .children(rows)

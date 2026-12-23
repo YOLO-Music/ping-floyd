@@ -7,7 +7,7 @@ mod os;
 mod channels;
 use gpui::{
     AnyElement, AnyWindowHandle, Context, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb, rgba,
 };
 use pf_core::notify::{MUTES, Notifier, Switch, Target, View, inbox_of, inbox_query, read_all, title_of};
 use pf_core::{Command, Level};
@@ -120,7 +120,7 @@ impl NotifyUi {
 
 /// A segment of a segmented control: a pressed toggle that keeps its one name.
 fn segment(id: impl Into<gpui::ElementId>, label: &'static str, on: bool) -> crate::widgets::motion::Eased {
-    crate::widgets::button::pick(id, label, on).aria_toggled(on.into())
+    crate::widgets::segmented::face(id, label, on).aria_toggled(on.into())
 }
 
 /// "until 3:40 PM", or "until you turn it back on".
@@ -468,10 +468,8 @@ impl Shell {
                 cx.notify();
             }))
         });
-        div()
+        crate::widgets::segmented::seg_track()
             .id(id)
-            .flex()
-            .gap_1()
             .role(Role::Group)
             .aria_label(if channel.is_some() {
                 "Notify me of"
@@ -675,9 +673,10 @@ impl Shell {
         let kind = self.msg_kind();
         let file = self.msg_file_name();
         let mut row = div().flex().flex_wrap().items_center().gap_1();
+        let mut kinds = crate::widgets::segmented::seg_track();
         for (i, k) in Kind::ALL.into_iter().enumerate() {
             let has = file.is_some();
-            row = row.child(segment(("msg-sound", i), k.label(), k == kind).on_click(cx.listener(
+            kinds = kinds.child(segment(("msg-sound", i), k.label(), k == kind).on_click(cx.listener(
                 move |s, _, _, cx| {
                     s.notify_ui.sound_error = None;
                     if k == Kind::Custom && !has {
@@ -688,6 +687,7 @@ impl Shell {
                 },
             )));
         }
+        row = row.child(kinds);
         if kind == Kind::Custom {
             row = row.child(
                 quiet("msg-sound-pick", "Choose file…").on_click(cx.listener(|_, _, _, cx| Shell::pick_msg_file(cx))),

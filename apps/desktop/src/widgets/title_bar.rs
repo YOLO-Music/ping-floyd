@@ -68,7 +68,7 @@ pub fn title_bar(title: impl Into<SharedString>, window: &Window) -> AnyElement 
                 .items_center()
                 .pl(px(if cfg!(target_os = "macos") { 78. } else { 12. }))
                 .text_size(px(12.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(gpui::FontWeight::BOLD)
                 .text_color(rgb(p.muted))
                 .truncate()
                 .window_control_area(WindowControlArea::Drag)
