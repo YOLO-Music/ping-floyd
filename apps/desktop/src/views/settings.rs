@@ -69,6 +69,7 @@ pub struct SettingsUi {
     item: gpui::FocusHandle,
     /// Search hits taken, so each lands anew.
     lands: usize,
+    nav_scroll: gpui::ScrollHandle,
 }
 
 impl SettingsUi {
@@ -105,6 +106,7 @@ impl SettingsUi {
             back: cx.focus_handle().tab_stop(true),
             item: cx.focus_handle().tab_stop(true),
             lands: 0,
+            nav_scroll: gpui::ScrollHandle::new(),
             room_name: cx.new(|cx| TextInput::new("Room name", "up to 40 characters", cx)),
             emoji_name: cx.new(|cx| TextInput::new("New emoji name", "name", cx)),
             emoji_pic: None,
@@ -477,6 +479,13 @@ impl Shell {
         let list_only = narrow && !paged;
         let (back, item_focus) = (ui.back.clone(), ui.item.clone());
         let page_scroll = ui.page_scroll.clone();
+        let nav_scroll = ui.nav_scroll.clone();
+        // today's list makes way for a scrollbar that stays; (last frame's overflow: the opening redraws anyway)
+        let nav_gutter = if nav_scroll.max_offset().y > px(0.) {
+            crate::widgets::gutter(cx)
+        } else {
+            0.
+        };
         let hex = ui.hex.clone();
 
         let mut nav = div()
@@ -730,7 +739,7 @@ impl Shell {
                         .bg(rgb(p.panel))
                 }
             })
-            .child(nav);
+            .child(nav.mr(px(nav_gutter)));
         let pane = div()
             .id("settings-main")
             .flex_1()
@@ -741,7 +750,7 @@ impl Shell {
             .px(side_pad)
             .pb(if narrow { t::S_4 } else { t::S_5 })
             .child(col);
-        let side = crate::widgets::scroll("settings-nav-bar", side);
+        let side = crate::widgets::scroll("settings-nav-bar", side).on(&nav_scroll);
         let main = div().min_w(px(0.)).min_h(px(0.)).flex().flex_col().child(head);
         let scrolled_page = crate::widgets::scroll("settings-bar", pane).on(&page_scroll);
         // two panes, or one column: the header over the list, or over the page
