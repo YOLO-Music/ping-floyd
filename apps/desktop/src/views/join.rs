@@ -190,8 +190,9 @@ impl Shell {
         }
 
         // Discord waits in the browser: its code comes back here (accounts.md, the desktop flow)
-        if self.acct.vm.discord_waiting && self.settings_ui.is_none() {
-            // (with Settings open its Account page shows this same field: one focus handle, two a11y nodes, a debug panic)
+        if self.acct.vm.discord_waiting && self.settings_ui.is_none() && !self.account_drawn(cx) {
+            // (the account dialog shows this same field, as does Settings' page: one focus handle, two a11y nodes, a debug
+            // panic)
             let (t1, t2) = (this.clone(), this.clone());
             card = card
                 .child(
@@ -204,7 +205,11 @@ impl Shell {
                         .text_color(rgb(p.muted))
                         .child("We opened Discord there. Once you approve it, type the code your browser shows here."),
                 )
-                .child(field("Code from your browser", &self.acct.code))
+                .child(
+                    div()
+                        .debug_selector(|| "join-code".into())
+                        .child(field("Code from your browser", &self.acct.code)),
+                )
                 .child(
                     div()
                         .flex()

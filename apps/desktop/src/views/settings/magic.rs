@@ -367,7 +367,8 @@ impl Shell {
         let word = spelled(e.word.read(cx).text());
         e.error = None;
         e.taken = None;
-        if word.chars().count() < 2 {
+        // counted here, as the field has no `maxlength`: the room refuses a longer one after the dialog has gone
+        if !(2..=40).contains(&word.chars().count()) {
             e.error = Some("A magic word is 2–40 letters, numbers and spaces.");
         } else if e.emoji.is_empty() {
             e.error = Some("Pick an emoji.");
@@ -399,6 +400,21 @@ mod tests {
 
     use super::super::super::harness::shell;
     use crate::settings_nav::Section;
+
+    #[gpui::test]
+    fn a_word_too_long_stays_to_be_shortened(cx: &mut gpui::TestAppContext) {
+        let h = shell("magic-long", false, cx);
+        h.window
+            .update(cx, |s, window, cx| {
+                s.edit_magic(None, window, cx);
+                let e = s.magic_editor.as_mut().unwrap();
+                e.emoji = vec!["🐒".into()];
+                e.word.clone().update(cx, |t, cx| t.set_text(&"a".repeat(41), cx));
+                s.save_magic(window, cx);
+                assert!(s.magic_editor.as_ref().unwrap().error.is_some() && s.modal.is_some());
+            })
+            .unwrap();
+    }
 
     #[gpui::test]
     fn the_dialog_checks_what_it_saves_and_renames(cx: &mut gpui::TestAppContext) {

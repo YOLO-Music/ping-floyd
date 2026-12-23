@@ -355,6 +355,15 @@ impl Shell {
         cx.notify();
     }
 
+    /// Closes settings for something that opens over the room: focus goes back first, so what opens next keeps the
+    /// keyboard and returns it there.
+    pub(super) fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_settings(cx);
+        if let Some(back) = self.settings_back.take() {
+            window.focus(&back, cx);
+        }
+    }
+
     pub(super) fn admin(&self, r: AdminReq) {
         self.send_command(Command::Admin(r));
     }
@@ -496,7 +505,7 @@ impl Shell {
                     let this = this.clone();
                     move |_, w, cx| {
                         this.update(cx, |s, cx| {
-                            s.close_settings(cx);
+                            s.leave_settings(w, cx);
                             s.open_whats_new(w, cx);
                         })
                         .ok();
@@ -989,5 +998,37 @@ mod column_tests {
         v.simulate_click(back, Modifiers::none());
         v.run_until_parked();
         assert!(v.debug_bounds("settings-page").is_none());
+    }
+
+    #[gpui::test]
+    fn what_a_setting_opens_keeps_the_keyboard(cx: &mut TestAppContext) {
+        let h = shell("settings-leave", false, cx);
+        h.room.send_modify(|r| r.phase = pf_core::Phase::Joined);
+        cx.update(crate::views::bind_shortcut_keys);
+        cx.run_until_parked();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        let press = |section, button: &'static str, v: &mut gpui::VisualTestContext| {
+            h.window.update(v, |s, _, cx| s.open_settings(section, cx)).unwrap();
+            v.run_until_parked();
+            let at = v.debug_bounds(button).unwrap().center();
+            v.simulate_click(at, Modifiers::none());
+            v.run_until_parked();
+        };
+        press(Section::Profile, "us-rename", &mut v);
+        h.window
+            .update(&mut v, |s, window, cx| {
+                assert!(
+                    gpui::Focusable::focus_handle(&s.people_ui.rename, cx).is_focused(window),
+                    "the name box"
+                );
+                s.end_rename(false, cx);
+            })
+            .unwrap();
+        press(Section::Keybinds, "keys-open", &mut v);
+        v.simulate_keystrokes("escape");
+        v.run_until_parked();
+        h.window
+            .update(&mut v, |s, _, _| assert!(!s.dialog_open(), "Escape reaches the dialog"))
+            .unwrap();
     }
 }

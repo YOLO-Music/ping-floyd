@@ -196,6 +196,18 @@ impl Shell {
         self.modal.as_ref().is_some_and(|m| m.title == DIALOG)
     }
 
+    /// The account dialog is on screen, leaving included.
+    pub(super) fn account_drawn(&self, cx: &gpui::App) -> bool {
+        self.account_is_open() || self.left_modal.get(cx).is_some_and(|(m, _)| m.title == DIALOG)
+    }
+
+    /// What happens next is behind the dialog: closes it, unless a recovery code is up (it isn't shown again).
+    pub(super) fn account_done(&mut self) {
+        if self.acct_ui.recovery.is_none() {
+            self.acct_ui.pending = Some(false);
+        }
+    }
+
     /// What a new recovery code or its "Close" asked for, done here where there is a window.
     pub(super) fn account_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.acct_ui.pending.take() {

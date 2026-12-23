@@ -261,7 +261,7 @@ impl Shell {
         let to = this.clone();
         let whats_new = quiet("us-whats-new", "What's new").on_click(move |_, w, cx| {
             to.update(cx, |s, cx| {
-                s.close_settings(cx);
+                s.leave_settings(w, cx);
                 s.open_whats_new(w, cx);
             })
             .ok();
@@ -309,8 +309,8 @@ impl Shell {
             row(
                 "Mixer",
                 "Your inputs, what friends hear from you, where you hear them, and friends' instruments",
-                quiet("open-mixer", "Open the mixer").on_click(click(this, |s, cx| {
-                    s.close_settings(cx);
+                quiet("open-mixer", "Open the mixer").on_click(click_in(this, |s, w, cx| {
+                    s.leave_settings(w, cx);
                     s.show_mixer(cx);
                 })),
             )
@@ -426,7 +426,7 @@ impl Shell {
                     "Profile",
                     "Your picture, name color and font, about me, chat font",
                     quiet("us-profile", "Edit profile").on_click(click_in(this, |s, w, cx| {
-                        s.close_settings(cx);
+                        s.leave_settings(w, cx);
                         s.open_profile(w, cx);
                     })),
                 ),
@@ -438,9 +438,10 @@ impl Shell {
                     "Name",
                     "What friends see in this room",
                     quiet("us-rename", "Change")
+                        .debug_selector(|| "us-rename".into())
                         .aria_label("Change your name")
                         .on_click(click_in(this, |s, w, cx| {
-                            s.close_settings(cx);
+                            s.leave_settings(w, cx);
                             s.start_rename(w, cx);
                         })),
                 ),
@@ -452,7 +453,7 @@ impl Shell {
                     "Status",
                     "Online, Idle, Do Not Disturb or Invisible, and a custom status",
                     quiet("us-status", "Set status").on_click(click_in(this, |s, w, cx| {
-                        s.close_settings(cx);
+                        s.leave_settings(w, cx);
                         s.status_menu_at_me(w, cx);
                     })),
                 ),
@@ -505,9 +506,10 @@ impl Shell {
                 "Keyboard shortcuts",
                 "Hotkeys, push-to-talk and a MIDI pedal; also Ctrl/⌘ + /",
                 quiet("keys-open", "Open")
+                    .debug_selector(|| "keys-open".into())
                     .aria_label("Open keyboard shortcuts")
                     .on_click(click_in(this, |s, w, cx| {
-                        s.close_settings(cx);
+                        s.leave_settings(w, cx);
                         s.open_shortcuts(w, cx);
                     })),
             ))

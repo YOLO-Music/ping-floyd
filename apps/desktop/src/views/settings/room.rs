@@ -631,8 +631,8 @@ impl Shell {
                     row(
                         "Leave this room",
                         "Its invite brings you back",
-                        danger("set-leave", "Leave room").on_click(click(this, |s, cx| {
-                            s.close_settings(cx);
+                        danger("set-leave", "Leave room").on_click(click_in(this, |s, w, cx| {
+                            s.leave_settings(w, cx);
                             s.leave_room(cx);
                         })),
                     ),
