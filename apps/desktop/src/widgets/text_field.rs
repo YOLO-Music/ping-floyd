@@ -599,6 +599,26 @@ struct PrepaintState {
     shift: Pixels,
 }
 
+/// `runs` with the bytes `at` in `color`.
+fn inked(runs: Vec<TextRun>, at: &Range<usize>, color: gpui::Hsla) -> Vec<TextRun> {
+    let (mut from, mut out) = (0, Vec::new());
+    for run in runs {
+        let end = from + run.len;
+        let (a, b) = (at.start.clamp(from, end), at.end.clamp(from, end));
+        for (len, ink) in [(a - from, None), (b - a, Some(color)), (end - b, None)] {
+            if len > 0 {
+                out.push(TextRun {
+                    len,
+                    color: ink.unwrap_or(run.color),
+                    ..run.clone()
+                });
+            }
+        }
+        from = end;
+    }
+    out
+}
+
 impl Element for TextElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -687,6 +707,16 @@ impl Element for TextElement {
             vec![run]
         };
 
+        // what's selected is written in the highlight's text colour, where it has one (Windows)
+        let (highlight, ink) = crate::palette::selection();
+        let runs = match ink {
+            Some(ink) if !selected_range.is_empty() => {
+                let at = input.display_index(selected_range.start)..input.display_index(selected_range.end);
+                inked(runs, &at, ink)
+            }
+            _ => runs,
+        };
+
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window.text_system().shape_line(display_text, font_size, &runs, None);
 
@@ -727,7 +757,11 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(crate::palette::current().link << 8 | 0x55),
+                    if ink.is_some() {
+                        highlight
+                    } else {
+                        rgba(crate::palette::current().link << 8 | 0x55)
+                    },
                 )),
                 None,
             )
@@ -1010,5 +1044,23 @@ mod press_tests {
             shown <= cx.update(|w, _| w.viewport_size().width),
             "the caret is on screen: {shown:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod ink_tests {
+    #[test]
+    fn selected_bytes_take_the_ink() {
+        let run = gpui::TextRun {
+            len: 10,
+            font: gpui::font("x"),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let got = super::inked(vec![run], &(2..5), gpui::white());
+        let got: Vec<_> = got.iter().map(|r| (r.len, r.color == gpui::white())).collect();
+        assert_eq!(got, [(2, false), (3, true), (5, false)]);
     }
 }

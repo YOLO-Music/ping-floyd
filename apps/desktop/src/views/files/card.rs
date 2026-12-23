@@ -296,11 +296,12 @@ pub(in crate::views) fn file_card(
     if !m.mine || f.stored.is_some() {
         let (t, from, file) = (this.clone(), m.from.clone(), f.clone());
         let busy = matches!(cards.status.get(&f.id), Some(Status::Connecting | Status::Progress(_)));
-        let get = icon_btn(
+        let get = icon_btn_sized(
             SharedString::from(format!("file-get-{}", f.id)),
             "download",
             format!("Download {}", f.name),
             None,
+            18.,
         )
         .when(busy, |b| b.opacity(0.5))
         .on_click(move |_, _, cx| {
@@ -323,11 +324,12 @@ pub(in crate::views) fn file_card(
     if m.mine && f.stored.is_none() && f.drive.is_none() && cards.drive_linked && cards.keepable.contains(&f.id) {
         let (t, file) = (this.clone(), f.clone());
         card = card.child(
-            icon_btn(
+            icon_btn_sized(
                 SharedString::from(format!("file-keep-{}", f.id)),
                 "upload",
                 format!("Keep {} in the room's Drive", f.name),
                 None,
+                18.,
             )
             .on_click(move |_, _, cx| {
                 t.update(cx, |s, cx| s.keep(&file, cx)).ok();
@@ -394,7 +396,7 @@ pub(super) fn play_button(
     if rules::is_audio(&f.name) {
         super::super::player::round_play(name, label.into(), icon)
     } else {
-        icon_btn(SharedString::from(name), icon, label, None)
+        icon_btn_sized(SharedString::from(name), icon, label, None, 18.)
     }
     .aria_keyshortcuts("ArrowLeft ArrowRight")
     .on_click(move |_, _, cx| {

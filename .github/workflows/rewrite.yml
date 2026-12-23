@@ -295,6 +295,12 @@ jobs:
         run: |
           node tools/side-by-side/side.mjs --out pictures/room
           node tools/side-by-side/side.mjs tools/side-by-side/baby.mjs --out pictures/baby
+      - name: selected text, the box, a ring and a field, dark and light
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          APP: ${{ github.workspace }}/target/release/pf-desktop.exe
+        run: for t in dark light; do node tools/side-by-side/side.mjs tools/side-by-side/select.mjs --theme $t --out pictures/select-$t || exit 1; done
       # rust-windows lints the workspace after a merge; this covers what's Windows-only here before one
       - if: ${{ !cancelled() }}
         run: cargo clippy -p pf-win -p pf-desktop --all-targets -- -D warnings

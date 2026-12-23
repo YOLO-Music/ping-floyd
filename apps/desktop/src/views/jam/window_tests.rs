@@ -2174,3 +2174,63 @@ fn the_console_leaves_room_for_two_tracks_in_a_small_window(cx: &mut TestAppCont
         .unwrap();
     assert!(tracks >= px(RULER_H + 2. * row), "{tracks:?} for rows of {row}");
 }
+
+/// #1622: the song chat's words, the room's own lines included, are selected and copied as a channel's.
+#[gpui::test]
+fn the_song_chats_text_is_selected_and_copied(cx: &mut TestAppContext) {
+    let (h, mut v) = jam_window("jam-select", &json!([track(1, "")]), cx);
+    let line = |i: u32, system: bool, text: &str| pf_core::MessageVm {
+        key: format!("s{i}"),
+        id: Some(pf_proto::MsgId(i)),
+        from: None,
+        name: "Robin".into(),
+        text: text.into(),
+        ts: pf_proto::Ms(u64::from(i)),
+        mine: false,
+        edited: false,
+        delivery: pf_core::Delivery::Sent,
+        pinned: false,
+        reply: None,
+        image: None,
+        poll: None,
+        riff: None,
+        file: None,
+        reactions: Vec::new(),
+        fwd: None,
+        mentions_me: false,
+        system,
+    };
+    let chat = pf_core::ChatVm {
+        songs: vec![pf_core::ChannelVm {
+            name: "jam:s1".into(),
+            messages: vec![line(1, true, "Jo added a track"), line(2, false, "sounds good")],
+            unread: 0,
+            was: None,
+            topic: String::new(),
+            read: pf_proto::Ms(0),
+            mentions: 0,
+            typing: Vec::new(),
+            pins: Vec::new(),
+        }],
+        ..pf_core::ChatVm::default()
+    };
+    jam(&h, &mut v, |j, _, cx| {
+        j.side = Side::Chat;
+        j.set_chat(chat.clone(), cx);
+        cx.notify();
+    });
+    draw(&mut v);
+    let list = jam(&h, &mut v, |j, _, _| j.sc.scroll.bounds());
+    let none = Modifiers::none();
+    let from = list.origin + gpui::point(gpui::px(2.), gpui::px(2.));
+    let to = list.bottom_right() - gpui::point(gpui::px(20.), gpui::px(4.));
+    v.simulate_mouse_down(from, MouseButton::Left, none);
+    v.simulate_mouse_move(to, MouseButton::Left, none);
+    v.simulate_mouse_up(to, MouseButton::Left, none);
+    v.simulate_keystrokes("secondary-c");
+    let got = v.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+    assert!(
+        got.starts_with("Jo added a track  ") && got.contains("\nRobin") && got.ends_with("\nsounds good"),
+        "{got:?}"
+    );
+}

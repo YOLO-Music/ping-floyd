@@ -7,9 +7,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
-    InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, SharedString, StyledText, TextLayout, Window, fill, point, px, rgb,
+    AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, GlobalElementId, HighlightStyle, Hitbox,
+    HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, SharedString, StyledText, TextLayout, Window, fill, point, px,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -97,8 +97,8 @@ pub(in crate::views) fn copied(from: Spot, to: Spot, mut parts: impl FnMut(usize
                 out.push_str(if first { "\n" } else { p.glue });
             }
             first = false;
-            // inline code's padding is drawing, not text
-            out.extend(piece.chars().filter(|c| *c != '\u{202f}'));
+            // inline code's padding and an emoji's hole are drawing, not text
+            out.extend(piece.chars().filter(|c| !matches!(c, '\u{202f}' | '\u{2007}')));
         }
     }
     out
@@ -368,6 +368,23 @@ impl At {
         self.sel.dragged()
     }
 
+    /// The bytes of segment `seg`, `len` long, that are selected.
+    pub(in crate::views) fn selected(&self, seg: u32, len: usize) -> Option<Range<usize>> {
+        let (from, to) = self.sel.0.borrow().range()?;
+        let (start, end) = ((self.ix, seg, 0), (self.ix, seg, len));
+        (from < end && to > start).then(|| {
+            let a = if from > start { from.2 } else { 0 };
+            a..if to < end { to.2 } else { len }
+        })
+    }
+
+    /// What a selected piece that isn't text runs (a name, a chip) writes itself in, if the highlight says so.
+    pub(in crate::views) fn ink(&self, seg: u32, len: usize) -> Option<gpui::Hsla> {
+        crate::palette::selection()
+            .1
+            .filter(|_| self.selected(seg, len).is_some())
+    }
+
     /// `child` draws `layout`'s text, which is segment `seg` from byte `base` on.
     pub(in crate::views) fn mark(&self, seg: u32, base: usize, layout: TextLayout, child: AnyElement) -> AnyElement {
         gpui::Element::into_any(Mark {
@@ -393,13 +410,47 @@ impl At {
     }
 }
 
+/// `runs` (sorted, apart) with `color` over the bytes `sel`: each cut at its ends, the gaps between them filled.
+pub(in crate::views) fn recolor(
+    runs: Vec<(Range<usize>, HighlightStyle)>,
+    sel: &Range<usize>,
+    color: gpui::Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    if sel.is_empty() {
+        return runs;
+    }
+    let mut cuts: Vec<usize> = runs.iter().flat_map(|(r, _)| [r.start, r.end]).collect();
+    cuts.extend([sel.start, sel.end]);
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out = Vec::new();
+    for w in cuts.windows(2) {
+        let &[a, b] = w else { continue };
+        let run = runs.iter().find(|(r, _)| r.start <= a && b <= r.end);
+        let selected = sel.start <= a && b <= sel.end;
+        if run.is_none() && !selected {
+            continue;
+        }
+        let mut style = run.map_or_else(HighlightStyle::default, |(_, s)| *s);
+        if selected {
+            style.color = Some(color);
+        }
+        out.push((a..b, style));
+    }
+    out
+}
+
 /// A plain string as selectable text where there is a selection (`at`), else as it is.
 pub(in crate::views) fn words(at: Option<&At>, seg: u32, text: impl Into<SharedString>) -> AnyElement {
     let text = text.into();
     let Some(at) = at else {
         return text.into_any_element();
     };
-    let styled = StyledText::new(text);
+    let len = text.len();
+    let mut styled = StyledText::new(text);
+    if let (Some(sel), Some(color)) = (at.selected(seg, len), crate::palette::selection().1) {
+        styled = styled.with_highlights(recolor(Vec::new(), &sel, color));
+    }
     let layout = styled.layout().clone();
     at.mark(seg, 0, layout, styled.into_any_element())
 }
@@ -460,8 +511,8 @@ impl Element for Mark {
         window: &mut Window,
         cx: &mut App,
     ) {
-        // a reply's line and a poll's options are buttons: the pointing hand stays
-        if self.seg != seg::REPLY && self.seg != seg::REPLY + 1 && !(seg::POLL..seg::REACT).contains(&self.seg) {
+        // a reply's line, a poll's options and the reactions are buttons: the pointing hand stays
+        if self.seg != seg::REPLY && self.seg != seg::REPLY + 1 && self.seg < seg::POLL {
             window.set_cursor_style(CursorStyle::IBeam, hit);
         }
         let len = self.layout.as_ref().map_or(self.len, TextLayout::len);
@@ -472,12 +523,7 @@ impl Element for Mark {
             if from < end && to > start {
                 let a = if from > start { from.2 - self.base } else { 0 };
                 let b = if to < end { to.2 - self.base } else { len };
-                // the browser's own highlight (macOS), dark and light
-                let color = rgb(if crate::palette::pal().light() {
-                    0x00b3_d7fe
-                } else {
-                    0x003c_597a
-                });
+                let color = crate::palette::selection().0;
                 match &self.layout {
                     None => window.paint_quad(fill(bounds, color)),
                     Some(l) => {
@@ -838,6 +884,20 @@ mod tests {
     }
 
     #[test]
+    fn selected_bytes_are_recoloured_across_runs_and_gaps() {
+        let bold = HighlightStyle {
+            font_weight: Some(gpui::FontWeight::BOLD),
+            ..HighlightStyle::default()
+        };
+        let got = recolor(vec![(2..6, bold)], &(4..9), gpui::white());
+        let got: Vec<_> = got
+            .iter()
+            .map(|(r, s)| (r.clone(), s.font_weight.is_some(), s.color == Some(gpui::white())))
+            .collect();
+        assert_eq!(got, [(2..4, true, false), (4..6, true, true), (6..9, false, true)]);
+    }
+
+    #[test]
     fn words_and_lines() {
         let t = "hi there, friend\ndon't 👨‍👩‍👧 go";
         assert_eq!(&t[word(t, 4)], "there");
@@ -864,6 +924,68 @@ mod tests {
         assert_eq!(at(20., -5.), Some((0, Side::Start)));
         assert_eq!(at(20., 500.), Some((3, Side::End)));
         assert_eq!(pick(&[], point(px(0.), px(0.))), None);
+    }
+
+    #[gpui::test]
+    fn a_room_emoji_stays_in_its_line_and_is_copied_as_its_name(cx: &mut TestAppContext) {
+        let h = shell("select-emoji", false, cx);
+        let chat = ChatVm {
+            channels: vec![ChannelVm {
+                name: "general".into(),
+                messages: vec![message(
+                    1,
+                    "Jo",
+                    "a long enough line of words before :blob: and after it",
+                )],
+                unread: 0,
+                was: None,
+                topic: String::new(),
+                read: Ms(0),
+                mentions: 0,
+                typing: Vec::new(),
+                pins: Vec::new(),
+            }],
+            emoji: vec![pf_proto::Emoji {
+                name: "blob".into(),
+                pic: "data:image/png;base64,AA".into(),
+            }],
+            ..ChatVm::default()
+        };
+        h.room.send_modify(|r| r.phase = pf_core::Phase::Joined);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.entered = true;
+                s.set_chat(&chat, cx);
+                cx.notify();
+            })
+            .unwrap();
+        let mut v = VisualTestContext::from_window(h.window.into(), cx);
+        v.simulate_resize(size(px(1200.), px(800.)));
+        v.run_until_parked();
+        let body = h
+            .window
+            .update(&mut v, |s, _, _| {
+                let st = s.chat_fx.select.0.borrow();
+                let mut body = st.frags.iter().filter(|f| f.spot.1 == seg::BODY);
+                let one = body.next().unwrap().layout.clone().unwrap();
+                assert!(body.next().is_none(), "one text, not a piece each side of the picture");
+                one
+            })
+            .unwrap();
+        let (at, lh) = (body.bounds().origin + point(px(3.), px(5.)), body.line_height());
+        assert_eq!(body.bounds().size.height, lh, "it all fits on one line");
+        v.simulate_event(MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: 3,
+            modifiers: Modifiers::default(),
+            first_mouse: false,
+        });
+        v.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        v.simulate_keystrokes("secondary-c");
+        let got = v.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+        assert_eq!(got, "a long enough line of words before :blob: and after it");
     }
 
     #[gpui::test]
