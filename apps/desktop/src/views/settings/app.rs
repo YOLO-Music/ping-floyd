@@ -144,7 +144,8 @@ impl Shell {
             .flex_col()
             .gap_3()
             .child(
-                card("Appearance")
+                // today's rows meet: the card's 8 px gap is the heading's alone
+                card("Appearance").child(div().flex().flex_col()
                     .child(super::spot("Theme", div().flex().flex_col().gap(t::u(6.)).py(t::S_2)
                         .child({
                         let words = named_info(
@@ -176,6 +177,7 @@ impl Shell {
                     }))
                     ))
                     .child(super::spot("Zoom", row("Zoom", "Also Ctrl/⌘ + = − 0", div().children(self.pick_of(Pick::Zoom))))),
+                ),
             )
             .into_any_element()
     }

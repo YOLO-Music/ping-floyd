@@ -521,14 +521,24 @@ impl Shell {
                     }),
                     // each hit's section under it
                     move |i, row| {
+                        // today's `.set-items button`: 32 px, its words as the section list's
+                        let row = (row.h_auto().min_h(t::u(32.)).px(t::S_2).rounded(t::R_SM))
+                            .font_weight(t::MEDIUM)
+                            .text_color(rgb(p.text_2));
                         let Some(of) = under[i] else { return row };
-                        // two lines: not the list row's fixed height
+                        // two lines, the section under the row's name
                         row.flex_col()
                             .items_start()
                             .justify_center()
-                            .h_auto()
                             .py(t::S_1)
-                            .child(div().text_size(t::FS_XS).text_color(rgb(p.muted)).child(of))
+                            .line_height(gpui::relative(t::LH_TIGHT))
+                            .child(
+                                div()
+                                    .text_size(t::FS_XS)
+                                    .font_weight(gpui::FontWeight::NORMAL)
+                                    .text_color(rgb(p.muted))
+                                    .child(of),
+                            )
                     },
                 ));
             }
@@ -682,7 +692,8 @@ impl Shell {
             .flex_col()
             .map(|d| {
                 if narrow {
-                    d.flex_1().min_h(px(0.)).px(t::S_4).pb(t::S_4)
+                    // today's list starts 12 px under the header
+                    d.flex_1().min_h(px(0.)).px(t::S_4).pt(t::u(14.)).pb(t::S_4)
                 } else {
                     // today's grid column: minmax(244px, 1fr) of 1 : 2.4, its padding inside it
                     d.flex_none()

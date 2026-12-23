@@ -192,6 +192,8 @@ fs.mkdirSync(data, { recursive: true });
 fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ theme, zoom, signin_hint_off: true }));
 const steps = JSON.stringify([
   { do: 'wait', label: 'Your name', for: 15000 },
+  // Next always opens at 1280x800: --size is for both
+  ...(size === '1280x800' ? [] : [{ do: 'resize', to: [w, h] }]),
   ...(scene.before?.next ?? []),
   { do: 'tap', label: 'Your name' }, { do: 'type', text: 'Alex' },
   { do: 'tap', label: 'Room' }, { do: 'key', key: win ? 'ctrl-a' : 'cmd-a' }, { do: 'type', text: room },
