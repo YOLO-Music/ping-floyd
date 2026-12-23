@@ -228,6 +228,27 @@ pub(super) fn beside(words: gpui::Div, control: impl IntoElement) -> gpui::Div {
         .child(div().flex().ml_auto().max_w_full().child(control))
 }
 
+/// [`beside`] for a picker that takes the room (today's `.ui-row-ctl:has(> .ui-picker)`): Audio quality, Output.
+pub(super) fn beside_picker(words: gpui::Div, picker: impl IntoElement) -> gpui::Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(t::S_3)
+        .gap_y(t::u(6.))
+        .py(t::S_2)
+        .child(words.flex_grow(1.).flex_basis(t::u(100.)).min_w(px(0.)))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_grow(1.)
+                .flex_basis(t::u(160.))
+                .min_w(px(0.))
+                .child(picker),
+        )
+}
+
 /// Today's `.us-row + .us-row`: rows stacked with a hairline between them.
 pub(super) fn ruled(rows: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::Div {
     let line = rgba(pal().line);

@@ -457,7 +457,7 @@ impl Picker {
             .gap(t::S_2)
             .min_h(t::u(36.))
             .min_w(t::u(150.))
-            .max_w(t::u(280.))
+            .max_w_full()
             .py(t::S_1)
             .pr(t::S_2)
             .pl(t::u(6.))

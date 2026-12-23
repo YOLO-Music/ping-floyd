@@ -194,4 +194,16 @@ mod tests {
             })
             .unwrap();
     }
+
+    #[gpui::test]
+    fn the_mute_blip_follows_its_switch(cx: &mut gpui::TestAppContext) {
+        let h = shell("mute-blip", false, cx);
+        h.window
+            .update(cx, |s, _, cx| {
+                assert!(!s.blip_rules(true, cx).off);
+                s.notify_ui.core.set_switch(pf_core::notify::Switch::MuteSound, false);
+                assert!(s.blip_rules(true, cx).off);
+            })
+            .unwrap();
+    }
 }

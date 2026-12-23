@@ -281,16 +281,17 @@ impl Shell {
             )
             .into_any_element(),
             div()
-                .child(row(
-                    "Audio quality",
-                    "What you send friends. Max by default; High or Data saver for a weak or mobile upload",
-                    div().children(self.pick_of(Pick::Quality)),
+                .child(beside_picker(
+                    named(
+                        "Audio quality",
+                        "What you send friends. Max by default; High or Data saver for a weak or mobile upload",
+                    ),
+                    div().flex().flex_col().children(self.pick_of(Pick::Quality)),
                 ))
                 .children(self.loss_hint())
                 .into_any_element(),
-            row(
-                "Output",
-                "Where you hear friends, and your own Hear and Solo",
+            beside_picker(
+                named("Output", "Where you hear friends, and your own Hear and Solo"),
                 self.output_setting(),
             )
             .into_any_element(),
@@ -469,7 +470,7 @@ impl Shell {
     /// The mixer's own output button and list; [`Self::render_settings`] fills it.
     pub(super) fn output_setting(&self) -> impl IntoElement + use<> {
         let picker = self.settings_ui.as_ref().map(|u| u.output.clone());
-        div().w(gpui::rems(240. / 16.)).max_w_full().children(picker)
+        div().flex().flex_col().children(picker)
     }
 
     /// Opens the mixer, or raises it when it's open (the Mixer button by your name closes it instead).
