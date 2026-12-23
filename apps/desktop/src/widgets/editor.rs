@@ -811,7 +811,8 @@ impl Editor {
                 underline: None,
                 strikethrough: None,
             };
-            for p in shape(&self.placeholder, &[run], Some(bounds.size.width), window) {
+            let font = window.text_style().font_size.to_pixels(window.rem_size());
+            for p in shape(&self.placeholder, &[run], Some(bounds.size.width), font, window) {
                 p.paint(bounds.origin, lh, gpui::TextAlign::Left, Some(bounds), window, cx)
                     .ok();
             }
@@ -920,7 +921,8 @@ impl Render for Editor {
             .max_h(gpui::rems(220. / 16.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .px_4()
+            // today's `#chat-input`
+            .px(gpui::rems(12. / 16.))
             .py(gpui::rems(11. / 16.))
             .child(EditorElement { editor: cx.entity() });
         crate::widgets::scroll_tracked("editor-bar", &self.scroll, area)

@@ -21,6 +21,7 @@
 </script>
 
 <Sheet label="Emoji" {onclose}>
+  <h2 class="sheet-title">Emoji</h2>
   <input bind:value={q} placeholder="Search emoji" aria-label="Search emoji" enterkeyhint="search" />
   {#if !found}
     <div class="chips tabs-row" role="group" aria-label="Emoji groups">
@@ -38,8 +39,11 @@
 </Sheet>
 
 <style>
-  .emoji-grid { display: flex; flex-wrap: wrap; gap: 2px; max-height: 40vh; overflow-y: auto; margin-top: 8px; }
+  .emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); align-content: start; min-height: 120px; max-height: 40vh; overflow-y: auto; margin-top: 8px; }
   .tabs-row { margin-top: 8px; overflow-x: auto; flex-wrap: nowrap; }
   .tabs-row .chip { flex: none; white-space: nowrap; }
+  .emoji-grid .react { width: auto; height: 40px; background: none; }
+  .emoji-grid .react:hover { background: var(--wash-2); filter: none; }
+  @media (pointer: coarse) { .emoji-grid .react { height: 44px; min-width: 0; } }
   .emoji { height: 28px; width: 28px; }
 </style>

@@ -184,39 +184,40 @@
 {#snippet line()}<FormLine class="join-status" text={status || (invited ? "Invite added: you don't need a password." : '')} {bad} />{/snippet}
 
 <style>
-  /* the desktop app's join screen (#1478): a soft accent backdrop, one card, one main button, the rest quiet */
-  .join { background: linear-gradient(color-mix(in srgb, var(--accent) 28%, var(--bg)), var(--bg) 70%); }
-  .join-card { background: var(--bg-2); border: 1px solid var(--bg-3); border-radius: 16px; box-shadow: 0 16px 48px rgb(0 0 0 / 0.3); width: min(420px, 100%); margin: 16px 0; }
-  .brand { display: flex; align-items: center; justify-content: center; gap: 16px; }
-  .brand h1 { margin: 0; font-size: 24px; }
-  .logo { width: 52px; height: 52px; border-radius: 12px; }
-  .named { display: flex; align-items: end; gap: 10px; }
-  .named label { flex: 1; }
-  h2 { margin: 0; font-size: 12px; color: var(--muted); }
-  .rooms { background: var(--bg); border: 1px solid var(--bg-3); border-radius: 10px; padding: 4px; margin: -6px 0 0; }
-  .rooms li { align-items: center; }
-  .room-row { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 48px; background: none; text-align: left; }
-  .face { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--on-accent, #fff); font-size: 12px; font-weight: 700; }
-  .face.big { width: 42px; height: 42px; font-size: 16px; }
+  /* today's join screen (renderer/style.css .connect, .card, #connect-form): one card on a soft accent glow */
+  .join { display: grid; place-items: safe center; height: 100%; overflow-y: auto; padding: max(var(--s-5), env(safe-area-inset-top)) var(--s-4) max(var(--s-5), env(safe-area-inset-bottom)); background: radial-gradient(ellipse 80% 60% at 50% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%), var(--bg-3); }
+  .join-card { width: min(400px, 100%); display: grid; gap: var(--s-4); background: var(--bg); border-radius: var(--r-lg); padding: var(--s-6); box-shadow: var(--elev-3); animation: pf-rise var(--t-3) var(--ease-emph); }
+  .join-card label { display: grid; gap: 6px; font-size: var(--fs-md); font-weight: 600; color: var(--text-2); }
+  .brand { display: grid; justify-items: center; text-align: center; gap: var(--s-1); }
+  .brand h1 { margin: 0; font-size: var(--fs-2xl); }
+  .brand .note { font-style: italic; font-size: var(--fs-base); }
+  .logo { display: none; }
+  .logo.join-pic { display: block; width: 64px; height: 64px; border-radius: var(--r-lg); object-fit: cover; }
+  .named { display: grid; grid-template-columns: 38px 1fr; align-items: end; gap: var(--s-1) var(--s-3); }
+  h2 { margin: 0; font-size: var(--fs-xs); font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+  .rooms { max-height: 260px; overflow-y: auto; background: var(--bg-2); border-radius: var(--r-md); padding: var(--s-1); margin: -8px 0 0; }
+  .rooms li { display: flex; align-items: center; gap: var(--s-1); }
+  .room-row { flex: 1; display: flex; align-items: center; gap: var(--s-3); min-width: 0; min-height: 48px; background: none; color: var(--text); text-align: left; }
+  .room-row:hover { background: var(--wash-1); filter: none; }
+  .face { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; overflow: hidden; background: var(--accent); color: var(--on-accent); font-size: var(--fs-sm); font-weight: 700; }
+  .face.big { width: 38px; height: 38px; font-size: var(--fs-input); }
   .row-name { min-width: 0; overflow-wrap: anywhere; }
-  .row-name small { display: block; color: var(--muted); font-size: 12px; }
-  .join-card button.primary, .quiet { min-height: var(--tap); }
-  /* Discord's blurple, the card's one main button on a private server (today's .discord-btn) */
-  .discord-btn { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 52px; background: #5865f2; color: #fff; font-weight: 600; font-size: 16px; }
-  .discord-btn .mark { width: 24px; height: 24px; color: #fff; }
-  .discord-btn.quiet { min-height: var(--tap); background: var(--raised); color: var(--fg); font-weight: 400; font-size: inherit; }
+  .row-name small { display: block; color: var(--muted); font-size: var(--fs-sm); }
+  .join-card button.primary { min-height: var(--tap); font-weight: 600; }
+  /* today's .discord-btn; .quiet is its ghost button */
+  .discord-btn { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 44px; background: var(--discord); font-weight: 600; }
+  .discord-btn .mark { width: 22px; height: 22px; color: var(--on-accent); }
+  .quiet, .discord-btn.quiet { min-height: var(--tap); background: none; color: var(--link); font-size: var(--fs-md); font-weight: 500; }
   .discord-btn.quiet .mark { width: 18px; height: 18px; color: currentColor; }
-  .discord-btn:disabled { opacity: 0.7; }
-  .who { display: grid; gap: 8px; }
-  .note { margin: 0; color: var(--muted); font-size: 13px; }
+  .who { display: grid; gap: var(--s-2); }
+  .note { margin: 0; color: var(--muted); font-size: var(--fs-md); }
   .centre { text-align: center; }
-  .foot { margin: 0; padding-top: 10px; border-top: 1px solid var(--bg-3); text-align: center; }
-  .text-link { background: none; color: #00a8fc; min-height: var(--tap); padding: 0 4px; justify-self: start; }
+  .foot { margin: 0; text-align: center; font-size: var(--fs-xs); }
+  .text-link { background: none; color: var(--link); min-height: var(--tap); padding: 0 var(--s-1); justify-self: start; font-size: var(--fs-md); font-weight: 500; }
   .who .text-link { justify-self: center; }
-  .not-listed { background: var(--bg-3); border-left: 4px solid #f0b232; border-radius: 6px; padding: 10px 12px; }
+  .not-listed { background: var(--surface); border-radius: var(--r-md); padding: var(--s-3); text-align: center; }
   .not-listed p { margin: 0; }
-  .acct-line { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--muted); font-size: 13px; }
-  .acct-line strong { color: var(--fg); }
-  .acct-line .text-link:first-of-type { margin-left: auto; }
-  .mark { width: 14px; height: 14px; color: #5865f2; }
+  .acct-line { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0 var(--s-1); margin: 0; color: var(--muted); font-size: var(--fs-md); }
+  .acct-line strong { color: var(--text); }
+  .mark { width: 16px; height: 16px; color: var(--discord); }
 </style>

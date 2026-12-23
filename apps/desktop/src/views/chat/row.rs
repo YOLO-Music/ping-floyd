@@ -1,28 +1,84 @@
 //! One message's row in the channel: its head, body, poll and tools.
 use super::*;
+use crate::widgets::motion::{Ease, T_1, T_2};
+use crate::widgets::tokens::{self as t, u};
+use crate::widgets::{Enter, Motion as _};
+use gpui::rgba;
 
-pub(super) fn divider(id: impl Into<gpui::ElementId>, text: String, color: u32) -> AnyElement {
-    let line = if color == pal().error {
-        color
+/// CSS `ease-out`, the flash's curve.
+const CSS_EASE_OUT: Ease = Ease::css(0., 0., 0.58, 1.);
+
+/// A date line, or the red New one: `.messages li.divider` (the row's top margin is in the padding).
+fn divider(id: impl Into<gpui::ElementId>, text: String, new: bool) -> AnyElement {
+    let p = pal();
+    let line = if new { rgb(p.red) } else { rgba(p.line_2) };
+    let rule = || div().flex_1().h(px(1.)).bg(line);
+    let label = if new {
+        div()
+            .px(u(6.))
+            .rounded(t::R_XS)
+            .bg(rgb(p.red))
+            .text_color(rgb(p.on_accent))
+            .text_size(t::FS_XS)
+            .font_weight(gpui::FontWeight::BOLD)
+            .child(text.to_uppercase())
     } else {
-        crate::views::pal().row
-    }; // the New line is red throughout
+        div().child(text.clone())
+    };
     div()
         .id(id)
         .role(Role::Label)
-        .aria_label(text.clone())
+        .aria_label(text)
         .w_full()
         .flex()
         .items_center()
-        .gap_2()
-        .px_4()
-        .py_1()
-        .text_size(gpui::rems(12. / 16.))
+        .gap(t::S_2)
+        .px(t::S_4)
+        .pt(if new { t::S_2 } else { t::S_4 })
+        .text_size(t::FS_SM)
+        .line_height(u(16.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(rgb(color))
-        .child(div().flex_1().h(gpui::rems(1. / 16.)).bg(rgb(line)))
-        .child(text)
-        .child(div().flex_1().h(gpui::rems(1. / 16.)).bg(rgb(line)))
+        .text_color(rgb(p.muted))
+        .child(rule())
+        .child(label)
+        .when(!new, |d| d.child(rule()))
+        .into_any_element()
+}
+
+/// The top of a channel (chat.js `channelStart`): a 68 px disc, the welcome, what this is.
+fn channel_start(name: &str) -> AnyElement {
+    let p = pal();
+    div()
+        .id("channel-start")
+        .px(t::S_4)
+        .pt(t::S_4)
+        .pb(t::S_2)
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .size(u(68.))
+                .mb(t::S_2)
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(p.row))
+                .child(crate::widgets::icon("hash", 40., rgb(p.text))),
+        )
+        .child(
+            div()
+                .mb(t::S_1)
+                .text_size(t::FS_2XL)
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgb(p.header()))
+                .child(format!("Welcome to #{name}!")),
+        )
+        .child(
+            div()
+                .text_color(rgb(p.muted))
+                .child(format!("This is the start of the #{name} channel.")),
+        )
         .into_any_element()
 }
 
@@ -31,63 +87,32 @@ pub(super) fn render_row(ctx: &Rc<RowCtx>, i: usize, window: &mut Window, cx: &m
         return div().into_any_element();
     };
     match ctx.rows.get(i) {
-        Some(Row::Start) => div()
-            .id("channel-start")
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .size(gpui::rems(68. / 16.))
-                    .mb_2()
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgb(crate::views::pal().row))
-                    .child(crate::widgets::icon("hash", 40., rgb(crate::views::pal().text))),
+        Some(Row::Start) => channel_start(&ch.name),
+        Some(Row::Day(ts)) => divider(("day", i), time::long_date(ts), false),
+        Some(Row::New) => divider("new-line", "New".into(), true),
+        Some(Row::Message { index, cont }) => {
+            let divided = i > 0 && matches!(ctx.rows.get(i - 1), Some(Row::Day(_) | Row::New));
+            ch.messages.get(*index).map_or_else(
+                || div().into_any_element(),
+                |m| message_row(ctx, &ch.name, m, (*cont, divided), window, cx),
             )
-            .child(
-                div()
-                    .text_size(gpui::rems(28. / 16.))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child(format!("Welcome to #{}!", ch.name)),
-            )
-            .child(
-                div()
-                    .text_color(rgb(pal().muted))
-                    .child(format!("This is the start of the #{} channel.", ch.name)),
-            )
-            .into_any_element(),
-        Some(Row::Day(ts)) => divider(("day", i), time::long_date(ts), pal().muted),
-        Some(Row::New) => divider("new-line", "New".into(), pal().error),
-        Some(Row::Message { index, cont }) => ch.messages.get(*index).map_or_else(
-            || div().into_any_element(),
-            |m| message_row(ctx, &ch.name, m, *cont, window, cx),
-        ),
+        }
         None => div().into_any_element(),
     }
 }
 
 /// The line over a message: who, when, and whether it was edited or pinned. The song's chat draws it too.
 pub(in crate::views) fn message_head(by: impl IntoElement, m: &MessageVm) -> gpui::Div {
-    let small = |text: String| {
-        div()
-            .text_size(gpui::rems(12. / 16.))
-            .text_color(rgb(pal().muted))
-            .child(text)
-    };
+    let p = pal();
+    let small = |size, text: String| div().text_size(size).text_color(rgb(p.muted)).child(text);
     div()
         .flex()
-        .items_center()
-        .gap_2()
+        .items_baseline()
+        .gap(t::S_2)
         .child(by)
-        .child(small(time::clock(&m.ts)))
-        .when(m.edited, |d| d.child(small("(edited)".into())))
-        .when(m.pinned, |d| {
-            d.child(crate::widgets::icon("pin", 14., rgb(pal().muted)))
-        })
+        .child(small(t::FS_SM, time::clock(&m.ts)).when(m.mentions_me, |d| d.text_color(rgb(p.text_2))))
+        .when(m.edited, |d| d.child(small(t::FS_XS, "(edited)".into()).ml(u(-2.))))
+        .when(m.pinned, |d| d.child(crate::widgets::icon("pin", 13., rgb(p.muted))))
 }
 
 /// The rainbow behind the party's message (`.messages li.beth`: six colours at a fifth, left to right), as five
@@ -108,19 +133,89 @@ pub(in crate::views) fn rainbow() -> gpui::Div {
         }))
 }
 
+/// The line over a reply: a hook, who was answered, and one line of what they said.
+fn reply_quote(key: &str, r: &pf_proto::Reply, this: WeakEntity<Shell>) -> impl IntoElement {
+    let p = pal();
+    let id = r.id.clone();
+    div()
+        .id(SharedString::from(format!("quote-{key}")))
+        .role(Role::Button)
+        .aria_label("Show the message this replies to")
+        .cursor_pointer()
+        .relative()
+        .w_full()
+        .flex()
+        .mb(u(2.))
+        .pl(t::S_4)
+        .text_size(t::FS_MD)
+        .text_color(rgb(p.muted))
+        .child(
+            div()
+                .absolute()
+                .left(u(3.))
+                .top(u(10.))
+                .w(u(9.))
+                .h(u(7.))
+                .border_t_2()
+                .border_l_2()
+                .rounded_tl(t::R_XS)
+                .border_color(rgb(p.secondary)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .mr(u(6.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(p.text))
+                .child(r.name.clone()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(r.text.replace('\n', " ")),
+        )
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            this.update(cx, |s, cx| s.jump_to(&id, cx)).ok();
+        })
+}
+
+/// A band over the whole row, behind its text.
+fn band(color: impl Into<gpui::Hsla>) -> gpui::Div {
+    div().absolute().inset_0().bg(color.into())
+}
+
+/// The 2 px bar down a row's left edge (a mention, a recalled message).
+fn bar(color: u32) -> gpui::Div {
+    div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(rgb(color))
+}
+
 #[allow(clippy::too_many_lines)] // one row's parts in reading order; splitting it only moves the lines
+#[allow(clippy::many_single_char_names)] // m, p, t, k, c: message, palette, shell, key, channel
 pub(super) fn message_row(
     ctx: &Rc<RowCtx>,
     channel: &str,
     m: &MessageVm,
-    cont: bool,
+    (cont, divided): (bool, bool),
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let p = pal();
     let key = m.key.clone();
     let lit = ctx.selected.as_deref() == Some(&key);
     let hovered = ctx.hovered.as_deref() == Some(&key);
+    let recalled = ctx.recalled.as_deref() == Some(&key);
     let this = ctx.this.clone();
+    // the mention's amber (8%, 12% under the pointer), else the hover band
+    let bg = if m.mentions_me {
+        Some(rgba(p.mention << 8 | if lit || hovered { 0x1f } else { 0x14 }))
+    } else {
+        (lit || hovered || recalled).then(|| rgb(p.hover))
+    };
     let mut row = div()
         .id(SharedString::from(format!("msg-{key}")))
         .role(Role::ListItem)
@@ -132,15 +227,17 @@ pub(super) fn message_row(
         .relative()
         // the whole width: the hover band and its toolbar don't depend on how long the text is
         .w_full()
-        .pl(gpui::rems(72. / 16.))
-        .pr_4()
-        .pt(px(if cont { 1. } else { 16. }))
-        .pb(gpui::rems(1. / 16.))
+        .pl(u(72.))
+        .pr(t::S_4)
+        .pt(u(if cont { 2. } else { 4. }))
+        .pb(u(2.))
         .flex()
         .flex_col()
-        .when(lit || hovered, |d| d.bg(rgb(pal().hover)))
+        .when_some(bg, gpui::Styled::bg)
         // the message that set off the party
         .children(m.id.as_ref().filter(|id| ctx.rainbows.contains(id)).map(|_| rainbow()))
+        .children((m.mentions_me || recalled).then(|| bar(if recalled { p.accent } else { p.mention })))
+        .children(flash(ctx, &key, window, cx))
         .on_hover({
             let (t, k) = (this.clone(), key.clone());
             move |on, _, cx| {
@@ -179,39 +276,44 @@ pub(super) fn message_row(
             }
         });
     if let Some(r) = &m.reply {
-        let (t, id) = (this.clone(), r.id.clone());
-        row = row.child(
-            div()
-                .id(SharedString::from(format!("quote-{key}")))
-                .role(Role::Button)
-                .aria_label("Show the message this replies to")
-                .text_size(gpui::rems(12. / 16.))
-                .text_color(rgb(pal().muted))
-                .flex()
-                .gap_1()
-                .child(crate::widgets::icon("reply", 12., rgb(pal().muted)))
-                .child(div().min_w(px(0.)).child(format!("{}: {}", r.name, r.text)))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    t.update(cx, |s, cx| s.jump_to(&id, cx)).ok();
-                }),
-        );
+        row = row.child(reply_quote(&key, r, this.clone()));
     }
     if !cont {
-        let by = crate::views::people::byline(&ctx.people.members, m.from.as_ref(), &m.name, &key, this.clone());
+        // the picture stays at the row's top, over the reply's line too
+        let top = if m.reply.is_some() { 2. - 13. * t::LH - 2. } else { 2. };
+        let by = crate::views::people::byline(&ctx.people.members, m.from.as_ref(), &m.name, &key, this.clone(), top);
         row = row.child(message_head(by, m));
+    } else if hovered || lit {
+        // a message under the one before: its time in the gutter
+        row = row.child(
+            div()
+                .absolute()
+                .left_0()
+                .top(u(5.))
+                .w(u(72.))
+                .flex()
+                .justify_center()
+                .text_size(t::FS_XS)
+                .text_color(rgb(if m.mentions_me { p.text_2 } else { p.muted }))
+                .child(time::clock(&m.ts)),
+        );
     }
     if let Some(f) = &m.fwd {
         row = row.child(
             div()
-                .text_size(gpui::rems(12. / 16.))
-                .text_color(rgb(pal().muted))
+                .flex()
+                .items_center()
+                .gap(t::S_1)
+                .text_size(t::FS_SM)
+                .text_color(rgb(p.muted))
+                .child(crate::widgets::icon("forward", 14., rgb(p.muted)))
                 .child(format!("Forwarded from {} in #{}", f.name, f.channel)),
         );
     }
     if ctx.editing.as_deref() == Some(&key) {
         row = row.child(
             div()
+                .mt(t::S_1)
                 .on_action({
                     let t = this.clone();
                     move |_: &editor::Escape, _, cx| {
@@ -223,94 +325,170 @@ pub(super) fn message_row(
                         .ok();
                     }
                 })
+                .child(div().rounded(t::R_MD).bg(rgb(p.input)).child(ctx.edit.clone()))
                 .child(crate::views::composer::format_bar(
                     "edit-format-bar",
                     &ctx.edit,
                     ctx.edit_marks,
-                ))
-                .child(
-                    div()
-                        .rounded(gpui::rems(8. / 16.))
-                        .bg(rgb(crate::views::pal().input))
-                        .child(ctx.edit.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(gpui::rems(12. / 16.))
-                        .text_color(rgb(pal().muted))
-                        .child("Enter saves, Esc cancels"),
-                ),
+                    true,
+                )),
         );
     } else {
-        row = row.child(body(ctx, m, cx));
+        // a picture-only or card message has no text: its margin goes with it
+        row = row.child(div().when(!cont, |d| d.mt(u(2.))).child(body(ctx, m, cx)));
     }
-    if let Some(p) = &m.poll {
+    if let Some(poll) = &m.poll {
         let t = this.clone();
         let send = move |c, cx: &mut App| {
             t.update(cx, |s, _| s.send_command(c)).ok();
         };
-        row = row.child(poll_card(send, channel, m, p));
+        row = row.child(div().mt(t::S_1).child(poll_card(send, channel, m, poll)));
     }
     if let Some(r) = &m.riff {
         row = row.child(crate::views::player::riff_card(r, &ctx.riff, &key, &this));
     }
     if let Some(f) = &m.file {
-        row = row.child(crate::views::files::file_card(m, f, &ctx.files, &this, window, cx));
+        row = row.child(crate::views::files::file_card(
+            m,
+            f,
+            &ctx.files,
+            &this,
+            hovered || lit,
+            window,
+            cx,
+        ));
     }
     if !m.reactions.is_empty() {
-        let mut chips = div().flex().flex_wrap().gap_1();
-        for (j, r) in m.reactions.iter().enumerate() {
-            let (t, k, e) = (this.clone(), key.clone(), r.emoji.clone());
-            chips = chips.child(
-                div()
-                    .id(SharedString::from(format!("react-{key}-{j}")))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!("{} {}", r.emoji, r.who.join(", "))))
-                    .aria_toggled(r.mine.into())
-                    .focusable()
-                    .px_2()
-                    .rounded(gpui::rems(8. / 16.))
-                    .border_1()
-                    .border_color(rgb(if r.mine { pal().link } else { pal().row }))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        crate::views::rich::emoji_picture(&ctx.rich, &r.emoji, &ctx.chat.emoji, 16., cx)
-                            .unwrap_or_else(|| div().child(r.emoji.clone()).into_any_element()),
-                    )
-                    .child(r.who.len().to_string())
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        t.update(cx, |s, _| s.react(&k, &e)).ok();
-                    }),
-            );
-        }
-        row = row.child(chips);
+        row = row.child(reactions(ctx, m, cx));
     }
     if m.delivery == Delivery::Failed {
         let (t, k, c) = (this.clone(), key.clone(), channel.to_owned());
         row = row.child(
             div()
                 .flex()
-                .gap_2()
-                .text_color(rgb(pal().error))
+                .items_center()
+                .gap(u(6.))
+                .text_size(t::FS_MD)
+                .text_color(rgb(p.error))
                 .child("Not sent")
-                .child(crate::views::button("retry", "Retry").on_click(move |_, _, cx| {
-                    t.update(cx, |s, _| {
-                        s.send_command(Command::Retry {
-                            channel: c.clone(),
-                            key: k.clone(),
-                        });
-                    })
-                    .ok();
-                })),
+                .child(
+                    crate::widgets::a11y::focus_ring(div().id("retry"))
+                        .role(Role::Button)
+                        .aria_label("Retry")
+                        .focusable()
+                        .tab_stop(true)
+                        .px(u(6.))
+                        .rounded(t::R_XS)
+                        .cursor_pointer()
+                        .text_color(rgb(p.link))
+                        .child("Retry")
+                        .on_click(move |_, _, cx| {
+                            t.update(cx, |s, _| {
+                                s.send_command(Command::Retry {
+                                    channel: c.clone(),
+                                    key: k.clone(),
+                                });
+                            })
+                            .ok();
+                        }),
+                ),
         );
     }
-    if (hovered || lit) && m.id.is_some() {
-        row = row.child(tools_bar(ctx, m, cx));
+    if (hovered || lit) && m.id.is_some() && ctx.editing.as_deref() != Some(&key) {
+        row = row.child(tools_bar(ctx, m, divided));
     }
-    row.into_any_element()
+    // a new group stands 16 px off the one before (8 under a date line); outside the hover band
+    let gap = match (cont, divided) {
+        (_, true) => 8.,
+        (false, false) => 16.,
+        (true, false) => 0.,
+    };
+    let row = if ctx.arrived.contains(&key) {
+        row.enter(Enter::RISE, T_2).into_any_element()
+    } else {
+        row.into_any_element()
+    };
+    div().w_full().pt(u(gap)).child(row).into_any_element()
+}
+
+/// A jumped-to message's blue, fading over 2 s (`.messages li.flash`; still with reduced motion).
+fn flash(ctx: &RowCtx, key: &str, window: &mut Window, cx: &App) -> Option<gpui::Div> {
+    let (at_key, at) = ctx.flash.as_ref()?;
+    let x = at.elapsed().as_secs_f32() / FLASH.as_secs_f32();
+    if at_key != key || x >= 1. {
+        return None;
+    }
+    let left = if cx.reduce_motion() {
+        0.3
+    } else {
+        window.request_animation_frame();
+        0.35 * (1. - CSS_EASE_OUT.at(x))
+    };
+    let mut c: gpui::Hsla = rgb(0x0058_65f2).into();
+    c.a = left;
+    Some(band(c))
+}
+
+#[allow(clippy::many_single_char_names)] // m, p, t, k, c: message, palette, shell, key, channel
+/// The chips under a message; your own click's chip pops as it comes back.
+fn reactions(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> gpui::Div {
+    let p = pal();
+    let mut chips = div().flex().flex_wrap().gap(t::S_1).mt(t::S_1);
+    for (j, r) in m.reactions.iter().enumerate() {
+        let (t, k, e) = (ctx.this.clone(), m.key.clone(), r.emoji.clone());
+        let pop = r.mine
+            && ctx
+                .popped
+                .as_ref()
+                .is_some_and(|(key, emoji)| *key == m.key && *emoji == r.emoji);
+        let count = r.who.len().to_string();
+        let mut chip = crate::widgets::a11y::focus_ring(div().id(SharedString::from(format!("react-{}-{j}", m.key))))
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!("{} {}", r.emoji, r.who.join(", "))))
+            .aria_toggled(r.mine.into())
+            .focusable()
+            .cursor_pointer()
+            .h(u(24.))
+            .px(t::S_2)
+            .rounded(t::R_MD)
+            .border_1()
+            .border_color(if r.mine {
+                rgb(p.accent).into()
+            } else {
+                gpui::transparent_black()
+            })
+            .bg(if r.mine {
+                rgba(p.accent << 8 | 0x26)
+            } else {
+                rgb(p.raised)
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(t::S_1)
+            .text_size(t::FS_MD)
+            .font_features(crate::views::rich::tabular())
+            .child(
+                crate::views::rich::emoji_picture(&ctx.rich, &r.emoji, &ctx.chat.emoji, 16., cx)
+                    .unwrap_or_else(|| div().child(r.emoji.clone()).into_any_element()),
+            )
+            .child(count.clone())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                t.update(cx, |s, _| s.react(&k, &e)).ok();
+            });
+        if pop {
+            // pf-pop needs a set width: padding, emoji, gap and tabular digits
+            chip = chip.w(u(38. + 8. * count.len() as f32));
+        }
+        let chip = if r.mine {
+            chip.hover_ease(|s| s)
+        } else {
+            chip.hover_ease(move |s| s.border_color(rgba(p.line_2)))
+        };
+        chips = chips.child(if pop { chip.enter(Enter::Pop, T_2) } else { chip });
+    }
+    chips
 }
 
 /// The message's markdown, pictures and card (rich.rs): dimmed while pending.
@@ -328,7 +506,7 @@ pub(super) fn body(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> AnyElement {
     };
     let b = crate::views::rich::message_body(m, &bc, &ctx.rich, cx);
     if m.delivery == Delivery::Pending {
-        return div().text_color(rgb(pal().muted)).child(b).into_any_element();
+        return div().text_color(rgb(pal().text_2)).child(b).into_any_element();
     }
     b
 }
@@ -340,18 +518,23 @@ pub(in crate::views) fn poll_card(
     m: &MessageVm,
     p: &PollVm,
 ) -> AnyElement {
+    let p_ = pal();
     let total: usize = p.options.iter().map(|o| o.who.len()).sum();
     let mut card = div()
-        .p_2()
-        .rounded(gpui::rems(6. / 16.))
-        .bg(rgb(pal().panel))
+        .max_w(u(420.))
+        .px(t::S_3)
+        .py(u(10.))
+        .rounded(t::R_MD)
+        .border_1()
+        .border_color(rgba(p_.line))
+        .bg(rgb(p_.raised))
         .flex()
         .flex_col()
-        .gap_1()
         .child(
             div()
-                .font_weight(gpui::FontWeight::BOLD)
-                .child(format!("📊 {}", p.question)),
+                .mb(t::S_1)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(p.question.clone()),
         );
     for (i, o) in p.options.iter().enumerate() {
         let n = o.who.len();
@@ -360,19 +543,25 @@ pub(in crate::views) fn poll_card(
         let mine = p.my_vote == Some(i32_);
         let (send, channel, id) = (send.clone(), channel.to_owned(), m.id.clone());
         let selector = format!("poll-{}-{i}", m.key);
-        let mut opt = div()
-            .id(SharedString::from(selector.clone()))
+        let mut opt = crate::widgets::a11y::focus_ring(div().id(SharedString::from(selector.clone())))
             .debug_selector(move || selector)
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{} {n}", o.text)))
             .aria_toggled(mine.into())
             .focusable()
             .relative()
-            .px_2()
-            .py_1()
-            .rounded(gpui::rems(4. / 16.))
+            .overflow_hidden()
+            .mt(t::S_1)
+            .px(u(10.))
+            .py(u(6.))
+            .rounded(t::R_SM)
             .border_1()
-            .border_color(rgb(if mine { pal().link } else { pal().row }))
+            .border_color(if mine {
+                rgb(p_.accent).into()
+            } else {
+                gpui::transparent_black()
+            })
+            .bg(rgb(p_.well))
             .child(
                 div()
                     .absolute()
@@ -380,17 +569,26 @@ pub(in crate::views) fn poll_card(
                     .left_0()
                     .h_full()
                     .w(gpui::relative(pct))
-                    .bg(rgb(pal().row)),
+                    .bg(rgba(p_.accent << 8 | 0x40)),
             )
             .child(
                 div()
                     .relative()
                     .flex()
-                    .child(div().flex_1().min_w(px(0.)).child(o.text.clone()))
+                    .justify_between()
+                    .gap(t::S_2)
+                    .child(div().min_w(px(0.)).child(o.text.clone()))
                     .child(n.to_string()),
-            );
+            )
+            .hover_ease(move |s| {
+                if p.closed || mine {
+                    s
+                } else {
+                    s.border_color(rgba(p_.line_2))
+                }
+            });
         if !p.closed {
-            opt = opt.on_click(move |_, _, cx| {
+            opt = opt.cursor_pointer().on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 if let Some(id) = id.clone() {
                     let vote = Command::Vote {
@@ -404,41 +602,49 @@ pub(in crate::views) fn poll_card(
         }
         card = card.child(opt);
     }
-    let foot = if p.closed {
-        "Poll closed".to_string()
+    let mut foot = format!("{total} vote{}", if total == 1 { "" } else { "s" });
+    if p.closed {
+        foot.push_str(" · closed");
     } else if let Some(e) = &p.ends {
-        format!("Closes {}", time::full(e))
-    } else {
-        format!("{total} vote{}", if total == 1 { "" } else { "s" })
-    };
+        foot = format!("{foot} · closes {}", time::short(e));
+    }
     card.child(
         div()
-            .text_size(gpui::rems(12. / 16.))
-            .text_color(rgb(pal().muted))
+            .mt(u(6.))
+            .text_size(t::FS_SM)
+            .text_color(rgb(p_.muted))
             .child(foot),
     )
     .into_any_element()
 }
 
 /// The bar over a hovered or selected message: your three reactions, add one, Reply, Edit (else Forward), ⋯ More.
-pub(super) fn tools_bar(ctx: &Rc<RowCtx>, m: &MessageVm, _cx: &mut App) -> AnyElement {
+/// `low`: under a date line, not over it.
+fn tools_bar(ctx: &Rc<RowCtx>, m: &MessageVm, low: bool) -> impl IntoElement {
     let key = m.key.clone();
-    let theme = crate::views::pal();
-    let glyph = |n: &'static str| crate::widgets::icon(n, 18., rgb(theme.muted)).into_any_element();
-    let tool = |id: String, label: String, face: AnyElement, a: Option<Action>, emoji: Option<String>| {
+    let theme = pal();
+    let tool = |id: String, label: String, icon: Option<&'static str>, text: Option<String>, a: Option<Action>| {
         let (t, k) = (ctx.this.clone(), key.clone());
-        div()
-            .id(SharedString::from(id))
+        let group = SharedString::from(id.clone());
+        let emoji = text.clone();
+        crate::widgets::a11y::focus_ring(div().id(SharedString::from(id)))
+            .group(group.clone())
             .role(Role::Button)
             .aria_label(SharedString::from(label))
             .focusable()
-            .size(gpui::rems(32. / 16.))
+            .cursor_pointer()
+            .size(t::CTL_MD)
             .flex()
             .items_center()
             .justify_center()
-            .rounded(gpui::rems(4. / 16.))
-            .hover(move |s| s.bg(rgb(theme.row)))
-            .child(face)
+            .rounded(t::R_SM)
+            .text_size(t::FS_BASE)
+            .children(icon.map(|n| {
+                crate::widgets::icon(n, 18., rgb(theme.muted))
+                    .group_hover(group, move |s| s.text_color(rgb(theme.text)))
+            }))
+            .children(text)
+            .hover_ease(move |s| s.bg(rgb(theme.row)))
             .on_click(move |e, w, cx| {
                 cx.stop_propagation();
                 let at = e.position();
@@ -451,62 +657,36 @@ pub(super) fn tools_bar(ctx: &Rc<RowCtx>, m: &MessageVm, _cx: &mut App) -> AnyEl
             })
     };
     let mut bar = div()
+        .id(SharedString::from(format!("tools-{key}")))
         .absolute()
-        .top(gpui::rems(-16. / 16.))
-        .right(gpui::rems(1.))
+        .top(u(if low { -4. } else { -16. }))
+        .right(t::S_4)
         .flex()
-        .p(gpui::rems(2. / 16.))
-        .rounded(gpui::rems(8. / 16.))
-        .bg(rgb(theme.bg))
+        .items_center()
+        .p(u(2.))
+        .rounded(t::R_MD)
+        .bg(rgb(theme.raised))
         .border_1()
-        .border_color(rgb(theme.row));
+        .border_color(rgba(theme.line_2))
+        .shadow(t::elev_2());
     for (j, e) in ctx.top.iter().enumerate() {
         bar = bar.child(tool(
             format!("t-{key}-{j}"),
             format!("React {e}"),
-            e.clone().into_any_element(),
             None,
             Some(e.clone()),
+            None,
         ));
     }
+    let act = |id: &str, label: &str, icon, a| tool(format!("t-{key}-{id}"), label.into(), Some(icon), None, a);
     bar = bar
-        .child(tool(
-            format!("t-{key}-add"),
-            "Add reaction (+)".into(),
-            glyph("smile-plus"),
-            Some(Action::React),
-            None,
-        ))
-        .child(tool(
-            format!("t-{key}-reply"),
-            "Reply (R)".into(),
-            glyph("reply"),
-            Some(Action::Reply),
-            None,
-        ));
+        .child(act("add", "Add reaction (+)", "smile-plus", Some(Action::React)))
+        .child(div().w(px(1.)).h(u(20.)).mx(u(2.)).bg(rgba(theme.line_2)))
+        .child(act("reply", "Reply (R)", "reply", Some(Action::Reply)));
     if tools::editable(m) {
-        bar = bar.child(tool(
-            format!("t-{key}-edit"),
-            "Edit (E)".into(),
-            glyph("pencil"),
-            Some(Action::Edit),
-            None,
-        ));
+        bar = bar.child(act("edit", "Edit (E)", "pencil", Some(Action::Edit)));
     } else if m.file.is_none() {
-        bar = bar.child(tool(
-            format!("t-{key}-fwd"),
-            "Forward".into(),
-            glyph("forward"),
-            Some(Action::Forward),
-            None,
-        ));
+        bar = bar.child(act("fwd", "Forward", "forward", Some(Action::Forward)));
     }
-    bar.child(tool(
-        format!("t-{key}-more"),
-        "More".into(),
-        glyph("ellipsis"),
-        None,
-        None,
-    ))
-    .into_any_element()
+    bar.child(act("more", "More", "ellipsis", None)).enter(Enter::FADE, T_1)
 }

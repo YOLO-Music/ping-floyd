@@ -69,6 +69,10 @@ pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
                 send(win, mouse_up(at, button, mods, n), cx)?;
             }
         }
+        "hover" => {
+            let (win, at) = find(st, Need::Input, cx).await?;
+            send(win, mouse_move(at, None, mods), cx)?;
+        }
         "drag" => drag(st, mods, cx).await?,
         "scroll" => {
             let (win, at) = find(st, Need::Input, cx).await?;
