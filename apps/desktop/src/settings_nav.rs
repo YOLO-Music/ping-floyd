@@ -147,7 +147,7 @@ const fn e(section: Section, control: &'static str, words: &'static str) -> Entr
 }
 
 /// Every control, in section order.
-pub const ENTRIES: [Entry; 38] = [
+pub const ENTRIES: [Entry; 39] = [
     e(
         Section::Profile,
         "Edit profile",
@@ -159,6 +159,7 @@ pub const ENTRIES: [Entry; 38] = [
         "Status",
         "online idle do not disturb invisible custom",
     ),
+    e(Section::Profile, "Show the DAW you're in", "reaper activity recording"),
     e(
         Section::Account,
         "Sign in with Discord",

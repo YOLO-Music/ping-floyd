@@ -96,15 +96,6 @@ impl Shell {
                 })),
             );
         }
-        let mut zooms = seg_track();
-        for (i, z) in ZOOMS.into_iter().enumerate() {
-            zooms = zooms.child(choice(
-                ("zoom", i),
-                format!("{z}%"),
-                self.prefs.zoom_pct() == z,
-                click(this, move |s, cx| s.set_prefs(|p| p.zoom = z, cx)),
-            ));
-        }
         // today's `.accent-custom`: any colour, a rainbow until one is picked
         let own_pick = picked.filter(|c| ACCENTS.iter().all(|(_, a)| a != c));
         let fill = own_pick.unwrap_or(p.panel);
@@ -159,7 +150,7 @@ impl Shell {
                             .child(div().w(t::u(200.)).child(hex.clone()))
                             .child(custom)
                     }))
-                    .child(row("Zoom", "Also Ctrl/⌘ + = − 0", zooms)),
+                    .child(row("Zoom", "Also Ctrl/⌘ + = − 0", div().children(self.pick_of(Pick::Zoom)))),
             )
             .into_any_element()
     }
@@ -168,7 +159,8 @@ impl Shell {
     pub(super) fn app_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
         let pr = &self.prefs;
         let mut c = vec![
-            switch(
+            switch_as(
+                Look::Set,
                 "close-quits",
                 "Close button quits the app",
                 "Off: the window's X hides Ping Floyd to the tray and your call keeps going.",
@@ -176,7 +168,8 @@ impl Shell {
                 click(this, |s, cx| s.set_prefs(|p| p.close_quits = !p.close_quits, cx)),
             )
             .into_any_element(),
-            switch(
+            switch_as(
+                Look::Set,
                 "start-with-computer",
                 "Start with the computer",
                 "Launches hidden in the tray when you sign in.",
@@ -184,7 +177,8 @@ impl Shell {
                 click(this, Self::toggle_start_with_computer),
             )
             .into_any_element(),
-            switch(
+            switch_as(
+                Look::Set,
                 "jam-own-window",
                 "Open songs in their own window",
                 "Off: the jam room opens inside this window.",
@@ -195,20 +189,22 @@ impl Shell {
         ];
         if cfg!(target_os = "macos") {
             c.push(
-                switch(
+                switch_as(
+                    Look::Set,
                     "menu-bar",
                     "Show in menu bar",
-                    "The menu bar icon with the unread count.",
+                    "Ping Floyd's icon at the top of the screen, with Open, Mute and Quit",
                     pr.show_menu_bar,
                     click(this, Self::toggle_menu_bar),
                 )
                 .into_any_element(),
             );
             c.push(
-                switch(
+                switch_as(
+                    Look::Set,
                     "dock-icon",
                     "Show Dock icon",
-                    "Off: Ping Floyd lives in the menu bar.",
+                    "Off: only in the menu bar (needs Show in menu bar on)",
                     pr.show_dock_icon,
                     click(this, Self::toggle_dock_icon),
                 )
@@ -226,28 +222,27 @@ impl Shell {
             }
         }
         let t = this.clone();
-        let updates = card("Updates")
-            .child(self.version_text())
-            .child(
-                update_box(&self.update, move |_, cx| {
-                    t.update(cx, Self::press_update).ok();
-                })
-                .items_start(),
-            )
-            .child(
-                quiet("us-whats-new", "What's new")
-                    .self_start()
-                    .on_click(click(this, |_, cx| {
-                        crate::platform::open_url("https://github.com/YOLO-Music/ping-floyd/releases/latest", cx);
-                    })),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(card("The window").child(ruled(c)))
-            .child(updates)
-            .into_any_element()
+        let updates = update_box(&self.update, move |_, cx| {
+            t.update(cx, Self::press_update).ok();
+        });
+        let whats_new = quiet("us-whats-new", "What's new").on_click(click(this, |_, cx| {
+            crate::platform::open_url("https://github.com/YOLO-Music/ping-floyd/releases/latest", cx);
+        }));
+        // today's first row: the version, Check for updates, What's new
+        c.insert(
+            0,
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .py(t::S_2)
+                .child(div().flex_1().text_size(t::FS_MD).child(self.version_text()))
+                .child(updates)
+                .child(whats_new)
+                .into_any_element(),
+        );
+        card("App").child(ruled(c)).into_any_element()
     }
 
     /// Voice and audio: the mixer, what you send, where you hear it, and the overlay.
@@ -256,25 +251,6 @@ impl Shell {
         let pr = &self.prefs;
         let call = &self.room.call;
         let off = call.instruments_off;
-        let mut quality = seg_track();
-        for (i, (label, q)) in [
-            ("Max", pf_core::AudioQuality::Max),
-            ("High", pf_core::AudioQuality::High),
-            ("Data saver", pf_core::AudioQuality::DataSaver),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            quality = quality.child(choice(
-                ("quality", i),
-                label,
-                call.quality == q,
-                click(this, move |s, cx| {
-                    s.send_command(Command::SetAudioQuality(q));
-                    s.set_prefs(|p| p.audio_quality = q, cx);
-                }),
-            ));
-        }
         let max_all = call.max_all;
         let mut buffer = seg_track();
         for (i, (label, b)) in [
@@ -294,10 +270,6 @@ impl Shell {
                 }),
             ));
         }
-        // a setting's name over its segments, as one row
-        let under = |head: gpui::AnyElement, control: gpui::AnyElement| {
-            div().flex().flex_col().gap_2().py(t::S_2).child(head).child(control)
-        };
         let mut rows = vec![
             row(
                 "Mixer",
@@ -308,27 +280,26 @@ impl Shell {
                 })),
             )
             .into_any_element(),
-            under(
-                titled(
-                    "quality-help",
-                    "Audio quality",
-                    "What you send friends. Max by default; High or Data saver for a weak or mobile upload.",
-                )
+            div()
+                .child(beside_picker(
+                    named(
+                        "Audio quality",
+                        "What you send friends. Max by default; High or Data saver for a weak or mobile upload",
+                    ),
+                    div().flex().flex_col().children(self.pick_of(Pick::Quality)),
+                ))
+                .children(self.loss_hint())
                 .into_any_element(),
-                quality.into_any_element(),
-            )
-            .children(self.loss_hint())
-            .into_any_element(),
-            under(
-                titled("output-help", "Output", "Where you hear friends, and your own Hear and Solo.")
-                    .into_any_element(),
-                self.output_setting().into_any_element(),
+            beside_picker(
+                named("Output", "Where you hear friends, and your own Hear and Solo"),
+                self.output_setting(),
             )
             .into_any_element(),
-            switch(
+            switch_as(
+                Look::Stop,
                 "max-all",
                 "Max everything",
-                "Speech at the music rate too (510 kbps on Max).",
+                "Speech at the music rate too (510 kbps on Max). Off by default: speech already sounds like the original",
                 max_all,
                 click(this, move |s, cx| {
                     s.send_command(Command::SetMaxEverything(!max_all));
@@ -336,17 +307,18 @@ impl Shell {
                 }),
             )
             .into_any_element(),
-            under(
-                titled(
-                    "buffer-help",
+            beside(
+                named_info(
                     "Voice buffer",
-                    "How long friends' audio waits to smooth out a bumpy line. Lowest latency holds nothing extra: best with an interface and wired headphones. Smoothest holds at least 60 ms, so a busy line crackles less but you hear friends later.",
-                )
-                .into_any_element(),
-                buffer.into_any_element(),
+                    "How long friends' audio waits to smooth out a bumpy line",
+                    "buffer-help",
+                    "Lowest latency holds nothing extra: best with an interface and wired headphones. Smoothest holds at least 60 ms, so a busy line crackles less but you hear friends later.",
+                ),
+                buffer,
             )
             .into_any_element(),
-            switch(
+            switch_as(
+                Look::Set,
                 "instruments-off",
                 "Mute friends' instruments",
                 "You stop hearing the instrument tracks; their voices stay.",
@@ -357,7 +329,7 @@ impl Shell {
             switch(
                 "overlay",
                 "In-game overlay",
-                "Over your game while in voice: who is talking, Mute and Deafen.",
+                "Who's talking, on top of your game while you're in voice",
                 pr.overlay,
                 click(this, |s, cx| s.set_prefs(|p| p.overlay = !p.overlay, cx)),
             )
@@ -376,7 +348,7 @@ impl Shell {
                     }),
                 ));
             }
-            rows.push(row("Overlay corner", "", corners).into_any_element());
+            rows.push(beside(named("Overlay corner", ""), corners).into_any_element());
         }
         card("Voice and audio").child(ruled(rows)).into_any_element()
     }
@@ -399,9 +371,8 @@ impl Shell {
             ));
         }
         card("Jam room")
-            .child(row(
-                "Default track height",
-                "For songs you haven't sized on this device",
+            .child(beside(
+                named("Default track height", "For songs you haven't sized on this device"),
                 heights,
             ))
             .into_any_element()
@@ -443,6 +414,15 @@ impl Shell {
                 })),
             )
             .into_any_element(),
+            switch_as(
+                Look::Stop,
+                "us-activity",
+                "Show the DAW you're in",
+                "\"In Reaper\" under your name, checked once a minute",
+                self.people_ui.me.me.status.show_daw,
+                click(this, Self::toggle_daw),
+            )
+            .into_any_element(),
         ]))
         .into_any_element()
     }
@@ -453,12 +433,22 @@ impl Shell {
             Some(s) => (format!("Signed in as {}: your settings sync", s.user), "Manage"),
             None => ("Optional: keeps your settings on every device".into(), "Sign in"),
         };
-        card("Account")
-            .child(row(
-                "Settings on every device",
-                &help,
-                quiet("us-sync", go).on_click(click_in(this, Self::account_dialog)),
-            ))
+        let account = card("Account").child(row(
+            "Settings on every device",
+            &help,
+            quiet("us-sync", go).on_click(click_in(this, Self::account_dialog)),
+        ));
+        // not while the account dialog is over it: the name box is drawn once
+        let access = (self.modal.is_none())
+            .then(|| self.server_access(this))
+            .flatten()
+            .map(|list| card("Server access").child(list));
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(account)
+            .children(access)
             .into_any_element()
     }
 
@@ -480,7 +470,7 @@ impl Shell {
     /// The mixer's own output button and list; [`Self::render_settings`] fills it.
     pub(super) fn output_setting(&self) -> impl IntoElement + use<> {
         let picker = self.settings_ui.as_ref().map(|u| u.output.clone());
-        div().w(gpui::rems(240. / 16.)).children(picker)
+        div().flex().flex_col().children(picker)
     }
 
     /// Opens the mixer, or raises it when it's open (the Mixer button by your name closes it instead).

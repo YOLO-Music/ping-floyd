@@ -90,6 +90,11 @@ pub fn modal(
                 // the scrollbar lives in the card's padding, not over the rows' right ends
                 .mr(gpui::rems(-12. / 16.))
                 .pr_3()
+                // and a field's focus ring, 4 px off its box, is not clipped
+                .ml(gpui::rems(-4. / 16.))
+                .pl(gpui::rems(4. / 16.))
+                .my(gpui::rems(-4. / 16.))
+                .py(gpui::rems(4. / 16.))
                 .flex()
                 .flex_col()
                 .gap_2()
