@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use super::a11y::focus_ring;
-use super::motion::{T_2, mix, tween};
+use super::motion::{T_1, T_2, mix, tween};
 use super::tokens as t;
 use crate::palette::{Palette, current as pal};
 
@@ -34,8 +34,8 @@ fn track_colors(p: &Palette, look: Look) -> (u32, u32) {
     (p.secondary, on)
 }
 
-/// today's track, 34 x 20 (in User settings 40 x 24); `v` is 0 off, 1 on, and between while the knob slides.
-fn track(v: f32, look: Look) -> gpui::Div {
+/// today's track, 34 x 20 (in User settings 40 x 24); `v` is the knob's way from 0 (off) to 1 (on), `tint` the colour's.
+fn track(v: f32, tint: f32, look: Look) -> gpui::Div {
     let p = pal();
     let (off, on) = track_colors(&p, look);
     let card = matches!(look, Look::Card | Look::Plain);
@@ -49,10 +49,10 @@ fn track(v: f32, look: Look) -> gpui::Div {
         .w(t::u(w))
         .h(t::u(h))
         .rounded_full()
-        .bg(mix(rgb(off).into(), rgb(on).into(), v))
+        .bg(mix(rgb(off).into(), rgb(on).into(), tint))
         // `input.ui-switch` rings its off track; User settings' own switches don't
         .border_1()
-        .border_color(mix(rgb(if card { p.muted } else { off }).into(), rgb(on).into(), v))
+        .border_color(mix(rgb(if card { p.muted } else { off }).into(), rgb(on).into(), tint))
         .relative()
         .child(
             div()
@@ -87,6 +87,7 @@ pub fn switch_as(
     on: bool,
     h: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    super::found::note(label, help);
     let p = pal();
     // `.us-row` words are bigger than the rest (see `views::settings::plain`)
     let us = look != Look::Card;
@@ -129,9 +130,13 @@ pub fn switch_as(
                         .child(help.to_string())
                 })),
         )
-        .child(tween("knob", if on { 1. } else { 0. }, T_2, move |v| {
-            track(v, look).into_any_element()
-        }))
+        .child({
+            // today's track turns its colour over --t-1, the knob slides over --t-2
+            let to = if on { 1. } else { 0. };
+            tween("track", to, T_1, move |c| {
+                tween("knob", to, T_2, move |v| track(v, c, look).into_any_element()).into_any_element()
+            })
+        })
 }
 
 /// A setting's name with an info button holding its longer help (on hover, and as its description).

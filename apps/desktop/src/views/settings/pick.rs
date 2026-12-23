@@ -65,6 +65,7 @@ impl Pick {
 impl Shell {
     /// The picker of `which`, while the settings are open.
     pub(in crate::views) fn pick_of(&self, which: Pick) -> Option<Entity<Picker>> {
+        crate::widgets::found::also(|| self.pick_words(which));
         self.settings_ui.as_ref().map(|u| u.picks[which as usize].clone())
     }
 
@@ -78,9 +79,17 @@ impl Shell {
         }
     }
 
-    fn pick_content(&self, which: Pick) -> Content {
-        // (key, name, second line, in use)
-        let rows: Vec<(String, String, String, bool)> = match which {
+    /// Every choice's name and second line, for a search.
+    fn pick_words(&self, which: Pick) -> String {
+        let rows = self.pick_rows(which).into_iter();
+        rows.map(|(_, name, note, _)| format!("{name} {note}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// (key, name, second line, in use)
+    fn pick_rows(&self, which: Pick) -> Vec<(String, String, String, bool)> {
+        match which {
             Pick::Sound => {
                 let now = self.msg_kind();
                 (Kind::ALL.into_iter().enumerate())
@@ -103,7 +112,11 @@ impl Shell {
                 .iter()
                 .map(|z| (z.to_string(), format!("{z}%"), String::new(), *z == self.prefs.zoom))
                 .collect(),
-        };
+        }
+    }
+
+    fn pick_content(&self, which: Pick) -> Content {
+        let rows = self.pick_rows(which);
         let (icon, title) = match which {
             Pick::Sound => ("bell-ring", "Message sound choice"),
             Pick::Songs => ("bell", "Song chats"),

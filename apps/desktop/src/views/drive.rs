@@ -70,6 +70,13 @@ pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
                 send(win, mouse_up(at, button, mods, n), cx)?;
             }
         }
+        // {"do":"resize","to":[800,700]}: the window's size, for a narrow one
+        "resize" => {
+            let to = pair(&st["to"]).ok_or("resize needs `to`: [w, h]")?;
+            window(st, cx)?
+                .update(cx, |_, w, _| w.resize(gpui::size(to.x, to.y)))
+                .map_err(|e| e.to_string())?;
+        }
         "hover" => {
             let (win, at) = find(st, Need::Input, cx).await?;
             send(win, mouse_move(at, None, mods), cx)?;

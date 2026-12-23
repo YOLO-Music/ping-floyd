@@ -302,6 +302,7 @@ fn is_input(st: &serde_json::Value) -> bool {
                 | "fx"
                 | "share"
                 | "speak"
+                | "resize"
                 | "quit"
         )
     )

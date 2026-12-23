@@ -69,6 +69,7 @@ pub struct SettingsUi {
     item: gpui::FocusHandle,
     /// Search hits taken, so each lands anew.
     lands: usize,
+    nav_scroll: gpui::ScrollHandle,
 }
 
 impl SettingsUi {
@@ -105,6 +106,7 @@ impl SettingsUi {
             back: cx.focus_handle().tab_stop(true),
             item: cx.focus_handle().tab_stop(true),
             lands: 0,
+            nav_scroll: gpui::ScrollHandle::new(),
             room_name: cx.new(|cx| TextInput::new("Room name", "up to 40 characters", cx)),
             emoji_name: cx.new(|cx| TextInput::new("New emoji name", "name", cx)),
             emoji_pic: None,
@@ -206,6 +208,7 @@ pub(super) fn plain(label: &str, help: &str) -> gpui::Div {
 }
 
 fn titled_row(label: &str, help: &str, info: Option<gpui::AnyElement>, weight: gpui::FontWeight) -> gpui::Div {
+    crate::widgets::found::note(label, help);
     // `.us-row` inherits the body's size; `.ui-row` is smaller and tighter
     let us = weight == gpui::FontWeight::NORMAL;
     let (size, lh) = if us { (t::FS_BASE, 1.4) } else { (t::FS_MD, t::LH_TIGHT) };
@@ -268,6 +271,24 @@ pub(super) fn beside_picker(words: gpui::Div, picker: impl IntoElement) -> gpui:
                 .flex_grow(1.)
                 .flex_basis(t::u(160.))
                 .min_w(px(0.))
+                .child(picker),
+        )
+}
+
+/// [`beside`] for User settings' own pickers (`#user-settings .us-row button.ui-picker`): 55% of the row at most.
+pub(super) fn beside_us_picker(words: gpui::Div, picker: impl IntoElement) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_x(t::S_3)
+        .py(t::S_2)
+        .child(words.flex_1().min_w(px(0.)))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w(gpui::relative(0.55))
                 .child(picker),
         )
 }
@@ -373,6 +394,65 @@ impl Shell {
         self.send_command(Command::Admin(r));
     }
 
+    fn section_body(
+        &mut self,
+        section: Section,
+        this: &WeakEntity<Self>,
+        hex: &Entity<TextInput>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let body = match section {
+            Section::Profile => self.profile_section(this),
+            Section::Account => self.account_row(this),
+            Section::Notifications => card("Notifications")
+                .child(self.notify_section(false, cx))
+                .into_any_element(),
+            Section::Sounds => card("Sounds").child(self.notify_section(true, cx)).into_any_element(),
+            Section::Keybinds => Shell::keys_section(this),
+            Section::Voice => self.voice_section(this),
+            Section::Jam => self.jam_section(this, cx),
+            Section::Appearance => self.appearance(this, hex),
+            Section::App => self.app_section(this),
+            Section::Room => self.look_section(this),
+            Section::Channels => self.channels_section(this),
+            Section::VoiceChannels => self.voice_channels_section(this),
+            Section::Emoji => self.emoji_section(this, cx),
+            Section::Stickers => div().children(self.sticker_settings(this, cx)).into_any_element(),
+            Section::Magic => self.magic_section(this),
+            Section::Storage => self.storage_section(this),
+            Section::People => self.people_section(this),
+            Section::Who => self.who_section(this),
+            Section::Password => self.password_section(this),
+            Section::Bans => Shell::bans_section(this),
+            Section::Danger => self.danger_section(this),
+        };
+        if section.whole_card() {
+            spot_all(vec![section.label()], body).into_any_element()
+        } else {
+            body
+        }
+    }
+
+    /// What `q` finds: every section is built and its rows read (nothing of it is drawn).
+    fn search_hits(&mut self, q: &str, admin: bool, cx: &mut Context<Self>) -> Vec<settings_nav::Hit> {
+        let Some(hex) = self.settings_ui.as_ref().map(|u| u.hex.clone()) else {
+            return vec![];
+        };
+        if q.trim().is_empty() {
+            return vec![];
+        }
+        let this = cx.weak_entity();
+        let all: Vec<_> = settings_nav::sections(admin)
+            .into_iter()
+            .flat_map(|(_, sections)| sections)
+            .map(|s| {
+                let rows = crate::widgets::found::collect(|| drop(self.section_body(s, &this, &hex, cx)));
+                (s, rows)
+            })
+            .collect();
+        settings_nav::search(q, &all)
+    }
+
     #[allow(clippy::too_many_lines)] // one flat element tree
     pub(super) fn render_settings(&mut self, closing: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         if let Some(picker) = self.settings_ui.as_ref().map(|u| u.output.clone()) {
@@ -384,12 +464,13 @@ impl Shell {
         let this = cx.weak_entity();
         let p = pal();
         let admin = self.am_admin() && self.entered;
+        let query = (self.settings_ui.as_ref()).map_or_else(String::new, |u| u.search.read(cx).text().to_string());
+        let hits = self.search_hits(&query, admin, cx);
         let Some(ui) = &self.settings_ui else {
             return div().into_any_element();
         };
-        let (section, query) = (ui.section, ui.search.read(cx).text().to_string());
-        let hits = settings_nav::search(&query, admin);
-        let hit_labels: Vec<SharedString> = hits.iter().map(|e| e.control.into()).collect();
+        let section = ui.section;
+        let hit_labels: Vec<SharedString> = hits.iter().map(|h| h.label.clone().into()).collect();
         let hit_sel = ui.hit;
         let search = ui.search.clone();
         let ui_page = ui.page.clone();
@@ -398,6 +479,13 @@ impl Shell {
         let list_only = narrow && !paged;
         let (back, item_focus) = (ui.back.clone(), ui.item.clone());
         let page_scroll = ui.page_scroll.clone();
+        let nav_scroll = ui.nav_scroll.clone();
+        // today's list makes way for a scrollbar that stays; (last frame's overflow: the opening redraws anyway)
+        let nav_gutter = if nav_scroll.max_offset().y > px(0.) {
+            crate::widgets::gutter(cx)
+        } else {
+            0.
+        };
         let hex = ui.hex.clone();
 
         let mut nav = div()
@@ -425,10 +513,10 @@ impl Shell {
                     .children(shown),
             );
             if !hits.is_empty() {
-                let sections: Vec<Section> = hits.iter().map(|e| e.section).collect();
-                let controls: Vec<&'static str> = hits.iter().map(|e| e.control).collect();
+                let to_of: Vec<_> = hits.iter().map(|h| (h.section, h.spot)).collect();
+                // the section under a row's name (today's section hits have none)
+                let under: Vec<_> = hits.iter().map(|h| h.row.then(|| h.section.label())).collect();
                 let (t1, t2) = (this.clone(), this.clone());
-                let sections_of = sections.clone();
                 nav = nav.child(list_picking_with(
                     "settings-hits",
                     "Search results",
@@ -444,10 +532,12 @@ impl Shell {
                         .ok();
                     },
                     Some(move |i: usize, _: &mut Window, cx: &mut App| {
-                        let (to, control) = (sections[i], controls[i]);
+                        let (to, spot) = to_of[i];
                         t2.update(cx, |s, cx| {
                             s.enter_section(to, cx);
-                            s.land_on(control, cx);
+                            if let Some(spot) = spot {
+                                s.land_on(spot, cx);
+                            }
                             if let Some(u) = &mut s.settings_ui {
                                 u.hit = None;
                                 u.search.update(cx, |t, cx| t.set_text("", cx));
@@ -458,14 +548,24 @@ impl Shell {
                     }),
                     // each hit's section under it
                     move |i, row| {
-                        let of = sections_of[i].label();
-                        // two lines: not the list row's fixed height
+                        // today's `.set-items button`: 32 px, its words as the section list's
+                        let row = (row.h_auto().min_h(t::u(32.)).px(t::S_2).rounded(t::R_SM))
+                            .font_weight(t::MEDIUM)
+                            .text_color(rgb(p.text_2));
+                        let Some(of) = under[i] else { return row };
+                        // two lines, the section under the row's name
                         row.flex_col()
                             .items_start()
                             .justify_center()
-                            .h_auto()
                             .py(t::S_1)
-                            .child(div().text_size(t::FS_XS).text_color(rgb(p.muted)).child(of))
+                            .line_height(gpui::relative(t::LH_TIGHT))
+                            .child(
+                                div()
+                                    .text_size(t::FS_XS)
+                                    .font_weight(gpui::FontWeight::NORMAL)
+                                    .text_color(rgb(p.muted))
+                                    .child(of),
+                            )
                     },
                 ));
             }
@@ -486,7 +586,9 @@ impl Shell {
             );
             for s in sections {
                 let mut item = nav_item(("section", s as usize), s.label(), s == section && !list_only);
-                if s == section {
+                // only the narrow list sends focus here; on a wide window a clicked item keeps the handle it was
+                // clicked with, or the focus is lost and Tab goes dead
+                if s == section && list_only {
                     item = item.track_focus(&item_focus);
                 }
                 // today's Danger zone: apart, in red
@@ -497,10 +599,13 @@ impl Shell {
                 } else {
                     item
                 };
-                nav = nav.child(item.on_click(click(&this, move |sh, cx| {
-                    sh.enter_section(s, cx);
-                    cx.notify();
-                })));
+                nav = nav.child(
+                    item.debug_selector(move || format!("settings-item-{}", s as usize))
+                        .on_click(click(&this, move |sh, cx| {
+                            sh.enter_section(s, cx);
+                            cx.notify();
+                        })),
+                );
             }
         }
         // today's .set-nav-foot
@@ -536,52 +641,7 @@ impl Shell {
                 })),
         );
 
-        let body = match section {
-            Section::Profile => self.profile_section(&this),
-            Section::Account => self.account_row(&this),
-            Section::Notifications => card("Notifications")
-                .child(self.notify_section(false, cx))
-                .into_any_element(),
-            Section::Sounds => card("Sounds").child(self.notify_section(true, cx)).into_any_element(),
-            Section::Keybinds => Shell::keys_section(&this),
-            Section::Voice => self.voice_section(&this),
-            Section::Jam => self.jam_section(&this, cx),
-            Section::Appearance => self.appearance(&this, &hex),
-            Section::App => self.app_section(&this),
-            Section::Room => self.look_section(&this),
-            Section::Channels => self.channels_section(&this),
-            Section::VoiceChannels => self.voice_channels_section(&this),
-            Section::Emoji => self.emoji_section(&this, cx),
-            Section::Stickers => div().children(self.sticker_settings(&this, cx)).into_any_element(),
-            Section::Magic => self.magic_section(&this),
-            Section::Storage => self.storage_section(&this),
-            Section::People => self.people_section(&this),
-            Section::Who => self.who_section(&this),
-            Section::Password => self.password_section(&this),
-            Section::Bans => Shell::bans_section(&this),
-            Section::Danger => self.danger_section(&this),
-        };
-        let body = if matches!(
-            section,
-            Section::Account
-                | Section::Notifications
-                | Section::Sounds
-                | Section::Keybinds
-                | Section::Jam
-                | Section::VoiceChannels
-                | Section::Emoji
-                | Section::Stickers
-                | Section::Magic
-                | Section::Storage
-                | Section::People
-                | Section::Password
-                | Section::Bans
-        ) {
-            let all = settings_nav::ENTRIES.iter().filter(|e| e.section == section);
-            spot_all(all.map(|e| e.control).collect(), body).into_any_element()
-        } else {
-            body
-        };
+        let body = self.section_body(section, &this, &hex, cx);
         let close = crate::widgets::button::icon_btn("close-settings", "x", "Close settings", None)
             .mr(-t::S_2) // today's `.dialog-head` reaches 8 px past the cards
             .on_click(click(&this, Self::close_settings));
@@ -664,7 +724,8 @@ impl Shell {
             .flex_col()
             .map(|d| {
                 if narrow {
-                    d.flex_1().min_h(px(0.)).px(t::S_4).pb(t::S_4)
+                    // today's list starts 12 px under the header
+                    d.flex_1().min_h(px(0.)).px(t::S_4).pt(t::u(14.)).pb(t::S_4)
                 } else {
                     // today's grid column: minmax(244px, 1fr) of 1 : 2.4, its padding inside it
                     d.flex_none()
@@ -678,7 +739,7 @@ impl Shell {
                         .bg(rgb(p.panel))
                 }
             })
-            .child(nav);
+            .child(nav.mr(px(nav_gutter)));
         let pane = div()
             .id("settings-main")
             .flex_1()
@@ -689,7 +750,7 @@ impl Shell {
             .px(side_pad)
             .pb(if narrow { t::S_4 } else { t::S_5 })
             .child(col);
-        let side = crate::widgets::scroll("settings-nav-bar", side);
+        let side = crate::widgets::scroll("settings-nav-bar", side).on(&nav_scroll);
         let main = div().min_w(px(0.)).min_h(px(0.)).flex().flex_col().child(head);
         let scrolled_page = crate::widgets::scroll("settings-bar", pane).on(&page_scroll);
         // two panes, or one column: the header over the list, or over the page
@@ -930,39 +991,56 @@ mod column_tests {
     use gpui::{Modifiers, TestAppContext, px, size};
 
     use super::super::harness::shell;
-    use crate::settings_nav::{ENTRIES, Section};
+    use crate::settings_nav::Section;
 
-    #[test]
-    fn every_search_entry_has_a_row_to_land_on() {
-        let rows = [
-            include_str!("settings/app.rs"),
-            include_str!("settings/room.rs"),
-            include_str!("settings/access.rs"),
-        ];
-        let whole_card = |s| {
-            !matches!(
-                s,
-                Section::Profile
-                    | Section::Voice
-                    | Section::Appearance
-                    | Section::App
-                    | Section::Room
-                    | Section::Channels
-                    | Section::Who
-                    | Section::Danger
-            )
-        };
-        for e in ENTRIES.iter().filter(|e| !whole_card(e.section)) {
-            let named = format!("\"{}\"", e.control);
-            assert!(
-                rows.iter().any(|f| f
-                    .split("spot(")
-                    .skip(1)
-                    .any(|after| after.trim_start().starts_with(&named))),
-                "{}",
-                e.control
-            );
-        }
+    /// Today's "sound" finds six; the rows say their own words, so a new one is found without a list to add it to.
+    #[gpui::test]
+    fn search_reads_every_sections_rows(cx: &mut TestAppContext) {
+        let h = shell("settings-search", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.open_settings(Section::Appearance, cx);
+                let hits = s.search_hits("sound", false, cx);
+                let labels: Vec<&str> = hits.iter().map(|h| h.label.as_str()).collect();
+                assert_eq!(
+                    labels,
+                    [
+                        "Do Not Disturb",
+                        "Sounds",
+                        "Message sound choice",
+                        "Soundboard sounds from friends",
+                        "Audio quality",
+                        "Max everything"
+                    ]
+                );
+                let zoom = s.search_hits("zoom", false, cx);
+                assert_eq!(zoom[0].spot, Some("Zoom"));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn tab_still_works_after_a_section_is_clicked(cx: &mut TestAppContext) {
+        cx.update(crate::views::bind_keys);
+        let h = shell("settings-tab", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| s.open_settings(Section::Profile, cx))
+            .unwrap();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        v.run_until_parked();
+        let item = format!("settings-item-{}", Section::Appearance as usize).leak();
+        let item = v.debug_bounds(item).unwrap().center();
+        v.simulate_click(item, Modifiers::none());
+        v.run_until_parked();
+        let at = h.window.update(&mut v, |_, window, cx| window.focused(cx)).unwrap();
+        v.simulate_keystrokes("tab");
+        h.window
+            .update(&mut v, |_, window, cx| {
+                assert!(window.focused(cx) != at, "Tab moves on");
+            })
+            .unwrap();
     }
 
     #[gpui::test]

@@ -139,6 +139,12 @@ const page = {
     for (const t = Date.now(); Date.now() - t < ms; await sleep(100)) if (await page.run(js).catch(() => 0)) return;
     throw new Error(`today's page never had: ${js}`);
   },
+  // the pointer over what `selector` names, so :hover rules apply
+  async hover(selector) {
+    const at = await page.run(`const r = $(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 };`);
+    await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+    await sleep(400);
+  },
   async shot(name) {
     fs.writeFileSync(path.join(out, `today-${name}.png`), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
     fs.writeFileSync(path.join(out, `today-${name}.json`), JSON.stringify({ scale, items: await page.run(ITEMS) }));
@@ -196,6 +202,8 @@ if (scene.saved) fs.writeFileSync(path.join(data, 'rooms.json'), JSON.stringify(
 if (scene.font) fs.writeFileSync(path.join(data, 'me.json'), JSON.stringify({ chat_font: scene.font }));
 const steps = JSON.stringify([
   { do: 'wait', label: 'Your name', for: 15000 },
+  // Next always opens at 1280x800: --size is for both
+  ...(size === '1280x800' ? [] : [{ do: 'resize', to: [w, h] }]),
   ...(scene.before?.next ?? []),
   { do: 'tap', label: 'Your name' }, { do: 'type', text: 'Alex' },
   { do: 'tap', label: 'Room' }, { do: 'key', key: win ? 'ctrl-a' : 'cmd-a' }, { do: 'type', text: room },

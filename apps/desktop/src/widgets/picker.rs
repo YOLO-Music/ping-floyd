@@ -568,8 +568,9 @@ impl Picker {
                 div()
                     .flex_1()
                     .min_w(px(0.))
-                    .child(div().child(r.name.clone()))
-                    .when(!r.note.is_empty(), |d| d.child(muted(r.note.clone())))
+                    // one line each, as today's `.ui-txt`
+                    .child(div().truncate().child(r.name.clone()))
+                    .when(!r.note.is_empty(), |d| d.child(muted(r.note.clone()).truncate()))
                     .children(r.disabled.clone().map(muted)),
             )
             .child(div().w(t::u(16.)).flex_none().when(picked, |d| {

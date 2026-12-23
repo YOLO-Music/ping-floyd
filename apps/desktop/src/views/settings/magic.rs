@@ -320,12 +320,12 @@ impl Shell {
                     }))
                     .cursor_pointer()
                     .w(t::u(122.))
-                    .p(t::u(4.))
+                    // today's 6 px inside a 1 px ring, 2 px when picked
+                    .p(t::u(if on { 4. } else { 5. }))
                     .flex()
                     .flex_col()
-                    .gap(t::u(2.))
                     .bg(rgb(p.panel))
-                    .border_2()
+                    .map(|d| if on { d.border_2() } else { d.border_1() })
                     .border_color(if on { rgb(p.accent) } else { rgba(p.line_2) })
                     .when(!on, |d| d.hover(|s| s.border_color(rgb(p.text_2))))
                     .child(
@@ -346,14 +346,24 @@ impl Shell {
                                     .into_any_element(),
                             }),
                     )
+                    // today's grid shares a taller card's extra height among its three rows
+                    .child(div().flex_1())
                     .child(
                         div()
-                            .mt(t::u(4.))
+                            .mt(t::u(6.))
                             .text_size(t::FS_MD)
                             .font_weight(FontWeight::BOLD)
                             .child(name),
                     )
-                    .child(div().text_size(t::FS_XS).text_color(rgb(p.muted)).child(says))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .mt(t::u(2.))
+                            .text_size(t::FS_XS)
+                            .text_color(rgb(p.muted))
+                            .child(says),
+                    )
+                    .child(div().flex_1())
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if let Some(e) = &mut s.magic_editor {
                             e.style = i;

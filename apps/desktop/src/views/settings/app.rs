@@ -144,14 +144,19 @@ impl Shell {
             .flex_col()
             .gap_3()
             .child(
-                card("Appearance")
+                // today's rows meet: the card's 8 px gap is the heading's alone
+                card("Appearance").child(div().flex().flex_col()
                     .child(super::spot("Theme", div().flex().flex_col().gap(t::u(6.)).py(t::S_2)
-                        .child(named_info(
-                        "Theme",
-                        "Applies at once, on every device you sign in on",
-                        "theme-info",
-                        "Follow system switches between Dark and Light with your computer.",
-                    ))
+                        .child({
+                        let words = named_info(
+                            "Theme",
+                            "Applies at once, on every device you sign in on",
+                            "theme-info",
+                            "Follow system switches between Dark and Light with your computer.",
+                        );
+                        crate::widgets::found::also(|| Theme::ALL.map(Theme::label).join(" "));
+                        words
+                    })
                         .child(gallery)
                     ))
                     .child(super::spot("Accent colour", div().flex().flex_col().gap(t::u(6.)).py(t::S_2)
@@ -172,6 +177,7 @@ impl Shell {
                     }))
                     ))
                     .child(super::spot("Zoom", row("Zoom", "Also Ctrl/⌘ + = − 0", div().children(self.pick_of(Pick::Zoom))))),
+                ),
             )
             .into_any_element()
     }
@@ -328,7 +334,7 @@ impl Shell {
             )
             .into_any_element(),
             div()
-                .child(super::spot("Audio quality", beside_picker(
+                .child(super::spot("Audio quality", beside_us_picker(
                     plain(
                         "Audio quality",
                         "What you send friends. Max by default; High or Data saver for a weak or mobile upload",
@@ -337,7 +343,7 @@ impl Shell {
                 )))
                 .children(self.loss_hint())
                 .into_any_element(),
-            beside_picker(
+            beside_us_picker(
                 plain("Output", "Where you hear friends, and your own Hear and Solo"),
                 self.output_setting(),
             )

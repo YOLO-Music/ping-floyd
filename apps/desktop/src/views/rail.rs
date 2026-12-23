@@ -74,8 +74,11 @@ fn room_dialog(s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) -> AnyEle
     s.modal_wide = Some(400.);
     // today's: a click outside leaves it up
     s.modal_typed = true;
-    s.address
-        .update(cx, |t, _| t.set_placeholder("a room name, or an invite link"));
+    s.address.update(cx, |t, _| {
+        t.set_placeholder("a room name, or an invite link");
+        t.set_labelled(true);
+    });
+    s.password.update(cx, |t, _| t.set_labelled(true));
     if s.invite_code(s.address.read(cx).text()).is_none() {
         s.password.update(cx, |t, _| t.set_placeholder(""));
     }

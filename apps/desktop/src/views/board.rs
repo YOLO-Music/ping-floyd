@@ -446,10 +446,16 @@ fn add_view(s: &Shell, cx: &mut Context<Shell>) -> gpui::Div {
         for (i, snd) in v.results.iter().enumerate().filter(|_| !v.loading && v.error.is_none()) {
             list = list.child(result(s, i, snd, cx));
         }
+        // room for a scrollbar that stays, or it lies over "+ Add"
+        // shortcut: by count (six rows fit), not by measuring; a short window shows the bar over the buttons again
+        if v.results.len() > 6 {
+            list = list.pr(gpui::px(crate::widgets::gutter(cx)));
+        }
     }
     div()
         .flex_1()
         .min_h_0()
+        .pt(t::S_2) // today's search sits 12 px under the tabs
         .flex()
         .flex_col()
         .children(s.player.query.clone())

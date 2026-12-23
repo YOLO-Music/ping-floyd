@@ -5,6 +5,7 @@
 pub mod text_field;
 
 pub mod fader;
+pub mod found;
 
 pub mod a11y;
 pub mod banner;
