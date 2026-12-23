@@ -10,7 +10,7 @@ use gpui::{
 use pf_core::chat::look::GROUP_MS;
 use pf_core::chat::slash::literal;
 use pf_core::inbox::{Inbox, Line, Target, is_account, key_of};
-use pf_core::people::presence_of;
+use pf_core::people::{presence_of, shown_line};
 use pf_core::{Command, Delivery, DmSync, DmVm, MessageVm, PeopleVm, PersonVm, Phase};
 use pf_proto::{MemberId, Ms};
 
@@ -454,17 +454,15 @@ impl Shell {
             name.to_owned()
         };
         let (k1, k2, who) = (k.to_owned(), k.to_owned(), name.to_owned());
+        let p = pal();
+        let row = format!("dm-row-{i}");
+        // today's `.dm-row`: a sidebar row (picture, name, count), the × inside its highlight while pointed at
         div()
             .id(("inbox-row", i))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .hover(|s| s.bg(rgb(pal().row)))
-            .when(open, |r| r.bg(rgb(pal().row)))
-            .when(unread > 0, |r| r.font_weight(gpui::FontWeight::BOLD))
+            .group(SharedString::from(row.clone()))
+            .relative()
+            .flex_none()
+            .mb(u(1.))
             .on_mouse_down(gpui::MouseButton::Right, {
                 let (k, who) = (k.to_owned(), name.to_owned());
                 let news = member.filter(|_| unread > 0);
@@ -473,21 +471,25 @@ impl Shell {
                 })
             })
             .child(
-                focus_ring(div().id(("inbox-open", i)))
+                focus_ring(super::frame::channel_row(("inbox-open", i), open))
                     .role(Role::Button)
                     .aria_label(label)
                     .focusable()
                     .tab_stop(true)
-                    .flex()
-                    .flex_1()
-                    .items_center()
                     .gap_2()
-                    .min_w(px(0.))
+                    .pr(u(36.))
+                    .text_color(rgb(if open || unread > 0 { p.text } else { p.channel_name() }))
+                    .when(unread > 0, |r| r.font_weight(gpui::FontWeight::BOLD))
                     .on_click(cx.listener(move |s, _, _, cx| s.open_conversation(Some(k1.clone()), cx)))
-                    .child(avatar(name, person.and_then(|p| p.pic.as_deref()), shown, 24.))
-                    .child(div().flex_1().truncate().child(name.to_owned()))
-                    .when(unread > 0, |r| r.child(div().child(unread.to_string()))),
+                    .child(avatar(name, person.and_then(|p| p.pic.as_deref()), shown, 22.))
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(name.to_owned()))
+                    .when(unread > 0, |r| r.child(super::frame::badge(unread))),
             )
+            // the unread pill at the list's edge, as a channel's
+            .when(unread > 0 && !open, |d| {
+                let pill = div().absolute().left(u(-8.)).top(u(12.)).w(u(4.)).h(u(8.));
+                d.child(pill.rounded_r(u(4.)).bg(rgb(p.text)))
+            })
             .child(
                 icon_btn(
                     ("inbox-close", i),
@@ -495,6 +497,13 @@ impl Shell {
                     format!("Delete the conversation with {name}"),
                     None,
                 )
+                .absolute()
+                .right(u(4.))
+                .top(u(5.))
+                .size(u(24.))
+                .opacity(0.)
+                .group_hover(SharedString::from(row), |s| s.opacity(1.))
+                .focus(|s| s.opacity(1.))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.ask_close(k2.clone(), &who, cx);
                 })),
@@ -536,7 +545,8 @@ impl Shell {
                     self.dms_kept(k)
                 )),
         );
-        let header = avatar(&c.name, here.and_then(|h| h.pic.as_deref()), None, 24.);
+        // today's `paintDmStatus`: their custom status where a channel's topic goes
+        let topic = here.map_or_else(String::new, shown_line);
         div()
             .flex_1()
             .min_w(px(0.))
@@ -547,13 +557,28 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .px_4()
-                    .min_h(gpui::rems(48. / 16.))
-                    .border_b_1()
-                    .border_color(rgb(p.deep))
-                    .child(header)
-                    .child(div().font_weight(gpui::FontWeight::BOLD).child(format!("@{name}"))),
+                    .flex_none()
+                    .min_h(gpui::rems(46. / 16.))
+                    .shadow(t::hair())
+                    .child(
+                        div()
+                            .px_4()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.header()))
+                            .child(format!("@{name}")),
+                    )
+                    .child(
+                        div()
+                            .id("dm-topic")
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .pr_2()
+                            .text_size(t::FS_MD)
+                            .text_color(rgb(p.muted))
+                            .aria_label(SharedString::from(format!("Status: {topic}")))
+                            .child(topic),
+                    ),
             )
             .child(
                 div().flex_1().min_h(px(0.)).flex().flex_col().child(
@@ -740,6 +765,10 @@ impl Shell {
             .role(Role::ListItem)
             .aria_label(format!("{name}: {}", l.text))
             .group(row)
+            // today's `.messages li:hover` band, the list's whole width
+            .mx(u(-16.))
+            .px(u(16.))
+            .hover(|s| s.bg(rgb(pal().hover)))
             .py(u(2.))
             .when(!cont, Styled::mt_4))
         .child(div().flex().gap_4().child(pic).child(body))

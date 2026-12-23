@@ -20,6 +20,12 @@ pub fn button(id: &'static str, label: &'static str) -> Eased {
     filled(id, label, pal().accent, pal().on_accent)
 }
 
+/// The go-ahead (`.update button`, a voice card's Join): the green fill, white 600.
+pub fn go(id: &'static str, label: &'static str) -> Eased {
+    let p = pal();
+    filled(id, label, p.green_fill, p.on_accent).font_weight(gpui::FontWeight::SEMIBOLD)
+}
+
 /// A button that is not the main action (`.btn-secondary`).
 pub fn quiet(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> Eased {
     pick(id, label, false)

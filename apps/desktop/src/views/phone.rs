@@ -10,7 +10,7 @@ use super::call_model::CallAction;
 use super::{Pane, Shell, pal};
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::icon_btn;
-use crate::widgets::motion::{T_2, T_3};
+use crate::widgets::motion::{T_3, T_OUT, tween};
 use crate::widgets::{Enter, Motion as _, icon, tokens as t};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -31,6 +31,8 @@ pub(super) struct Phone {
     pub narrow: bool,
     pub tab: Tab,
     drawer: bool,
+    /// The drawer was drawn open, and when it closed: it stays for its slide out.
+    slide: (bool, Option<std::time::Instant>),
     /// The header's ⋯ is open, with the focus that takes its Escape.
     pub sheet: Option<gpui::FocusHandle>,
     at: Option<Place>,
@@ -69,7 +71,8 @@ impl Shell {
             Tab::Voice => self.voice_cards(cx),
             Tab::Jams => self.jams_tab(window, cx),
             Tab::People => div()
-                .p_2()
+                .px_4()
+                .py_2()
                 .size_full()
                 .child(self.render_members(cx))
                 .into_any_element(),
@@ -83,7 +86,7 @@ impl Shell {
             .min_h(gpui::rems(44. / 16.))
             .bg(rgb(p.bg))
             .shadow(t::hair())
-            .child(Self::menu_button(cx))
+            .child(self.menu_button(cx))
             .child(
                 div().flex_1().font_weight(gpui::FontWeight::SEMIBOLD).child(match tab {
                     Tab::Chat => String::new(),
@@ -101,38 +104,41 @@ impl Shell {
             (Tab::People, "users", "People"),
         ];
         let talking = self.me_in_voice().is_some();
-        let tabs =
-            div()
-                .flex()
-                .flex_none()
-                .bg(rgb(p.deep))
-                .children(tabs.map(|(to, glyph, label)| {
-                    let on = to == tab;
-                    let ink = if on { p.text } else { p.muted };
-                    focus_ring(div().id(label))
-                        .role(Role::Tab)
-                        .aria_label(label)
-                        .aria_selected(on)
-                        .focusable()
-                        .tab_stop(true)
-                        .cursor_pointer()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(t::u(2.))
-                        .pb(t::u(6.))
-                        // today's 3 px accent bar over the chosen tab
-                        .child(
-                            div()
-                                .w_full()
-                                .h(t::u(3.))
-                                .when_some(on.then_some(p.accent), |d, c| d.bg(rgb(c))),
-                        )
-                        // today's green dot on Voice while in a call
-                        .child(div().relative().child(icon(glyph, 22., rgb(ink))).when(
-                            talking && to == Tab::Voice,
-                            |d| {
+        let song_news = self.jam.read(cx).song_chat_news();
+        let unread = self.any_unread();
+        let tabs = div()
+            .flex()
+            .flex_none()
+            .bg(rgb(p.deep))
+            .children(tabs.map(|(to, glyph, label)| {
+                let on = to == tab;
+                let ink = if on { p.text } else { p.muted };
+                focus_ring(div().id(label))
+                    .role(Role::Tab)
+                    .aria_label(label)
+                    .aria_selected(on)
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(t::u(2.))
+                    .pb(t::u(6.))
+                    // today's 3 px accent bar over the chosen tab
+                    .child(
+                        div()
+                            .w_full()
+                            .h(t::u(3.))
+                            .when_some(on.then_some(p.accent), |d, c| d.bg(rgb(c))),
+                    )
+                    // today's green dot on Voice while in a call
+                    .child(
+                        div()
+                            .relative()
+                            .child(icon(glyph, 22., rgb(ink)))
+                            .when(talking && to == Tab::Voice, |d| {
                                 d.child(
                                     div()
                                         .absolute()
@@ -142,48 +148,26 @@ impl Shell {
                                         .rounded_full()
                                         .bg(rgb(p.green)),
                                 )
-                            },
-                        ))
-                        .child(
-                            div()
-                                .text_size(t::FS_XS)
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(ink))
-                                .child(label),
-                        )
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.phone.tab = to;
-                            cx.notify();
-                        }))
-                }));
-        let drawer = self.phone.drawer.then(|| {
-            let close = cx.listener(|s, _, _, cx| {
-                s.phone.drawer = false;
-                cx.notify();
-            });
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .child(
-                    div()
-                        .id("drawer")
-                        .flex()
-                        .h_full()
-                        .occlude()
-                        .child(self.render_rail(cx))
-                        .child(self.render_sidebar(window, cx))
-                        .enter(Enter::FADE, T_2),
-                )
-                .child(
-                    div()
-                        .id("drawer-scrim")
-                        .flex_1()
-                        .occlude()
-                        .bg(gpui::rgba(0x0000_0099))
-                        .on_click(close),
-                )
-        });
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(t::u(6.))
+                            .text_size(t::FS_MD)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(ink))
+                            .child(label)
+                            // today's red dot after Jams: a song's unread chat
+                            .children((unread && to == Tab::Chat || song_news && to == Tab::Jams).then(|| red_dot(7.))),
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.phone.tab = to;
+                        cx.notify();
+                    }))
+            }));
+        let drawer = self.drawer(window, cx);
         // today's People tab has your own row on top; in voice every tab keeps the controls at the bottom
         let me_top = (tab == Tab::People).then(|| self.render_me_panel(cx));
         let bar = (tab != Tab::Voice).then(|| self.voice_bar(cx)).flatten();
@@ -200,8 +184,59 @@ impl Shell {
             .child(div().flex_1().min_h(px(0.)).overflow_hidden().child(body))
             .children(bar)
             .child(tabs)
-            .children(drawer)
+            .child(drawer)
             .children(sheet)
+    }
+
+    /// Today's drawer: the rail and the sidebar slide in from the left over a fading scrim, and out again.
+    fn drawer(&mut self, window: &Window, cx: &mut Context<Self>) -> crate::widgets::motion::Tweened {
+        let (open, now) = (self.phone.drawer, crate::widgets::motion::now(cx));
+        let (was, mut shut) = self.phone.slide;
+        if was && !open {
+            shut = Some(now);
+        }
+        self.phone.slide = (open, shut.filter(|_| !open));
+        let leaving = shut.is_some_and(|at| !open && now.duration_since(at) < T_OUT);
+        let panel = if open || leaving {
+            let side = div()
+                .id("drawer")
+                .flex()
+                .h_full()
+                .relative()
+                .occlude()
+                .child(self.render_rail(cx))
+                .child(self.render_sidebar(window, cx));
+            let close = cx.listener(|s, _: &gpui::ClickEvent, _, cx| {
+                s.phone.drawer = false;
+                cx.notify();
+            });
+            Some((side, close))
+        } else {
+            None
+        };
+        // 72 px of rail and 260 of sidebar
+        let width = window.rem_size() * (332. / 16.);
+        let dur = if open { T_3 } else { T_OUT };
+        // shortcut: both ways ease with --ease (today: emphasized in, ease-out leaving); tween takes no curve
+        tween("drawer-slide", if open { 1. } else { 0. }, dur, move |v| {
+            let Some((side, close)) = panel else {
+                return div().into_any_element();
+            };
+            let scrim = div()
+                .id("drawer-scrim")
+                .flex_1()
+                .occlude()
+                .bg(gpui::rgba((0x99 as f32 * v) as u32))
+                .on_click(close);
+            let side = side.left(-(width * (1. - v)));
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .child(side)
+                .child(scrim)
+                .into_any_element()
+        })
     }
 
     /// Today's Voice tab out of a call: who's talking, and a card per voice channel with Join.
@@ -303,18 +338,12 @@ impl Shell {
     /// Today's voice bar: where you are, and the call's controls.
     fn voice_bar(&mut self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let channel = self.me_in_voice()?;
-        let screen = crate::views::call_model::call_screen(&self.people, &self.voice_ui.feed)?;
+        let mut screen = crate::views::call_model::call_screen(&self.people, &self.voice_ui.feed)?;
+        screen.dock.retain(|b| b.id != "dock-mixer"); // today: the Voice tab's bar only
         let dock = crate::views::call_view::call_dock(&screen, true, &Self::on_action(cx));
         Some(
-            div()
-                .flex()
-                .flex_none()
-                .flex_col()
-                .items_center()
-                .gap_2()
-                .p_2()
-                .bg(rgb(pal().panel_2))
-                .child(div().w_full().child(self.render_voice_where(&channel, cx)))
+            crate::views::call_view::phone_bar()
+                .child(self.render_voice_where(&channel, cx))
                 .child(dock),
         )
     }
@@ -432,12 +461,24 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Today's ☰: the drawer with the rail and the sidebar.
-    pub(super) fn menu_button(cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        icon_btn("menu", "menu", "Rooms and channels", None).on_click(cx.listener(|s, _, _, cx| {
+    /// Any channel, song chat or DM with news (today's `.tabs .unread`).
+    fn any_unread(&mut self) -> bool {
+        let vm = self.notify_ui.core.vm(super::people::now_ms());
+        vm.channels.values().any(pf_core::notify::ChannelNotifyVm::looks_unread)
+            || self.chat.dms.iter().any(|d| d.unread > 0)
+    }
+
+    /// Today's ☰: the drawer with the rail and the sidebar; a red dot while any channel or DM is unread.
+    pub(super) fn menu_button(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let unread = self.any_unread();
+        let open = icon_btn("menu", "menu", "Rooms and channels", None).on_click(cx.listener(|s, _, _, cx| {
             s.phone.drawer = true;
             cx.notify();
-        }))
+        }));
+        div()
+            .relative()
+            .child(open)
+            .children(unread.then(|| red_dot(9.).absolute().top(t::u(5.)).right(t::u(4.))))
     }
 
     /// Before anything is drawn: which layout this window gets, and (phone) where a move since the last draw took us.
@@ -446,6 +487,11 @@ impl Shell {
         let now = (self.channel, self.pane, self.inbox.shown, self.me_in_voice().is_some());
         self.phone.follow(now);
     }
+}
+
+/// Today's unread dot on a phone.
+fn red_dot(size: f32) -> gpui::Div {
+    div().flex_none().size(t::u(size)).rounded_full().bg(rgb(pal().red))
 }
 
 #[cfg(test)]

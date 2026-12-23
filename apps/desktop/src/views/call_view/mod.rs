@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, AppContext, ClipboardItem, Context, Entity, Focusable, Instant,
     InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Pixels, Point, RenderImage, Role,
@@ -45,7 +46,6 @@ use crate::widgets::{MenuItem, TextInput};
 /// Runs a voice UI action; the shell turns it into a `Command`.
 pub type OnAction = Rc<dyn Fn(CallAction, &mut Window, &mut App)>;
 
-pub(super) const TILE: u32 = 0x0018_1825; // shortcut: a fixed dark tile under the person's tint, as the shares' black; theme it with the call area
 // the call's own colours; the rest are the theme's (its contrast test covers those, ours is below)
 pub(super) const GREEN: u32 = 0x00a6_e3a1;
 const ON_TILE_MUTED: u32 = 0x00b5_bac1;
@@ -53,7 +53,7 @@ const RED: u32 = crate::palette::RED;
 const ASPECT: f32 = 16.0 / 9.0;
 const GAP: f32 = 8.0;
 
-pub(super) use crate::widgets::tooltip::tip;
+pub(super) use crate::widgets::tooltip::{DOCK_DELAY, tip, tip_above};
 
 /// The space the tiles have, as last laid out (the grid fits itself to it).
 pub type Measured = Rc<Cell<(f32, f32)>>;
@@ -259,7 +259,8 @@ fn tile(t: &TileVm, w: f32, strip: bool, extras: &mut Extras, on: &OnAction, lea
             .size_full()
             .object_fit(ObjectFit::Cover)
             .into_any_element(),
-        None => avatar(t, (w * 0.3).clamp(40.0, 72.0), base, true).into_any_element(),
+        // today's 30 % of the tile, 40 to 72 CSS px: `w` is already zoomed, `avatar` zooms again
+        None => avatar(t, (w / extras.zoom * 0.3).clamp(40.0, 72.0), base, true).into_any_element(),
     };
     let live = extras.live.contains(&t.id).then(|| {
         div()
@@ -390,7 +391,7 @@ fn dock_button(b: &DockButton, on: &OnAction) -> Eased {
         "dock-camera" if lit => "video-off",
         "dock-camera" => "video",
         "dock-mixer" => "sliders-vertical",
-        "dock-click" => "timer",
+        "dock-more" => "ellipsis",
         _ => "x",
     };
     // red: leaving; a red tint: muted; the accent: live (sharing, camera, the click)
@@ -409,7 +410,8 @@ fn dock_button(b: &DockButton, on: &OnAction) -> Eased {
     let mut el = focus_ring(div().id(b.id).rounded_full())
         .role(Role::Button)
         .aria_label(b.label)
-        .tooltip(tip(b.label))
+        .tooltip(tip_above(b.label))
+        .tooltip_show_delay(DOCK_DELAY)
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
@@ -422,7 +424,13 @@ fn dock_button(b: &DockButton, on: &OnAction) -> Eased {
         .bg(rgb(fill))
         .hover_ease(move |s| s.bg(rgb(over)))
         .press_scale(0.94)
-        .on_click(move |_, w, cx| a(action.clone(), w, cx))
+        .on_click(move |e, w, cx| {
+            let action = match action {
+                CallAction::More(_) => CallAction::More(e.position()),
+                ref a => a.clone(),
+            };
+            a(action, w, cx);
+        })
         .child(crate::widgets::icon(glyph, 20., rgb(ink)));
     if let Some(p) = b.pressed {
         el = el.aria_toggled(p.into());
@@ -433,10 +441,15 @@ fn dock_button(b: &DockButton, on: &OnAction) -> Eased {
     el
 }
 
+/// Today's `.voice-bar .call-btn` on a phone: a 48 px raised circle, no gap set apart.
+fn bar_button(b: &DockButton, on: &OnAction) -> Eased {
+    dock_button(b, on).size(u(48.)).ml_0()
+}
+
 /// Today's `.call-chip` for the running click: its tempo, the icon pulsing on the beat; a click stops it for
 /// everyone. `small` (the phone's bar): the icon only, a button's size.
-fn click_chip(b: &DockButton, bpm: u32, small: bool, on: &OnAction) -> gpui::Stateful<gpui::Div> {
-    let (action, on) = (b.action.clone(), on.clone());
+pub(in crate::views) fn click_chip(bpm: u32, small: bool, on: &OnAction) -> gpui::Stateful<gpui::Div> {
+    let on = on.clone();
     let label = format!("Click for everyone, {bpm} BPM: stop it");
     let beat = Duration::from_secs_f32(60. / bpm.max(20) as f32);
     let icon = |size: f32| crate::widgets::icon("timer", size, rgb(pal().positive));
@@ -447,11 +460,11 @@ fn click_chip(b: &DockButton, bpm: u32, small: bool, on: &OnAction) -> gpui::Sta
         let at = move |i: gpui::Svg, t: f32| i.size(u(15. * (1.25 - 0.25 * t)));
         icon(15.).with_animation("beat", beat, at).into_any_element()
     };
-    let el = focus_ring(div().id(b.id))
+    let el = focus_ring(div().id("dock-click"))
         .role(Role::Button)
         .aria_label(label)
-        .aria_toggled(true.into())
-        .tooltip(tip(b.label))
+        .tooltip(tip_above("Click for everyone is on: stop it for everyone"))
+        .tooltip_show_delay(DOCK_DELAY)
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
@@ -470,11 +483,11 @@ fn click_chip(b: &DockButton, bpm: u32, small: bool, on: &OnAction) -> gpui::Sta
         .text_size(FS_SM)
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(rgb(pal().text))
-        .on_click(move |_, w, cx| on(action.clone(), w, cx))
+        .on_click(move |_, w, cx| on(CallAction::Click(false), w, cx))
         // the icon keeps its box while it swells
         .child(div().size(u(19.)).flex().items_center().justify_center().child(pulse));
     if small {
-        el.size(u(44.))
+        el.size(u(48.)).mx_0()
     } else {
         el.px(u(10.)).child(bpm.to_string())
     }
@@ -482,47 +495,73 @@ fn click_chip(b: &DockButton, bpm: u32, small: bool, on: &OnAction) -> gpui::Sta
 
 /// The dock: the call's controls, Deafen with its output arrow and right-click.
 pub(in crate::views) fn call_dock(s: &CallScreen, small: bool, on: &OnAction) -> Eased {
-    div()
+    let dock = div()
         .id("call-dock")
         .role(Role::Toolbar)
         .aria_label("Call controls")
         .flex()
         .items_center()
+        .flex_none();
+    // today's phone bar is one flat row, edge to edge; a computer's dock floats
+    let dock = if small {
+        dock.w_full().justify_between().gap(u(4.))
+    } else {
+        (dock.gap(u(6.)).p(u(6.)).mb_2().rounded(R_LG))
+            .bg(rgb(pal().panel))
+            .shadow(crate::widgets::tokens::elev_2())
+    };
+    dock.children(s.dock.iter().flat_map(|b| {
+        let button = |b| if small { bar_button(b, on) } else { dock_button(b, on) };
+        // today's chip sits after Soundboard
+        if b.id == "dock-mixer"
+            && let Some(bpm) = s.click
+        {
+            let chip = click_chip(bpm, small, on).into_any_element();
+            return vec![chip, button(b).into_any_element()];
+        }
+        let button = button(b);
+        // no output arrow in the phone's bar
+        if b.id != "deafen" || small {
+            return vec![button.into_any_element()];
+        }
+        let (right, arrow) = (on.clone(), on.clone());
+        let button = button.on_mouse_down(gpui::MouseButton::Right, move |e, w, cx| {
+            w.prevent_default(); // else the button takes the focus back from the menu
+            right(CallAction::OutputMenu(e.position), w, cx);
+        });
+        let arrow = output_arrow()
+            .ml(gpui::rems(-6. / 16.))
+            // from the keyboard the position is the arrow's own
+            .on_click(move |e, w, cx| arrow(CallAction::OutputMenu(e.position()), w, cx));
+        vec![button.into_any_element(), arrow.into_any_element()]
+    }))
+    .enter(Enter::RISE, T_3)
+}
+
+/// Today's `#voice-bar` on a phone: the controls' row on the panel, under a line.
+pub(in crate::views) fn phone_bar() -> gpui::Div {
+    div()
+        .w_full()
         .flex_none()
-        .gap(u(6.))
-        .p(u(6.))
-        .mb_2()
-        .rounded(R_LG)
-        .bg(rgb(pal().panel))
-        .shadow(crate::widgets::tokens::elev_2())
-        .children(s.dock.iter().flat_map(|b| {
-            if b.id == "dock-click"
-                && let Some(bpm) = s.click
-            {
-                return vec![click_chip(b, bpm, small, on).into_any_element()];
-            }
-            let button = dock_button(b, on);
-            if b.id != "deafen" {
-                return vec![button.into_any_element()];
-            }
-            let (right, arrow) = (on.clone(), on.clone());
-            let button = button.on_mouse_down(gpui::MouseButton::Right, move |e, w, cx| {
-                w.prevent_default(); // else the button takes the focus back from the menu
-                right(CallAction::OutputMenu(e.position), w, cx);
-            });
-            let arrow = output_arrow()
-                .ml(gpui::rems(-6. / 16.))
-                // from the keyboard the position is the arrow's own
-                .on_click(move |e, w, cx| arrow(CallAction::OutputMenu(e.position()), w, cx));
-            vec![button.into_any_element(), arrow.into_any_element()]
-        }))
-        .enter(Enter::RISE, T_3)
+        .flex()
+        .flex_col()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .border_t_1()
+        .border_color(rgb(pal().deep))
+        .bg(rgb(pal().panel_2))
 }
 
 /// The call view: the channel and status, the tiles fitted into what `measured` says is left, the dock under them.
 /// While someone shares (`x.stage`), the share fills the area and the tiles become a strip under it, as today.
 pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut Left, on: &OnAction) -> gpui::Div {
     let dock = call_dock(s, x.phone, on);
+    let dock = if x.phone {
+        phone_bar().child(dock).into_any_element()
+    } else {
+        dock.into_any_element()
+    };
     // today's `#call-title`, over the well
     let head = div()
         .w_full()
@@ -633,6 +672,7 @@ pub(super) fn voice_people(c: &VoiceChannelVm, live: &BTreeSet<MemberId>, on: &O
                 .pl(u(18.))
                 .pr_2()
                 .py(u(3.))
+                .when(crate::views::frame::touch(), |d| d.min_h(u(44.)))
                 .rounded(R_XS)
                 .flex()
                 .items_center()
@@ -867,9 +907,9 @@ mod tests {
 
     #[test]
     fn a_tint_is_twelve_percent_of_the_colour() {
-        assert_eq!(tint(TILE, TILE), TILE);
+        assert_eq!(tint(GREEN, GREEN), GREEN);
         // white over 0x181825: 12% of the way, 0x34, and 0x3f for the blue
-        assert_eq!(tint(0x00ff_ffff, TILE), 0x0034_343f);
+        assert_eq!(tint(0x00ff_ffff, 0x0018_1825), 0x0034_343f);
     }
 
     #[test]

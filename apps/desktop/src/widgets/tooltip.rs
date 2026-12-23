@@ -1,6 +1,7 @@
 //! A styled tooltip (the dock's, the bars'), not the OS's.
 use std::time::{Duration, Instant};
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyView, App, AppContext as _, Context, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     RenderOnce, SharedString, Styled as _, WeakEntity, Window, div, rgb,
@@ -10,8 +11,8 @@ use super::motion::{Enter, Motion as _, T_2};
 use super::tokens as t;
 use crate::palette::current as pal;
 
-/// The words, and when the tooltip came due.
-struct Tip(SharedString, Instant);
+/// The words, whether they sit over the control (the dock's), and when the tooltip came due.
+struct Tip(SharedString, bool, Instant);
 
 /// gpui's wait before a tooltip shows.
 const DELAY: Duration = Duration::from_millis(500);
@@ -51,11 +52,13 @@ fn under_a_menu(cx: &App) -> bool {
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if under_a_menu(cx) || behind_a_dialog(self.1, cx) {
+        if under_a_menu(cx) || behind_a_dialog(self.2, cx) {
             return div().into_any_element();
         }
         div()
             .id("tip")
+            // shortcut: GPUI places a tooltip by the pointer, so "above the control" is a lift off the pointer
+            .when(self.1, |d| d.relative().top(t::u(-58.)))
             .px(t::S_2)
             .py(t::S_1)
             .max_w(t::u(280.))
@@ -73,8 +76,23 @@ impl Render for Tip {
 /// For `.tooltip(tip("..."))`.
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
-    move |_, cx| cx.new(|cx| Tip(text.clone(), cx.background_executor().now())).into()
+    move |_, cx| {
+        cx.new(|cx| Tip(text.clone(), false, cx.background_executor().now()))
+            .into()
+    }
 }
+
+/// The dock's (today's `.call-btn::after`): over the button; give it [`DOCK_DELAY`].
+pub fn tip_above(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |_, cx| {
+        cx.new(|cx| Tip(text.clone(), true, cx.background_executor().now()))
+            .into()
+    }
+}
+
+/// Today's `transition-delay` on the dock's tooltips.
+pub const DOCK_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
 #[cfg(test)]
 mod tests {

@@ -15,6 +15,25 @@ pub(super) use crate::widgets::button::icon_btn;
 use crate::widgets::motion::{Eased, T_2};
 use crate::widgets::{Enter, Motion, icon, tokens as t};
 
+thread_local!(static TOUCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// While it lives, rows and headings built here are a phone's 44 px touch targets (today's 700 px block).
+pub(super) struct TouchScope(bool);
+
+impl Drop for TouchScope {
+    fn drop(&mut self) {
+        TOUCH.set(self.0);
+    }
+}
+
+pub(super) fn touch_scope(on: bool) -> TouchScope {
+    TouchScope(TOUCH.replace(on))
+}
+
+pub(super) fn touch() -> bool {
+    TOUCH.get()
+}
+
 /// A sidebar section's caps heading (today's `h2`: 12 px bold muted, margin 16 8 4).
 pub(super) fn heading(text: &'static str) -> gpui::Div {
     div()
@@ -28,6 +47,7 @@ pub(super) fn heading(text: &'static str) -> gpui::Div {
         .line_height(gpui::relative(t::LH_TIGHT))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(pal().muted))
+        .when(touch(), |d| d.min_h(t::u(44.)))
         .child(text.to_uppercase())
 }
 
@@ -62,6 +82,7 @@ pub(super) fn channel_row(id: impl Into<gpui::ElementId>, on: bool) -> Eased {
         .py(t::u(6.))
         .rounded(t::R_SM)
         .cursor_pointer()
+        .when(touch(), |d| d.min_h(t::u(44.)))
         .when(on, |d| d.bg(rgb(p.row)))
         .hover_ease(move |s| s.bg(rgb(if on { p.row } else { p.raised })).text_color(rgb(p.text)))
 }
@@ -120,8 +141,9 @@ impl Shell {
     pub(super) fn render_sidebar(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> gpui::Div {
         // Aubergine's sidebar is dark in a light theme
         let _side = crate::palette::side_scope();
+        let phone = self.phone.narrow;
+        let _touch = touch_scope(phone);
         let p = pal();
-        let this = cx.weak_entity();
         let room = self.current.clone().unwrap_or_default();
         let title = self.saved.title(&room);
         let pic = self.saved.pic(&room).and_then(super::people::pic_image);
@@ -134,7 +156,7 @@ impl Shell {
             .pl(t::S_4)
             .pr_2()
             .py_2()
-            .min_h(gpui::rems(48. / 16.))
+            .min_h(t::u(if phone { 52. } else { 48. }))
             .bg(rgb(p.panel)) // a box-shadow with no fill of its own shows through it
             .shadow(t::hair())
             .children(pic.map(|i| gpui::img(i).flex_none().size(gpui::rems(28. / 16.)).rounded(t::R_MD)))
@@ -151,7 +173,7 @@ impl Shell {
                 icon_btn("room-settings", "settings", "Room settings", None)
                     .on_click(cx.listener(|s, _, _, cx| s.open_settings_menu(Section::Channels, cx)))
             }))
-            .children(self.room.schedule.known.then(|| {
+            .children((self.room.schedule.known && !phone).then(|| {
                 icon_btn("events-btn", "calendar", "Scheduled jams", None)
                     .on_click(cx.listener(|s, _, w, cx| s.events_dialog(w, cx)))
             }))
@@ -182,16 +204,6 @@ impl Shell {
             .child(channel_list)
             .child(voice_list)
             .child(jams);
-        let t2 = this.clone();
-        let update_wanted = matches!(
-            self.update,
-            crate::update::UpdateState::Ready { .. } | crate::update::UpdateState::Downloading { .. }
-        );
-        let update = crate::update::update_box(&self.update, move |_, cx| {
-            t2.update(cx, Self::press_update).ok();
-        });
-
-        let update = update.items_center();
         let me_panel = self.render_me_panel(cx);
         div()
             .w(gpui::rems(260. / 16.))
@@ -202,13 +214,14 @@ impl Shell {
             .bg(rgb(p.panel))
             .text_color(rgb(p.text))
             .child(header)
+            .children(self.host_box())
             .child(crate::widgets::scroll("sidebar-bar", scroll))
-            .children(update_wanted.then(|| div().px_2().child(update)))
-            .child(me_panel)
+            .children((!phone).then_some(me_panel))
     }
 
     /// The sidebar's Jams section (the phone's Jams tab): the jam room's row and the songs.
     pub(super) fn render_jams(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> gpui::Div {
+        let _touch = touch_scope(self.phone.narrow);
         let p = pal();
         let jam_on = self.pane == super::Pane::Jam && self.jam_window.is_none(); // popped out: the row brings that window up
         // today's Jams list's song look, on the one row (a muted song chat never: paint_unread tells the jam room)
@@ -315,7 +328,7 @@ impl Shell {
             .rounded(t::R_SM)
             .text_size(t::FS_SM)
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .hover_ease(|s| s.bg(rgb(pal().raised)).text_color(rgb(pal().text)))
+            .hover_ease(|s| s.bg(rgba(pal().line_2)).text_color(rgb(pal().text)))
             .on_click(cx.listener(|s, _, _, cx| s.new_song(cx)))
             .child(icon("plus", 14., rgb(p.muted)))
             .child("New song");
@@ -325,8 +338,8 @@ impl Shell {
             .justify_between()
             .gap(t::S_2)
             .min_h(t::u(32.))
-            .pl(t::S_4)
-            .pr(t::S_2)
+            // today's 16 and 8 from the sidebar's edge, which already pads 8: the song rows' name and count columns
+            .pl(t::S_2)
             .text_size(t::FS_MD)
             .text_color(rgb(p.muted))
             .child("No songs yet.")
@@ -351,10 +364,26 @@ impl Shell {
         window.refresh();
     }
 
+    /// Today's `.update` in the panel: what an update is doing, its button the width of it (not on phones).
+    fn sidebar_update(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        use crate::update::UpdateState::{Downloading, Ready};
+        if self.phone.narrow || !matches!(self.update, Ready { .. } | Downloading { .. }) {
+            return None;
+        }
+        let this = cx.weak_entity();
+        let update = crate::update::update_box(&self.update, move |_, cx| {
+            this.update(cx, Self::press_update).ok();
+        });
+        Some(update.mb_2().text_size(t::FS_SM).text_color(rgb(pal().muted)))
+    }
+
     /// Under the sidebar (above the phone's tabs): the voice panel while in voice, and your row.
     pub(super) fn render_me_panel(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal();
         let mut me_panel = div().flex().flex_col().p_2().bg(rgb(p.panel_2));
+        if self.phone.narrow {
+            me_panel = me_panel.px(t::S_4).py(t::S_3).bg(rgb(p.panel));
+        }
         // the dock has every call control: while it shows, this keeps the status only
         let dock = self.call_shown();
         // today's phone People tab: your row alone (the call's controls are the bar at the bottom)
@@ -396,6 +425,7 @@ impl Shell {
         }
         let (muted, deafened) = (self.room.call.muted, self.room.call.deafened);
         let muted = muted || deafened; // Mute shows lit while deafened, as today
+        me_panel = me_panel.children(self.sidebar_update(cx));
         let mut row = div()
             .flex()
             .items_center()

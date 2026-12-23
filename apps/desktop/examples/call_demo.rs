@@ -95,6 +95,7 @@ impl Demo {
             | CallAction::Camera(_)
             | CallAction::Mixer
             | CallAction::OutputMenu(_)
+            | CallAction::More(_)
             | CallAction::Click(_)
             | CallAction::Soundboard => {}
         }

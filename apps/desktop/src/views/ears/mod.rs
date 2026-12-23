@@ -4,10 +4,11 @@
 // Field names are the product's own words (parity.md), as in pf-core's view models.
 #![allow(missing_docs)]
 use pf_core::{PeopleVm, PersonVm};
-use pf_proto::{MemberId, Voice};
+use pf_proto::{MemberId, Profile, Voice};
 
 use super::call_model::{CallFeed, can_ring};
-use pf_core::people::{color_of, letter_of};
+use pf_core::people::color_of;
+use pf_core::people::{Shown, name_color, presence_of};
 
 mod view;
 pub use view::{EarsPop, card_voice as draw_card_voice, fader_row};
@@ -93,18 +94,28 @@ pub struct GraphVm {
 }
 
 impl GraphVm {
-    /// The words for the sample nearest `x` (0…1 across): "42 ms, 12 s ago".
+    /// The sample nearest `x` (0…1 across), as its place in `points`.
+    #[must_use]
+    pub fn nearest(&self, x: f32) -> Option<usize> {
+        let t = self.now_ms as f64 - (1.0 - f64::from(x.clamp(0.0, 1.0))) * self.span_ms as f64;
+        let near = |s: &(u64, u32)| (s.0 as f64 - t).abs();
+        (0..self.samples.len()).min_by(|a, b| near(&self.samples[*a]).total_cmp(&near(&self.samples[*b])))
+    }
+
+    /// The words for the sample nearest `x`: "42 ms, 12 s ago".
     #[must_use]
     pub fn at(&self, x: f32) -> Option<String> {
-        let t = self.now_ms as f64 - (1.0 - f64::from(x.clamp(0.0, 1.0))) * self.span_ms as f64;
-        let (at, ms) = self
-            .samples
-            .iter()
-            .min_by(|a, b| (a.0 as f64 - t).abs().total_cmp(&(b.0 as f64 - t).abs()))?;
+        let (at, ms) = self.samples.get(self.nearest(x)?)?;
         Some(format!(
             "{ms} ms, {} s ago",
             (self.now_ms.saturating_sub(*at) + 500) / 1000
         ))
+    }
+
+    /// The newest sample's delay.
+    #[must_use]
+    pub fn last_ms(&self) -> u32 {
+        self.samples.last().map_or(0, |s| s.1)
     }
 
     /// The average over the graph.
@@ -153,8 +164,10 @@ pub fn delay_graph(log: &[(u64, u32)], now_ms: u64, span_ms: u64) -> Option<Grap
 pub struct EarsVm {
     pub id: MemberId,
     pub name: String,
-    pub initial: String,
-    /// The popover's band.
+    pub pic: Option<std::sync::Arc<str>>,
+    pub shown: Shown,
+    pub profile: Option<Profile>,
+    /// The popover's band: their chosen colour, else their name's.
     pub color: u32,
     /// Voice, then Instrument while they send one.
     pub faders: Vec<FaderVm>,
@@ -232,8 +245,10 @@ pub fn ears_vm(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64) -
     Some(EarsVm {
         id: id.clone(),
         name: p.name.clone(),
-        initial: letter_of(&p.name),
-        color: color_of(&p.name),
+        pic: p.pic.clone(),
+        shown: presence_of(p.presence.as_ref()),
+        profile: p.profile.clone(),
+        color: name_color(p.profile.as_ref()).unwrap_or_else(|| color_of(&p.name)),
         faders,
         graph: feed
             .delays
