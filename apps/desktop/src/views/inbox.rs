@@ -600,12 +600,8 @@ impl Shell {
                                 .flex_1()
                                 .min_h(px(0.))
                                 .overflow_y_scroll()
-                                .flex()
-                                .flex_col()
-                                .px_4()
-                                .py_4()
-                                .child(start)
-                                .children(rows),
+                                // padded inside: on the scroller itself the padding counts as room to scroll sideways
+                                .child(div().flex().flex_col().px_4().py_4().child(start).children(rows)),
                         ),
                     ),
                 ),

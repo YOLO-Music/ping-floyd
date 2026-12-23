@@ -139,7 +139,7 @@ impl Shell {
             .retain(|s| !(s.room == room && s.channel == channel && s.id == id));
         if self.saved_msgs.len() == had {
             if had >= MAX {
-                self.notice = Some(format!("Saved holds {MAX} messages. Remove one first."));
+                self.chat_note = Some(format!("Saved holds {MAX} messages. Remove one first.").into());
                 return;
             }
             self.saved_msgs.insert(
@@ -155,7 +155,7 @@ impl Shell {
                     done: None,
                 },
             );
-            self.notice = Some("Saved for later. Find it under the bookmark.".into());
+            self.chat_note = Some("Saved for later. Find it under the bookmark.".into());
         }
         self.write_saved();
     }
@@ -170,7 +170,7 @@ impl Shell {
         for s in &due {
             let text = format!("Reminder: {}: {}", s.name, s.snippet);
             self.announcer.say(&text);
-            self.notice = Some(text);
+            self.chat_note = Some(text.into());
             // another room's: the click only brings the window forward (no channel has an empty name)
             let channel = if self.saved_here(s) {
                 s.channel.clone()

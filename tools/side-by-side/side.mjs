@@ -170,7 +170,7 @@ await robin.send({ t: 'avatar', pic: await page.run(`const c = Object.assign(doc
 await cdp('Emulation.setDeviceMetricsOverride', { width: Math.round((w * 100) / zoom), height: Math.round((h * 100) / zoom), deviceScaleFactor: scale, mobile: false });
 await cdp('Page.navigate', { url: site });
 await page.until(`return document.readyState === 'complete' && !!$('#connect-form')`);
-await page.run(`localStorage.signinHinted = '1'; localStorage.name = 'Alex'; ${theme === 'dark' ? '' : `localStorage.theme = '${theme}';`}`);
+await page.run(`localStorage.signinHinted = '1'; localStorage.name = 'Alex'; ${theme === 'dark' ? '' : `localStorage.theme = '${theme}';`} ${scene.font ? `localStorage.chatFont = '${scene.font}';` : ''}`);
 await cdp('Page.reload');
 await sleep(500);
 await page.until(`return document.readyState === 'complete' && !!$('#connect-form')`);
@@ -188,6 +188,8 @@ const home = path.join(tmp, 'home');
 const data = path.join(home, win ? 'Ping Floyd Next' : 'Library/Application Support/Ping Floyd Next');
 fs.mkdirSync(data, { recursive: true });
 fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ theme, zoom, signin_hint_off: true }));
+// a case's chat font (today's localStorage.chatFont)
+if (scene.font) fs.writeFileSync(path.join(data, 'me.json'), JSON.stringify({ chat_font: scene.font }));
 const steps = JSON.stringify([
   { do: 'tap', label: 'Your name', for: 15000 }, { do: 'type', text: 'Alex' },
   { do: 'tap', label: 'Room' }, { do: 'key', key: win ? 'ctrl-a' : 'cmd-a' }, { do: 'type', text: room },

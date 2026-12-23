@@ -593,7 +593,6 @@ impl Shell {
         .size_full()
         .pt(t::S_2)
         .pb(t::S_4)
-        .when_some(self.chat_font(), gpui::Styled::font_family)
         .into_any_element();
         let messages = crate::widgets::scroll_list("chat-bar", &self.list, messages);
         let (chat, channel, scroll) = (self.chat.clone(), self.channel, self.list.clone());
@@ -621,6 +620,8 @@ impl Shell {
                 .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| s.message_key(e, w, cx)))
                 .flex_1()
                 .min_h(px(0.))
+                // on a parent of the list: its own text style never reaches its rows
+                .when_some(self.chat_font(), gpui::Styled::font_family)
                 .child(messages),
         );
         // today's `.messages li.notice`
@@ -631,7 +632,9 @@ impl Shell {
                 .aria_label(note.clone())
                 .flex_none()
                 .mx(t::S_4)
-                .my(t::u(6.))
+                // today's is the list's last line: 6px under the last message, the list's bottom padding under it
+                .mt(t::u(-10.))
+                .mb(t::S_4)
                 .py(t::u(2.))
                 .pl(t::u(10.))
                 .border_l_2()
