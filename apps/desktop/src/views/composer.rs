@@ -790,7 +790,9 @@ pub(super) fn format_bar(
         .role(Role::Toolbar)
         .aria_label("Formatting")
         .flex()
-        .flex_wrap()
+        .items_center()
+        // one row, as today's: a narrow window scrolls it sideways
+        .overflow_x_scroll()
         .gap(u(2.))
         .p(t::S_1)
         .rounded(t::R_MD);
@@ -830,6 +832,7 @@ pub(super) fn format_bar(
             face_btn("fmt-lang", "Code language", false)
                 .aria_value(name.to_owned())
                 .w_auto()
+                .flex_none()
                 .h(u(26.))
                 .ml_auto()
                 .pl(u(10.))
@@ -866,11 +869,14 @@ fn tool(id: &'static str, label: &'static str, icon: &'static str, on: bool) -> 
     face_btn(SharedString::from(format!("fmt-{id}")), label, on)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .w_auto()
+        .flex_none()
         .h(u(32.))
         .min_w(u(32.))
         .px(t::S_1)
         .border_1()
         .border_color(if on { tint(0x99) } else { gpui::rgba(0) })
+        // inside the button, as today's: the bar's scroll would cut a ring outside it
+        .focus_visible(move |s| s.border_2().border_color(rgb(p.focus)))
         .when(on, |d| d.bg(tint(0x38)))
         .text_color(rgb(if on { p.text } else { p.text_2 }))
         .group("fmt-tool")

@@ -460,7 +460,10 @@ impl Element for Mark {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.set_cursor_style(CursorStyle::IBeam, hit);
+        // a reply's line and a poll's options are buttons: the pointing hand stays
+        if self.seg != seg::REPLY && self.seg != seg::REPLY + 1 && !(seg::POLL..seg::REACT).contains(&self.seg) {
+            window.set_cursor_style(CursorStyle::IBeam, hit);
+        }
         let len = self.layout.as_ref().map_or(self.len, TextLayout::len);
         let spot = (self.at.ix, self.seg, self.base);
         let range = self.at.sel.0.borrow().range();

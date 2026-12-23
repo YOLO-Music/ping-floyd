@@ -95,7 +95,7 @@ pub(super) fn render_row(ctx: &Rc<RowCtx>, i: usize, window: &mut Window, cx: &m
             let divided = i > 0 && matches!(ctx.rows.get(i - 1), Some(Row::Day(_) | Row::New));
             ch.messages.get(*index).map_or_else(
                 || div().into_any_element(),
-                |m| message_row(ctx, &ch.name, m, (*cont, divided), window, cx),
+                |m| message_row(ctx, &ch.name, (*index, m), (*cont, divided), window, cx),
             )
         }
         None => div().into_any_element(),
@@ -213,7 +213,7 @@ fn bar(color: u32) -> gpui::Div {
 pub(super) fn message_row(
     ctx: &Rc<RowCtx>,
     channel: &str,
-    m: &MessageVm,
+    (index, m): (usize, &MessageVm),
     (cont, divided): (bool, bool),
     window: &mut Window,
     cx: &mut App,
@@ -224,12 +224,7 @@ pub(super) fn message_row(
     let hovered = ctx.hovered.as_deref() == Some(&key);
     let recalled = ctx.recalled.as_deref() == Some(&key);
     let this = ctx.this.clone();
-    let ix = ctx
-        .chat
-        .channels
-        .get(ctx.channel)
-        .and_then(|c| c.messages.iter().position(|x| x.key == m.key));
-    let at = ctx.select.row(ix.unwrap_or(0), &key);
+    let at = ctx.select.row(index, &key);
     // the mention's amber (8%, 12% under the pointer), else the hover band
     let bg = if m.mentions_me {
         Some(rgba(p.mention << 8 | if lit || hovered { 0x1f } else { 0x14 }))
