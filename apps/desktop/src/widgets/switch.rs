@@ -211,9 +211,16 @@ impl RenderOnce for Info {
                 .font_weight(gpui::FontWeight::NORMAL)
                 .text_color(rgb(p.text_2))
                 .child(help);
-            div()
-                .h_0()
-                .child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(card)).with_priority(2))
+            div().h_0().child(
+                deferred(
+                    anchored()
+                        // today's 4 px under the button
+                        .offset(gpui::point(px(0.), t::u(4.).to_pixels(window.rem_size())))
+                        .snap_to_window_with_margin(px(8.))
+                        .child(card),
+                )
+                .with_priority(2),
+            )
         });
         // a press anywhere but the button closes it
         div()
