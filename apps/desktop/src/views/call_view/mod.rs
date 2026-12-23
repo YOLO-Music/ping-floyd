@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use crate::mixer::look::{LED_AMBER, LED_GREEN, LED_RED, tint as look_tint};
+use crate::views::frame::row_icon;
 use crate::widgets::a11y::reduced_motion;
 use crate::widgets::motion::{self, Eased, T_3, T_OUT};
 use crate::widgets::tokens::{FS_2XL, FS_MD, FS_SM, FS_UI, FS_XS, R_LG, R_MD, R_SM, R_XS, u};
@@ -190,6 +191,10 @@ fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
     if t.connecting && tile {
         out.push(soft("Connecting…".into()).into_any_element());
     }
+    // today's `.latency` sits in every voice row, empty until there is a delay, and its margins push the marks in
+    if key == "row" && (t.delay.is_none() || t.bars.is_none() || t.tip.is_none()) {
+        out.push(div().flex_none().w(u(14.)).into_any_element());
+    }
     if let (Some(d), Some(level), Some(text)) = (&t.delay, t.bars, &t.tip)
         && key != "strip"
     {
@@ -198,6 +203,7 @@ fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
                 .id(SharedString::from(format!("{key}-ms-{}", t.id.0)))
                 .tooltip(tip(text.clone()))
                 .text_size(FS_XS)
+                .when(!tile, |d| d.ml(u(6.)).mr_2())
                 .into_any_element(),
         );
         out.push(bars(format!("{key}-bars-{}", t.id.0).into(), level, text).into_any_element());
@@ -252,6 +258,12 @@ fn ring(t: &TileVm) -> impl IntoElement {
             .border_color(rgba((pal().green << 8) | alpha))
             .into_any_element()
     })
+}
+
+/// Today's `.connecting { opacity: .55 }` fades the tile or row as one; GPUI fades each shape by itself (an initial
+/// showed through its circle), so what is under it is laid back over at .45: the same pixels.
+fn veil(under: u32) -> gpui::Div {
+    div().absolute().inset_0().bg(rgba((under << 8) | 0x73))
 }
 
 /// `strip`: under a share, small: no delay, a smaller name.
@@ -315,7 +327,6 @@ fn tile(t: &TileVm, w: f32, strip: bool, extras: &mut Extras, on: &OnAction, sta
         .rounded(R_MD)
         .overflow_hidden()
         .bg(rgb(base))
-        .opacity(if t.connecting { 0.55 } else { 1.0 })
         .flex()
         .items_center()
         .justify_center()
@@ -332,7 +343,8 @@ fn tile(t: &TileVm, w: f32, strip: bool, extras: &mut Extras, on: &OnAction, sta
                 .rounded(R_MD)
                 .hover_ease(|s| s.bg(rgba(0xffff_ff0a)))
         }))
-        .child(ring(t));
+        .child(ring(t))
+        .children(t.connecting.then(|| veil(pal().well).rounded(R_MD)));
     let el = opens_ears(el, t, on).leaving(stay == Stay::Leaving);
     if stay == Stay::New {
         el.enter(Enter::Arrive, T_3)
@@ -713,7 +725,7 @@ pub(super) fn voice_people(c: &VoiceChannelVm, live: &BTreeSet<MemberId>, on: &O
                 .overflow_hidden()
                 .text_size(FS_UI)
                 .text_color(rgb(if p.speaking { pal().text } else { pal().muted }))
-                .opacity(if p.connecting { 0.55 } else { 1.0 })
+                .relative()
                 // today: presence, name style and marks only in the call we are in; other channels are plain rows
                 .child(avatar(p, 24.0, pal().panel, c.here).children(speaking))
                 .child(
@@ -728,12 +740,13 @@ pub(super) fn voice_people(c: &VoiceChannelVm, live: &BTreeSet<MemberId>, on: &O
                     .truncate(),
                 )
                 .children(c.here.then(|| marks(p, "row")).into_iter().flatten())
-                .children((c.here && live.contains(&p.id)).then(|| live_pill(p, &c.name, on)));
+                .children((c.here && live.contains(&p.id)).then(|| live_pill(p, &c.name, on)))
+                .children(p.connecting.then(|| veil(pal().panel).rounded(R_XS)));
             // today's other channels are plain rows: no hover, nothing to open
             if !c.here {
                 return row.eased();
             }
-            let row = opens_ears(row.relative(), p, on).eased();
+            let row = opens_ears(row, p, on).eased();
             if p.you {
                 row
             } else {
@@ -849,10 +862,10 @@ pub fn voice_list(
                         cx.stop_propagation();
                     }
                 })
-                .child(crate::widgets::icon(
+                .child(row_icon(
                     "volume-2",
                     18.,
-                    rgb(if c.here { pal().green } else { pal().muted }),
+                    if c.here { pal().green } else { pal().muted },
                 ))
                 .child(
                     div()

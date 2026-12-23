@@ -1,5 +1,6 @@
 //! The channel list, a row's menu and the header's tools.
 use super::*;
+use crate::views::frame::row_icon;
 use crate::widgets::button::face_btn;
 use crate::widgets::motion::{Eased, Motion as _};
 
@@ -63,9 +64,9 @@ impl Shell {
                             .mt(gpui::rems(-4. / 16.)),
                     )
                 })
-                .child(icon("hash", 18., rgb(pal().muted)))
+                .child(row_icon("hash", 18., pal().muted))
                 .child(div().flex_1().min_w(px(0.)).truncate().child(c.name.clone()))
-                .when(draft, |d| d.child(icon("pencil", 14., rgb(pal().muted))))
+                .when(draft, |d| d.child(row_icon("pencil", 14., pal().muted)))
                 .when(mentions > 0, |d| d.child(crate::views::frame::badge(mentions)))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.show_channel(i, cx);
