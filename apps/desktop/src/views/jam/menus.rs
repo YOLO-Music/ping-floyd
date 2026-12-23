@@ -40,11 +40,11 @@ impl JamView {
             .ok();
         };
         let label = label.into();
-        let (at, above) = crate::widgets::menu_place(at, items.len(), window, cx);
+        let by = crate::widgets::by_button_at(at, cx);
         let menu = cx.new(|cx| Menu::new(label, items, close, cx));
         let back = window.focused(cx);
         window.focus(&menu.focus_handle(cx), cx);
-        self.menu = Some(OpenMenu { at, above, menu, back });
+        self.menu = Some(OpenMenu { at, by, menu, back });
         cx.notify();
     }
 

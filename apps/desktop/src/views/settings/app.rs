@@ -145,29 +145,33 @@ impl Shell {
             .gap_3()
             .child(
                 card("Appearance")
-                    .child(named_info(
+                    .child(super::spot("Theme", div().flex().flex_col().gap_2()
+                        .child(named_info(
                         "Theme",
                         "Applies at once, on every device you sign in on",
                         "theme-info",
                         "Follow system switches between Dark and Light with your computer.",
                     ))
-                    .child(gallery)
-                    .child(named_info(
+                        .child(gallery)
+                    ))
+                    .child(super::spot("Accent colour", div().flex().flex_col().gap_2()
+                        .child(named_info(
                         "Accent colour",
                         "Buttons, links and focus rings",
                         "accent-info",
                         "A colour too light or too dark for the theme is adjusted, so text on it and links stay readable.",
                     ))
-                    .child(swatches)
+                        .child(swatches)
                     .children(custom_out.then(|| {
                         div()
                             .flex()
                             .gap_2()
                             .items_center()
-                            .child(div().w(t::u(200.)).child(hex.clone()))
-                            .child(custom)
+                                .child(div().w(t::u(200.)).child(hex.clone()))
+                                .child(custom)
                     }))
-                    .child(row("Zoom", "Also Ctrl/⌘ + = − 0", div().children(self.pick_of(Pick::Zoom)))),
+                    ))
+                    .child(super::spot("Zoom", row("Zoom", "Also Ctrl/⌘ + = − 0", div().children(self.pick_of(Pick::Zoom))))),
             )
             .into_any_element()
     }
@@ -176,22 +180,28 @@ impl Shell {
     pub(super) fn app_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
         let pr = &self.prefs;
         let mut c = vec![
-            switch_as(
-                Look::Set,
-                "close-quits",
+            super::spot(
                 "Close button quits the app",
-                "Off: the window's X hides Ping Floyd to the tray and your call keeps going.",
-                pr.close_quits,
-                click(this, |s, cx| s.set_prefs(|p| p.close_quits = !p.close_quits, cx)),
+                switch_as(
+                    Look::Set,
+                    "close-quits",
+                    "Close button quits the app",
+                    "Off: the window's X hides Ping Floyd to the tray and your call keeps going.",
+                    pr.close_quits,
+                    click(this, |s, cx| s.set_prefs(|p| p.close_quits = !p.close_quits, cx)),
+                ),
             )
             .into_any_element(),
-            switch_as(
-                Look::Set,
-                "start-with-computer",
+            super::spot(
                 "Start with the computer",
-                "Launches hidden in the tray when you sign in.",
-                pr.start_with_computer,
-                click(this, Self::toggle_start_with_computer),
+                switch_as(
+                    Look::Set,
+                    "start-with-computer",
+                    "Start with the computer",
+                    "Launches hidden in the tray when you sign in.",
+                    pr.start_with_computer,
+                    click(this, Self::toggle_start_with_computer),
+                ),
             )
             .into_any_element(),
             switch_as(
@@ -206,24 +216,30 @@ impl Shell {
         ];
         if cfg!(target_os = "macos") {
             c.push(
-                switch_as(
-                    Look::Set,
-                    "menu-bar",
+                super::spot(
                     "Show in menu bar",
-                    "Ping Floyd's icon at the top of the screen, with Open, Mute and Quit",
-                    pr.show_menu_bar,
-                    click(this, Self::toggle_menu_bar),
+                    switch_as(
+                        Look::Set,
+                        "menu-bar",
+                        "Show in menu bar",
+                        "Ping Floyd's icon at the top of the screen, with Open, Mute and Quit",
+                        pr.show_menu_bar,
+                        click(this, Self::toggle_menu_bar),
+                    ),
                 )
                 .into_any_element(),
             );
             c.push(
-                switch_as(
-                    Look::Set,
-                    "dock-icon",
+                super::spot(
                     "Show Dock icon",
-                    "Off: only in the menu bar (needs Show in menu bar on)",
-                    pr.show_dock_icon,
-                    click(this, Self::toggle_dock_icon),
+                    switch_as(
+                        Look::Set,
+                        "dock-icon",
+                        "Show Dock icon",
+                        "Off: only in the menu bar (needs Show in menu bar on)",
+                        pr.show_dock_icon,
+                        click(this, Self::toggle_dock_icon),
+                    ),
                 )
                 .into_any_element(),
             );
@@ -251,19 +267,16 @@ impl Shell {
             .ok();
         });
         // today's first row: the version, Check for updates, What's new
-        c.insert(
-            0,
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .py(t::S_2)
-                .child(div().flex_1().text_size(t::FS_MD).child(self.version_text()))
-                .child(updates)
-                .child(whats_new)
-                .into_any_element(),
-        );
+        let version = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .py(t::S_2)
+            .child(div().flex_1().text_size(t::FS_MD).child(self.version_text()))
+            .child(updates)
+            .child(whats_new);
+        c.insert(0, super::spot("Version", version).into_any_element());
         card("App").child(ruled(c)).into_any_element()
     }
 
@@ -303,13 +316,13 @@ impl Shell {
             )
             .into_any_element(),
             div()
-                .child(beside_picker(
+                .child(super::spot("Audio quality", beside_picker(
                     plain(
                         "Audio quality",
                         "What you send friends. Max by default; High or Data saver for a weak or mobile upload",
                     ),
                     div().flex().flex_col().children(self.pick_of(Pick::Quality)),
-                ))
+                )))
                 .children(self.loss_hint())
                 .into_any_element(),
             beside_picker(
@@ -348,13 +361,13 @@ impl Shell {
                 click(this, move |s, _| s.send_command(Command::SetInstrumentsOff(!off))),
             )
             .into_any_element(),
-            switch(
+            super::spot("In-game overlay", switch(
                 "overlay",
                 "In-game overlay",
                 "Who's talking, on top of your game while you're in voice",
                 pr.overlay,
                 click(this, |s, cx| s.set_prefs(|p| p.overlay = !p.overlay, cx)),
-            )
+            ))
             .into_any_element(),
         ];
         if pr.overlay {
@@ -407,42 +420,54 @@ impl Shell {
             return c.child("Join a room to change these.").into_any_element();
         }
         c.child(ruled([
-            row(
-                "Profile",
-                "Your picture, name color and font, about me, chat font",
-                quiet("us-profile", "Edit profile").on_click(click_in(this, |s, w, cx| {
-                    s.close_settings(cx);
-                    s.open_profile(w, cx);
-                })),
-            )
-            .into_any_element(),
-            row(
-                "Name",
-                "What friends see in this room",
-                quiet("us-rename", "Change")
-                    .aria_label("Change your name")
-                    .on_click(click_in(this, |s, w, cx| {
+            super::spot(
+                "Edit profile",
+                row(
+                    "Profile",
+                    "Your picture, name color and font, about me, chat font",
+                    quiet("us-profile", "Edit profile").on_click(click_in(this, |s, w, cx| {
                         s.close_settings(cx);
-                        s.start_rename(w, cx);
+                        s.open_profile(w, cx);
                     })),
+                ),
             )
             .into_any_element(),
-            row(
+            super::spot(
+                "Name",
+                row(
+                    "Name",
+                    "What friends see in this room",
+                    quiet("us-rename", "Change")
+                        .aria_label("Change your name")
+                        .on_click(click_in(this, |s, w, cx| {
+                            s.close_settings(cx);
+                            s.start_rename(w, cx);
+                        })),
+                ),
+            )
+            .into_any_element(),
+            super::spot(
                 "Status",
-                "Online, Idle, Do Not Disturb or Invisible, and a custom status",
-                quiet("us-status", "Set status").on_click(click_in(this, |s, w, cx| {
-                    s.close_settings(cx);
-                    s.status_menu_at_me(w, cx);
-                })),
+                row(
+                    "Status",
+                    "Online, Idle, Do Not Disturb or Invisible, and a custom status",
+                    quiet("us-status", "Set status").on_click(click_in(this, |s, w, cx| {
+                        s.close_settings(cx);
+                        s.status_menu_at_me(w, cx);
+                    })),
+                ),
             )
             .into_any_element(),
-            switch_as(
-                Look::Stop,
-                "us-activity",
+            super::spot(
                 "Show the DAW you're in",
-                "\"In Reaper\" under your name, checked once a minute",
-                self.people_ui.me.me.status.show_daw,
-                click(this, Self::toggle_daw),
+                switch_as(
+                    Look::Stop,
+                    "us-activity",
+                    "Show the DAW you're in",
+                    "\"In Reaper\" under your name, checked once a minute",
+                    self.people_ui.me.me.status.show_daw,
+                    click(this, Self::toggle_daw),
+                ),
             )
             .into_any_element(),
         ]))

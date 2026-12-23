@@ -171,7 +171,7 @@ impl Shell {
             )
             .children(self.am_admin().then(|| {
                 icon_btn("room-settings", "settings", "Room settings", None)
-                    .on_click(cx.listener(|s, _, _, cx| s.open_settings(Section::Channels, cx)))
+                    .on_click(cx.listener(|s, _, _, cx| s.open_settings_menu(Section::Channels, cx)))
             }))
             .children((self.room.schedule.known && !phone).then(|| {
                 icon_btn("events-btn", "calendar", "Scheduled jams", None)
@@ -477,7 +477,7 @@ impl Shell {
         }
         row = row.child(
             icon_btn("user-settings", "settings", "User settings", None)
-                .on_click(cx.listener(|s, _, _, cx| s.open_settings(Section::Profile, cx))),
+                .on_click(cx.listener(|s, _, _, cx| s.open_settings_menu(Section::Profile, cx))),
         );
         me_panel = me_panel.children(pill).child(row);
         me_panel

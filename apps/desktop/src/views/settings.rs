@@ -2,13 +2,17 @@
 //! (today's settings-nav.ts). A setting is a row; on/off is a switch, a few choices are segments.
 mod access;
 mod app;
+mod land;
 mod magic;
 mod pick;
 mod room;
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb, rgba,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder as _, px, rgb,
+    rgba,
 };
+pub(in crate::views) use land::spot;
+use land::{Land, spot_all};
 use pf_core::Command;
 use pf_core::jam::vm::TrackSize;
 use pf_proto::{AdminReq, DriveReq, EmojiReq, Invites, MagicChange, MagicOp};
@@ -33,6 +37,7 @@ pub(super) use magic::MagicEditor;
 
 /// The settings window's state.
 #[derive(Clone)]
+#[allow(clippy::struct_excessive_bools)] // view flags, each its own
 pub struct SettingsUi {
     section: Section,
     room_name: Entity<TextInput>,
@@ -54,17 +59,39 @@ pub struct SettingsUi {
     page: gpui::FocusHandle,
     /// How far the page has scrolled, for the header's hairline.
     page_scroll: gpui::ScrollHandle,
+    /// Below 900 px of design width (today's one column): the section's page, not the list.
+    paged: bool,
+    narrow: bool,
+    /// The list and page changed places: focus goes where today sends it.
+    refocus: bool,
+    /// The page's Back, and the shown section's item in the list.
+    back: gpui::FocusHandle,
+    item: gpui::FocusHandle,
+    /// Search hits taken, so each lands anew.
+    lands: usize,
 }
 
 impl SettingsUi {
-    /// Focus goes to the page when it opens (today doesn't focus the search box), so Tab and Escape start inside it.
+    /// Focus goes to the page when it opens (today doesn't focus the search box), so Tab and Escape start inside it;
+    /// in the one-column window to the list's item, or the page's Back. True only as it opens.
     pub(super) fn take_focus(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        self.narrow = f32::from(window.viewport_size().width) < 900. * f32::from(window.rem_size()) / 16.;
         let first = !self.focused;
-        if first {
-            self.focused = true;
-            window.focus(&self.page, cx);
+        self.focused = true;
+        if std::mem::take(&mut self.refocus) && self.narrow || first {
+            let to = match (self.narrow, self.paged) {
+                (false, _) => &self.page,
+                (true, true) => &self.back,
+                (true, false) => &self.item,
+            };
+            window.focus(to, cx);
         }
         first
+    }
+
+    /// Starts at the list, not the section's page (one column only).
+    pub(super) fn list(&mut self) {
+        self.paged = false;
     }
 
     pub fn new(section: Section, cx: &mut Context<Shell>) -> Self {
@@ -72,6 +99,12 @@ impl SettingsUi {
             section,
             page: cx.focus_handle(),
             page_scroll: gpui::ScrollHandle::new(),
+            paged: true,
+            narrow: false,
+            refocus: false,
+            back: cx.focus_handle().tab_stop(true),
+            item: cx.focus_handle().tab_stop(true),
+            lands: 0,
             room_name: cx.new(|cx| TextInput::new("Room name", "up to 40 characters", cx)),
             emoji_name: cx.new(|cx| TextInput::new("New emoji name", "name", cx)),
             emoji_pic: None,
@@ -316,6 +349,9 @@ impl Shell {
         }
         self.drop_news();
         self.info = None;
+        if cx.has_global::<Land>() {
+            cx.remove_global::<Land>();
+        }
         cx.notify();
     }
 
@@ -343,12 +379,16 @@ impl Shell {
         let hit_sel = ui.hit;
         let search = ui.search.clone();
         let ui_page = ui.page.clone();
+        let (narrow, paged) = (ui.narrow, ui.paged);
+        // the list alone, or a section's page alone, in one column
+        let list_only = narrow && !paged;
+        let (back, item_focus) = (ui.back.clone(), ui.item.clone());
         let page_scroll = ui.page_scroll.clone();
         let hex = ui.hex.clone();
 
         let mut nav = div()
             .id("settings-nav")
-            .w(t::u(220.))
+            .map(|d| if narrow { d.w_full() } else { d.w(t::u(220.)) })
             .flex_none()
             .flex()
             .flex_col()
@@ -372,6 +412,7 @@ impl Shell {
             );
             if !hits.is_empty() {
                 let sections: Vec<Section> = hits.iter().map(|e| e.section).collect();
+                let controls: Vec<&'static str> = hits.iter().map(|e| e.control).collect();
                 let (t1, t2) = (this.clone(), this.clone());
                 let sections_of = sections.clone();
                 nav = nav.child(list_picking_with(
@@ -389,9 +430,10 @@ impl Shell {
                         .ok();
                     },
                     Some(move |i: usize, _: &mut Window, cx: &mut App| {
-                        let to = sections[i];
+                        let (to, control) = (sections[i], controls[i]);
                         t2.update(cx, |s, cx| {
                             s.enter_section(to, cx);
+                            s.land_on(control, cx);
                             if let Some(u) = &mut s.settings_ui {
                                 u.hit = None;
                                 u.search.update(cx, |t, cx| t.set_text("", cx));
@@ -423,7 +465,10 @@ impl Shell {
             };
             nav = nav.child(heading(&title).mt(t::S_4).mx(t::S_2).mb(t::S_1));
             for s in sections {
-                let item = nav_item(("section", s as usize), s.label(), s == section);
+                let mut item = nav_item(("section", s as usize), s.label(), s == section && !list_only);
+                if s == section {
+                    item = item.track_focus(&item_focus);
+                }
                 // today's Danger zone: apart, in red
                 let item = if s == Section::Danger {
                     item.mt(t::S_3).text_color(rgb(p.error))
@@ -487,6 +532,27 @@ impl Shell {
             Section::Bans => Shell::bans_section(&this),
             Section::Danger => self.danger_section(&this),
         };
+        let body = if matches!(
+            section,
+            Section::Account
+                | Section::Notifications
+                | Section::Sounds
+                | Section::Keybinds
+                | Section::Jam
+                | Section::VoiceChannels
+                | Section::Emoji
+                | Section::Stickers
+                | Section::Magic
+                | Section::Storage
+                | Section::People
+                | Section::Password
+                | Section::Bans
+        ) {
+            let all = settings_nav::ENTRIES.iter().filter(|e| e.section == section);
+            spot_all(all.map(|e| e.control).collect(), body).into_any_element()
+        } else {
+            body
+        };
         let close = crate::widgets::button::icon_btn("close-settings", "x", "Close settings", None)
             .on_click(click(&this, Self::close_settings));
         let head = if section.admin_only() {
@@ -496,30 +562,55 @@ impl Shell {
         };
         // today's sticky `.settings-head`: it stays, with a hairline once the page has scrolled under it
         let scrolled = page_scroll.offset().y < px(0.);
-        let head = div().w_full().flex().px(t::S_6).pt(t::S_5).pb(t::S_3).child(
-            div()
-                .w_full()
-                .max_w(t::u(740.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .debug_selector(|| "settings-title".into())
-                        .text_size(t::FS_XL)
-                        .line_height(gpui::relative(t::LH_TIGHT))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(head),
-                )
-                .child(close),
-        );
+        // the one-column page's way back to the list
+        let back = (narrow && paged).then(|| {
+            crate::widgets::button::icon_btn("settings-back", "chevron-left", "Back to all settings", None)
+                .debug_selector(|| "settings-back".into())
+                .track_focus(&back)
+                .ml(-t::S_2)
+                .mr(t::S_2)
+                .on_click(click(&this, |s, cx| {
+                    if let Some(u) = &mut s.settings_ui {
+                        u.paged = false;
+                        u.refocus = true;
+                    }
+                    cx.notify();
+                }))
+        });
+        let side_pad = if narrow { t::S_4 } else { t::S_6 };
+        let head = div()
+            .w_full()
+            .flex()
+            .flex_none()
+            .px(side_pad)
+            .pt(if narrow { t::S_4 } else { t::S_5 })
+            .pb(t::S_3)
+            .child(
+                div()
+                    .w_full()
+                    // today's 740 px is the two panes'; one column takes the width
+                    .when(!narrow, |d| d.max_w(t::u(740.)))
+                    .flex()
+                    .items_center()
+                    .children(back)
+                    .child(
+                        div()
+                            .flex_1()
+                            .debug_selector(|| "settings-title".into())
+                            .text_size(t::FS_XL)
+                            .line_height(gpui::relative(t::LH_TIGHT))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(head),
+                    )
+                    .child(close),
+            );
         let head = head
             .border_b_1()
             .border_color(rgba(if scrolled { p.line_2 } else { 0 }));
         let mut col = div()
             .debug_selector(|| "settings-page".into())
             .w_full()
-            .max_w(t::u(740.))
+            .when(!narrow, |d| d.max_w(t::u(740.)))
             .flex()
             .flex_col()
             .gap(t::S_3)
@@ -534,22 +625,28 @@ impl Shell {
                     .child(n.clone()),
             );
         }
-        // today's two panes: the list against the page, one to 2.4
+        // today's two panes: the list against the page, one to 2.4 (one column when the window is narrow)
         let side = div()
             .id("settings-side")
-            .flex_basis(px(0.))
-            .flex_grow(1.)
-            .min_w(t::u(254.))
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .items_end()
-            .pt(t::S_6)
-            .pl(t::S_2)
-            // room for the scrollbar, so it covers neither the highlight nor the search box
-            .pr(t::u(18.))
-            .pb(t::S_5)
-            .bg(rgb(p.panel))
+            .map(|d| {
+                if narrow {
+                    d.flex_1().min_h(px(0.)).px(t::S_4).pb(t::S_4)
+                } else {
+                    d.flex_basis(px(0.))
+                        .flex_grow(1.)
+                        .min_w(t::u(254.))
+                        .items_end()
+                        .pt(t::S_6)
+                        .pl(t::S_2)
+                        // room for the scrollbar, so it covers neither the highlight nor the search box
+                        .pr(t::u(18.))
+                        .pb(t::S_5)
+                        .bg(rgb(p.panel))
+                }
+            })
             .child(nav);
         let pane = div()
             .id("settings-main")
@@ -558,18 +655,18 @@ impl Shell {
             .overflow_y_scroll()
             .flex()
             .items_start() // stretched, the page was as tall as the window and its end was out of reach
-            .px(t::S_6)
-            .pb(t::S_5)
+            .px(side_pad)
+            .pb(if narrow { t::S_4 } else { t::S_5 })
             .child(col);
-        let main = div()
-            .flex_grow(2.4)
-            .flex_basis(px(0.))
-            .min_w(px(0.))
-            .min_h(px(0.))
-            .flex()
-            .flex_col()
-            .child(head)
-            .child(crate::widgets::scroll("settings-bar", pane).on(&page_scroll));
+        let side = crate::widgets::scroll("settings-nav-bar", side);
+        let main = div().min_w(px(0.)).min_h(px(0.)).flex().flex_col().child(head);
+        let scrolled_page = crate::widgets::scroll("settings-bar", pane).on(&page_scroll);
+        // two panes, or one column: the header over the list, or over the page
+        let (side, main) = match (narrow, paged) {
+            (false, _) => (Some(side), main.flex_grow(2.4).flex_basis(px(0.)).child(scrolled_page)),
+            (true, true) => (None, main.flex_1().child(scrolled_page)),
+            (true, false) => (None, main.flex_1().child(side)),
+        };
         div()
             .id("settings")
             // a dialog to assistive tools: what is under it takes no input (#1374)
@@ -585,6 +682,7 @@ impl Shell {
             .bottom_0()
             .flex()
             .bg(rgb(p.bg))
+            .when(narrow, gpui::Styled::flex_col)
             .on_key_down({
                 let t = this.clone();
                 move |e, _, cx| {
@@ -609,17 +707,36 @@ impl Shell {
                     }
                 }
             })
-            .child(crate::widgets::scroll("settings-nav-bar", side))
+            .child(crate::widgets::tooltip::Covers)
+            .children(side)
             .child(main)
             .enter(Enter::Dim, T_3) // today's page only fades
             .leaving(closing)
             .into_any_element()
     }
 
+    /// A search hit taken: once its section draws, the control's row is shown, lit and focused.
+    fn land_on(&mut self, control: &'static str, cx: &mut Context<Self>) {
+        let Some(u) = &mut self.settings_ui else { return };
+        u.lands += 1;
+        cx.set_global(Land {
+            control,
+            serial: u.lands,
+            done: std::rc::Rc::default(),
+            scroll: u.page_scroll.clone(),
+        });
+    }
+
     /// Shows a section; Magic words are the room's to give admins, so asking for them happens here.
     pub(super) fn enter_section(&mut self, to: Section, cx: &mut Context<Self>) {
+        if cx.has_global::<Land>() {
+            cx.remove_global::<Land>();
+        }
         if let Some(u) = &mut self.settings_ui {
             u.section = to;
+            u.paged = true;
+            u.refocus = true;
+            u.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
         }
         if to == Section::Room
             && let Some(u) = &self.settings_ui
@@ -773,5 +890,103 @@ mod escape_tests {
             v.run_until_parked();
             assert!(count(&mut v) > before, "{tile}");
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod column_tests {
+    use gpui::{Modifiers, TestAppContext, px, size};
+
+    use super::super::harness::shell;
+    use crate::settings_nav::{ENTRIES, Section};
+
+    #[test]
+    fn every_search_entry_has_a_row_to_land_on() {
+        let rows = [
+            include_str!("settings/app.rs"),
+            include_str!("settings/room.rs"),
+            include_str!("settings/access.rs"),
+        ];
+        let whole_card = |s| {
+            !matches!(
+                s,
+                Section::Profile
+                    | Section::Voice
+                    | Section::Appearance
+                    | Section::App
+                    | Section::Room
+                    | Section::Channels
+                    | Section::Who
+                    | Section::Danger
+            )
+        };
+        for e in ENTRIES.iter().filter(|e| !whole_card(e.section)) {
+            let named = format!("\"{}\"", e.control);
+            assert!(
+                rows.iter().any(|f| f
+                    .split("spot(")
+                    .skip(1)
+                    .any(|after| after.trim_start().starts_with(&named))),
+                "{}",
+                e.control
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_search_hit_scrolls_to_its_row_and_focuses_it(cx: &mut TestAppContext) {
+        let h = shell("settings-land", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| s.open_settings(Section::Appearance, cx))
+            .unwrap();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        v.simulate_resize(size(px(1000.), px(360.)));
+        v.run_until_parked();
+        h.window
+            .update(&mut v, |s, _, cx| {
+                s.enter_section(Section::Appearance, cx);
+                s.land_on("Zoom", cx);
+                cx.notify();
+            })
+            .unwrap();
+        v.run_until_parked();
+        h.window
+            .update(&mut v, |s, window, cx| {
+                let u = s.settings_ui.as_ref().unwrap();
+                assert!(u.page_scroll.offset().y < px(0.), "the row is brought into view");
+                let at = window.focused(cx).unwrap();
+                assert!(
+                    at != u.page && u.page.contains(&at, window),
+                    "its control has the focus"
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_narrow_window_shows_the_list_then_a_page_with_back(cx: &mut TestAppContext) {
+        let h = shell("settings-column", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| s.open_settings_menu(Section::Profile, cx))
+            .unwrap();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        v.simulate_resize(size(px(600.), px(700.)));
+        v.run_until_parked();
+        assert!(v.debug_bounds("settings-page").is_none() && v.debug_bounds("settings-back").is_none());
+        h.window
+            .update(&mut v, |s, _, cx| {
+                s.enter_section(Section::App, cx);
+                cx.notify();
+            })
+            .unwrap();
+        v.run_until_parked();
+        assert!(v.debug_bounds("settings-page").is_some());
+        let back = v.debug_bounds("settings-back").unwrap().center();
+        v.simulate_click(back, Modifiers::none());
+        v.run_until_parked();
+        assert!(v.debug_bounds("settings-page").is_none());
     }
 }

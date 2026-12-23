@@ -466,9 +466,9 @@ impl Shell {
     pub(super) fn on_shortcut_actions(root: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         root.on_action(cx.listener(|s, _: &OpenSwitcher, w, cx| s.open_switcher(w, cx)))
             .on_action(cx.listener(|s, _: &OpenShortcuts, w, cx| s.open_shortcuts(w, cx)))
-            .on_action(
-                cx.listener(|s, _: &OpenSettings, _, cx| s.open_settings(crate::settings_nav::Section::Appearance, cx)),
-            )
+            .on_action(cx.listener(|s, _: &OpenSettings, _, cx| {
+                s.open_settings_menu(crate::settings_nav::Section::Appearance, cx);
+            }))
             .on_action(cx.listener(|s, _: &CloseDialog, _, cx| s.close_dialog(cx)))
             .on_action(cx.listener(|s, _: &SwitcherNext, _, cx| {
                 let n = s.found(cx).len();
