@@ -3,24 +3,29 @@ use pf_core::people::access_name;
 
 use super::room::set_hint;
 use super::*;
-use crate::widgets::button::danger;
+use crate::widgets::button::{button, danger};
 
 impl Shell {
     pub(super) fn password_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
         let server = self.keeps_access();
+        let field = |input: Entity<TextInput>| div().flex_1().min_w(t::u(140.)).child(input);
         card("Password")
-            .child(self.admin_in.pw.clone())
-            .child(self.admin_in.pw2.clone())
             .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(quiet("save-password", "Change password").on_click(click(this, Self::change_password)))
-                    .children(server.then(|| {
-                        danger("remove-password", "Remove password").on_click(click(this, Self::remove_password))
-                    })),
+                (div().flex().flex_wrap().items_center().gap(t::u(6.)))
+                    .child(field(self.admin_in.pw.clone()))
+                    .child(field(self.admin_in.pw2.clone()))
+                    .child(
+                        button("save-password", "Change password")
+                            .ml_auto()
+                            .on_click(click(this, Self::change_password)),
+                    ),
             )
-            .child(set_hint("People here stay; people with access still get in."))
+            .child(set_hint("People here stay; new joins need the new one."))
+            .children(server.then(|| {
+                danger("remove-password", "Remove password")
+                    .self_start()
+                    .on_click(click(this, Self::remove_password))
+            }))
             .into_any_element()
     }
 
@@ -29,7 +34,12 @@ impl Shell {
         let open = card("Who can join").child(switch(
             "open-room",
             "Anyone can join without a password",
-            "Off again brings the password back.",
+            // today's words: a room on the server, or one you host
+            if server {
+                "Anyone who knows the room's name can join and read its chat. Kick and ban still work. Admins use their admin key, not the password."
+            } else {
+                "Anyone who can reach this computer (your network, Tailscale) can join and read its chat, until you stop hosting."
+            },
             self.room.open,
             click(this, |s, cx| {
                 if s.room.open {

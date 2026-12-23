@@ -97,10 +97,12 @@ fn member_line(row: gpui::Stateful<gpui::Div>, off: bool) -> crate::widgets::mot
         .py(t::u(5.))
         .rounded(t::R_XS)
         .text_color(rgb(if off { p.muted } else { p.text_2 }))
-        .hover_ease(move |s| {
+        // at once: today's `li` has no transition (only buttons do)
+        .hover(move |s| {
             s.bg(gpui::rgba(p.wash_1))
                 .text_color(rgb(if off { p.muted } else { p.text }))
         })
+        .eased()
 }
 
 /// Whole local days between `ms` and today (an Offline row's "Last seen …").
@@ -440,6 +442,7 @@ impl PeopleUi {
         let (t1, t2) = (cx.weak_entity(), cx.weak_entity());
         let emoji_search = cx.new(|cx| {
             TextInput::new("Search emoji", "Search emoji", cx)
+                .search()
                 .on_change(move |_, _, cx| {
                     t1.update(cx, |_, cx| cx.notify()).ok();
                 })

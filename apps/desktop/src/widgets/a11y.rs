@@ -1,8 +1,11 @@
 //! Shared accessibility helpers (#999): a toggle that keeps one name, an announcer other areas call, the OS's reduced
 //! motion setting, and the focus rule for dialogs and popovers (focus the first control, give it back on close).
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
-    App, BoxShadow, FocusHandle, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement,
-    Styled, Toggled, Window, div, point, px, rgb,
+    App, Bounds, BoxShadow, FocusHandle, Global, InteractiveElement, ParentElement, Pixels, Role, SharedString,
+    StatefulInteractiveElement, Styled, Toggled, Window, canvas, div, point, px, rgb,
 };
 
 use crate::palette::pal;
@@ -56,18 +59,47 @@ pub fn is_menu_key(e: &gpui::KeyDownEvent) -> bool {
     k.key == "menu" || (k.key == "f10" && k.modifiers.shift)
 }
 
+#[allow(missing_docs)] // the action's struct, from the macro
+mod reveal {
+    gpui::actions!(a11y, [Reveal]);
+}
+pub(super) use reveal::Reveal;
+
+/// Where the control being revealed was drawn, on its way up to the scrolls around it.
+pub(super) struct Revealing(pub Bounds<Pixels>);
+
+impl Global for Revealing {}
+
+/// Tab (`back`: Shift+Tab): moves the keyboard's focus and scrolls what got it into view.
+pub fn tab(back: bool, window: &mut Window, cx: &mut App) {
+    if back {
+        window.focus_prev(cx);
+    } else {
+        window.focus_next(cx);
+    }
+    window.dispatch_action(Box::new(Reveal), cx);
+}
+
 /// Draws the focus ring (keyboard focus only) on a focusable element. Every focusable control uses it. An inset
-/// shadow, not a border: tabbing never moves the layout by 2 px.
-pub fn focus_ring<E: StatefulInteractiveElement + Styled>(e: E) -> E {
-    e.focus_visible(|s| {
-        s.shadow(vec![BoxShadow {
-            color: rgb(pal().focus).into(),
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(2.),
-            inset: true,
-        }])
-    })
+/// shadow, not a border: tabbing never moves the layout by 2 px. It also tells [`tab`] where the control is.
+pub fn focus_ring<E: StatefulInteractiveElement + Styled + ParentElement>(e: E) -> E {
+    let at = Rc::new(Cell::new(Bounds::default()));
+    let seen = at.clone();
+    let place = canvas(move |b, _, _| seen.set(b), |_, (), _, _| {});
+    e.child(place.absolute().inset_0().size_full())
+        .on_action(move |_: &Reveal, _, cx| {
+            cx.set_global(Revealing(at.get()));
+            cx.propagate();
+        })
+        .focus_visible(|s| {
+            s.shadow(vec![BoxShadow {
+                color: rgb(pal().focus).into(),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(2.),
+                inset: true,
+            }])
+        })
 }
 
 /// What screen readers say once, as a status region. Keep one in the window's root and call [`Announcer::say`] from

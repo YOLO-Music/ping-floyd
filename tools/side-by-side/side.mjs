@@ -133,7 +133,7 @@ const page = {
     if (act) await act();
     await sleep(100);
     for (const t of at) {
-      await page.run(`for (const a of document.getAnimations()) { a.pause(); a.currentTime = ${t}; }`);
+      await page.run(`for (const a of document.getAnimations().filter((a) => a.timeline === document.timeline)) { a.pause(); a.currentTime = ${t}; }`);
       await page.shot(`${name}-${t}`);
     }
     await cdp('Animation.setPlaybackRate', { playbackRate: 1 });

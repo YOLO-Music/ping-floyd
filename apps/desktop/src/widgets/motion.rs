@@ -45,6 +45,18 @@ pub fn now(cx: &App) -> Instant {
     cx.background_executor().now()
 }
 
+/// The phase of a looping `with_animation` under a smoke run's held clock (GPUI times those itself); else `x`.
+pub fn held_loop(x: f32, period: Duration) -> f32 {
+    #[cfg(feature = "smoke")]
+    if let Some(at) = HELD.get() {
+        static FROM: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let into = at.saturating_duration_since(*FROM.get_or_init(|| at));
+        return (into.as_secs_f32() / period.as_secs_f32()).fract();
+    }
+    let _ = period;
+    x
+}
+
 /// A CSS `cubic-bezier(x1, y1, x2, y2)`.
 #[derive(Debug, Clone, Copy)]
 pub struct Ease(f32, f32, f32, f32);
@@ -143,6 +155,8 @@ pub enum Enter {
     Slide(f32),
     /// pf-rise on `--ease`, not the emphasized one: an arriving message, the reply bar, the jump pill, the new bar.
     Settle,
+    /// A dialog's backdrop: fades only, on the card's `--ease-emph`.
+    Dim,
     /// pf-pop: grows from 96% (needs a set width and height, else it only fades).
     Pop,
 }
@@ -491,6 +505,7 @@ impl Eased {
         let slide = match look.enter {
             Some((Enter::Slide(y), _)) => Some(y),
             Some((Enter::Settle, _)) => Some(8.),
+            Some((Enter::Dim, _)) => Some(0.),
             _ => None,
         };
         match slide {
