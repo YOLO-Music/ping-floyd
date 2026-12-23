@@ -12,7 +12,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import zlib from 'node:zlib';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const win = process.platform === 'win32';
@@ -55,28 +54,6 @@ const up = async (url) => {
 await up(site);
 
 // three friends: a picture, a colour and font, a status; Robin was first, so is the admin
-const pic = (a, b) => `data:image/png;base64,${png(a, b)}`;
-// a head and shoulders in `b` on `a`, 128 px
-function png(a, b) {
-  const rgb = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
-  const [bg, fg] = [rgb(a), rgb(b)];
-  const rows = Buffer.alloc(128 * 385);
-  for (let y = 0; y < 128; y++)
-    for (let x = 0; x < 128; x++) {
-      const head = (x - 64) ** 2 + (y - 52) ** 2 < 676 || ((x - 64) / 44) ** 2 + ((y - 122) / 36) ** 2 < 1;
-      rows.set(head ? fg : bg, y * 385 + 1 + x * 3);
-    }
-  const chunk = (type, data) => {
-    const body = Buffer.concat([Buffer.from(type), data]);
-    const out = Buffer.alloc(body.length + 8);
-    out.writeUInt32BE(data.length, 0);
-    body.copy(out, 4);
-    out.writeUInt32BE(zlib.crc32(body), body.length + 4);
-    return out;
-  };
-  const head = Buffer.from([0, 0, 0, 128, 0, 0, 0, 128, 8, 2, 0, 0, 0]);
-  return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]).toString('base64');
-}
 const room = 'demo';
 const join = async (name, more = []) => {
   const c = client(room, { port });
@@ -86,21 +63,26 @@ const join = async (name, more = []) => {
   for (const m of more) await c.send(m);
   return c;
 };
-const robin = await join('Robin', [{ t: 'avatar', pic: pic('#7c3aed', '#fde68a') }, { t: 'profile', profile: { color: '#4ade80', about: 'Bass and bad jokes' } }]);
-const sam = await join('Sam Rivers', [{ t: 'profile', profile: { color: '#c084fc', font: 'hand' } }, { t: 'status', status: 'Restringing', emoji: '🎸', presence: 'dnd' }]);
+const robin = await join('Robin', [{ t: 'profile', profile: { color: 'green', about: 'Bass and bad jokes' } }]);
+const sam = await join('Sam Rivers', [{ t: 'profile', profile: { color: 'purple', font: 'hand' } }, { t: 'status', status: 'Restringing', emoji: '🎸', presence: 'dnd' }]);
 const jo = await join('Jo', [{ t: 'status', presence: 'idle' }]);
 const bots = { robin, sam, jo, join };
-const say = (c, text, more = {}) => c.send({ t: 'chat', channel: 'general', text, ...more });
+// waits for the room's own copy, so messages land in the order said
+const say = async (c, text, more = {}) => {
+  await c.send({ t: 'chat', channel: 'general', text, ...more });
+  for (let m; (m = await c.next('chat', 4000)); ) if (more.poll ? m.msg.poll : m.msg.text === text) return m.msg; // a poll is stored as its own text
+  throw new Error(`the room never took: ${text}`);
+};
 if (scene.room) await scene.room(bots, sleep, say);
 else {
   await say(robin, 'Rehearsal moved to **8 pm**, bring the _new_ strings');
-  await say(robin, 'and the `capo`');
-  await say(sam, 'On it! See https://example.com/setlist :guitar:');
-  await say(jo, 'I can bring the small amp too, it fits in the car and is a lot easier to carry up those stairs than the big one was last time');
+  await say(robin, 'and the `capo`'); // grouped under the first
+  const link = await say(sam, 'On it! See https://example.com/setlist :guitar:');
+  await say(jo, 'I can bring the small amp too, it fits in the car and is a lot easier to carry up those stairs than the big one was last time', {
+    reply: { id: link.id, name: 'Sam Rivers', text: link.text }
+  });
   await say(jo, 'Which song first?', { poll: { question: 'Which song first?', options: ['Harbour lights', 'Slow fade'] } });
-  await sleep(300);
-  const id = (await robin.next('chat', 1000))?.id;
-  if (id) await sam.send({ t: 'react', channel: 'general', id, emoji: '👍' });
+  await sam.send({ t: 'react', channel: 'general', id: link.id, emoji: '👍' });
 }
 await sleep(400);
 
@@ -145,6 +127,11 @@ const page = {
     for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, x, y, button, clickCount: 1 });
   }
 };
+// Robin's picture: a head and shoulders, a JPEG as the app sends (the room drops anything else), drawn by Chrome
+await robin.send({ t: 'avatar', pic: await page.run(`const c = Object.assign(document.createElement('canvas'), { width: 128, height: 128 }), g = c.getContext('2d');
+  g.fillStyle = '#7c3aed'; g.fillRect(0, 0, 128, 128); g.fillStyle = '#fde68a';
+  g.beginPath(); g.arc(64, 52, 26, 0, 7); g.fill(); g.beginPath(); g.ellipse(64, 122, 44, 36, 0, 0, 7); g.fill();
+  return c.toDataURL('image/jpeg');`) });
 // zoom is the page zoom: fewer CSS px at a higher density
 await cdp('Emulation.setDeviceMetricsOverride', { width: Math.round((w * 100) / zoom), height: Math.round((h * 100) / zoom), deviceScaleFactor: (2 * zoom) / 100, mobile: false });
 await cdp('Page.navigate', { url: site });
@@ -173,7 +160,7 @@ const steps = JSON.stringify([
   { do: 'tap', label: 'Room password' }, { do: 'type', text: 'pw-side' }, { do: 'key', key: 'enter' },
   { do: 'wait', label: 'Messages', for: 15000 }, { do: 'wait', label: 'Messages', at: 4500 },
   ...(scene.next ?? [{ do: 'shot', path: 'SHOT/room.png' }]), { do: 'quit' }
-]).replaceAll('SHOT/', `${out}/next-`);
+]).replaceAll('SHOT/', `${out.replaceAll('\\', '/')}/next-`);
 fs.writeFileSync(path.join(tmp, 'steps.json'), steps);
 const app = process.env.APP ?? path.join(process.env.CARGO_TARGET_DIR ?? path.join(ROOT, 'target'), 'debug/pf-desktop');
 const log = fs.openSync(path.join(out, 'next.log'), 'w');

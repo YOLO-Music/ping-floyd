@@ -240,14 +240,13 @@ impl Calls {
     }
 }
 
-/// The live transceiver that has `sender`: its mid.
-fn slot(pc: &RtcPeerConnection, sender: &RtcRtpSender) -> Option<Option<String>> {
+/// The live transceiver that has `sender`.
+fn slot(pc: &RtcPeerConnection, sender: &RtcRtpSender) -> Option<RtcRtpTransceiver> {
     (pc.get_transceivers().iter())
-        .map(|t| t.unchecked_into::<RtcRtpTransceiver>())
+        .map(JsCast::unchecked_into::<RtcRtpTransceiver>)
         // read as a property: web-sys's enum has no `stopped`
         .filter(|t| js_sys::Reflect::get(t, &"currentDirection".into()).is_ok_and(|d| d != "stopped"))
         .find(|t| t.sender() == *sender)
-        .map(|t| t.mid())
 }
 
 impl Peer {
@@ -256,10 +255,9 @@ impl Peer {
         let theirs = self
             .pc
             .current_remote_description()
-            .map(|d| d.sdp())
-            .unwrap_or_default();
+            .map_or_else(String::new, |d| d.sdp());
         let has = |sender: &RtcRtpSender| {
-            let mid = slot(&self.pc, sender).flatten();
+            let mid = slot(&self.pc, sender).and_then(|t| t.mid());
             mid.is_some_and(|m| theirs.lines().any(|l| l.strip_prefix("a=mid:") == Some(&m)))
         };
         (self.cam_out.as_ref().is_some_and(has), self.share_out.iter().any(has))

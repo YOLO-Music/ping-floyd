@@ -119,6 +119,7 @@ impl Render for Ghost {
             .border_color(look::tint(self.1, 0.8))
             .shadow(vec![look::shadow(10., 24., 0.5, false)])
             .text_color(rgb(pal().text))
+            .line_height(gpui::relative(crate::widgets::tokens::LH))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .overflow_hidden()
             .whitespace_nowrap()
@@ -812,6 +813,7 @@ impl Render for MixerWindow {
             .flex_col()
             .bg(rgb(pal().bg))
             .text_color(rgb(pal().text))
+            .line_height(gpui::relative(crate::widgets::tokens::LH))
             .text_size(gpui::rems(12. / 16.))
             .on_key_down(cx.listener(|m, e: &gpui::KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" && cx.stop_active_drag(window) {

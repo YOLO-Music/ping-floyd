@@ -724,7 +724,7 @@ impl Shell {
 }
 
 /// A button inside the message box (today's `.composer-btn`): muted until hovered, lit while its panel is open.
-fn box_btn(id: &'static str, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+fn box_btn(id: &'static str, label: &'static str, on: bool) -> crate::widgets::motion::Eased {
     face_btn(SharedString::from(format!("fmt-{id}")), label, on)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .w_auto()
@@ -788,7 +788,7 @@ pub(super) fn format_bar(id: &'static str, ed: &Entity<Editor>, active: Marks) -
 }
 
 /// A small toggle button: one fixed name, its pressed state on the surface. `face` is its text, or an icon's name.
-fn tool(id: &'static str, label: &'static str, face: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+fn tool(id: &'static str, label: &'static str, face: &'static str, on: bool) -> crate::widgets::motion::Eased {
     let p = pal();
     let b = face_btn(SharedString::from(format!("fmt-{id}")), label, on)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })

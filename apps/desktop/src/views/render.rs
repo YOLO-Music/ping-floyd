@@ -105,7 +105,8 @@ impl Render for Shell {
             .relative()
             .bg(rgb(pal().bg))
             .text_color(rgb(pal().text))
-            .text_size(gpui::rems(15. / 16.)) // today's --fs-base
+            .text_size(crate::widgets::tokens::FS_BASE)
+            .line_height(gpui::relative(crate::widgets::tokens::LH))
             .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.zoom(Some(true), cx)))
             .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.zoom(Some(false), cx)))
             .on_action(cx.listener(|s, _: &ZoomReset, _, cx| s.zoom(None, cx)))
@@ -126,7 +127,7 @@ impl Render for Shell {
         let share = (in_room && !self.adding)
             .then(|| self.render_share_dialogs(window, cx))
             .flatten();
-        // over the dialogs, under a question and a notice
+        // over everything, as today's (its dialogs and pictures shown large included)
         let effects = self.render_effects(window, cx);
         let (dx, dy) = self.notify_ui.fx.shaken();
         let root = Self::on_shortcut_actions(root, cx)
@@ -139,10 +140,10 @@ impl Render for Shell {
             .child(self.announcer.element())
             .children(dialog)
             .children(overlays)
-            .children(effects)
             .children(confirm)
             .children(viewer)
             .children(self.render_notice(cx))
+            .children(effects)
             // the screen shake: everything moves together, on the window's own colour
             .relative()
             .left(px(dx))

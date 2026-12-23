@@ -168,14 +168,14 @@ fn picture(t: &Thumb) -> Option<Arc<RenderImage>> {
 }
 
 /// A segment or chip: one of a set, its state on the surface.
-fn choice(id: impl Into<SharedString>, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
+fn choice(id: impl Into<SharedString>, label: impl Into<SharedString>, on: bool) -> crate::widgets::motion::Eased {
     pick(gpui::ElementId::Name(id.into()), label.into(), on)
         .role(Role::RadioButton)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
 }
 
 /// A labelled row of choices.
-fn row(label: &'static str, items: impl IntoIterator<Item = gpui::Stateful<gpui::Div>>) -> gpui::Div {
+fn row(label: &'static str, items: impl IntoIterator<Item = crate::widgets::motion::Eased>) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -429,7 +429,7 @@ impl Shell {
         &self,
         id: &MemberId,
         cx: &mut Context<Self>,
-    ) -> Option<gpui::Stateful<gpui::Div>> {
+    ) -> Option<crate::widgets::motion::Eased> {
         let id = self.voice_people().call_id(id);
         let on = self.share.remote.live.contains_key(&(id.clone(), VideoKind::Camera));
         on.then(|| button("card-full-screen", "Full screen").on_click(open_friend(id, VideoKind::Camera, true, cx)))
@@ -980,7 +980,7 @@ impl Shell {
     fn dialog_buttons(
         cancel_id: &'static str,
         cancel: ShareCommand,
-        primary: gpui::Stateful<gpui::Div>,
+        primary: crate::widgets::motion::Eased,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()

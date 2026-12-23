@@ -43,7 +43,7 @@ fn act(
     })
 }
 
-fn btn(id: impl Into<SharedString>, label: impl Into<SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
+fn btn(id: impl Into<SharedString>, label: impl Into<SharedString>, primary: bool) -> crate::widgets::motion::Eased {
     pick(gpui::ElementId::Name(id.into()), label.into(), primary)
 }
 
@@ -66,7 +66,7 @@ fn card_body(name: &str, pic: Option<&str>, shown: Shown, profile: Option<&Profi
 }
 
 /// One segment of a row of choices: lit when picked.
-fn segment(id: String, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
+fn segment(id: String, label: impl Into<SharedString>, on: bool) -> crate::widgets::motion::Eased {
     btn(id, label, on).role(Role::RadioButton).aria_selected(on)
 }
 

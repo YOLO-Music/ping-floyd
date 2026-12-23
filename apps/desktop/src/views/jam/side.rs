@@ -131,7 +131,7 @@ impl JamView {
         &self,
         picked: Option<usize>,
         cx: &mut Context<Self>,
-    ) -> impl FnMut(usize, gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> + use<> {
+    ) -> impl FnMut(usize, crate::widgets::motion::Eased) -> crate::widgets::motion::Eased + use<> {
         let mut rows: Vec<_> = (self.vm.songs.iter())
             .map(|r| {
                 let (n, mentions) = self.song_chat_look(&r.id);

@@ -289,7 +289,12 @@ pub(in crate::views) fn file_card(
 }
 
 /// The player's Play (Pause while it plays); ← and → seek 5 s.
-pub(super) fn play_button(m: &MessageVm, f: &FileVm, on: bool, this: &WeakEntity<Shell>) -> gpui::Stateful<gpui::Div> {
+pub(super) fn play_button(
+    m: &MessageVm,
+    f: &FileVm,
+    on: bool,
+    this: &WeakEntity<Shell>,
+) -> crate::widgets::motion::Eased {
     let (t, from, file) = (this.clone(), m.from.clone(), f.clone());
     let (icon, label) = if on { ("pause", "Pause") } else { ("play", "Play") };
     let (keys, id) = (this.clone(), f.id.clone());

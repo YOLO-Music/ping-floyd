@@ -1,5 +1,6 @@
 //! The channel list, a row's menu and the header's tools.
 use super::*;
+use crate::widgets::tokens;
 
 impl Shell {
     /// The channel list: each row bold and bright with a pill when unread, its @mention count, dimmed with a bell-off
@@ -270,13 +271,17 @@ impl Shell {
             .items_center()
             .gap_1()
             .when(self.room.babytalk, |d| {
+                // today's .baby-chip
                 d.child(
                     div()
                         .id("babytalk-chip")
                         .role(Role::Status)
-                        .px_2()
-                        .rounded(gpui::rems(10. / 16.))
-                        .bg(rgb(pal().row))
+                        .flex_none()
+                        .px(tokens::S_2)
+                        .py(tokens::u(2.))
+                        .rounded_full()
+                        .bg(gpui::rgba(pal().wash_2))
+                        .text_size(tokens::FS_SM)
                         .aria_label("Baby talk is on")
                         .child("🍼 Baby talk"),
                 )
@@ -300,7 +305,7 @@ impl Shell {
                             .top_0()
                             .size(gpui::rems(7. / 16.))
                             .rounded_full()
-                            .bg(rgb(crate::palette::DND)),
+                            .bg(rgb(crate::palette::pal().red)),
                     )
                 })
                 .on_click(cx.listener(|s, _, w, cx| s.bell_dialog(w, cx))),

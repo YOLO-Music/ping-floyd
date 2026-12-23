@@ -5,7 +5,10 @@ export default {
     await sleep(200);
     robin.send({ t: 'admin', do: 'babytalk', on: true }); // Robin joined first: the admin
     await sleep(500);
-    await say(sam, 'really good practice tonight, the little riff is lovely');
-    await say(robin, 'Rehearsal moved to eight, please bring the new strings');
+    // said without `say`: the room rewrites it, so its copy never reads as sent
+    sam.send({ t: 'chat', channel: 'general', text: 'really good practice tonight, the little riff is lovely' });
+    await sleep(500);
+    robin.send({ t: 'chat', channel: 'general', text: 'Rehearsal moved to eight, please bring the new strings' });
+    await sleep(500);
   }
 };

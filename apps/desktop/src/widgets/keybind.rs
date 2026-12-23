@@ -86,7 +86,7 @@ pub fn capture(window: &Window, cx: &mut App, got: impl Fn(Pressed, &mut Window,
 }
 
 /// The button showing `what`'s key as `text`; `waiting` while it listens for a new one.
-pub fn key_button(id: impl Into<ElementId>, what: &str, text: &str, waiting: bool) -> gpui::Stateful<gpui::Div> {
+pub fn key_button(id: impl Into<ElementId>, what: &str, text: &str, waiting: bool) -> crate::widgets::motion::Eased {
     let (shown, name) = if waiting {
         (
             "Press keys… (Esc cancels)".to_owned(),
