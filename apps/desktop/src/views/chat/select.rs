@@ -8,10 +8,9 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
-    InspectorElementId, IntoElement, LayoutId, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, SharedString, StyledText, TextLayout, Window, fill, point, px, rgb,
+    InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, SharedString, StyledText, TextLayout, Window, fill, point, px, rgb,
 };
-use pf_core::ChatVm;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 /// The segments of a message, in the order they're drawn. A body block takes the next number from [`seg::BODY`].
@@ -238,14 +237,15 @@ struct State {
     down: Point<Pixels>,
     pointer: Point<Pixels>,
     frags: Vec<Frag>,
-    chat: Rc<ChatVm>,
-    channel: usize,
+    /// A message's place by its key, in what the area shows.
+    order: Option<Order>,
 }
+
+type Order = Rc<dyn Fn(&str) -> Option<usize>>;
 
 impl State {
     fn index(&self, key: &str) -> Option<usize> {
-        let ms = &self.chat.channels.get(self.channel)?.messages;
-        ms.iter().position(|m| m.key == key)
+        self.order.as_ref()?(key)
     }
 
     /// The selection, first end first; none when it's empty or its messages have gone.
@@ -338,16 +338,18 @@ impl Sel {
         }
     }
 
-    /// Around the message list: presses, drags and the scroll past its edges.
-    pub(in crate::views) fn area(&self, chat: Rc<ChatVm>, channel: usize, list: ListState, child: AnyElement) -> Area {
-        {
-            let mut s = self.0.borrow_mut();
-            s.chat = chat;
-            s.channel = channel;
-        }
+    /// Around a message list: presses, drags and the scroll past its edges. `order` places its messages' keys;
+    /// `scroll` moves it by so much, downwards.
+    pub(in crate::views) fn area(
+        &self,
+        order: impl Fn(&str) -> Option<usize> + 'static,
+        scroll: impl Fn(Pixels) + 'static,
+        child: AnyElement,
+    ) -> Area {
+        self.0.borrow_mut().order = Some(Rc::new(order));
         Area {
             sel: self.clone(),
-            list,
+            scroll: Box::new(scroll),
             child,
         }
     }
@@ -508,7 +510,7 @@ impl Element for Mark {
 
 pub(in crate::views) struct Area {
     sel: Sel,
-    list: ListState,
+    scroll: Box<dyn Fn(Pixels)>,
     child: AnyElement,
 }
 
@@ -635,7 +637,7 @@ impl Element for Area {
         let past = (y - bounds.bottom()).max(px(0.)) + (y - bounds.top()).min(px(0.));
         if past != px(0.) {
             let step = (past / 4.).clamp(px(-30.), px(30.));
-            self.list.scroll_by(step);
+            (self.scroll)(step);
             window.request_animation_frame();
         }
         if st.extend() {
@@ -650,6 +652,8 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext, Window, size};
     use pf_core::{ChannelVm, Delivery, MessageVm};
     use pf_proto::{Ms, MsgId};
+
+    use pf_core::ChatVm;
 
     use super::*;
     use crate::views::harness::shell;

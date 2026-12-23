@@ -1,5 +1,6 @@
 //! One inbox for direct messages (#625): the button atop the room rail, the conversations across rooms beside the open
 //! one, and what feeds `pf_core::inbox` from every connected room and sends what was waiting.
+use super::chat::select::{At, Part, seg, words};
 use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{
@@ -506,8 +507,8 @@ impl Shell {
         let rows: Vec<_> = (c.lines.iter().enumerate())
             .map(|(i, l)| {
                 let above = i.checked_sub(1).map(|i| &c.lines[i]);
-                let cont = above.is_some_and(|a| a.mine == l.mine && l.ts.saturating_sub(a.ts) < GROUP_MS);
-                self.inbox_line(&c.name, here, l, cont, cx)
+                let cont = above.is_some_and(|a| grouped(a, l));
+                self.inbox_line(&c.name, here, l, (cont, self.chat_fx.select.row(i, &dm_key(k, l))), cx)
                     // what waits is always the end: said once, under it
                     .when(l.waiting && last == Some(l.id), |d| d.child(waiting_note(l.id)))
             })
@@ -533,36 +534,85 @@ impl Shell {
                     .child(div().font_weight(gpui::FontWeight::BOLD).child(format!("@{name}"))),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .flex()
-                    .flex_col()
-                    .child(crate::widgets::scroll_tracked(
-                        "dm-bar",
-                        &self.people_ui.dm_scroll,
-                        div()
-                            .id("dm-messages")
-                            .track_scroll(&self.people_ui.dm_scroll)
-                            .role(Role::List)
-                            .aria_label(format!("Conversation with {name}"))
-                            .flex_1()
-                            .min_h(px(0.))
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .px_4()
-                            .py_4()
-                            // a short conversation sits on the message box, as a channel's does
-                            .child(div().flex_1())
-                            .child(div().text_color(rgb(p.muted)).child(format!(
-                                "{} Rooms pass direct messages on and never store them.",
-                                self.dms_kept(k)
-                            )))
-                            .children(rows),
-                    )),
+                div().flex_1().min_h(px(0.)).flex().flex_col().child(
+                    self.dm_select(
+                        k,
+                        crate::widgets::scroll_tracked(
+                            "dm-bar",
+                            &self.people_ui.dm_scroll,
+                            div()
+                                .id("dm-messages")
+                                .track_scroll(&self.people_ui.dm_scroll)
+                                .role(Role::List)
+                                .aria_label(format!("Conversation with {name}"))
+                                .track_focus(&self.messages_focus)
+                                .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, _, cx| {
+                                    s.copy_key(e, cx);
+                                }))
+                                .flex_1()
+                                .min_h(px(0.))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .px_4()
+                                .py_4()
+                                // a short conversation sits on the message box, as a channel's does
+                                .child(div().flex_1())
+                                .child(div().text_color(rgb(p.muted)).child(format!(
+                                    "{} Rooms pass direct messages on and never store them.",
+                                    self.dms_kept(k)
+                                )))
+                                .children(rows),
+                        ),
+                    ),
+                ),
             )
             .child(div().px_4().pb_4().child(self.render_dm_composer(&name, window, cx)))
+    }
+
+    /// The conversation's text can be selected, as a channel's can.
+    fn dm_select(&self, k: &str, list: impl IntoElement) -> impl IntoElement {
+        let keys: Vec<String> =
+            (self.inbox.core.conv(k)).map_or_else(Vec::new, |c| c.lines.iter().map(|l| dm_key(k, l)).collect());
+        let scroll = self.people_ui.dm_scroll.clone();
+        self.chat_fx.select.area(
+            move |key| keys.iter().position(|x| x == key),
+            move |by| scroll.set_offset(scroll.offset() - gpui::point(px(0.), by)),
+            list.into_any_element(),
+        )
+    }
+
+    /// The open conversation's selected text, as it's copied.
+    pub(super) fn dm_selection(&self, k: &str, cx: &gpui::App) -> Option<String> {
+        let c = self.inbox.core.conv(k)?;
+        let here = self.inbox_person(k);
+        let rich = self.compose.rich.read(cx);
+        self.chat_fx.select.text(|i| {
+            let Some(l) = c.lines.get(i) else { return Vec::new() };
+            let above = i.checked_sub(1).and_then(|i| c.lines.get(i));
+            let mut out = Vec::new();
+            let name = self.line_name(&c.name, here, l);
+            if !above.is_some_and(|a| grouped(a, l)) {
+                out.push(Part::new(seg::NAME, name));
+                out.push(Part::new(seg::TIME, line_when(l)).glued(""));
+            }
+            let names = [name];
+            out.extend(rich.parts(&dm_message(name, l), &self.dm_body(&names, None)));
+            out
+        })
+    }
+
+    fn line_name<'a>(&'a self, name: &'a str, here: Option<&'a PersonVm>, l: &Line) -> &'a str {
+        let who = if l.mine { self.me_person() } else { here };
+        who.map_or(if l.mine { "You" } else { name }, |p| p.name.as_str())
+    }
+
+    fn dm_body<'a>(&'a self, names: &'a [&'a str; 1], at: Option<At>) -> super::rich::BodyCtx<'a> {
+        super::rich::BodyCtx {
+            at,
+            chat: &self.chat,
+            names: pf_core::chat::Names { me: "", members: names },
+        }
     }
 
     /// The account carries this conversation to your other devices.
@@ -590,16 +640,18 @@ impl Shell {
         }
     }
 
-    fn inbox_line(&self, name: &str, here: Option<&PersonVm>, l: &Line, cont: bool, cx: &mut gpui::App) -> gpui::Div {
+    fn inbox_line(
+        &self,
+        name: &str,
+        here: Option<&PersonVm>,
+        l: &Line,
+        (cont, at): (bool, At),
+        cx: &mut gpui::App,
+    ) -> gpui::Div {
         let who = if l.mine { self.me_person() } else { here };
-        let name = who.map_or(if l.mine { "You" } else { name }, |p| p.name.as_str());
+        let name = self.line_name(name, here, l);
         let pic = who.and_then(|p| p.pic.as_deref());
-        let (ts, now) = (Ms(l.ts), Ms(now_ms()));
-        let when = if time::long_date(&ts) == time::long_date(&now) {
-            time::clock(&ts)
-        } else {
-            time::full(&ts)
-        };
+        let when = line_when(l);
         let mut body = div()
             .flex()
             .flex_col()
@@ -612,22 +664,21 @@ impl Shell {
                     .flex()
                     .items_baseline()
                     .gap(t::S_2)
-                    .child(
+                    .child(at.boxed(
+                        seg::NAME,
+                        name.len(),
                         styled_name(name, who.and_then(|p| p.profile.as_ref())).font_weight(gpui::FontWeight::SEMIBOLD),
-                    )
-                    .child(div().text_size(t::FS_SM).text_color(rgb(pal().muted)).child(when)),
+                    ))
+                    .child(div().text_size(t::FS_SM).text_color(rgb(pal().muted)).child(words(
+                        Some(&at),
+                        seg::TIME,
+                        when,
+                    ))),
             );
         }
         // the words as a channel's message has them: markdown, links, a GIF's picture
         let names = [name];
-        let bc = super::rich::BodyCtx {
-            at: None,
-            chat: &self.chat,
-            names: pf_core::chat::Names {
-                me: "",
-                members: &names,
-            },
-        };
+        let bc = self.dm_body(&names, Some(at));
         let m = dm_message(name, l);
         body = body.child(super::rich::message_body(&m, &bc, &self.compose.rich, cx));
         if l.pictured && l.image.is_none() {
@@ -641,6 +692,26 @@ impl Shell {
         // spaced as a channel's rows: 16 px between groups
         (div().py(u(2.)).when(!cont, Styled::mt_4)).child(div().flex().gap_4().child(pic).child(body))
     }
+}
+
+/// Whether `l` joins the lines above it, under one name.
+fn grouped(above: &Line, l: &Line) -> bool {
+    above.mine == l.mine && l.ts.saturating_sub(above.ts) < GROUP_MS
+}
+
+/// When a line was said: the time, and the date for an older one.
+fn line_when(l: &Line) -> String {
+    let (ts, now) = (Ms(l.ts), Ms(now_ms()));
+    if time::long_date(&ts) == time::long_date(&now) {
+        time::clock(&ts)
+    } else {
+        time::full(&ts)
+    }
+}
+
+/// A line's key in the selection: another conversation's lines are never the same.
+fn dm_key(k: &str, l: &Line) -> String {
+    format!("{k}/{}", l.id)
 }
 
 /// A direct message as the chat's body renderer takes it.
@@ -769,6 +840,54 @@ mod window_tests {
                 assert!(dms.is_empty(), "nothing else in the app sees a blocked person's DMs");
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_conversations_text_is_selected_and_copied(cx: &mut TestAppContext) {
+        let h = shell("inbox-select", false, cx);
+        cx.run_until_parked();
+        h.room.send_modify(|r| r.phase = Phase::Joined);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.entered = true;
+                s.current = Some("a".into());
+                s.people = Rc::new(bob_in("a"));
+                s.open_dm(&MemberId(2), cx);
+                for text in ["hello bob", "second line"] {
+                    s.people_ui.dm_box.update(cx, |t, cx| t.set_text(text, cx));
+                    s.submit_dm(cx);
+                }
+                cx.notify();
+            })
+            .unwrap();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        v.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+        v.run_until_parked();
+        let area = h
+            .window
+            .update(&mut v, |s, _, _| s.people_ui.dm_scroll.bounds())
+            .unwrap();
+        // from the pane's top left to its bottom right: everything said
+        let (from, to) = (
+            area.origin + gpui::point(gpui::px(20.), gpui::px(5.)),
+            area.bottom_right(),
+        );
+        let none = gpui::Modifiers::default();
+        v.simulate_mouse_down(from, gpui::MouseButton::Left, none);
+        v.simulate_mouse_move(
+            to - gpui::point(gpui::px(40.), gpui::px(3.)),
+            gpui::MouseButton::Left,
+            none,
+        );
+        v.simulate_mouse_up(
+            to - gpui::point(gpui::px(40.), gpui::px(3.)),
+            gpui::MouseButton::Left,
+            none,
+        );
+        v.simulate_keystrokes("secondary-c");
+        let got = v.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+        assert!(got.contains("hello bob\nsecond line"), "{got:?}");
     }
 
     #[gpui::test]

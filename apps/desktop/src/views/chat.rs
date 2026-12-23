@@ -552,12 +552,12 @@ impl Shell {
             .when_some(self.chat_font(), gpui::Styled::font_family)
             .into_any_element();
         let messages = crate::widgets::scroll_list("chat-bar", &self.list, messages);
-        let messages = (self.chat_fx.select).area(
-            self.chat.clone(),
-            self.channel,
-            self.list.clone(),
-            messages.into_any_element(),
-        );
+        let (chat, channel, scroll) = (self.chat.clone(), self.channel, self.list.clone());
+        let place = move |key: &str| {
+            let ms = &chat.channels.get(channel)?.messages;
+            ms.iter().position(|m| m.key == key)
+        };
+        let messages = (self.chat_fx.select).area(place, move |by| scroll.scroll_by(by), messages.into_any_element());
         // `#messages { animation: pf-fade }` runs when the room shows; another channel just replaces the rows
         let messages = div()
             .id("list")
@@ -734,14 +734,28 @@ impl Shell {
         })
     }
 
+    /// Cmd/Ctrl+C copies what's selected; whether the key was that one.
+    pub(super) fn copy_key(&mut self, e: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let mods = &e.keystroke.modifiers;
+        if e.keystroke.key != "c" || !mods.secondary(cx) || mods.alt {
+            return false;
+        }
+        let dm = self.inbox.shown.then(|| self.inbox.open.clone()).flatten();
+        let text = match &dm {
+            Some(k) => self.dm_selection(k, cx),
+            None => self.selection(cx),
+        };
+        if let Some(text) = text {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.stop_propagation();
+        }
+        true
+    }
+
     /// Keys on the message list: ↑ ↓ select, and the selected message's R, E, +, Delete.
     fn message_key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = e.keystroke.key.as_str();
-        if k == "c" && e.keystroke.modifiers.secondary(cx) && !e.keystroke.modifiers.alt {
-            if let Some(text) = self.selection(cx) {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                cx.stop_propagation();
-            }
+        if self.copy_key(e, cx) {
             return;
         }
         let msgs = self.open_messages();
