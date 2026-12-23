@@ -87,6 +87,7 @@ pub fn switch_as(
     on: bool,
     h: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    super::found::note(label, help);
     let p = pal();
     // `.us-row` words are bigger than the rest (see `views::settings::plain`)
     let us = look != Look::Card;

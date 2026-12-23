@@ -27,6 +27,7 @@ impl Global for Land {}
 
 /// The row (or card) a search names `control`.
 pub(in crate::views) fn spot(control: &'static str, row: impl IntoElement) -> Spot {
+    crate::widgets::found::tag(control);
     Spot {
         controls: vec![control],
         row: row.into_any_element(),

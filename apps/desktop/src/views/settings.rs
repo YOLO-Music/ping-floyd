@@ -206,6 +206,7 @@ pub(super) fn plain(label: &str, help: &str) -> gpui::Div {
 }
 
 fn titled_row(label: &str, help: &str, info: Option<gpui::AnyElement>, weight: gpui::FontWeight) -> gpui::Div {
+    crate::widgets::found::note(label, help);
     // `.us-row` inherits the body's size; `.ui-row` is smaller and tighter
     let us = weight == gpui::FontWeight::NORMAL;
     let (size, lh) = if us { (t::FS_BASE, 1.4) } else { (t::FS_MD, t::LH_TIGHT) };
@@ -373,6 +374,65 @@ impl Shell {
         self.send_command(Command::Admin(r));
     }
 
+    fn section_body(
+        &mut self,
+        section: Section,
+        this: &WeakEntity<Self>,
+        hex: &Entity<TextInput>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let body = match section {
+            Section::Profile => self.profile_section(this),
+            Section::Account => self.account_row(this),
+            Section::Notifications => card("Notifications")
+                .child(self.notify_section(false, cx))
+                .into_any_element(),
+            Section::Sounds => card("Sounds").child(self.notify_section(true, cx)).into_any_element(),
+            Section::Keybinds => Shell::keys_section(this),
+            Section::Voice => self.voice_section(this),
+            Section::Jam => self.jam_section(this, cx),
+            Section::Appearance => self.appearance(this, hex),
+            Section::App => self.app_section(this),
+            Section::Room => self.look_section(this),
+            Section::Channels => self.channels_section(this),
+            Section::VoiceChannels => self.voice_channels_section(this),
+            Section::Emoji => self.emoji_section(this, cx),
+            Section::Stickers => div().children(self.sticker_settings(this, cx)).into_any_element(),
+            Section::Magic => self.magic_section(this),
+            Section::Storage => self.storage_section(this),
+            Section::People => self.people_section(this),
+            Section::Who => self.who_section(this),
+            Section::Password => self.password_section(this),
+            Section::Bans => Shell::bans_section(this),
+            Section::Danger => self.danger_section(this),
+        };
+        if section.whole_card() {
+            spot_all(vec![section.label()], body).into_any_element()
+        } else {
+            body
+        }
+    }
+
+    /// What `q` finds: every section is built and its rows read (nothing of it is drawn).
+    fn search_hits(&mut self, q: &str, admin: bool, cx: &mut Context<Self>) -> Vec<settings_nav::Hit> {
+        let Some(hex) = self.settings_ui.as_ref().map(|u| u.hex.clone()) else {
+            return vec![];
+        };
+        if q.trim().is_empty() {
+            return vec![];
+        }
+        let this = cx.weak_entity();
+        let all: Vec<_> = settings_nav::sections(admin)
+            .into_iter()
+            .flat_map(|(_, sections)| sections)
+            .map(|s| {
+                let rows = crate::widgets::found::collect(|| drop(self.section_body(s, &this, &hex, cx)));
+                (s, rows)
+            })
+            .collect();
+        settings_nav::search(q, &all)
+    }
+
     #[allow(clippy::too_many_lines)] // one flat element tree
     pub(super) fn render_settings(&mut self, closing: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         if let Some(picker) = self.settings_ui.as_ref().map(|u| u.output.clone()) {
@@ -384,12 +444,13 @@ impl Shell {
         let this = cx.weak_entity();
         let p = pal();
         let admin = self.am_admin() && self.entered;
+        let query = (self.settings_ui.as_ref()).map_or_else(String::new, |u| u.search.read(cx).text().to_string());
+        let hits = self.search_hits(&query, admin, cx);
         let Some(ui) = &self.settings_ui else {
             return div().into_any_element();
         };
-        let (section, query) = (ui.section, ui.search.read(cx).text().to_string());
-        let hits = settings_nav::search(&query, admin);
-        let hit_labels: Vec<SharedString> = hits.iter().map(|e| e.control.into()).collect();
+        let section = ui.section;
+        let hit_labels: Vec<SharedString> = hits.iter().map(|h| h.label.clone().into()).collect();
         let hit_sel = ui.hit;
         let search = ui.search.clone();
         let ui_page = ui.page.clone();
@@ -425,10 +486,10 @@ impl Shell {
                     .children(shown),
             );
             if !hits.is_empty() {
-                let sections: Vec<Section> = hits.iter().map(|e| e.section).collect();
-                let controls: Vec<&'static str> = hits.iter().map(|e| e.control).collect();
+                let to_of: Vec<_> = hits.iter().map(|h| (h.section, h.spot)).collect();
+                // the section under a row's name (today's section hits have none)
+                let under: Vec<_> = hits.iter().map(|h| h.row.then(|| h.section.label())).collect();
                 let (t1, t2) = (this.clone(), this.clone());
-                let sections_of = sections.clone();
                 nav = nav.child(list_picking_with(
                     "settings-hits",
                     "Search results",
@@ -444,10 +505,12 @@ impl Shell {
                         .ok();
                     },
                     Some(move |i: usize, _: &mut Window, cx: &mut App| {
-                        let (to, control) = (sections[i], controls[i]);
+                        let (to, spot) = to_of[i];
                         t2.update(cx, |s, cx| {
                             s.enter_section(to, cx);
-                            s.land_on(control, cx);
+                            if let Some(spot) = spot {
+                                s.land_on(spot, cx);
+                            }
                             if let Some(u) = &mut s.settings_ui {
                                 u.hit = None;
                                 u.search.update(cx, |t, cx| t.set_text("", cx));
@@ -458,7 +521,7 @@ impl Shell {
                     }),
                     // each hit's section under it
                     move |i, row| {
-                        let of = sections_of[i].label();
+                        let Some(of) = under[i] else { return row };
                         // two lines: not the list row's fixed height
                         row.flex_col()
                             .items_start()
@@ -536,52 +599,7 @@ impl Shell {
                 })),
         );
 
-        let body = match section {
-            Section::Profile => self.profile_section(&this),
-            Section::Account => self.account_row(&this),
-            Section::Notifications => card("Notifications")
-                .child(self.notify_section(false, cx))
-                .into_any_element(),
-            Section::Sounds => card("Sounds").child(self.notify_section(true, cx)).into_any_element(),
-            Section::Keybinds => Shell::keys_section(&this),
-            Section::Voice => self.voice_section(&this),
-            Section::Jam => self.jam_section(&this, cx),
-            Section::Appearance => self.appearance(&this, &hex),
-            Section::App => self.app_section(&this),
-            Section::Room => self.look_section(&this),
-            Section::Channels => self.channels_section(&this),
-            Section::VoiceChannels => self.voice_channels_section(&this),
-            Section::Emoji => self.emoji_section(&this, cx),
-            Section::Stickers => div().children(self.sticker_settings(&this, cx)).into_any_element(),
-            Section::Magic => self.magic_section(&this),
-            Section::Storage => self.storage_section(&this),
-            Section::People => self.people_section(&this),
-            Section::Who => self.who_section(&this),
-            Section::Password => self.password_section(&this),
-            Section::Bans => Shell::bans_section(&this),
-            Section::Danger => self.danger_section(&this),
-        };
-        let body = if matches!(
-            section,
-            Section::Account
-                | Section::Notifications
-                | Section::Sounds
-                | Section::Keybinds
-                | Section::Jam
-                | Section::VoiceChannels
-                | Section::Emoji
-                | Section::Stickers
-                | Section::Magic
-                | Section::Storage
-                | Section::People
-                | Section::Password
-                | Section::Bans
-        ) {
-            let all = settings_nav::ENTRIES.iter().filter(|e| e.section == section);
-            spot_all(all.map(|e| e.control).collect(), body).into_any_element()
-        } else {
-            body
-        };
+        let body = self.section_body(section, &this, &hex, cx);
         let close = crate::widgets::button::icon_btn("close-settings", "x", "Close settings", None)
             .mr(-t::S_2) // today's `.dialog-head` reaches 8 px past the cards
             .on_click(click(&this, Self::close_settings));
@@ -930,39 +948,33 @@ mod column_tests {
     use gpui::{Modifiers, TestAppContext, px, size};
 
     use super::super::harness::shell;
-    use crate::settings_nav::{ENTRIES, Section};
+    use crate::settings_nav::Section;
 
-    #[test]
-    fn every_search_entry_has_a_row_to_land_on() {
-        let rows = [
-            include_str!("settings/app.rs"),
-            include_str!("settings/room.rs"),
-            include_str!("settings/access.rs"),
-        ];
-        let whole_card = |s| {
-            !matches!(
-                s,
-                Section::Profile
-                    | Section::Voice
-                    | Section::Appearance
-                    | Section::App
-                    | Section::Room
-                    | Section::Channels
-                    | Section::Who
-                    | Section::Danger
-            )
-        };
-        for e in ENTRIES.iter().filter(|e| !whole_card(e.section)) {
-            let named = format!("\"{}\"", e.control);
-            assert!(
-                rows.iter().any(|f| f
-                    .split("spot(")
-                    .skip(1)
-                    .any(|after| after.trim_start().starts_with(&named))),
-                "{}",
-                e.control
-            );
-        }
+    /// Today's "sound" finds six; the rows say their own words, so a new one is found without a list to add it to.
+    #[gpui::test]
+    fn search_reads_every_sections_rows(cx: &mut TestAppContext) {
+        let h = shell("settings-search", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.open_settings(Section::Appearance, cx);
+                let hits = s.search_hits("sound", false, cx);
+                let labels: Vec<&str> = hits.iter().map(|h| h.label.as_str()).collect();
+                assert_eq!(
+                    labels,
+                    [
+                        "Do Not Disturb",
+                        "Sounds",
+                        "Message sound choice",
+                        "Soundboard sounds from friends",
+                        "Audio quality",
+                        "Max everything"
+                    ]
+                );
+                let zoom = s.search_hits("zoom", false, cx);
+                assert_eq!(zoom[0].spot, Some("Zoom"));
+            })
+            .unwrap();
     }
 
     #[gpui::test]

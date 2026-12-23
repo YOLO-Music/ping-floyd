@@ -17,11 +17,15 @@ pub fn segment(
     on: bool,
     h: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    let label = label.into();
+    super::found::also(|| label.to_string());
     face(id, label, on).on_click(h)
 }
 
 /// A segment that can't be picked now: dimmed, with no click. Why is the caller's to say beside the row.
 pub fn segment_off(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, on: bool) -> impl IntoElement {
+    let label = label.into();
+    super::found::also(|| label.to_string());
     face(id, label, on)
         .aria_disabled(true)
         .opacity(t::DISABLED)

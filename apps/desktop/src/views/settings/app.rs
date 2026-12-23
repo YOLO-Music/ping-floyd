@@ -146,12 +146,16 @@ impl Shell {
             .child(
                 card("Appearance")
                     .child(super::spot("Theme", div().flex().flex_col().gap(t::u(6.)).py(t::S_2)
-                        .child(named_info(
-                        "Theme",
-                        "Applies at once, on every device you sign in on",
-                        "theme-info",
-                        "Follow system switches between Dark and Light with your computer.",
-                    ))
+                        .child({
+                        let words = named_info(
+                            "Theme",
+                            "Applies at once, on every device you sign in on",
+                            "theme-info",
+                            "Follow system switches between Dark and Light with your computer.",
+                        );
+                        crate::widgets::found::also(|| Theme::ALL.map(Theme::label).join(" "));
+                        words
+                    })
                         .child(gallery)
                     ))
                     .child(super::spot("Accent colour", div().flex().flex_col().gap(t::u(6.)).py(t::S_2)

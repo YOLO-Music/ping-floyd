@@ -801,6 +801,7 @@ impl Shell {
 
 /// `.us-row`: the words shrink, the button stays on the right.
 fn row(label: &str, help: &str, control: impl gpui::IntoElement) -> gpui::Div {
+    crate::widgets::found::note(label, help);
     div()
         .flex()
         .items_center()
