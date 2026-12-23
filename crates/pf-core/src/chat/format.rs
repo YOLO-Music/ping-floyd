@@ -271,11 +271,11 @@ fn blocks(text: &str, who: &Who<'_>, depth: usize) -> Vec<Block> {
     out
 }
 
-/// A text group's spans, a top-level code block lifted out as its own block (the line breaks around it with it).
+/// A text group's spans, a top-level code block lifted out as its own block. The line break before it goes with it; one
+/// after it stays, as today's page draws it (`pre-wrap` text after a block starts with an empty line).
 fn paras(spans: Vec<Span>) -> Vec<Block> {
     let mut out = vec![];
     let mut run: Vec<Span> = vec![];
-    let mut after_block = false;
     for s in spans {
         match s {
             Span::CodeBlock { lang, code } => {
@@ -286,19 +286,8 @@ fn paras(spans: Vec<Span>) -> Vec<Block> {
                 }
                 flush(&mut out, &mut run);
                 out.push(Block::Code { lang, code });
-                after_block = true;
             }
-            Span::Text(t) if after_block && run.is_empty() => {
-                let t = t.strip_prefix('\n').unwrap_or(&t).to_string();
-                if !t.is_empty() {
-                    run.push(Span::Text(t));
-                }
-                after_block = false;
-            }
-            s => {
-                run.push(s);
-                after_block = false;
-            }
+            s => run.push(s),
         }
     }
     flush(&mut out, &mut run);

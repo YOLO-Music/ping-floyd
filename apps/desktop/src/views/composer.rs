@@ -578,7 +578,7 @@ impl Shell {
         if let Some(cmds) = cmds {
             buttons.insert(1, cmds.into_any_element());
         }
-        buttons.push(mic.into_any_element());
+        buttons.insert(0, mic.into_any_element()); // before today's four, which keep their places
         col.extend(self.boxed(Which::Message, boxed, buttons, window, cx));
         col
     }
@@ -609,11 +609,11 @@ impl Shell {
             .font_weight(gpui::FontWeight::BOLD)
             .text_size(t::FS_SM)
             .text_color(rgb(if p.light() { p.muted } else { p.muted_2 }))
-            .child("GIF")
+            .child(crate::widgets::lettering::spaced("GIF", 0.5 / 12.))
             .on_click(cx.listener(|s, _, w, cx| s.gif_dialog(false, w, cx)));
         let aa = box_btn("aa", "Formatting", self.compose.bar)
-            .font_weight(gpui::FontWeight::BOLD)
-            .child("Aa")
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(crate::widgets::lettering::spaced("Aa", -0.02))
             .on_click(cx.listener(move |s, _, w, cx| {
                 s.compose.bar = !s.compose.bar;
                 w.focus(&s.editor(which).focus_handle(cx), cx);
@@ -657,7 +657,7 @@ impl Shell {
         // a quiet edge when the pointer put you there (it nearly always has the focus); the keyboard gets the ring
         let edge = if !ed.focus_handle(cx).contains_focused(window, cx) {
             gpui::transparent_black()
-        } else if window.last_input_was_keyboard() {
+        } else if !self.by_pointer {
             rgb(p.focus).into()
         } else {
             gpui::rgba(p.line_2).into()
@@ -917,10 +917,12 @@ mod picker_tests {
         }
         press(&mut v, "right");
         press(&mut v, "enter");
+        // as many to a row as the grid fits beside this platform's scrollbar
+        let cells = ((372. - cx.update(|cx| crate::widgets::gutter(cx))) / 40.) as usize;
         let want = pf_core::chat::emoji::all()
             .iter()
             .filter(|e| e.group == "Smileys & Emotion")
-            .nth(15 * 9 + 1)
+            .nth(15 * cells + 1)
             .unwrap();
         let got = h
             .window

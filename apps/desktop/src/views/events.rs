@@ -176,7 +176,7 @@ impl Shell {
                 .voice
                 .clone()
                 .filter(|v| self.room.voice_channels.contains(v));
-            let title = cx.new(|cx| TextInput::new("Jam title", "Thursday jam", cx));
+            let title = cx.new(|cx| TextInput::new("Jam title", "Thursday jam", cx).labelled());
             st.borrow_mut().form = Some(Form::new(title, next_hour(now_ms()), None, voice));
         }
         let now = now_ms();
@@ -194,6 +194,9 @@ impl Shell {
         if list.is_empty() {
             col = col.child(
                 div()
+                    .my(t::S_1)
+                    .text_size(t::FS_SM)
+                    .line_height(gpui::relative(t::LH))
                     .text_color(rgb(pal().muted))
                     .child("Nothing planned yet. Everyone going gets a reminder 10 minutes before."),
             );
@@ -527,13 +530,15 @@ impl Shell {
                     cx.notify();
                 }))
         });
+        // today's .event-form label: small capitals, 6 px over its control and 10 under the one before
         let label = |text: &'static str| {
             div()
-                .pt_2()
+                .pt(t::u(2.))
+                .mb(t::u(-2.))
                 .text_size(t::FS_SM)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(pal().text_2))
-                .child(text)
+                .text_color(rgb(pal().muted))
+                .child(text.to_uppercase())
         };
         let picking = st.borrow().picking;
         // Day and Time side by side when the window has room, so the form fits without scrolling
@@ -618,6 +623,8 @@ impl Shell {
                 .px(t::S_2)
                 .rounded(t::u(4.))
                 .bg(rgb(p.deep))
+                .text_size(t::FS_SM)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(summary)
                 .child(crate::widgets::icon("calendar-days", 16., rgb(p.muted)))
                 .on_click(cx.listener(move |_, _, _, cx| {

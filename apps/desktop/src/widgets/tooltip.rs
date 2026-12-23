@@ -63,12 +63,14 @@ impl Render for Tip {
             .py(t::S_1)
             .max_w(t::u(280.))
             .rounded(t::R_SM)
-            .bg(rgb(pal().panel))
+            // today's `.call-btn::after` is on `--panel` (our `deep`)
+            .bg(rgb(if self.1 { pal().deep } else { pal().panel }))
             .shadow(t::elev_2())
             .text_color(rgb(pal().text))
             .text_size(t::FS_SM)
             .child(self.0.clone())
-            .enter(Enter::RISE, T_2)
+            // the dock's rises 4 px on `--ease` (`.call-btn::after`)
+            .enter(if self.1 { Enter::Slide(4.) } else { Enter::RISE }, T_2)
             .into_any_element()
     }
 }

@@ -7,9 +7,10 @@ pub mod velopack;
 
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::{ghost, go};
+use crate::widgets::tokens as t;
 use gpui::{
     App, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder as _, rgb,
+    prelude::FluentBuilder as _, rgb, rgba,
 };
 
 /// Where an update is.
@@ -199,7 +200,15 @@ pub fn update_box(state: &UpdateState, on_press: impl Fn(&mut Window, &mut App) 
             if matches!(state, UpdateState::Ready { .. }) {
                 go("update-button", label).w_full()
             } else {
+                // today's `.check-update`: a small outlined pill
                 ghost("update-button", label)
+                    .py(t::u(2.))
+                    .px(t::u(10.))
+                    .border_1()
+                    .border_color(rgba(crate::palette::pal().line_2))
+                    .rounded_full()
+                    .text_size(t::FS_XS)
+                    .text_color(rgb(crate::palette::pal().text_2))
             }
             .text_center()
             .on_click(move |_, w, cx| on_press(w, cx)),

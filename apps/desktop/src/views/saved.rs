@@ -139,7 +139,7 @@ impl Shell {
             .retain(|s| !(s.room == room && s.channel == channel && s.id == id));
         if self.saved_msgs.len() == had {
             if had >= MAX {
-                self.notice = Some(format!("Saved holds {MAX} messages. Remove one first."));
+                self.chat_note = Some(format!("Saved holds {MAX} messages. Remove one first.").into());
                 return;
             }
             self.saved_msgs.insert(
@@ -155,7 +155,7 @@ impl Shell {
                     done: None,
                 },
             );
-            self.notice = Some("Saved for later. Find it under the bookmark.".into());
+            self.chat_note = Some("Saved for later. Find it under the bookmark.".into());
         }
         self.write_saved();
     }
@@ -170,7 +170,7 @@ impl Shell {
         for s in &due {
             let text = format!("Reminder: {}: {}", s.name, s.snippet);
             self.announcer.say(&text);
-            self.notice = Some(text);
+            self.chat_note = Some(text.into());
             // another room's: the click only brings the window forward (no channel has an empty name)
             let channel = if self.saved_here(s) {
                 s.channel.clone()
@@ -295,6 +295,8 @@ impl Shell {
             s.open_menu("Remind me", e.position(), items, w, cx);
         }));
         let remove = crate::widgets::button::icon_btn(("saved-x", i), "x", "Remove from Saved", None)
+            // a ghost button's height with its padding, as today's
+            .h(t::u(36.))
             .debug_selector(|| "saved-x".into())
             .on_click(cx.listener(move |s, _, _, cx| {
                 if i < s.saved_msgs.len() {
@@ -312,6 +314,8 @@ impl Shell {
             .child(remind)
             .child(
                 div()
+                    // `.saved-ctl` wraps under the picker, its own 8px apart
+                    .mt(t::S_1)
                     .flex()
                     .items_center()
                     .gap(t::S_2)

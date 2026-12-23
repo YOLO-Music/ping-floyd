@@ -102,7 +102,7 @@ impl Shell {
                 .justify_center()
                 .gap_3()
                 .p_4()
-                .bg(rgb(pal().panel))
+                .bg(rgb(pal().deep)) // today's var(--panel) is --bg-3
                 .rounded(crate::widgets::tokens::R_SM)
                 .child(format!("{name} is sharing their screen"))
                 .child(button("watch", "Watch").on_click(watch))

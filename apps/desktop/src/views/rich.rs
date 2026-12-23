@@ -353,7 +353,13 @@ impl Rich {
         let (mut runs, mut chips) = (f.runs, Vec::new());
         for (r, style) in &mut runs {
             if let Some(color) = style.background_color.take() {
-                let pad = if f.mono.contains(r) { PAD.len() } else { 0 };
+                let pad = if f.mono.contains(r) {
+                    PAD.len()
+                } else if f.mentions.contains(r) {
+                    MENTION_PAD.len()
+                } else {
+                    0
+                };
                 chips.push((r.start - pad..r.end + pad, color));
             }
         }
@@ -366,9 +372,20 @@ impl Rich {
                 }),
             };
         }
+        // the padding keeps its width in every chat font (a monospaced one's spaces are as wide as its letters); each a
+        // run of its own, as GPUI changes the font of whole runs only
+        let mut fonts: Vec<_> = f.mono.into_iter().map(|r| (r, MONO)).collect();
+        for (i, c) in f.text.match_indices(['\u{202f}', '\u{2007}']) {
+            if !runs.iter().any(|(r, _)| r.contains(&i)) {
+                runs.push((i..i + c.len(), HighlightStyle::default()));
+                fonts.push((i..i + c.len(), ".SystemUIFont"));
+            }
+        }
+        runs.sort_by_key(|(r, _)| r.start);
+        fonts.sort_by_key(|(r, _)| r.start);
         let styled = StyledText::new(f.text.clone())
             .with_highlights(runs)
-            .with_font_family_overrides(f.mono.into_iter().map(|r| (r, SharedString::new_static(MONO))));
+            .with_font_family_overrides(fonts.into_iter().map(|(r, name)| (r, SharedString::new_static(name))));
         let links = visible_links(f.links, &hidden);
         let mut ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
         ranges.extend(hidden.iter().map(|(r, _)| r.clone()));
@@ -479,7 +496,8 @@ impl Rich {
             .overflow_x_scroll()
             .whitespace_nowrap()
             .text_size(t::FS_MD)
-            .line_height(gpui::relative(t::LH_READ));
+            // the pre's own line (15 px × 1.4) is taller than its code's, so it sets the pitch
+            .line_height(u(21.));
         let styled = StyledText::new(text)
             .with_highlights(runs)
             .with_font_family_overrides([(all, SharedString::new_static(MONO))]);
@@ -717,8 +735,9 @@ struct Look {
 /// Inline spans flattened to one string with its runs.
 /// `Flat::emoji`'s key for a voice channel's speaker icon (not a `:name:`).
 const VOICE_ICON: &str = "icon:volume-2";
-/// What pads inline code (see [`Flat::push`]).
-const PAD: &str = "\u{202f}";
+/// What pads inline code (4 px a side) and a mention (2) under its chip: narrow no-break spaces, 1.9 px each.
+const PAD: &str = "\u{202f}\u{202f}";
+const MENTION_PAD: &str = "\u{202f}";
 /// A room emoji's place in the text: about 1.375 em of spaces no line breaks in. Copying drops them.
 const HOLE: &str = "\u{2007}\u{2007}\u{202f}";
 
@@ -727,6 +746,7 @@ struct Flat {
     text: String,
     runs: Vec<(Range<usize>, HighlightStyle)>,
     mono: Vec<Range<usize>>,
+    mentions: Vec<Range<usize>>,
     links: Vec<(Range<usize>, Target)>,
     spoilers: Vec<(Range<usize>, usize)>,
     /// Room emoji drawn as pictures: where in `text` and which (`:name:`).
@@ -738,8 +758,11 @@ impl Flat {
         if s.is_empty() {
             return self.text.len()..self.text.len();
         }
-        // inline code is padded: a narrow no-break space each side, under its chip
-        let pad = if look.code { PAD } else { "" };
+        let pad = match look {
+            Look { code: true, .. } => PAD,
+            Look { mention: Some(_), .. } => MENTION_PAD,
+            _ => "",
+        };
         self.text.push_str(pad);
         let r = self.text.len()..self.text.len() + s.len();
         self.text.push_str(s);
@@ -748,6 +771,8 @@ impl Flat {
         }
         if look.code {
             self.mono.push(r.clone());
+        } else if look.mention.is_some() {
+            self.mentions.push(r.clone());
         }
         self.text.push_str(pad);
         r
@@ -1050,15 +1075,18 @@ mod tests {
     #[test]
     fn runs_cover_the_marks_and_links_are_clickable() {
         let f = flat_of("a **b** `c` [site](https://x.io) @Ann", &|_| false);
-        assert_eq!(f.text, "a b \u{202f}c\u{202f} site @Ann");
-        assert_eq!(f.links, vec![(12..16, Target::Web("https://x.io".into()))]);
-        assert_eq!(f.mono, vec![7..8]);
+        assert_eq!(
+            f.text,
+            "a b \u{202f}\u{202f}c\u{202f}\u{202f} site \u{202f}@Ann\u{202f}"
+        );
+        assert_eq!(f.links, vec![(18..22, Target::Web("https://x.io".into()))]);
+        assert_eq!(f.mono, vec![10..11]);
         let bold = f.runs.iter().find(|(r, _)| *r == (2..3)).unwrap();
         assert_eq!(bold.1.font_weight, Some(FontWeight::BOLD));
         assert!(
             f.runs
                 .iter()
-                .any(|(r, s)| *r == (17..21) && s.background_color.is_some()),
+                .any(|(r, s)| *r == (26..30) && s.background_color.is_some()),
             "a mention chip"
         );
         // runs never overlap and are in order (GPUI's highlights need that)

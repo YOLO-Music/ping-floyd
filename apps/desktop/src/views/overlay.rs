@@ -123,6 +123,7 @@ impl Shell {
 
     /// Tab and Shift+Tab; inside a dialog they go round in it (today's modal `<dialog>`).
     pub(super) fn tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.by_pointer = false;
         // the emoji dialog lies over the status one, so it comes first
         let emoji = self.people_ui.emoji_open.then(|| self.people_ui.emoji_focus.clone());
         // then a question, which lies over the dialog it was asked from

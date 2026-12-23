@@ -98,18 +98,22 @@ pub(super) struct View {
 pub(super) enum Art {
     Emoji(Rc<str>),
     Stamp(Rc<str>),
+    /// A line of a banner.
+    Words(Rc<str>),
     Drop(u8),
     Warm(u16),
     Space(u16),
     Light(u8),
     Bubble,
     Steam,
-    Flake,
-    Star,
+    /// A snowflake's dot and a star's, by size in tenths: their glow is as wide round a big one as a small one.
+    Flake(u8),
+    Star(u8),
     Rays(u8),
     Flame,
     Paci,
-    GlassShadow,
+    /// The milk's level, in twentieths.
+    GlassShadow(u8),
 }
 
 /// What to draw, in order. Colours are `0xRRGGBBAA`.
@@ -411,6 +415,10 @@ fn em(kind: Kind, b: &Bit) -> f32 {
     }
 }
 
+/// How wide a box an emoji `f` px big is laid out in, itself in the middle: Segoe UI Emoji's letters are wider than
+/// their size. (Apple's too under 24 px, by 3 px at most: left out.)
+pub(super) const WIDE: f32 = if cfg!(windows) { 1.374 } else { 1.0 };
+
 /// A bit that moves, by its kind's rule.
 fn moving(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, fade: f32, out: &mut Vec<Draw>) {
     let (w, h) = (v.w, v.h);
@@ -455,7 +463,7 @@ fn moving(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, fade: f32, out: &mut 
         Kind::Rain => {
             let o = kf(p, LINEAR, &[(0.0, 0.0), (0.06, 1.0)]);
             let y = -0.7 * f + (h + 2.4 * f) * p;
-            push(emoji(), b.x * w + f / 2.0 + b.dx * p, y, f, b.r * p, o);
+            push(emoji(), b.x * w + WIDE * f / 2.0 + b.dx * p, y, f, b.r * p, o);
         }
         Kind::Float if &*b.p == ".bubble" => {
             let size = 36.0 * b.s;
@@ -494,7 +502,7 @@ fn moving(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, fade: f32, out: &mut 
             );
             let rot = kf(p, EASE_OUT, &[(0.0, 0.0), (0.3, -8.0), (0.6, 8.0), (1.0, 0.0)]);
             let o = kf(p, EASE_OUT, &[(0.0, 0.0), (0.08, 1.0), (0.85, 1.0), (1.0, 0.0)]);
-            push(emoji(), b.x * w + f / 2.0 + x, h + 0.7 * f + y, f, rot, o);
+            push(emoji(), b.x * w + WIDE * f / 2.0 + x, h + 0.7 * f + y, f, rot, o);
         }
         Kind::Burst => {
             let e = Ease(0.1, 0.8, 0.3, 1.0);
@@ -502,8 +510,10 @@ fn moving(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, fade: f32, out: &mut 
             let k = e.at(p);
             let o = kf(p, e, &[(0.0, 0.0), (0.08, 1.0), (0.7, 1.0), (1.0, 0.0)]);
             let scale = 0.2 + 0.9 * k;
-            let (x, y) = (w / 2.0 + b.bx * m * k, h / 2.0 + b.by * m * k);
-            push(emoji(), x, y, f * scale, b.r * k, o);
+            let (x, y) = (w / 2.0 + (WIDE - 1.0) * f / 2.0 + b.bx * m * k, h / 2.0 + b.by * m * k);
+            // its first keyframe has no `rotate`, so CSS mixes the two as matrices: the short way round, no full turns
+            let r = (b.r + 180.0).rem_euclid(360.0) - 180.0;
+            push(emoji(), x, y, f * scale, r * k, o);
         }
         Kind::Sweep | Kind::Zig => {
             let e = if kind == Kind::Zig { LINEAR } else { EASE_IN_OUT };
@@ -537,11 +547,11 @@ fn moving(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, fade: f32, out: &mut 
                 b.f * (h - 2.0 * f)
             };
             let o = kf(p, e, &[(0.0, 0.0), (0.1, 0.95), (0.9, 0.95), (1.0, 0.0)]);
-            push(emoji(), -f + x, top + f / 2.0 + y, f, 0.0, o);
+            push(emoji(), (WIDE / 2.0 - 1.5) * f + x, top + f / 2.0 + y, f, 0.0, o);
         }
         Kind::Walk => {
             // in from past the right edge, out past the left (the cat and the dog face left), bobbing
-            let x = w + 1.5 * f - (w + 4.0 * f) * p;
+            let x = w + (2.0 - WIDE / 2.0) * f - (w + 4.0 * f) * p;
             let rot = if t < b.d {
                 0.0
             } else {
@@ -587,8 +597,8 @@ fn moving(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, fade: f32, out: &mut 
             let o = kf(p, EASE, &[(0.0, 0.0), (0.2, 1.0), (0.4, 0.3), (0.6, 1.0), (1.0, 0.0)]);
             let scale = kf(p, EASE, &[(0.0, 0.2), (0.2, 1.0), (0.6, 1.0), (1.0, 0.5)]);
             let rot = kf(p, EASE, &[(0.6, 0.0), (1.0, 40.0)]);
-            let (a, size) = small(b, f);
-            push(a, b.x * w + size / 2.0, b.y * h + size / 2.0, size * scale, rot, o);
+            let (a, size, dot) = small(b, f);
+            push(a, b.x * w + dot.0 / 2.0, b.y * h + dot.1 / 2.0, size * scale, rot, o);
         }
         Kind::Settle => {
             let x = kf(
@@ -608,8 +618,8 @@ fn moving(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, fade: f32, out: &mut 
                 &[(0.0, 0.0), (0.2, b.r * 0.25), (0.38, b.r * 0.6), (0.55, b.r)],
             );
             let o = kf(p, LINEAR, &[(0.0, 0.0), (0.05, 1.0), (0.9, 1.0), (1.0, 0.0)]);
-            let (a, size) = small(b, f);
-            push(a, b.x * w + size / 2.0 + x, -1.2 * f + size / 2.0 + y, size, rot, o);
+            let (a, size, dot) = small(b, f);
+            push(a, b.x * w + dot.0 / 2.0 + x, -1.2 * f + dot.1 / 2.0 + y, size, rot, o);
         }
         Kind::Flames => {
             let e = EASE_IN_OUT;
@@ -656,7 +666,7 @@ fn moving(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, fade: f32, out: &mut 
                 let foot = h + 0.6 * f;
                 out.push(Draw::Art {
                     art: emoji(),
-                    x: b.x * w + f / 2.0,
+                    x: b.x * w + WIDE * f / 2.0,
                     y: foot + ty - f * sy / 2.0,
                     w: f * sx,
                     h: f * sy,
@@ -706,13 +716,13 @@ fn moving(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, fade: f32, out: &mut 
             );
             let rot = kf(q, e, &[(0.0, 0.0), (0.15, -2.0), (0.2, 2.0), (1.0, 0.0)]);
             let (left, top) = (w * 0.12 + x, h + 16.0 + y);
-            push(emoji(), left + 40.0, top + 40.0, 80.0, rot, 1.0);
+            push(emoji(), left + WIDE * 40.0, top + 40.0, 80.0, rot, 1.0);
             // the flame: a blurred bar from under the rocket, down and to the left
             let long = h * 0.5;
             let (side, anchor) = flame_box(long);
             push(
                 Art::Flame,
-                left + 16.0 - anchor.0 + side / 2.0,
+                left + WIDE * 8.0 + 8.0 - anchor.0 + side / 2.0,
                 top + 56.0 - anchor.1 + side / 2.0,
                 side,
                 0.0,
@@ -736,19 +746,27 @@ fn moving(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, fade: f32, out: &mut 
     }
 }
 
-/// A star, a snowflake, or the emoji itself: its picture and size.
-fn small(b: &Bit, f: f32) -> (Art, f32) {
+/// A star, a snowflake, or the emoji itself: its picture, the picture's size, and its box's (a dot's picture holds the
+/// glow around it).
+fn small(b: &Bit, f: f32) -> (Art, f32, (f32, f32)) {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a size step
+    let tenths = (b.s * 10.0).round() as u8;
     match &*b.p {
-        // the picture holds the glow around the dot
-        ".star" => (Art::Star, 4.0 * b.s * STAR_GLOW),
-        ".flake" => (Art::Flake, 9.0 * b.s * FLAKE_GLOW),
-        _ => (Art::Emoji(b.p.clone()), f),
+        ".star" => {
+            let dot = 4.0 * f32::from(tenths) / 10.0;
+            (Art::Star(tenths), dot + 2.0 * STAR_GLOW, (dot, dot))
+        }
+        ".flake" => {
+            let dot = 9.0 * f32::from(tenths) / 10.0;
+            (Art::Flake(tenths), dot + 2.0 * FLAKE_GLOW, (dot, dot))
+        }
+        _ => (Art::Emoji(b.p.clone()), f, (WIDE * f, f)),
     }
 }
 
-/// How much wider a star's and a flake's pictures are than their dots, for the glow.
-pub(super) const STAR_GLOW: f32 = 4.0;
-pub(super) const FLAKE_GLOW: f32 = 2.0;
+/// How far a star's and a flake's glows reach (`0 0 6px`, `0 0 4px`): three sigmas, a CSS blur being two.
+pub(super) const STAR_GLOW: f32 = 9.0;
+pub(super) const FLAKE_GLOW: f32 = 6.0;
 /// The steam puff's picture: 34 px plus its blur.
 pub(super) const STEAM_BOX: f32 = 66.0;
 
@@ -784,9 +802,10 @@ fn clink(i: usize, b: &Bit, t: f32, v: &View, out: &mut Vec<Draw>) {
                 _ => -0.5,
             };
     let top = h * if spark { 0.26 } else { 0.38 };
+    let wide = WIDE * size;
     let (c, o) = (
-        (left + size / 2.0, top + size / 2.0),
-        (left + size * 0.8, top + size * 0.9),
+        (left + wide / 2.0, top + size / 2.0),
+        (left + wide * 0.8, top + size * 0.9),
     );
     let e = EASE_IN_OUT;
     let (x, y, scale, rot, opacity) = if spark {
@@ -797,7 +816,7 @@ fn clink(i: usize, b: &Bit, t: f32, v: &View, out: &mut Vec<Draw>) {
         let tx = kf(
             q,
             e,
-            &[(0.0, -0.6 * w), (0.35, -0.1 * size), (0.42, 0.0), (0.52, -0.08 * size)],
+            &[(0.0, -0.6 * w), (0.35, -0.1 * wide), (0.42, 0.0), (0.52, -0.08 * wide)],
         );
         let rot = kf(q, e, &[(0.0, 0.0), (0.35, -10.0), (0.42, 16.0), (0.52, 0.0)]);
         let a = kf(q, e, &[(0.0, 0.0), (0.35, 1.0), (0.85, 1.0), (1.0, 0.0)]);
@@ -908,8 +927,8 @@ fn still(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, out: &mut Vec<Draw>) {
                 ".bubble" => push(Art::Bubble, x + 18.0 * b.s, y + 18.0 * b.s, 36.0 * b.s),
                 ".steam" => push(Art::Steam, x + 17.0, y + 17.0, STEAM_BOX),
                 _ => {
-                    let (a, size) = small(b, f);
-                    push(a, x + size / 2.0, y + size / 2.0, size);
+                    let (a, size, dot) = small(b, f);
+                    push(a, x + dot.0 / 2.0, y + dot.1 / 2.0, size);
                 }
             }
         }
@@ -923,7 +942,7 @@ fn still(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, out: &mut Vec<Draw>) {
         // no reveal to stop it: the whole ring
         Kind::Arc => arc(v, 1.0, true, o, out),
         // waiting just under the window, as today's does with no flight
-        Kind::Rocket => push(emoji(), w * 0.12 + 40.0, h + 56.0, 80.0),
+        Kind::Rocket => push(emoji(), w * 0.12 + WIDE * 40.0, h + 56.0, 80.0),
         Kind::Clink => {
             let spark = i == 2;
             let size = if spark { 64.0 } else { (w * 0.22).min(120.0) };
@@ -937,7 +956,7 @@ fn still(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, out: &mut Vec<Draw>) {
             let top = h * if spark { 0.26 } else { 0.38 };
             out.push(Draw::Art {
                 art: emoji(),
-                x: left + size * if i == 1 { 1.1 } else { 0.5 },
+                x: left + WIDE * size * if i == 1 { 1.1 } else { 0.5 },
                 y: top + size / 2.0,
                 w: size,
                 h: size,

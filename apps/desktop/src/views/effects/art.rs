@@ -16,7 +16,7 @@ use gpui::{App, ImageFrame, RenderImage, SvgSize, Window};
 use image::RgbaImage;
 use image::imageops::{FilterType, flip_horizontal, resize, thumbnail};
 
-use super::scene::{self, Art};
+use super::scene::{self, Art, WIDE};
 
 /// The most pictures kept while something plays; past it they're all made again.
 const KEEP: usize = 1500;
@@ -238,6 +238,7 @@ fn base(art: &Art, px: u32, window: &mut Window, cx: &mut App) -> Option<Base> {
             })
         }
         Art::Stamp(text) => stamp(text, window, cx),
+        Art::Words(text) => words(text, window, cx),
         Art::Drop(step) => {
             // one size step's bar, 2 px by 24·s, leaning 11°, at twice the size
             let tall = 24.0 * (0.675 + 0.15 * f32::from(*step));
@@ -247,9 +248,9 @@ fn base(art: &Art, px: u32, window: &mut Window, cx: &mut App) -> Option<Base> {
                 let (dx, dy) = (x / 2.0 - w / 2.0, y / 2.0 - h / 2.0);
                 // turning 11° clockwise leans its foot to the left
                 let (u, v) = (dx * cos + dy * sin, -dx * sin + dy * cos);
-                // 2 px across (half a pixel of soft edge at the raster's twice the size)
-                let cover =
-                    ((1.0 - u.abs()) * 2.0 + 0.5).clamp(0.0, 1.0) * (tall / 2.0 - v.abs() + 0.5).clamp(0.0, 1.0);
+                // 2 px across with round ends (half a pixel of soft edge at the raster's twice the size)
+                let off = u.hypot((v.abs() - (tall / 2.0 - 1.0)).max(0.0));
+                let cover = ((1.0 - off) * 2.0 + 0.5).clamp(0.0, 1.0);
                 (rgb(0xa9_d4ff), (v / tall + 0.5).clamp(0.0, 1.0) * cover)
             });
             square(bmp)
@@ -289,23 +290,29 @@ fn base(art: &Art, px: u32, window: &mut Window, cx: &mut App) -> Option<Base> {
             // 34 px, blurred by 8, at twice the size
             (WHITE, 0.55 * inside(34.0 - (x - 66.0).hypot(y - 66.0), 16.0))
         })),
-        Art::Flake => {
-            // an 18 px box for the 9 px dot, at 4x
-            square(paint(72, 72, |x, y| {
-                let d = (x - 36.0).hypot(y - 36.0) - 18.0;
-                (WHITE, (0.5 - d).clamp(0.0, 1.0).max(0.8 * inside(-d, 8.0)))
-            }))
-        }
-        Art::Star => square(paint(64, 64, |x, y| {
-            // a 16 px box for the 4 px dot, glowing 6 px
-            let d = (x - 32.0).hypot(y - 32.0) - 8.0;
-            (WHITE, (0.5 - d).clamp(0.0, 1.0).max(inside(-d, 12.0)))
-        })),
+        Art::Flake(tenths) => square(dot(0.9 * f32::from(*tenths), scene::FLAKE_GLOW, 0.8)),
+        Art::Star(tenths) => square(dot(0.4 * f32::from(*tenths), scene::STAR_GLOW, 1.0)),
         Art::Rays(step) => square(rays(f32::from(*step) * 1.5)),
         Art::Flame => square(flame(px as f32)),
         Art::Paci => square(paci(cx)?),
-        Art::GlassShadow => square(glass_shadow()),
+        Art::GlassShadow(level) => square(glass_shadow(*level)),
     }
+}
+
+/// A white dot `d` px wide with its glow (`box-shadow: 0 0 …` at `alpha`) reaching `glow` px, at 4x.
+fn dot(d: f32, glow: f32, alpha: f32) -> RgbaImage {
+    let side = d + 2.0 * glow;
+    let px = (side * 4.0).ceil() as u32;
+    let k = px as f32 / side;
+    let disc = |a: f32| {
+        paint(px, px, |x, y| {
+            let out = (x - px as f32 / 2.0).hypot(y - px as f32 / 2.0) - d / 2.0 * k;
+            (WHITE, a * (0.5 - out).clamp(0.0, 1.0))
+        })
+    };
+    let mut bmp = image::imageops::blur(&disc(alpha), glow / 3.0 * k);
+    over(&mut bmp, &disc(1.0), 0, 0);
+    bmp
 }
 
 /// The bubble: a sheen up and to the left, a violet rim.
@@ -375,17 +382,31 @@ fn flame(side: f32) -> RgbaImage {
     })
 }
 
-/// The glass's shadow (`drop-shadow(0 6px 16px)`): its outline in the 150 by 250 box, blurred.
-fn glass_shadow() -> RgbaImage {
-    paint(150, 250, |x, y| {
-        // the sides lean in from (22,22)-(32,190) and (98,22)-(88,190), at 1.25x
-        let lean = (y - 27.5) / 210.0 * 12.5;
-        let a = inside(x - 27.5 - lean, 8.0)
-            * inside(122.5 - lean - x, 8.0)
-            * inside(y - 27.5, 8.0)
-            * inside(237.5 - y, 8.0);
+/// The glass's shadow (`drop-shadow(0 6px 16px)`, whose blur is a sigma) at a quarter size with 49 px around it: what
+/// is solid casts it (the outline, the straw and the milk, `level` twentieths full), the clear glass hardly.
+fn glass_shadow(level: u8) -> RgbaImage {
+    let top = 186.0 - 134.0 * f32::from(level) / 20.0;
+    let all = paint(62, 87, |x, y| {
+        // in the template's 120 by 200 drawing
+        let (x, y) = ((x * 4.0 - 49.0) / 1.25, (y * 4.0 - 49.0) / 1.25);
+        let side = (y - 22.0) / 168.0 * 10.0;
+        let edge = (x - 22.0 - side).min(98.0 - side - x).min(y - 22.0).min(190.0 - y);
+        let straw = if y > 44.0 {
+            (y < 178.0).then_some(x - 78.0 + (y - 44.0) * 0.03)
+        } else {
+            (78.0..116.0).contains(&x).then_some(y - 44.0 + (x - 78.0).sqrt() * 5.8)
+        };
+        let solid = edge.abs() < 2.0 || (edge > 0.0 && y > top) || straw.is_some_and(|d| d.abs() < 3.5);
+        let a = if solid {
+            1.0
+        } else if edge > 0.0 {
+            0.09
+        } else {
+            0.0
+        };
         ([0.0; 3], 0.35 * a)
-    })
+    });
+    image::imageops::blur(&all, 4.0)
 }
 
 /// `svg` drawn `w` by `h` (GPUI draws SVGs at twice their size, to be smooth).
@@ -516,27 +537,140 @@ fn inked(pic: &RgbaImage, least: u32) -> RgbaImage {
     image::imageops::crop_imm(pic, mid - half, 0, half * 2, h).to_image()
 }
 
+/// Today's system font, as the SVG renderer finds it, and how far (em) its baseline is under a line's middle. It picks
+/// any weight of San Francisco, which GPUI's own text can't; Segoe UI's 800 and 900 are both its Black, as in Chrome.
+const FACE: (&str, f32) = if cfg!(target_os = "macos") {
+    ("'.SF NS', 'System Font'", 0.378)
+} else {
+    ("'Segoe UI'", 0.414)
+};
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;")
+}
+
+/// How wide `text` is in the banners' heavy type, in em.
+fn wide(text: &str, window: &mut Window) -> f32 {
+    let mut font = gpui::font(".SystemUIFont");
+    font.weight = if cfg!(windows) {
+        gpui::FontWeight::BLACK
+    } else {
+        gpui::FontWeight::BOLD
+    };
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.to_owned().into(), gpui::px(44.), &[run], None);
+    // San Francisco's 800 is this much wider a letter than the 700 GPUI measures
+    let more = if cfg!(target_os = "macos") { 0.011 } else { 0.0 };
+    f32::from(line.width) / 44.0 + more * text.chars().count() as f32
+}
+
+/// A space in that type, em.
+pub(super) const SPACE: f32 = if cfg!(windows) { 0.274 } else { 0.204 };
+
+fn is_emoji(word: &str) -> bool {
+    word.chars()
+        .next()
+        .is_some_and(|c| c >= '\u{2190}' && !c.is_alphanumeric())
+}
+
+/// A banner's words in lines at most `most` em wide, as CSS wraps them: as many on each as fit.
+pub(super) fn lines(text: &str, most: f32, window: &mut Window) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut x = 0.0;
+    for word in text.split_whitespace() {
+        let w = if is_emoji(word) { WIDE } else { wide(word, window) };
+        match lines.last_mut() {
+            Some(line) if x + SPACE + w <= most => {
+                x += SPACE + w;
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => {
+                x = w;
+                lines.push(word.to_owned());
+            }
+        }
+    }
+    lines
+}
+
+/// One line of a banner (`font-weight: 800`, white) at twice 44 px: the words, and its emoji in their boxes.
+fn words(text: &str, window: &mut Window, cx: &mut App) -> Option<Base> {
+    const F: u32 = 88;
+    let f = F as f32;
+    // runs of words between the emoji
+    let mut parts: Vec<(bool, String)> = Vec::new();
+    for word in text.split_whitespace() {
+        match parts.last_mut() {
+            Some((false, held)) if !is_emoji(word) => {
+                held.push(' ');
+                held.push_str(word);
+            }
+            _ => parts.push((is_emoji(word), word.to_owned())),
+        }
+    }
+    let parts: Vec<_> = parts
+        .into_iter()
+        .map(|(pic, t)| (pic, if pic { WIDE * f } else { wide(&t, window) * f }, t))
+        .collect();
+    let gaps = parts.len().saturating_sub(1) as f32 * SPACE * f;
+    let width = parts.iter().map(|p| p.1).sum::<f32>() + gaps;
+    let (w, h) = (width.ceil() as u32, F * 3 / 2);
+    let mut out = RgbaImage::new(w, h);
+    let mut x = 0.0;
+    for (pic, wide, t) in &parts {
+        let mid = x + wide / 2.0;
+        if *pic {
+            if let Some((bmp, em)) = emoji(t, F, window, cx).and_then(|v| v.into_iter().next()) {
+                let bmp = resize(&bmp, bmp.width() * F / em, bmp.height() * F / em, FilterType::Triangle);
+                let (left, top) = (mid - bmp.width() as f32 / 2.0, (h as f32 - bmp.height() as f32) / 2.0);
+                over(&mut out, &bmp, left.round() as i64, top.round() as i64);
+            }
+        } else {
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{h}'><text x='{mid}' y='{}' fill='#fff' \
+                 text-anchor='middle' font-family=\"{}\" font-weight='800' font-size='{F}' letter-spacing='{}' \
+                 font-variation-settings=\"'opsz' 44\">{}</text></svg>",
+                h as f32 / 2.0 + FACE.1 * f,
+                FACE.0,
+                // the font's own tracking at this size, which the SVG renderer leaves out
+                if cfg!(target_os = "macos") { 0.0083 * f } else { 0.0 },
+                escaped(t),
+            );
+            over(&mut out, &svg_bmp(&svg, (w, h), cx)?, 0, 0);
+        }
+        x += wide + SPACE * f;
+    }
+    Some(Base {
+        unit: (f, f),
+        bmp: Rc::new(out),
+    })
+}
+
 /// The stamp at twice 160 px: its words or emoji with a hard drop and a soft shadow (`.mw-stamp i`).
 fn stamp(text: &str, window: &mut Window, cx: &mut App) -> Option<Base> {
     const F: u32 = 320;
     let face = if text.is_ascii() {
-        // yellow, outlined, heavy: today's system font at 900, which on Windows is Segoe UI Black.
-        // shortcut: elsewhere Arial Black squeezed to the width of today's San Francisco Black, which GPUI's SVG
-        // renderer can't pick; draw SF's own glyphs when GPUI can rasterize them
-        let (family, squeeze, baseline) = if cfg!(windows) {
-            ("Segoe UI", 1.0, 914)
-        } else {
-            ("Arial Black", 0.86, 855)
-        };
+        // yellow, outlined, heavy
         let w = F * 2;
         let svg = format!(
-            "<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{F}'>\
-             <g transform='translate({x} 0) scale({squeeze} 1)'><text y='{y}' text-anchor='middle' \
-             font-family='{family}' font-weight='900' font-size='{F}' letter-spacing='-12.8' fill='#ffd23f' \
-             stroke='#1b1b1f' stroke-width='8' stroke-linejoin='round'>{t}</text></g></svg>",
-            x = w / 2,
-            y = F * baseline / 1000,
-            t = text.replace('&', "&amp;").replace('<', "&lt;"),
+            "<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{F}'><text x='{}' y='{}' text-anchor='middle' \
+             font-family=\"{}\" font-weight='900' font-size='{F}' letter-spacing='-12.8' fill='#ffd23f' \
+             stroke='#1b1b1f' stroke-width='8'>{}</text></svg>",
+            // CSS counts the last letter's spacing too, so the letters sit half of it to the right
+            w as f32 / 2.0 + 6.4,
+            F as f32 * (0.5 + FACE.1),
+            FACE.0,
+            escaped(text),
         );
         svg_bmp(&svg, (w, F), cx)?
     } else {
@@ -563,19 +697,17 @@ fn stamp(text: &str, window: &mut Window, cx: &mut App) -> Option<Base> {
         for (x, y, p) in face.enumerate_pixels() {
             let a = (f32::from(p.0[3]) * alpha) as u8;
             // #1b1b1f for the hard one, black for the soft one
-            let c = if alpha < 1.0 {
-                0
-            } else {
-                (27 * u32::from(a) / 255) as u8
+            let c = |c: u32| {
+                if alpha < 1.0 { 0 } else { (c * u32::from(a) / 255) as u8 }
             };
-            s.put_pixel(x + pad, y + pad, image::Rgba([c, c, c, a]));
+            s.put_pixel(x + pad, y + pad, image::Rgba([c(27), c(27), c(31), a]));
         }
         s
     };
     // blurred small and stretched back: cheap, and it's soft anyway
     let soft = shadow(0.4);
     let small = thumbnail(&soft, soft.width() / 8, soft.height() / 8);
-    let small = image::imageops::blur(&small, 3.0);
+    let small = image::imageops::blur(&small, 3.75);
     let soft = resize(&small, soft.width(), soft.height(), FilterType::Triangle);
     let hard = shadow(1.0);
     over(&mut out, &soft, 0, 28);

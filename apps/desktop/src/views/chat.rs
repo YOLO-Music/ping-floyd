@@ -79,6 +79,23 @@ struct RowCtx {
     select: select::Sel,
 }
 
+/// Today's `.messages li.notice`: the last line in the chat, 6px under the last message.
+fn chat_note(note: gpui::SharedString) -> impl IntoElement {
+    div()
+        .id("chat-note")
+        .role(Role::Status)
+        .aria_label(note.clone())
+        .mx(t::S_4)
+        .mt(t::u(6.))
+        .py(t::u(2.))
+        .pl(t::u(10.))
+        .border_l_2()
+        .border_color(gpui::rgba(pal().line_2))
+        .text_color(rgb(pal().muted))
+        .text_size(t::FS_MD)
+        .child(note)
+}
+
 /// The list state for a channel's rows: bottom-aligned, following new messages while at the bottom.
 pub(super) fn new_list() -> ListState {
     let l = ListState::new(0, ListAlignment::Top, px(400.));
@@ -107,7 +124,8 @@ pub(super) fn typing_line(names: &[String]) -> gpui::Stateful<gpui::Div> {
                 // .6 s each way (`alternate`)
                 |d, x| {
                     let x = motion::held_loop(x, Duration::from_millis(1200));
-                    d.opacity(gpui::ease_in_out(1. - (2. * x - 1.).abs()))
+                    // CSS `ease-in-out`
+                    d.opacity(motion::Ease::css(0.42, 0., 0.58, 1.).at(1. - (2. * x - 1.).abs()))
                 },
             );
             // the names stand out; "Several people" is not a name
@@ -399,30 +417,35 @@ impl Shell {
             "Forward to",
             move |s, _, cx| {
                 s.modal_wide = Some(480.);
-                let mut col = div().flex().flex_col().gap_1();
+                // 6px between rows, and the 3px today's `li` adds under its button
+                let mut col = div().flex().flex_col().gap(u(9.));
                 for (i, c) in s.chat.channels.iter().enumerate() {
                     let (src, channel) = (src.clone(), c.name.clone());
-                    col = col.child(pick_row(("fwd-ch", i), format!("# {}", c.name)).on_click(cx.listener(
-                        move |s, _, w, cx| {
-                            s.send_command(Command::Forward {
-                                channel: channel.clone(),
-                                src: src.clone(),
-                            });
-                            s.close_modal(w, cx);
-                        },
-                    )));
+                    col = col.child(
+                        card_row(("fwd-ch", i), format!("#{}", c.name))
+                            .child(format!("#{}", c.name))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.send_command(Command::Forward {
+                                    channel: channel.clone(),
+                                    src: src.clone(),
+                                });
+                                s.close_modal(w, cx);
+                            })),
+                    );
                 }
                 for (i, d) in s.chat.dms.iter().filter(|d| !d.gone).enumerate() {
                     let (src, to) = (src.clone(), d.with.clone());
-                    col = col.child(pick_row(("fwd-dm", i), format!("@ {}", d.name)).on_click(cx.listener(
-                        move |s, _, w, cx| {
-                            s.send_command(Command::ForwardDm {
-                                to: to.clone(),
-                                src: src.clone(),
-                            });
-                            s.close_modal(w, cx);
-                        },
-                    )));
+                    col = col.child(
+                        card_row(("fwd-dm", i), format!("@{}", d.name))
+                            .child(format!("@{}", d.name))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.send_command(Command::ForwardDm {
+                                    to: to.clone(),
+                                    src: src.clone(),
+                                });
+                                s.close_modal(w, cx);
+                            })),
+                    );
                 }
                 col.into_any_element()
             },
@@ -566,12 +589,32 @@ impl Shell {
                 .map(|(k, e, _)| (k.clone(), e.clone())),
             select: self.chat_fx.select.clone(),
         });
-        let messages = list(self.list.clone(), move |i, w, cx| render_row(&ctx, i, w, cx))
-            .size_full()
-            .pt(t::S_2)
-            .pb(t::S_4)
-            .when_some(self.chat_font(), gpui::Styled::font_family)
-            .into_any_element();
+        // a scrollbar that stays takes room beside the rows, once there is more than the list shows
+        let room = crate::widgets::gutter(cx);
+        let more = |l: &gpui::ListState| l.max_offset_for_scrollbar().y > px(0.);
+        let (over, list_state, this) = (more(&self.list), self.list.clone(), cx.weak_entity());
+        let (note, count) = (self.chat_note.clone(), self.rows.len());
+        let messages = list(self.list.clone(), move |i, w, cx| {
+            let mut row = render_row(&ctx, i, w, cx);
+            if let Some(note) = note.clone().filter(|_| i + 1 == count) {
+                row = div().child(row).child(chat_note(note)).into_any_element();
+            }
+            if room == 0. {
+                return row;
+            }
+            let (list_state, this) = (list_state.clone(), this.clone());
+            // after this draw, not on a next frame: that would ask for frames for ever
+            w.defer(cx, move |_, cx| {
+                if more(&list_state) != over {
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                }
+            });
+            div().pr(px(if over { room } else { 0. })).child(row).into_any_element()
+        })
+        .size_full()
+        .pt(t::S_2)
+        .pb(t::S_4)
+        .into_any_element();
         let messages = crate::widgets::scroll_list("chat-bar", &self.list, messages);
         let (chat, channel, scroll) = (self.chat.clone(), self.channel, self.list.clone());
         let place = move |key: &str| {
@@ -598,25 +641,10 @@ impl Shell {
                 .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| s.message_key(e, w, cx)))
                 .flex_1()
                 .min_h(px(0.))
+                // on a parent of the list: its own text style never reaches its rows
+                .when_some(self.chat_font(), gpui::Styled::font_family)
                 .child(messages),
         );
-        // today's `.messages li.notice`
-        area = area.children(self.chat_note.clone().map(|note| {
-            div()
-                .id("chat-note")
-                .role(Role::Status)
-                .aria_label(note.clone())
-                .flex_none()
-                .mx(t::S_4)
-                .my(t::u(6.))
-                .py(t::u(2.))
-                .pl(t::u(10.))
-                .border_l_2()
-                .border_color(gpui::rgba(pal().line_2))
-                .text_color(rgb(pal().muted))
-                .text_size(t::FS_MD)
-                .child(note)
-        }));
         let typing = self.chat.channels.get(self.channel).map_or(&[][..], |c| &c.typing);
         if !typing.is_empty() {
             area = area.child(
@@ -908,21 +936,6 @@ fn drop_overlay(channel: &str) -> gpui::Div {
         .text_size(u(18.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(format!("Drop to send it in #{channel}"))
-}
-
-/// A row to pick in a dialog's list.
-fn pick_row(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .focusable()
-        .tab_stop(true)
-        .px_2()
-        .py_1()
-        .rounded(gpui::rems(4. / 16.))
-        .hover(|s| s.bg(rgb(pal().row)))
-        .child(label)
 }
 
 impl Shell {

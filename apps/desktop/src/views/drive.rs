@@ -70,6 +70,13 @@ pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
                 send(win, mouse_up(at, button, mods, n), cx)?;
             }
         }
+        // {"do":"resize","to":[800,700]}: the window's size, for a narrow one
+        "resize" => {
+            let to = pair(&st["to"]).ok_or("resize needs `to`: [w, h]")?;
+            window(st, cx)?
+                .update(cx, |_, w, _| w.resize(gpui::size(to.x, to.y)))
+                .map_err(|e| e.to_string())?;
+        }
         "hover" => {
             let (win, at) = find(st, Need::Input, cx).await?;
             send(win, mouse_move(at, None, mods), cx)?;
@@ -127,6 +134,8 @@ pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
             }
         }
         "shot" => shot(st, cx).await?,
+        // holds the motion clock before the step that starts the motion, so `frames` counts from its start
+        "hold" => hold(cx),
         "frames" => motion_frames(st, cx).await?,
         "fx" => fx(st, cx).await?,
         // a share with no media peer: {"who":"Robin"} (none: yours), {"watch":false}: its Watch card
@@ -137,6 +146,15 @@ pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
                 s.test_share(st["who"].as_str(), st["watch"].as_bool().unwrap_or(true), cx)
             })
             .map_err(|e| e.to_string())??,
+        // speaking lights with no media: {"who":["Jo"]} ([] puts them out)
+        "speak" => window(st, cx)?
+            .downcast::<Shell>()
+            .ok_or("the call shows in the main window")?
+            .update(cx, |s, _, cx| {
+                let who = st["who"].as_array().into_iter().flatten();
+                s.test_speak(&who.filter_map(Value::as_str).collect::<Vec<_>>(), cx);
+            })
+            .map_err(|e| e.to_string())?,
         other => return Err(format!("unknown step {other}")),
     }
     pause(cx, 100).await; // let what it set off land before the next step

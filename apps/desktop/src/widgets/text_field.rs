@@ -79,6 +79,7 @@ pub struct TextInput {
     tall: bool,
     compact: bool,
     search: bool,
+    labelled: bool,
     /// The focus ring touches the box.
     flush: bool,
     /// A secret field's focus, blur and window-activation listeners, made on its first render (they need the window).
@@ -107,6 +108,7 @@ impl TextInput {
             tall: false,
             compact: false,
             search: false,
+            labelled: false,
             flush: false,
             secure_watch: Vec::new(),
             secure_on: false,
@@ -148,6 +150,18 @@ impl TextInput {
     pub fn compact(mut self) -> Self {
         self.compact = true;
         self
+    }
+
+    /// A field inside a small-capitals label (today's `.event-form`, `#room-form`): it takes the label's small semibold.
+    #[must_use]
+    pub fn labelled(mut self) -> Self {
+        self.labelled = true;
+        self
+    }
+
+    /// [`Self::labelled`] on or off: a field two forms share (the join screen's, and the dialog over the room).
+    pub fn set_labelled(&mut self, on: bool) {
+        self.labelled = on;
     }
 
     /// Today's `.search-field`: the magnifier inside a taller, rounder box.
@@ -660,7 +674,8 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), rgb(crate::palette::current().muted).into())
+            // Chrome's own placeholder grey: today's fields set none
+            (input.placeholder.clone(), rgb(0x75_75_75).into())
         } else {
             (
                 if input.secret {
@@ -890,6 +905,10 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .line_height(gpui::rems(22. / 16.))
             .text_size(gpui::rems(15. / 16.))
+            .when(self.labelled, |d| {
+                d.text_size(crate::widgets::tokens::FS_SM)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+            })
             .child(
                 div()
                     .relative()
@@ -898,8 +917,16 @@ impl Render for TextInput {
                         div()
                             // rems: the text scales with the zoom, so must its box (#1194)
                             // today's `input`: 10 px around one line
-                            .h(gpui::rems(if self.compact { 37. } else { 41. } / 16.))
-                            .rounded(gpui::rems(if self.tall { 8. } else { 4. } / 16.))
+                            .h(gpui::rems(
+                                if self.labelled {
+                                    36.
+                                } else if self.compact {
+                                    37.
+                                } else {
+                                    41.
+                                } / 16.,
+                            ))
+                            .rounded(gpui::rems(if self.tall && !self.labelled { 8. } else { 4. } / 16.))
                             .w_full()
                             .px(gpui::rems(if self.tall { 10. } else { 8. } / 16.))
                             .flex()
@@ -926,12 +953,38 @@ impl Render for TextInput {
                                             .top(gpui::rems(10. / 16.)),
                                     )
                             })
-                            .child(TextElement { input: cx.entity() }),
+                            .child(TextElement { input: cx.entity() })
+                            // Chrome's `type=search` clear button: the pointer's only, as there
+                            .when(self.search && !self.content.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .id("search-clear")
+                                        .role(gpui::Role::Button)
+                                        .aria_label("Clear search")
+                                        .debug_selector(|| "search-clear".into())
+                                        .flex_none()
+                                        .ml(gpui::rems(4. / 16.))
+                                        .cursor_pointer()
+                                        .child(crate::widgets::icon("x", 16., rgb(p.text)))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|s, _, w, cx| {
+                                                cx.stop_propagation();
+                                                w.prevent_default();
+                                                s.set_value("", w, cx);
+                                            }),
+                                        ),
+                                )
+                            }),
                     )
                     // `:focus-visible` (a text field has it however it was focused): 2 px, 2 px off the box
                     .children(self.focus_handle.is_focused(window).then(|| {
                         let off = if self.flush { 2. } else { 4. };
-                        let radius = if self.search || self.tall { 8. } else { 4. };
+                        let radius = if self.search || (self.tall && !self.labelled) {
+                            8.
+                        } else {
+                            4.
+                        };
                         let out = gpui::rems(-off / 16.);
                         div()
                             .debug_selector(|| "field-ring".into())

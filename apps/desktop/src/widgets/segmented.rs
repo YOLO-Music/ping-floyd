@@ -17,11 +17,15 @@ pub fn segment(
     on: bool,
     h: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    let label = label.into();
+    super::found::also(|| label.to_string());
     face(id, label, on).on_click(h)
 }
 
 /// A segment that can't be picked now: dimmed, with no click. Why is the caller's to say beside the row.
 pub fn segment_off(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, on: bool) -> impl IntoElement {
+    let label = label.into();
+    super::found::also(|| label.to_string());
     face(id, label, on)
         .aria_disabled(true)
         .opacity(t::DISABLED)
@@ -36,7 +40,8 @@ pub fn seg_track() -> gpui::Div {
         .flex_wrap()
         .self_start() // `inline-flex`: as wide as its choices
         .gap(t::u(2.))
-        .p(t::u(2.))
+        // today's 2 px: its line is an inset shadow, ours a border that takes one of them
+        .p(t::u(1.))
         .rounded(t::R_SM)
         .bg(rgb(p.well))
         .border_1()

@@ -49,7 +49,7 @@ impl Render for Shell {
             window.set_window_title(&title);
             self.title = title;
         }
-        let dialog = self.render_dialog(cx);
+        let dialog = self.render_dialog(window, cx);
         let in_room = screen(&self.room.phase, self.entered) == Screen::Room;
         if in_room {
             self.phone_frame(window);
@@ -115,11 +115,20 @@ impl Render for Shell {
             // any input ends auto idle
             .capture_key_down(cx.listener(|s, e, w, cx| {
                 s.people_input();
+                if !s.message.focus_handle(cx).contains_focused(w, cx)
+                    && !s.edit.focus_handle(cx).contains_focused(w, cx)
+                {
+                    s.by_pointer = false;
+                }
                 let typing = s.typing(w, cx);
                 s.ptt_down(e, typing);
             }))
             .capture_key_up(cx.listener(|s, e, _, cx| s.ptt_up(e, cx)))
-            .capture_any_mouse_down(cx.listener(|s, _, _, _| s.people_input()))
+            .capture_any_mouse_down(cx.listener(|s, _, _, cx| {
+                s.people_input();
+                s.by_pointer = true;
+                cx.notify();
+            }))
             .flex()
             .flex_col()
             .child(super::anim::cover(covered))

@@ -12,22 +12,30 @@ use super::motion::Pressed;
 /// The button a menu asked for at `at` was clicked on, if it was one: the menu hangs off it, not off the pointer.
 pub fn by_button_at(at: Point<Pixels>, cx: &App) -> Option<ByButton> {
     let button = cx.try_global::<Pressed>().and_then(|p| p.0)?.1;
-    button.dilate(px(1.)).contains(&at).then(|| ByButton {
-        button,
-        over: Rc::default(),
-    })
+    button
+        .dilate(px(1.))
+        .contains(&at)
+        .then(|| ByButton::of(Rc::new(Cell::new(button))))
 }
 
 /// A menu under its button (over it when only that side has the room), left edges together, 4 px off, as today's
 /// `uiPopover`: placed by the height it really lays out to.
 #[derive(Clone)]
 pub struct ByButton {
-    button: Bounds<Pixels>,
+    button: Rc<Cell<Bounds<Pixels>>>,
     /// The side, taken as it first shows: a submenu makes it taller without moving it across.
     over: Rc<Cell<Option<bool>>>,
 }
 
 impl ByButton {
+    /// `button`: where it is, kept up by whoever draws it.
+    pub fn of(button: Rc<Cell<Bounds<Pixels>>>) -> Self {
+        Self {
+            button,
+            over: Rc::default(),
+        }
+    }
+
     /// `menu`, hung off the button.
     pub fn hang(&self, menu: impl IntoElement) -> Hung {
         Hung {
@@ -83,7 +91,7 @@ impl Element for Hung {
             .layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
         let view = window.viewport_size();
         let gap = px(4. * f32::from(window.rem_size()) / 16.);
-        let b = self.by.button;
+        let b = self.by.button.get();
         let (at, over) = by_button(b, size.height, view.height, gap);
         let over = self.by.over.get().unwrap_or(over);
         self.by.over.set(Some(over));

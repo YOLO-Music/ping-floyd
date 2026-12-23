@@ -9,7 +9,7 @@ use gpui::{
 use pf_core::AccountCommand;
 
 use super::join::{error_line, field};
-use super::settings::card;
+use super::settings::dialog_card;
 use super::{Shell, button, pal, quiet};
 use crate::widgets::TextInput;
 use crate::widgets::button::{danger, discord, link, spinner};
@@ -561,17 +561,21 @@ impl Shell {
         let u = &self.acct_ui;
         let no_pass = s.pass == Some(false);
         let t = this.clone();
-        let mut col = div().flex().flex_col().gap_3().child(card("Signed in").child(row(
-            &s.user,
-            "Your settings sync to this account",
-            quiet("acct-sign-out", "Sign out").on_click(move |_, _, cx| {
-                t.update(cx, |s, cx| {
-                    s.acct.send(AccountCommand::SignOut { everywhere: false });
-                    cx.notify();
-                })
-                .ok();
-            }),
-        )));
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(dialog_card("Signed in").child(row(
+                &s.user,
+                "Your settings sync to this account",
+                quiet("acct-sign-out", "Sign out").on_click(move |_, _, cx| {
+                    t.update(cx, |s, cx| {
+                        s.acct.send(AccountCommand::SignOut { everywhere: false });
+                        cx.notify();
+                    })
+                    .ok();
+                }),
+            )));
         if self.acct.vm.discord_on || s.discord {
             let t = this.clone();
             let status = if !s.discord {
@@ -599,7 +603,7 @@ impl Shell {
                     .ok();
                 });
             }
-            col = col.child(card("Discord").child(row("Sign in with Discord", status, b)));
+            col = col.child(dialog_card("Discord").child(row("Sign in with Discord", status, b)));
         }
         // the synced secrets' key
         if s.keyless && s.pass.is_some() {
@@ -616,7 +620,7 @@ impl Shell {
                 )
             };
             col = col.child(
-                card("Protect saved room passwords")
+                dialog_card("Protect saved room passwords")
                     .child(note(note_text))
                     .child(acct_field(label, &u.phrase))
                     .child(
@@ -640,8 +644,11 @@ impl Shell {
                     ),
             );
         }
-        col = col.children(self.server_access(this).map(|list| card("Server access").child(list)));
-        let mut devices = card("Devices");
+        col = col.children(
+            self.server_access(this)
+                .map(|list| dialog_card("Server access").child(list)),
+        );
+        let mut devices = dialog_card("Devices");
         for (i, d) in s.devices.iter().enumerate() {
             let (t, id, current) = (this.clone(), d.id.clone(), d.current);
             let when = if current {
@@ -681,7 +688,7 @@ impl Shell {
         // the password and the recovery code
         let (t1, t2) = (this.clone(), this.clone());
         col.child(
-            card(if no_pass {
+            dialog_card(if no_pass {
                 "Set a password"
             } else {
                 "Password and recovery code"
@@ -794,6 +801,7 @@ impl Shell {
 
 /// `.us-row`: the words shrink, the button stays on the right.
 fn row(label: &str, help: &str, control: impl gpui::IntoElement) -> gpui::Div {
+    crate::widgets::found::note(label, help);
     div()
         .flex()
         .items_center()

@@ -2,6 +2,8 @@
 //! same window; a search hit names a section and the control in it.
 #![allow(missing_docs)] // each variant is its own label (see `label`)
 
+use crate::widgets::found::Row;
+
 /// A group in the section list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
@@ -124,122 +126,28 @@ impl Section {
         }
     }
 
+    /// One card with no row of its own to land on: a hit lands on the card.
+    #[must_use]
+    pub fn whole_card(self) -> bool {
+        !matches!(
+            self,
+            Self::Profile
+                | Self::Voice
+                | Self::Appearance
+                | Self::App
+                | Self::Room
+                | Self::Channels
+                | Self::Who
+                | Self::Danger
+        )
+    }
+
     /// Only a room's admins see it.
     #[must_use]
     pub fn admin_only(self) -> bool {
         matches!(self.group(), Group::Room | Group::People)
     }
 }
-
-/// A control a search can find: the section it is in, its name and other words for it.
-pub struct Entry {
-    pub section: Section,
-    pub control: &'static str,
-    pub words: &'static str,
-}
-
-const fn e(section: Section, control: &'static str, words: &'static str) -> Entry {
-    Entry {
-        section,
-        control,
-        words,
-    }
-}
-
-/// Every control, in section order.
-pub const ENTRIES: [Entry; 39] = [
-    e(
-        Section::Profile,
-        "Edit profile",
-        "picture avatar name color font about me chat font",
-    ),
-    e(Section::Profile, "Name", "rename what friends see"),
-    e(
-        Section::Profile,
-        "Status",
-        "online idle do not disturb invisible custom",
-    ),
-    e(Section::Profile, "Show the DAW you're in", "reaper activity recording"),
-    e(
-        Section::Account,
-        "Sign in with Discord",
-        "account sign out signed in guest",
-    ),
-    e(Section::Account, "Sign out", "account log out"),
-    e(
-        Section::Notifications,
-        "Notification settings",
-        "bell mute alerts do not disturb desktop badge taskbar jam songs takes direct messages",
-    ),
-    e(
-        Section::Sounds,
-        "Sounds",
-        "message ping join leave soundboard custom file",
-    ),
-    e(
-        Section::Keybinds,
-        "Keyboard shortcuts",
-        "hotkeys push-to-talk midi pedal",
-    ),
-    e(
-        Section::Voice,
-        "Audio quality",
-        "mixer output voice buffer max everything instruments send",
-    ),
-    e(
-        Section::Voice,
-        "In-game overlay",
-        "game corner hotkey mute deafen voice",
-    ),
-    e(Section::Jam, "Default track height", "songs size"),
-    e(
-        Section::Appearance,
-        "Theme",
-        "dark light slate midnight aubergine blurple high contrast follow system colour",
-    ),
-    e(
-        Section::Appearance,
-        "Accent colour",
-        "color swatch picker buttons links focus",
-    ),
-    e(Section::Appearance, "Zoom", "size scale bigger smaller text ctrl"),
-    e(Section::App, "Close button quits the app", "tray x hide minimise"),
-    e(Section::App, "Start with the computer", "startup login boot tray"),
-    e(Section::App, "Show in menu bar", "mac tray"),
-    e(Section::App, "Show Dock icon", "mac"),
-    e(Section::App, "Version", "update release what's new"),
-    e(Section::Room, "Room name", "rename display title address"),
-    e(Section::Room, "Room picture", "icon image logo avatar rail"),
-    e(Section::Channels, "Text channels", "add delete topic"),
-    e(Section::Channels, "Babytalk", "baby talk"),
-    e(Section::VoiceChannels, "Voice channels", "add delete"),
-    e(Section::Emoji, "Add room emoji", "picture png gif custom name"),
-    e(Section::Stickers, "Add a sticker", "picture webp gif custom"),
-    e(
-        Section::Magic,
-        "Magic words",
-        "animation sound word phrase custom built in",
-    ),
-    e(
-        Section::Storage,
-        "Google Drive",
-        "link unlink jam audio takes kept files storage account",
-    ),
-    e(Section::People, "Admins", "make admin remove"),
-    e(Section::People, "Kick", "remove someone"),
-    e(Section::People, "Ban", "banned address"),
-    e(Section::Who, "Anyone can join without a password", "open room public"),
-    e(
-        Section::Who,
-        "People with access",
-        "remembered revoke grants remove everyone's",
-    ),
-    e(Section::Who, "Who can invite", "members admins"),
-    e(Section::Password, "Room password", "change remove confirm invite only"),
-    e(Section::Bans, "Unban everyone", "banned join again"),
-    e(Section::Danger, "Leave this room", "invite"),
-    e(Section::Danger, "Delete room", "remove forever"),
-];
 
 /// The sections to list, in groups; the room's only for an admin, and Mac's switches only there.
 #[must_use]
@@ -257,43 +165,89 @@ pub fn sections(admin: bool) -> Vec<(Group, Vec<Section>)> {
         .collect()
 }
 
-/// The controls matching every word of `q`, for an admin or not.
+/// A search hit: a row, or a whole section (today's `searchSettings`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub section: Section,
+    /// The row's name, or the section's.
+    pub label: String,
+    pub row: bool,
+    /// What the page scrolls to; `None`: the section's top.
+    pub spot: Option<&'static str>,
+}
+
+/// Each word of `q` in a section's name, in a row's name and help, or, for a section with no row that has them all, in
+/// anything it says.
 #[must_use]
-pub fn search(q: &str, admin: bool) -> Vec<&'static Entry> {
+pub fn search(q: &str, sections: &[(Section, Vec<Row>)]) -> Vec<Hit> {
     let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
     if words.is_empty() {
         return vec![];
     }
-    ENTRIES
-        .iter()
-        .filter(|e| admin || !e.section.admin_only())
-        .filter(|e| cfg!(target_os = "macos") || !(e.section == Section::App && e.control.starts_with("Show")))
-        .filter(|e| {
-            let hay = format!("{} {}", e.control, e.words).to_lowercase();
-            words.iter().all(|w| hay.contains(w.as_str()))
-        })
-        .collect()
+    let has = |text: &str| {
+        let text = text.to_lowercase();
+        words.iter().all(|w| text.contains(w.as_str()))
+    };
+    let mut hits = Vec::new();
+    for (section, rows) in sections {
+        let (section, title) = (*section, section.label());
+        let whole = section.whole_card().then_some(title);
+        let found: Vec<&Row> = rows
+            .iter()
+            .filter(|r| has(&format!("{} {}", r.label, r.help)))
+            .collect();
+        let all = || {
+            rows.iter()
+                .fold(title.to_owned(), |t, r| format!("{t} {} {}", r.label, r.help))
+        };
+        if has(title) || (found.is_empty() && has(&all())) {
+            hits.push(Hit {
+                section,
+                label: title.to_owned(),
+                row: false,
+                spot: whole,
+            });
+        }
+        hits.extend(found.into_iter().map(|r| Hit {
+            section,
+            label: r.label.clone(),
+            row: true,
+            spot: r.spot.or(whole),
+        }));
+    }
+    hits
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_member_sees_no_room_sections_or_hits() {
-        assert!(sections(false).iter().all(|(g, _)| *g != Group::Room));
-        assert!(sections(true).iter().any(|(g, _)| *g == Group::Room));
-        assert!(search("password", false).is_empty());
-        assert_eq!(search("password", true).len(), 2);
+    fn row(label: &str, help: &str) -> Row {
+        Row {
+            label: label.into(),
+            help: help.into(),
+            spot: None,
+        }
     }
 
     #[test]
-    fn search_matches_every_word_and_says_nothing_found_with_none() {
-        let hits = search("dark mode", true);
-        assert!(hits.is_empty());
-        let t = search("colour theme", false);
-        assert_eq!(t.iter().map(|h| h.control).collect::<Vec<_>>(), ["Theme"]);
-        assert!(search("   ", true).is_empty());
-        assert!(search("zzz", true).is_empty());
+    fn a_member_sees_no_room_sections() {
+        assert!(sections(false).iter().all(|(g, _)| *g != Group::Room));
+        assert!(sections(true).iter().any(|(g, _)| *g == Group::Room));
+    }
+
+    #[test]
+    fn search_finds_rows_by_name_and_help_and_sections_by_name() {
+        let all = [
+            (Section::Sounds, vec![row("Join and leave", "A blip")]),
+            (Section::Voice, vec![row("Audio quality", "What you send friends")]),
+        ];
+        let labels = |q| search(q, &all).into_iter().map(|h| h.label).collect::<Vec<_>>();
+        assert_eq!(labels("sounds"), ["Sounds"]);
+        assert_eq!(labels("send friends"), ["Audio quality"]);
+        // words from two places of one section: the section
+        assert_eq!(labels("sounds blip"), ["Sounds"]);
+        assert_eq!(labels("   "), [""; 0]);
+        assert_eq!(labels("zzz"), [""; 0]);
     }
 }

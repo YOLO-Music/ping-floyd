@@ -5,13 +5,28 @@ use super::a11y::{Reveal, Revealing};
 use gpui::{
     AnyElement, App, Axis, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
     InspectorElementId, IntoElement, LayoutId, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollHandle, StatefulInteractiveElement, Window, fill, point, px, rgba, size,
+    Pixels, Point, Rems, ScrollHandle, StatefulInteractiveElement, Styled, Window, fill, point, px, rgba, size,
 };
 
 /// The track along the edge (its thumb alone takes the mouse), the thumb drawn in it, and the shortest a thumb gets.
 const STRIP: f32 = 10.;
 const THUMB: f32 = 6.;
 const MIN_THUMB: f32 = 28.;
+
+/// The room today's page leaves beside a list that overflows, when its scrollbar is one that stays: the Mac's own
+/// ("Show scroll bars: Always", 15 px) or Windows' styled one (10 px, always).
+#[must_use]
+pub fn gutter(cx: &App) -> f32 {
+    match () {
+        () if cfg!(windows) => STRIP,
+        () if cfg!(target_os = "macos") && !cx.should_auto_hide_scrollbars() => CLASSIC,
+        () => 0.,
+    }
+}
+
+/// The Mac's classic scrollbar: its track, and the thumb in it.
+const CLASSIC: f32 = 15.;
+const CLASSIC_THUMB: f32 = 8.;
 
 /// Marks a scrolling element that has no [`scroll`] around it, the same way for a script
 /// (`.accessibility_id(SCROLLS)`, on an element with a role).
@@ -22,16 +37,32 @@ pub fn scroll<E>(key: impl Into<ElementId>, el: E) -> Scrollbar
 where
     E: StatefulInteractiveElement + IntoElement + 'static,
 {
-    let build = move |h: ScrollHandle| {
-        let shown = h.clone();
-        el.track_scroll(&h)
-            .on_action(move |_: &Reveal, window, cx| {
-                reveal(&shown, window, cx);
-                cx.propagate(); // and any scroll around this one
-            })
-            .into_any_element()
+    Scrollbar::new(key, Box::new(move |h, _| tracked(el, &h)), None)
+}
+
+/// [`scroll`] for a list `pad` in from its sides: while it overflows, a scrollbar that stays gets its own room beside
+/// the rows ([`gutter`]), as a page's does.
+pub fn scroll_beside<E>(key: impl Into<ElementId>, pad: Rems, el: E) -> Scrollbar
+where
+    E: StatefulInteractiveElement + Styled + IntoElement + 'static,
+{
+    let build = move |h: ScrollHandle, right: Option<Pixels>| {
+        let el = el.px(pad);
+        tracked(if let Some(w) = right { el.pr(w) } else { el }, &h)
     };
-    Scrollbar::new(key, Box::new(build), None)
+    let mut bar = Scrollbar::new(key, Box::new(build), None);
+    bar.pad = Some(pad);
+    bar
+}
+
+fn tracked(el: impl StatefulInteractiveElement + IntoElement, h: &ScrollHandle) -> AnyElement {
+    let shown = h.clone();
+    el.track_scroll(h)
+        .on_action(move |_: &Reveal, window, cx| {
+            reveal(&shown, window, cx);
+            cx.propagate(); // and any scroll around this one
+        })
+        .into_any_element()
 }
 
 /// Scrolls so the control the keyboard moved to (its [`Revealing`] place) shows, with a little room around it.
@@ -54,6 +85,10 @@ fn reveal(handle: &ScrollHandle, window: &mut Window, cx: &mut App) {
     }
 }
 
+fn classic(cx: &App) -> bool {
+    cfg!(target_os = "macos") && !cx.should_auto_hide_scrollbars()
+}
+
 /// How far content must move down (negative: up) for `top..bottom` to show between `from` and `to`; its top wins when
 /// it is taller than the view.
 fn shift(top: f32, bottom: f32, from: f32, to: f32) -> f32 {
@@ -70,13 +105,13 @@ fn shift(top: f32, bottom: f32, from: f32, to: f32) -> f32 {
 /// [`scroll`] for an element that already tracks `handle`.
 pub fn scroll_tracked(key: impl Into<ElementId>, handle: &ScrollHandle, el: impl IntoElement + 'static) -> Scrollbar {
     let el = el.into_any_element();
-    Scrollbar::new(key, Box::new(move |_| el), Some(Scrolled::Handle(handle.clone())))
+    Scrollbar::new(key, Box::new(move |_, _| el), Some(Scrolled::Handle(handle.clone())))
 }
 
 /// [`scroll`] for a `list` element and its state.
 pub fn scroll_list(key: impl Into<ElementId>, list: &ListState, el: impl IntoElement + 'static) -> Scrollbar {
     let el = el.into_any_element();
-    Scrollbar::new(key, Box::new(move |_| el), Some(Scrolled::List(list.clone())))
+    Scrollbar::new(key, Box::new(move |_, _| el), Some(Scrolled::List(list.clone())))
 }
 
 #[derive(Clone)]
@@ -155,7 +190,8 @@ struct State {
     over: bool,
 }
 
-type Build = Box<dyn FnOnce(ScrollHandle) -> AnyElement>;
+/// Given what to track, and the right padding while the scrollbar needs its own room.
+type Build = Box<dyn FnOnce(ScrollHandle, Option<Pixels>) -> AnyElement>;
 
 /// See [`scroll`].
 pub struct Scrollbar {
@@ -163,6 +199,9 @@ pub struct Scrollbar {
     build: Option<Build>,
     child: Option<AnyElement>,
     of: Option<Scrolled>,
+    /// [`scroll_beside`]'s padding, and whether this frame left the scrollbar room.
+    pad: Option<Rems>,
+    beside: bool,
 }
 
 impl Scrollbar {
@@ -179,6 +218,8 @@ impl Scrollbar {
             build: Some(build),
             child: None,
             of,
+            pad: None,
+            beside: false,
         }
     }
 }
@@ -243,7 +284,13 @@ impl Element for Scrollbar {
             _ => state.read(cx).handle.clone(),
         };
         if let Some(build) = self.build.take() {
-            self.child = Some(build(handle.clone()));
+            self.beside = handle.max_offset().y > px(0.); // last frame's: `prepaint` asks for another when it changed
+            let room = Some(gutter(cx)).filter(|w| self.beside && *w > 0.);
+            let right = self
+                .pad
+                .zip(room)
+                .map(|(pad, w)| pad.to_pixels(window.rem_size()) + px(w));
+            self.child = Some(build(handle.clone(), right));
         }
         self.of.get_or_insert(Scrolled::Handle(handle));
         let id = match &mut self.child {
@@ -266,24 +313,22 @@ impl Element for Scrollbar {
             c.prepaint(window, cx);
         }
         let Some(of) = &self.of else { return Vec::new() };
+        if self.pad.is_some() && (of.extent(Axis::Vertical).0 > px(0.)) != self.beside {
+            window.request_animation_frame();
+        }
         let view = of.viewport();
         [Axis::Vertical, Axis::Horizontal]
             .into_iter()
             .filter_map(|axis| {
                 let (max, at) = of.extent(axis);
+                let w = if classic(cx) { CLASSIC } else { STRIP };
                 let (strip, long) = match axis {
                     Axis::Vertical => (
-                        Bounds::new(
-                            point(view.right() - px(STRIP), view.top()),
-                            size(px(STRIP), view.size.height),
-                        ),
+                        Bounds::new(point(view.right() - px(w), view.top()), size(px(w), view.size.height)),
                         view.size.height,
                     ),
                     Axis::Horizontal => (
-                        Bounds::new(
-                            point(view.left(), view.bottom() - px(STRIP)),
-                            size(view.size.width, px(STRIP)),
-                        ),
+                        Bounds::new(point(view.left(), view.bottom() - px(w)), size(view.size.width, px(w))),
                         view.size.width,
                     ),
                 };
@@ -330,19 +375,8 @@ impl Element for Scrollbar {
         for bar in bars.drain(..) {
             let (axis, track, hit, (start, len)) = (bar.axis, bar.track, bar.hit, bar.thumb);
             if shown {
-                let inset = px((STRIP - THUMB) / 2.);
-                let b = track;
-                let shape = match axis {
-                    Axis::Vertical => {
-                        Bounds::new(point(b.left() + inset, b.top() + px(start)), size(px(THUMB), px(len)))
-                    }
-                    Axis::Horizontal => {
-                        Bounds::new(point(b.left() + px(start), b.top() + inset), size(px(len), px(THUMB)))
-                    }
-                };
                 let held = drag.is_some_and(|(a, _)| a == axis) || hit.is_hovered(window);
-                let color = (crate::palette::pal().muted << 8) | if held { 0xe0 } else { 0x90 };
-                window.paint_quad(fill(shape, rgba(color)).corner_radii(px(THUMB / 2.)));
+                paint_bar(axis, track, (start, len), held, window, cx);
             }
             let (s, h, o) = (state.clone(), hit.clone(), of.clone());
             window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
@@ -401,6 +435,41 @@ impl Element for Scrollbar {
             }
         });
     }
+}
+
+/// The thumb, over its track when the Mac shows its own.
+fn paint_bar(axis: Axis, track: Bounds<Pixels>, (start, len): (f32, f32), held: bool, window: &mut Window, cx: &App) {
+    let classic = classic(cx);
+    let (wide, round) = if classic {
+        (CLASSIC, CLASSIC_THUMB)
+    } else {
+        (STRIP, THUMB)
+    };
+    let inset = px((wide - round) / 2.);
+    let b = track;
+    let shape = match axis {
+        Axis::Vertical => Bounds::new(point(b.left() + inset, b.top() + px(start)), size(px(round), px(len))),
+        Axis::Horizontal => Bounds::new(point(b.left() + px(start), b.top() + inset), size(px(len), px(round))),
+    };
+    let color = if classic {
+        // the Mac's own track with its edges, and thumb
+        let light = crate::palette::pal().light();
+        let [back, edge, thumb] = if light {
+            [0xfafa_faff, 0xe8e8_e8ff, if held { 0x7d7d_7dff } else { 0xc1c1_c1ff }]
+        } else {
+            [0x2c2c_2cff, 0x3d3d_3dff, if held { 0x9393_93ff } else { 0x6b6b_6bff }]
+        };
+        window.paint_quad(fill(b, rgba(back)));
+        let side = match axis {
+            Axis::Vertical => size(px(1.), b.size.height),
+            Axis::Horizontal => size(b.size.width, px(1.)),
+        };
+        window.paint_quad(fill(Bounds::new(b.origin, side), rgba(edge)));
+        thumb
+    } else {
+        (crate::palette::pal().muted << 8) | if held { 0xe0 } else { 0x90 }
+    };
+    window.paint_quad(fill(shape, rgba(color)).corner_radii(px(round / 2.)));
 }
 
 #[cfg(test)]

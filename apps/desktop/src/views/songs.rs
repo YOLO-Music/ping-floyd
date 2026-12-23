@@ -273,14 +273,9 @@ impl Shell {
             }))
             .when(bright, |d| {
                 d.font_weight(gpui::FontWeight::BOLD).child(
-                    div()
-                        .absolute()
+                    super::frame::edge_pill(8., 4.)
                         .left(gpui::rems(-8. / 16.))
-                        .top(gpui::rems(10. / 16.))
-                        .w(gpui::rems(4. / 16.))
-                        .h(gpui::rems(8. / 16.))
-                        .rounded_r(gpui::rems(4. / 16.))
-                        .bg(rgb(p.hi_line)),
+                        .top(gpui::rems(10. / 16.)),
                 )
             });
         let name = |text: String| div().flex_1().min_w(px(0.)).truncate().child(text);

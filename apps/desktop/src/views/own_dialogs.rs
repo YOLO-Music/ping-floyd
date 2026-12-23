@@ -10,7 +10,7 @@ use pf_proto::{Ms, Presence};
 use super::Shell;
 use super::people::{NAME_COLORS_LIGHT, avatar, next_midnight, now_ms, styled_name};
 use super::profile::{ST_DND, ST_IDLE, ST_INVISIBLE, ST_ONLINE};
-use super::settings::{beside_picker, card, named, ruled};
+use super::settings::{beside_picker, dialog_card, named, ruled};
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::{face_btn, link};
@@ -218,12 +218,17 @@ impl Shell {
             .child(emoji)
             .child(div().flex_1().min_w(px(0.)).child(self.people_ui.status_text.clone()))
             .child(clear);
-        let edit = link("status-profile", "Edit profile").on_click(cx.listener(|s, _, w, cx| {
-            s.save_custom(cx);
-            s.people_ui.pending = None;
-            s.close_modal(w, cx);
-            s.open_profile(w, cx);
-        }));
+        // today's `button.link`: the dialog's own type, 4 px at the sides
+        let edit = link("status-profile", "Edit profile")
+            .px_1()
+            .text_size(t::FS_BASE)
+            .font_weight(gpui::FontWeight::NORMAL)
+            .on_click(cx.listener(|s, _, w, cx| {
+                s.save_custom(cx);
+                s.people_ui.pending = None;
+                s.close_modal(w, cx);
+                s.open_profile(w, cx);
+            }));
         let popup = self.emoji_popup(Self::status_emoji_chosen, window, cx);
         div()
             .flex()
@@ -236,7 +241,7 @@ impl Shell {
                     .child(line)
                     .child(row("Clear after", custom)),
             )
-            .child(div().flex().justify_end().mt(t::u(12.)).child(edit))
+            .child(div().flex().justify_end().mt(t::u(20.)).child(edit))
             .children(popup)
             .into_any_element()
     }
@@ -516,7 +521,7 @@ impl Shell {
             .min_h(t::u(76.))
             .text_size(t::FS_SM)
             .child(self.people_ui.about.clone());
-        let everyone = card("Everyone sees")
+        let everyone = dialog_card("Everyone sees")
             .child(head)
             .child(div().child(field_name("Name color")).child(swatches))
             .child(
@@ -532,7 +537,8 @@ impl Shell {
                     .text_color(rgb(pal().muted))
                     .child("Everyone in the room sees these."),
             );
-        let you = card("Only for you").child(div().child(field_name("Chat font")).child(self.font_field(true, cx)));
+        let you =
+            dialog_card("Only for you").child(div().child(field_name("Chat font")).child(self.font_field(true, cx)));
         div()
             .flex()
             .flex_col()

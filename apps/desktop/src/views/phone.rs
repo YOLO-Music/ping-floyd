@@ -85,10 +85,10 @@ impl Shell {
             Tab::Voice => self.voice_cards(cx),
             Tab::Jams => self.jams_tab(window, cx),
             Tab::People => div()
-                .px_4()
-                .py_2()
                 .size_full()
-                .child(self.render_members(cx))
+                .flex()
+                .flex_col()
+                .child(self.render_members(t::S_4, cx))
                 .into_any_element(),
         };
         let top = div()

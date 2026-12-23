@@ -26,14 +26,10 @@ pub(super) fn mention_badge(n: u32) -> gpui::Div {
 /// The pill on the rail's edge beside an icon: `v` of its 40 px (unread .2, hover .5, the room you're in 1).
 fn pill(key: usize, v: f32) -> impl IntoElement {
     motion::tween(("rail-pill", key), v, motion::T_1, |v| {
-        div()
-            .absolute()
+        // CSS scales the whole bar, its corners with it
+        super::frame::edge_pill(40. * v, 4. * v)
             .left(t::u(-12.))
             .top(t::u(24. - 20. * v))
-            .w(t::u(4.))
-            .h(t::u(40. * v))
-            .rounded_r(t::R_XS)
-            .bg(rgb(pal().hi_line))
             .into_any_element()
     })
 }
@@ -78,8 +74,11 @@ fn room_dialog(s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) -> AnyEle
     s.modal_wide = Some(400.);
     // today's: a click outside leaves it up
     s.modal_typed = true;
-    s.address
-        .update(cx, |t, _| t.set_placeholder("a room name, or an invite link"));
+    s.address.update(cx, |t, _| {
+        t.set_placeholder("a room name, or an invite link");
+        t.set_labelled(true);
+    });
+    s.password.update(cx, |t, _| t.set_labelled(true));
     if s.invite_code(s.address.read(cx).text()).is_none() {
         s.password.update(cx, |t, _| t.set_placeholder(""));
     }
@@ -485,6 +484,12 @@ impl Shell {
             };
             // a rounded square while pointed at or open; the corner eases there, the picture's with it
             let square = if current || over { 1. } else { 0. };
+            // today's `button:hover { filter: brightness(1.1) }` (a room picture stays as it is)
+            let fill = if over {
+                crate::palette::brightness(color, 1.1)
+            } else {
+                color
+            };
             let icon_btn = motion::tween(("rail-shape", i), square, motion::T_1, move |v| {
                 let round = t::u(24. - 8. * v);
                 div()
@@ -502,7 +507,7 @@ impl Shell {
                     .items_center()
                     // today's `.rail-room.muted .avatar`: the whole face fades
                     .when(muted, |d| d.opacity(0.45))
-                    .bg(rgb(color))
+                    .bg(rgb(fill))
                     .text_color(rgb(pf_core::people::ink_on(color)))
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(
@@ -548,7 +553,8 @@ impl Shell {
         let (t, t0) = (this.clone(), this.clone());
         let plus = self.rail_over == Some(usize::MAX);
         let add = motion::tween("rail-add-shape", if plus { 1. } else { 0. }, motion::T_1, move |v| {
-            let (bg, green, white) = (pal().bg, pal().green_fill, pal().on_accent);
+            let green = crate::palette::brightness(pal().green_fill, 1.1);
+            let (bg, white) = (pal().bg, pal().on_accent);
             div()
                 .id("rail-add")
                 .role(Role::Button)

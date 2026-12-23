@@ -204,7 +204,7 @@ pub fn link(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
             .tab_stop(true)
             .text_color(rgb(pal().link))
             .cursor_pointer()
-            .font_weight(gpui::FontWeight::MEDIUM)
+            .font_weight(crate::widgets::tokens::MEDIUM)
             .hover(gpui::Styled::underline)
             .child(text),
     )
@@ -226,7 +226,7 @@ pub fn nav_item(id: impl Into<gpui::ElementId>, label: &'static str, on: bool) -
         .min_h(t::CTL_MD)
         .px(t::S_2)
         .rounded(t::R_SM)
-        .font_weight(gpui::FontWeight::MEDIUM)
+        .font_weight(crate::widgets::tokens::MEDIUM)
         .text_color(rgb(p.text_2))
         .child(label)
         .hover_ease(move |s| {

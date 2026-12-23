@@ -1,6 +1,5 @@
 //! The quick switcher: every place, found by typing.
 use super::*;
-use crate::widgets::motion::{Enter, Motion as _, T_3};
 use crate::widgets::tokens as t;
 
 impl Shell {
@@ -142,6 +141,7 @@ impl Shell {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // one panel's look: its field, its rows and its hint
     pub(super) fn render_switcher(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let found = self.found(cx);
         let labels: Vec<SharedString> = found
@@ -168,12 +168,13 @@ impl Shell {
                     .aria_position_in_set(i + 1)
                     .aria_size_of_set(found.len())
                     .aria_selected(on)
-                    .px_2()
-                    .h(gpui::rems(32. / 16.))
-                    .gap_2()
+                    .px(t::u(10.))
+                    .py_2()
+                    .min_h(t::u(37.))
+                    .gap(t::u(10.))
                     .flex()
                     .items_center()
-                    .rounded(gpui::rems(6. / 16.))
+                    .rounded(t::R_XS)
                     .when(on, |d| d.bg(gpui::rgba(p.wash_2)))
                     .child(match &f.place {
                         Place::Person(id) => {
@@ -186,13 +187,16 @@ impl Shell {
                             )
                             .into_any_element()
                         }
+                        Place::Room(r) => {
+                            let address = self.saved.rooms.get(*r).map_or("", |r| r.address.as_str());
+                            room_mark(address, self.saved.pic(address)).into_any_element()
+                        }
                         place => crate::widgets::icon(
                             match place {
-                                Place::Room(_) => "link",
                                 Place::Voice(_) => "volume-2",
                                 _ => "hash",
                             },
-                            16.,
+                            18.,
                             rgb(p.muted),
                         )
                         .into_any_element(),
@@ -203,7 +207,7 @@ impl Shell {
                             .font_weight(gpui::FontWeight::BOLD)
                             .child(f.label.clone()),
                     )
-                    .child(div().text_color(rgb(p.muted)).child(f.kind))
+                    .child(div().text_color(rgb(p.muted)).text_size(t::FS_MD).child(f.kind))
                     .on_click(move |_, _, cx| {
                         t1.update(cx, |s, cx| {
                             if let Some(sw) = &mut s.switcher {
@@ -214,7 +218,6 @@ impl Shell {
                         .ok();
                     })
             }));
-        let closing = !self.dialog_open();
         Some(
             div()
                 .id("switcher")
@@ -233,9 +236,31 @@ impl Shell {
                 .bg(rgb(pal().bg))
                 .child(input)
                 .child(results)
-                .enter(Enter::RISE, T_3)
-                .leaving(closing)
+                .child(
+                    div()
+                        .text_size(t::FS_SM)
+                        .text_color(rgb(pal().muted))
+                        .child("↑ ↓ to pick, Enter to go, Esc to close"),
+                )
                 .into_any_element(),
         )
     }
+}
+
+/// A room's mark in a row, as the rail draws it (today's `.avatar.mini`).
+fn room_mark(address: &str, pic: Option<&str>) -> gpui::Div {
+    let color = pf_core::people::color_of(&crate::rooms::room_id(address));
+    let letter = crate::views::rail::rail_icons(&[address.to_string()]).concat();
+    div()
+        .size(t::u(22.))
+        .flex_none()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgb(color))
+        .text_color(rgb(pf_core::people::ink_on(color)))
+        .text_size(t::FS_XS)
+        .font_weight(gpui::FontWeight::BOLD)
+        .child(crate::views::rail::room_face(pic, letter, t::u(11.)))
 }

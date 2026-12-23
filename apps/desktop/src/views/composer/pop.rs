@@ -201,15 +201,26 @@ impl Shell {
                         .flex()
                         .items_center()
                         .children(pic)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(it.label.clone()),
+                        .line_height(u(21.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .map(|d| {
+                            // an emoji suggestion's label is the emoji itself
+                            if it.help.starts_with(':') && !it.label.is_empty() {
+                                d.child(crate::widgets::lettering::emoji(it.label.clone(), 15.))
+                            } else {
+                                d.child(it.label.clone())
+                            }
+                        }),
                 )
-                .child(
-                    div()
-                        .text_size(t::FS_MD)
-                        .text_color(rgb(pal().muted))
-                        .child(it.help.clone()),
-                )
+                // an empty line beside a name would still stretch its row
+                .when(!it.help.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(t::FS_MD)
+                            .text_color(rgb(pal().muted))
+                            .child(it.help.clone()),
+                    )
+                })
                 .on_click(cx.listener(move |s, _, w, cx| s.pick(i, w, cx)))
         });
         Some(

@@ -6,9 +6,11 @@
 // Dependencies: node_modules here or in the main checkout (NODE_MODULES=<dir with node_modules and server/node_modules>).
 // A case: export default { room?(bots, sleep), today?: async (page, sleep) => {}, next?: [smoke steps], shots?: ['a', 'b'] }.
 // page.run(js) evaluates in today's page, page.shot(name) saves today-<name>.png; Next's steps use {"do":"shot","path":"SHOT/<name>.png"}.
+// `saved: [{address, password, t}]`: rooms both apps already have (the rail). bots.join(name, msgs, room) joins another room.
 // A case may give the server more vars: `vars: ['KLIPY_API_KEY:test', 'KLIPY_API:http://127.0.0.1:…/v2']` (a fake it starts itself).
-// A case may give the server more vars: `vars: ['KLIPY_API_KEY:test', 'KLIPY_API:http://127.0.0.1:…/v2']` (a fake it starts itself).
+// Every today-<name>.png has a today-<name>.json: where each text, icon and picture is, for measure.py.
 // Motion: page.frames(name, [0, 80], act) and, after the step that starts it, {"do":"frames","path":"SHOT/<name>","at":[0,80]}.
+// before: { today(page, sleep), next: [steps] } looks at the join screen first, before anyone types in it.
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -50,7 +52,7 @@ for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(130));
 // the room server with today's page on it
 const site = `http://127.0.0.1:${port}`;
 run(process.execPath, [path.join(deps, 'server/node_modules/wrangler/bin/wrangler.js'), 'dev', '--local', '--ip', '127.0.0.1', '--port', `${port}`, '--inspector-port', `${port + 1}`,
-  '--persist-to', path.join(tmp, 'state'), '--assets', process.env.TODAY ?? path.join(deps, 'out/renderer'), '--var', 'JOIN_LIMIT:60', ...(scene.vars ?? []).flatMap((v) => ['--var', v]), ...(scene.vars ?? []).flatMap((v) => ['--var', v])], { cwd: path.join(deps, 'server') }); // where its packages are
+  '--persist-to', path.join(tmp, 'state'), '--assets', process.env.TODAY ?? path.join(deps, 'out/renderer'), '--var', 'JOIN_LIMIT:60', ...(scene.vars ?? []).flatMap((v) => ['--var', v])], { cwd: path.join(deps, 'server') }); // where its packages are
 const up = async (url) => {
   for (let i = 0; i < 200; i++, await sleep(200)) if (await fetch(url, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false)) return;
   throw new Error(`${url} did not start`);
@@ -59,8 +61,8 @@ await up(site);
 
 // three friends: a picture, a colour and font, a status; Robin was first, so is the admin
 const room = 'demo';
-const join = async (name, more = []) => {
-  const c = client(room, { port });
+const join = async (name, more = [], at = room, ip) => { // ip: its own per-address limits
+  const c = client(at, { port, ip });
   await c.join(name, 'pw-side');
   c.welcome = await c.next('welcome', 8000);
   if (!c.welcome) throw new Error(`${name} could not join`);
@@ -111,6 +113,21 @@ const cdp = (method, params = {}) => new Promise((r, j) => {
   ws.addEventListener('message', on);
   ws.send(JSON.stringify({ id: k, method, params }));
 });
+// Next draws at the screen's own density: 1 on a Windows runner, 2 on a Mac
+const density = Number(process.env.SCALE ?? (win ? 1 : 2));
+const scale = (density * zoom) / 100;
+// what shows, and where: each line of text, icon, picture and emoji
+const ITEMS = `const out = [], seen = (e, r) => { const x = r.x + r.width / 2, y = r.y + r.height / 2;
+    if (r.width < 2 || r.height < 2 || x < 0 || y < 0 || x > innerWidth || y > innerHeight || !e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const top = document.elementFromPoint(x, y); return !top || top.contains(e) || e.contains(top) || top.parentElement?.contains(e); };
+  const path = (e) => { const p = []; for (; e && e !== document.body && p.length < 3; e = e.parentElement) p.unshift(e.id ? '#' + e.id : e.localName + [...e.classList].slice(0, 2).map((c) => '.' + c).join('')); return p.join(' '); };
+  const add = (kind, e, r, text) => { if (!seen(e, r)) return; const c = getComputedStyle(e);
+    out.push({ kind, text, at: path(e), x: r.x, y: r.y, w: r.width, h: r.height, size: c.fontSize, weight: c.fontWeight, spacing: c.letterSpacing, color: c.color, family: c.fontFamily.slice(0, 40) }); };
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n; (n = walk.nextNode()); ) { if (!n.data.trim() || /^(SCRIPT|STYLE|TEMPLATE)$/.test(n.parentElement.tagName)) continue;
+    const g = document.createRange(); g.selectNodeContents(n); for (const r of g.getClientRects()) add('text', n.parentElement, r, n.data.trim().slice(0, 40)); }
+  for (const e of $$('svg, img, .avatar, video')) add(e.localName === 'svg' ? 'icon' : 'picture', e, e.getBoundingClientRect(), e.getAttribute('alt') ?? '');
+  return out;`;
 const page = {
   cdp,
   async run(js) {
@@ -122,8 +139,15 @@ const page = {
     for (const t = Date.now(); Date.now() - t < ms; await sleep(100)) if (await page.run(js).catch(() => 0)) return;
     throw new Error(`today's page never had: ${js}`);
   },
+  // the pointer over what `selector` names, so :hover rules apply
+  async hover(selector) {
+    const at = await page.run(`const r = $(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 };`);
+    await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+    await sleep(400);
+  },
   async shot(name) {
     fs.writeFileSync(path.join(out, `today-${name}.png`), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+    fs.writeFileSync(path.join(out, `today-${name}.json`), JSON.stringify({ scale, items: await page.run(ITEMS) }));
   },
   // Next's `frames` step: `act` starts the motion with every animation held, then one picture per ms (today-<name>-<ms>.png).
   // What script timers drive isn't held.
@@ -151,13 +175,14 @@ await robin.send({ t: 'avatar', pic: await page.run(`const c = Object.assign(doc
   g.beginPath(); g.arc(64, 52, 26, 0, 7); g.fill(); g.beginPath(); g.ellipse(64, 122, 44, 36, 0, 0, 7); g.fill();
   return c.toDataURL('image/jpeg');`) });
 // zoom is the page zoom: fewer CSS px at a higher density
-await cdp('Emulation.setDeviceMetricsOverride', { width: Math.round((w * 100) / zoom), height: Math.round((h * 100) / zoom), deviceScaleFactor: (2 * zoom) / 100, mobile: false });
+await cdp('Emulation.setDeviceMetricsOverride', { width: Math.round((w * 100) / zoom), height: Math.round((h * 100) / zoom), deviceScaleFactor: scale, mobile: false });
 await cdp('Page.navigate', { url: site });
 await page.until(`return document.readyState === 'complete' && !!$('#connect-form')`);
-await page.run(`localStorage.signinHinted = '1'; localStorage.name = 'Alex'; ${theme === 'dark' ? '' : `localStorage.theme = '${theme}';`}`);
+await page.run(`localStorage.signinHinted = '1'; localStorage.name = 'Alex'; ${theme === 'dark' ? '' : `localStorage.theme = '${theme}';`} ${scene.saved ? `localStorage.rooms = ${JSON.stringify(JSON.stringify(scene.saved))};` : ''} ${scene.font ? `localStorage.chatFont = '${scene.font}';` : ''}`);
 await cdp('Page.reload');
 await sleep(500);
 await page.until(`return document.readyState === 'complete' && !!$('#connect-form')`);
+if (scene.before?.today) await scene.before.today(page, sleep);
 await page.run(`$('#name').value = 'Alex'; $('#address').value = '${room}'; $('#password').value = 'pw-side'; $('#connect-form').requestSubmit();`);
 await page.until(`return $$('#messages li[data-id]').length > 0`);
 await sleep(700);
@@ -172,10 +197,17 @@ const home = path.join(tmp, 'home');
 const data = path.join(home, win ? 'Ping Floyd Next' : 'Library/Application Support/Ping Floyd Next');
 fs.mkdirSync(data, { recursive: true });
 fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ theme, zoom, signin_hint_off: true }));
+if (scene.saved) fs.writeFileSync(path.join(data, 'rooms.json'), JSON.stringify(scene.saved));
+// a case's chat font (today's localStorage.chatFont)
+if (scene.font) fs.writeFileSync(path.join(data, 'me.json'), JSON.stringify({ chat_font: scene.font }));
 const steps = JSON.stringify([
-  { do: 'tap', label: 'Your name', for: 15000 }, { do: 'type', text: 'Alex' },
+  { do: 'wait', label: 'Your name', for: 15000 },
+  // Next always opens at 1280x800: --size is for both
+  ...(size === '1280x800' ? [] : [{ do: 'resize', to: [w, h] }]),
+  ...(scene.before?.next ?? []),
+  { do: 'tap', label: 'Your name' }, { do: 'type', text: 'Alex' },
   { do: 'tap', label: 'Room' }, { do: 'key', key: win ? 'ctrl-a' : 'cmd-a' }, { do: 'type', text: room },
-  { do: 'tap', label: 'Room password' }, { do: 'type', text: 'pw-side' }, { do: 'key', key: 'enter' },
+  { do: 'tap', label: 'Room password' }, { do: 'key', key: win ? 'ctrl-a' : 'cmd-a' }, { do: 'type', text: 'pw-side' }, { do: 'key', key: 'enter' },
   { do: 'wait', label: 'Messages', for: 15000 }, { do: 'wait', label: 'Messages', at: 4500 },
   ...(scene.next ?? [{ do: 'shot', path: 'SHOT/room.png' }]), { do: 'quit' }
 ]).replaceAll('SHOT/', `${out.replaceAll('\\', '/')}/next-`);

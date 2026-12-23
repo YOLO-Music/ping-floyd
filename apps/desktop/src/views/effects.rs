@@ -361,10 +361,12 @@ impl RoomFx {
     }
 
     /// A style tile's loop (today's `.mw-mini`): `marker` over and over in a `w`×`h` box (page px). Drawn as if the box
-    /// were 2.5 times as big, so the particles fit; asks for frames while it is drawn.
+    /// were 2.5 times as big, so the particles fit; asks for frames while it is drawn. `still` (reduced motion): the bits
+    /// where they are, nothing moving.
     pub(crate) fn mini(
         &mut self,
         marker: &str,
+        still: bool,
         (w, h): (f32, f32),
         window: &mut Window,
         cx: &mut App,
@@ -380,15 +382,22 @@ impl RoomFx {
             mini: K,
         };
         if self.playing.is_empty() {
-            self.magic(marker, false, None); // the sound it names isn't played
+            self.magic(marker, still, None); // the sound it names isn't played
             self.shakes.clear(); // a tile doesn't shake the window
             for p in &mut self.playing {
                 p.life = f32::INFINITY; // until the tiles are stopped
-                p.layer.bits.truncate(8); // today's mini: eight of each
+                if !still {
+                    p.layer.bits.truncate(8); // today's mini: eight of each
+                }
             }
         }
-        let mut draws = self.frame(&view, Instant::now())?;
-        window.request_animation_frame();
+        let now = if still {
+            self.playing.first()?.born + Duration::from_secs(1) // faded in
+        } else {
+            window.request_animation_frame();
+            Instant::now()
+        };
+        let mut draws = self.frame(&view, now)?;
         let z = f32::from(window.rem_size()) / 16.0 / K;
         for d in &mut draws {
             d.zoom(z);
@@ -402,7 +411,11 @@ impl RoomFx {
                     } => self.gallery.picture(art, *w, *rot, *mirror, window, cx),
                     _ => None,
                 };
-                paint::Cmd { draw, picture }
+                paint::Cmd {
+                    draw,
+                    picture,
+                    lines: Vec::new(),
+                }
             })
             .collect();
         Some(paint::element(cmds, z))
@@ -459,7 +472,25 @@ impl RoomFx {
                     }
                     _ => None,
                 };
-                paint::Cmd { draw, picture }
+                let lines = match &draw {
+                    Draw::Banner { text, baby, rattle, .. } => {
+                        art::lines(text, paint::most(*baby, rattle.is_some(), view.w), window)
+                            .iter()
+                            .filter_map(|l| {
+                                self.gallery.picture(
+                                    &scene::Art::Words(l.as_str().into()),
+                                    88.0,
+                                    0.0,
+                                    false,
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .collect()
+                    }
+                    _ => Vec::new(),
+                };
+                paint::Cmd { draw, picture, lines }
             })
             .collect();
         #[cfg(feature = "smoke")]

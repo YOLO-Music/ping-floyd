@@ -211,25 +211,30 @@ impl Shell {
                             .id("find-error")
                             .role(Role::Alert)
                             .aria_label(e.clone())
+                            // today's sits right under the box
+                            .mt(-t::S_2)
                             .text_color(rgb(pal().error))
                             .child(e.clone()),
                     );
                 }
+                // KLIPY's terms: its name under its results (`.powered`)
+                let by = div()
+                    .flex()
+                    .justify_end()
+                    .text_size(t::FS_SM)
+                    .text_color(rgb(pal().muted))
+                    .child("Powered by KLIPY");
                 if g.results.is_empty() {
-                    // a failed More GIFs keeps what was shown; a failed search has nothing else to say
-                    if failed.is_some() {
-                        return col.into_any_element();
-                    }
-                    if own && !g.loading {
-                        return col.into_any_element();
-                    }
-                    let say = match (g.loading, stickers) {
+                    // today's empty `.gif-results` keeps its height; a failed More GIFs keeps what was shown, and a
+                    // failed search has nothing else to say
+                    let say = (failed.is_none() && (g.loading || !own)).then_some(match (g.loading, stickers) {
                         (true, _) => "Looking…",
                         (false, true) => "No stickers found.",
                         (false, false) => "No GIFs found.",
-                    };
+                    });
                     return col
-                        .child(div().text_color(rgb(pal().muted)).child(say))
+                        .child(div().min_h(t::u(120.)).text_color(rgb(pal().muted)).children(say))
+                        .child(by)
                         .into_any_element();
                 }
                 let rich = s.compose.rich.clone();
@@ -287,13 +292,6 @@ impl Shell {
                             }
                         }))
                 });
-                // KLIPY's terms: its name under its results (`.powered`)
-                let by = div()
-                    .flex()
-                    .justify_end()
-                    .text_size(t::FS_SM)
-                    .text_color(rgb(pal().muted))
-                    .child("Powered by KLIPY");
                 col.child(grid).children(more).child(by).into_any_element()
             },
             window,

@@ -1,6 +1,6 @@
 //! Draws `ears`: the quick popover beside a clicked tile or voice row, and the voice part of a person card (the delay
 //! graph, Volume and Mute for me), which #998's card embeds.
-use crate::widgets::motion::Presence;
+use crate::widgets::motion::{Enter, Motion as _, Presence, T_3};
 use crate::widgets::popover::popover;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels,
     Point, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div,
-    point, prelude::FluentBuilder as _, px, rgb,
+    point, px, rgb,
 };
 
 use pf_proto::MemberId;
@@ -22,7 +22,8 @@ use crate::views::people::{avatar, styled_name};
 use crate::widgets::a11y::{FocusRule, focus_ring};
 use crate::widgets::button::{icon_btn, link};
 use crate::widgets::lamp::lamp;
-use crate::widgets::tokens::{FS_MD, FS_SM, FS_XL, u};
+use crate::widgets::tokens::R_LG;
+use crate::widgets::tokens::{FS_BASE, FS_MD, FS_SM, FS_XL, u};
 use crate::widgets::tooltip::tip;
 use crate::widgets::{Slider, icon, slider};
 
@@ -146,16 +147,16 @@ pub fn fader_row(
                     .child(f.value.clone()),
             ),
         )
-        // the hairline meter: what they send, before our fader (the card has none)
-        .when(level_db.is_some(), |d| {
-            d.child(
-                div()
-                    .w(u(120.))
-                    .h(u(2.))
-                    .bg(rgb(pal().row))
-                    .child(div().h_full().w(gpui::relative(level)).bg(rgb(GREEN))),
-            )
-        })
+        // today's `.ears-pop .ear-meter`: what they send, before our fader; the well shows even while silent
+        .child(
+            div()
+                .w(u(120.))
+                .h(u(2.))
+                .rounded(px(1.))
+                .overflow_hidden()
+                .bg(rgb(pal().well))
+                .child(div().h_full().w(gpui::relative(level)).bg(rgb(GREEN))),
+        )
 }
 
 /// The graph's line through `points` (0…1 across and up) in `bb`, `pad` px off its top and bottom.
@@ -310,9 +311,21 @@ fn ears_popover(
             close(CallAction::CloseEars, w, cx);
         },
     )
+    // it comes as today's `dialog.card`, not as a menu
+    .enter(Enter::RISE, T_3)
     // today's `.ears-pop`: a 320 px card with their colour along its top
     .w(gpui::rems(320. / 16.))
-    .child(div().h(u(3.)).bg(rgb(vm.color)))
+    .rounded(R_LG)
+    .bg(rgb(pal().bg))
+    .relative()
+    .child(
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(R_LG)
+            .border_t_3()
+            .border_color(rgb(vm.color)),
+    )
     .child(
         div()
             .px_6()
@@ -365,13 +378,30 @@ fn ears_popover(
         )
         .child(
             link("ears-profile", "View profile")
+                // today's `button.link` keeps the dialog's own type
+                .text_size(FS_BASE)
+                .font_weight(gpui::FontWeight::NORMAL)
                 .aria_label(format!("{}'s profile", vm.name))
                 .on_click(move |_, w, cx| profile(CallAction::OpenProfile(id.clone()), w, cx))
-                .text_size(FS_SM)
                 .track_focus(first),
         );
     body = body.child(rows).child(foot);
-    deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(body)).with_priority(1)
+    // today's `placeEars`: centred below what was clicked, else above it
+    let from = super::ANCHOR.get();
+    let place = if from.size.width > px(0.) {
+        let gap = px(8.);
+        // shortcut: its usual height, not measured; a popover with a graph may be snapped up over its tile
+        let fits = from.bottom() + gap + window.rem_size() * (180. / 16.) <= window.viewport_size().height - gap;
+        let (anchor, y) = if fits {
+            (gpui::Anchor::TopCenter, from.bottom() + gap)
+        } else {
+            (gpui::Anchor::BottomCenter, from.top() - gap)
+        };
+        anchored().anchor(anchor).position(point(from.center().x, y))
+    } else {
+        anchored().position(at)
+    };
+    deferred(place.snap_to_window_with_margin(px(8.)).child(body)).with_priority(1)
 }
 
 /// The quick popover as its own view, so its faders get the window; the shell sets `vm`, `at` and `on` each frame.
@@ -422,7 +452,7 @@ impl Render for EarsPop {
 /// The voice part of a friend's person card, laid out as today's: the delay, its 2-minute graph and the jam tip over the
 /// actions; Ring and their voice's volume (both while they are in voice) among them.
 pub struct CardVoice {
-    pub above: gpui::Div,
+    pub above: Option<gpui::Div>,
     pub ring: Option<gpui::AnyElement>,
     pub volume: Option<gpui::AnyElement>,
 }
@@ -493,5 +523,7 @@ pub fn card_voice(
             )
             .into_any_element()
     });
+    // nothing to show takes no gap
+    let above = (vm.graph.is_some() || vm.jam_tip).then_some(above);
     CardVoice { above, ring, volume }
 }

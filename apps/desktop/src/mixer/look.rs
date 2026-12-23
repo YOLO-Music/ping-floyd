@@ -96,7 +96,7 @@ pub fn glow(c: u32, blur: f32, alpha: f32) -> BoxShadow {
     BoxShadow {
         color: tint(c, if calm() { 0.0 } else { alpha }),
         offset: point(px(0.), px(0.)),
-        blur_radius: px(blur),
+        blur_radius: px(blur / 2.), // GPUI's is the sigma, half of CSS's
         spread_radius: px(0.),
         inset: false,
     }
@@ -108,7 +108,7 @@ pub fn shadow(y: f32, blur: f32, alpha: f32, inset: bool) -> BoxShadow {
     BoxShadow {
         color: tint(0x00_0000, alpha),
         offset: point(px(0.), px(y)),
-        blur_radius: px(blur),
+        blur_radius: px(blur / 2.), // GPUI's is the sigma, half of CSS's
         spread_radius: px(0.),
         inset,
     }

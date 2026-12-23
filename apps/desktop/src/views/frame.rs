@@ -7,7 +7,7 @@ use gpui::{
 use pf_core::Command;
 
 use super::{Shell, pal};
-use crate::palette::{AMBER, RED};
+use crate::palette::{AMBER, RED, brightness};
 use crate::settings_nav::Section;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::face_btn;
@@ -34,21 +34,21 @@ pub(super) fn touch() -> bool {
     TOUCH.get()
 }
 
-/// A sidebar section's caps heading (today's `h2`: 12 px bold muted, margin 16 8 4).
+/// A sidebar section's caps heading (today's `h2`: 12 px bold muted, margin 16 8 4; the sidebar pads the 8, and the
+/// rows' own 1 px margins come after it).
 pub(super) fn heading(text: &'static str) -> gpui::Div {
     div()
         .flex()
         .items_center()
         .gap_1()
-        .px(t::S_2)
         .pt(t::S_4)
-        .pb(t::S_1)
+        .pb(t::u(5.))
         .text_size(t::FS_SM)
         .line_height(gpui::relative(t::LH_TIGHT))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(pal().muted))
         .when(touch(), |d| d.min_h(t::u(44.)))
-        .child(text.to_uppercase())
+        .child(crate::widgets::lettering::spaced(text.to_uppercase(), t::LS_CAPS))
 }
 
 /// Today's `.head-add`: a section heading's +, at its right edge.
@@ -82,9 +82,27 @@ pub(super) fn channel_row(id: impl Into<gpui::ElementId>, on: bool) -> Eased {
         .py(t::u(6.))
         .rounded(t::R_SM)
         .cursor_pointer()
+        .group("channel-row") // its icon and badge brighten with it (`row_icon`)
         .when(touch(), |d| d.min_h(t::u(44.)))
         .when(on, |d| d.bg(rgb(p.row)))
-        .hover_ease(move |s| s.bg(rgb(if on { p.row } else { p.raised })).text_color(rgb(p.text)))
+        // today's `button:hover { filter: brightness(1.1) }` on top of `.channel:hover`
+        .hover_ease(move |s| {
+            let bg = brightness(if on { p.row } else { p.raised }, 1.1);
+            s.bg(rgb(bg)).text_color(rgb(brightness(p.text, 1.1)))
+        })
+}
+
+/// An icon in a [`channel_row`]: today's filter on the hovered row brightens it too.
+pub(super) fn row_icon(name: &'static str, px: f32, color: u32) -> gpui::Svg {
+    icon(name, px, rgb(color)).group_hover("channel-row", move |s| s.text_color(rgb(brightness(color, 1.1))))
+}
+
+/// A pill `h` tall on a panel's left edge, its right corners `r` round (today's 4 px wide ones: GPUI caps a corner at
+/// half the width, so it is the right half of one 8 px wide).
+pub(super) fn edge_pill(h: f32, r: f32) -> gpui::Div {
+    let body = div().absolute().right_0().top_0().w(t::u(8.)).h(t::u(h));
+    let body = body.rounded(t::u(r)).bg(rgb(pal().hi_line));
+    div().absolute().w(t::u(4.)).h(t::u(h)).overflow_hidden().child(body)
 }
 
 /// A red count pill (unread mentions), as today's `.badge`.
@@ -100,6 +118,10 @@ pub(super) fn badge(n: u32) -> gpui::Div {
         .justify_center()
         .bg(rgb(RED))
         .text_color(rgb(pal().on_accent))
+        .group_hover("channel-row", |s| {
+            s.bg(rgb(brightness(RED, 1.1)))
+                .text_color(rgb(brightness(pal().on_accent, 1.1)))
+        })
         .text_size(t::FS_XS)
         .font_weight(gpui::FontWeight::BOLD)
         .child(n.to_string())
@@ -199,9 +221,8 @@ impl Shell {
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
-            .px_2()
             .child(heading("Text channels").children(add))
-            .child(channel_list)
+            .child(div().pb(t::u(1.)).child(channel_list))
             .child(voice_list)
             .child(jams);
         let me_panel = self.render_me_panel(cx);
@@ -215,7 +236,7 @@ impl Shell {
             .text_color(rgb(p.text))
             .child(header)
             .children(self.host_box())
-            .child(crate::widgets::scroll("sidebar-bar", scroll))
+            .child(crate::widgets::scroll_beside("sidebar-bar", t::S_2, scroll))
             .children((!phone).then_some(me_panel))
     }
 
@@ -245,18 +266,11 @@ impl Shell {
             .text_color(rgb(if jam_on || songs_new { p.text } else { p.channel_name() }))
             .when(songs_new && !jam_on, |d| {
                 // today's song rows: bold and bright with the pill at the sidebar's edge
-                d.relative().font_weight(gpui::FontWeight::BOLD).child(
-                    div()
-                        .absolute()
-                        .left(gpui::rems(-8. / 16.))
-                        .top(gpui::rems(12. / 16.))
-                        .w(gpui::rems(4. / 16.))
-                        .h(gpui::rems(8. / 16.))
-                        .rounded_r(gpui::rems(4. / 16.))
-                        .bg(rgb(p.text)),
-                )
+                d.relative()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(edge_pill(8., 4.).left(gpui::rems(-8. / 16.)).top(gpui::rems(12. / 16.)))
             })
-            .child(icon(if jam_on { "arrow-left" } else { "guitar" }, 18., rgb(p.muted)))
+            .child(row_icon(if jam_on { "arrow-left" } else { "guitar" }, 18., p.muted))
             .child(div().flex_1().child(if jam_on { "Back to chat" } else { "Jam room" }))
             .when(song_mentions > 0 && !jam_on, |d| d.child(badge(song_mentions)))
             .on_click(cx.listener(|s, _, window, cx| {
@@ -303,7 +317,7 @@ impl Shell {
             } else {
                 let new = cx.listener(|s, _, _, cx| s.new_song(cx));
                 heading("Jams")
-                    .child(icon("flask-conical", 14., rgb(AMBER)))
+                    .child(icon("flask-conical", 14., rgb(p.amber())))
                     .child(head_add("add-jam", "New song", new))
             })
             .child(jam_row)
@@ -494,8 +508,7 @@ impl Shell {
             .flex()
             .flex_col()
             .bg(rgb(pal().panel))
-            .p_2()
-            .child(self.render_members(cx))
+            .child(self.render_members(t::S_2, cx))
             .enter(Enter::FADE, T_2)
     }
 }

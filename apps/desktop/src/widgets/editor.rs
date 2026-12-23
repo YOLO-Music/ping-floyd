@@ -800,7 +800,7 @@ impl Editor {
         TextRun {
             len: self.placeholder.len(),
             font,
-            color: rgb(pal().muted_2).into(),
+            color: rgb(if pal().light() { pal().muted } else { pal().muted_2 }).into(),
             background_color: None,
             underline: None,
             strikethrough: None,

@@ -73,7 +73,7 @@ fn card_body(name: &str, pic: Option<&str>, shown: Shown, profile: Option<&Profi
         .child(ring)
         .child(
             styled_name(name, profile)
-                .pt(t::S_3) // today's .person-id
+                .pt(t::u(14.)) // today's .person-id: 24 px under the picture
                 .text_size(t::FS_XL)
                 .line_height(gpui::relative(t::LH_TIGHT))
                 .font_weight(gpui::FontWeight::BOLD),
@@ -584,19 +584,24 @@ impl Shell {
             let tone = people::Tone::Plain;
             chip_vms.insert(at, people::Chip { text, tone });
         }
-        let chip_row = chip_vms.into_iter().map(chip);
+        let chip_row = (!chip_vms.is_empty()).then(|| {
+            let chips = chip_vms.into_iter().map(chip);
+            div().flex().flex_wrap().gap_1().mt(t::S_1).children(chips)
+        });
         let voice = voice_vm.map(|mut vm| {
             let now = std::time::Instant::now();
             vm.ringing = (self.rang.as_ref()).is_some_and(|(id, until)| *id == p.id && now < *until);
             super::ears::draw_card_voice(&vm, &p.id, &p.name, &on, window, cx)
         });
-        let (above, ring, volume) = voice.map_or((None, None, None), |v| (Some(v.above), v.ring, v.volume));
+        let (above, ring, volume) = voice.map_or((None, None, None), |v| (v.above, v.ring, v.volume));
         let body = card_body(&p.name, p.pic.as_deref(), shown, p.profile.as_ref())
             .when(!line.is_empty() && shown != Shown::Offline, |d| {
                 d.child(div().text_size(t::FS_XS).text_color(rgb(pal().text_2)).child(line))
             })
-            .child(div().flex().flex_wrap().gap_1().children(chip_row))
-            .when(!about.is_empty(), |d| d.child(div().text_size(t::FS_UI).child(about)))
+            .children(chip_row)
+            .when(!about.is_empty(), |d| {
+                d.child(div().mt(t::S_1).text_size(t::FS_UI).child(about))
+            })
             .children(self.render_also_in(&p, cx))
             .children(above)
             .child(
@@ -689,22 +694,23 @@ impl Shell {
 fn chip(c: people::Chip) -> gpui::Div {
     let p = pal();
     let (lamp, ink) = match c.tone {
-        people::Tone::Green => (p.green, p.positive),
-        people::Tone::Amber => (crate::palette::AMBER, p.caution),
-        people::Tone::Red => (p.red, p.error),
-        people::Tone::Plain | people::Tone::Low => (p.text_2, p.text),
+        people::Tone::Green => (p.led_green, p.positive),
+        people::Tone::Amber => (p.led_amber, p.caution),
+        people::Tone::Red => (p.led_red, p.led_red_text),
+        people::Tone::Low => (p.led_low, p.led_low_text),
+        people::Tone::Plain => (p.text_2, p.text),
     };
     div()
         .flex()
         .items_center()
         .h(t::u(20.))
-        .px(t::u(7.))
+        .px(t::u(8.)) // 7 and `.ui-chip`'s clear 1 px border
         .rounded_full()
         .bg(rgb(crate::palette::mix(p.panel, lamp, 0.2)))
         .text_color(rgb(ink))
         .text_size(t::FS_XS)
         .font_weight(gpui::FontWeight::BOLD)
-        .child(c.text)
+        .child(crate::widgets::lettering::spaced(c.text, t::LS_CAPS))
 }
 
 /// What Kick and Ban do, said the same way everywhere.

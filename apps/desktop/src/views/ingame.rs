@@ -142,7 +142,7 @@ impl Render for Overlay {
                 )
                 .children(r.mic.label().map(|m| {
                     let glyph = if m == "Deafened" { "headphone-off" } else { "mic-off" };
-                    crate::widgets::icon(glyph, 16., rgb(p.error))
+                    crate::widgets::icon(glyph, 16., rgb(p.led_red_text))
                 }))
         });
         let mut controls = div().flex().items_center().gap_1();
@@ -161,7 +161,11 @@ impl Render for Overlay {
                 .items_center()
                 .justify_center()
                 .bg(rgba(p.chip))
-                .child(crate::widgets::icon(glyph, 16., rgb(if on { p.error } else { p.text })))
+                .child(crate::widgets::icon(
+                    glyph,
+                    16.,
+                    rgb(if on { p.led_red_text } else { p.text }),
+                ))
                 .on_click(cx.listener(move |o, _, _, cx| o.press(deafen, cx)));
             controls = controls.child(b);
         }
@@ -179,7 +183,8 @@ impl Render for Overlay {
             .flex()
             .flex_col()
             .gap_1()
-            .p_2()
+            .p(px(6.)) // 8 with the edge: today's is a shadow outside its padding
+            .line_height(gpui::relative(1.25))
             .w(px(SIZE.0))
             .rounded(px(12.))
             .border_2()

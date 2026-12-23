@@ -1,6 +1,6 @@
 //! What the chat's own effects look like at a time: the party's confetti and banner, baby talk's banner, rain and
 //! pacifier, and chocolate milk's glass and splats (style.css `.beth`, `.baby`, `.choco`).
-use super::{Art, Draw, EASE, EASE_IN, EASE_IN_OUT, EASE_OUT, Ease, Kind, Layer, View};
+use super::{Art, Draw, EASE, EASE_IN, EASE_IN_OUT, EASE_OUT, Ease, Kind, Layer, View, WIDE};
 use super::{alternate, art, hsl, kf, rgba_of, solid, turn};
 
 /// An 8 by 14 confetti piece (corners rounded by 2) centred at `c`, turned.
@@ -32,8 +32,9 @@ pub(super) fn fall(layer: &Layer, t: f32, v: &View, out: &mut Vec<Draw>) {
         let (x, rot) = (b.x * v.w + b.dx * k, b.r * k);
         match layer.kind {
             Kind::Baby(_) => {
-                let y = -40.0 + 14.0 + (v.h + 32.0) * k;
-                out.push(art(Art::Emoji(b.p.clone()), x + 14.0, y, 28.0, rot, 1.0));
+                // in the middle of a line 1.4 em high
+                let y = -40.0 + 19.6 + (v.h + 32.0) * k;
+                out.push(art(Art::Emoji(b.p.clone()), x + WIDE * 14.0, y, 28.0, rot, 1.0));
             }
             Kind::Party => {
                 let colors = [0xe4_0303, 0xff_8c00, 0xff_ed00, 0x00_8026, 0x00_4dff, 0x75_0787];
@@ -124,24 +125,26 @@ pub(super) fn glass(still: bool, t: f32, v: &View, out: &mut Vec<Draw>) {
     }
     let mid = (v.w / 2.0, top + 125.0);
     let at = |x: f32, y: f32| turn((left + x * 1.25, top + y * 1.25 + ty), mid, rot);
-    // its shadow (drop-shadow 0 6px 16px)
-    let (sx, sy) = at(60.0, 106.0);
-    out.push(Draw::Art {
-        art: Art::GlassShadow,
-        x: sx,
-        y: sy + 6.0,
-        w: 150.0,
-        h: 250.0,
-        rot: 0.0,
-        mirror: false,
-        o,
-    });
     // the milk sinks to the bottom
     let drain = if still {
         1.0
     } else {
         kf(((t - 1.1) / 1.5).clamp(0.0, 1.0), EASE_IN, &[(0.0, 1.0), (1.0, 0.02)])
     };
+    // its shadow, turning with it
+    let (x, y) = at(60.0, 104.8);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0..=20
+    let level = (drain * 20.0).round() as u8;
+    out.push(Draw::Art {
+        art: Art::GlassShadow(level),
+        x,
+        y,
+        w: 248.0,
+        h: 348.0,
+        rot,
+        mirror: false,
+        o,
+    });
     let milk = |x: f32, y: f32| at(x, 186.0 + (y - 186.0) * drain);
     let poly = |pts: &[(f32, f32)], color: u32| Draw::Poly {
         pts: pts.iter().map(|p| milk(p.0, p.1)).collect(),
