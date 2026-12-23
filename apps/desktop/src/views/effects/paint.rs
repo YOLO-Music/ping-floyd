@@ -269,22 +269,44 @@ fn banner(b: &Banner<'_>, window: &mut Window, cx: &mut App) {
         }],
     );
     let colors: &[u32] = if b.baby { &PASTEL } else { &RAINBOW };
+    // the border and the dark inside never overlap: GPUI fades each on its own, so a border under the inside would
+    // tint it while the banner fades
+    let inner = rect(x + edge, y + edge, w - 2.0 * edge, h - 2.0 * edge);
+    window.paint_quad(fill(inner, rgba(0x1e1f_22ff)).corner_radii(Corners::all(px(12.0 * k))));
+    let r = (16.0 * k).min(w / 2.0);
+    // the gradient runs across, so each end is one colour
+    for (from, color) in [(x, colors[0]), (x + w - r, colors[colors.len() - 1])] {
+        let mask = ContentMask {
+            bounds: rect(from, y, r, h),
+        };
+        window.with_content_mask(Some(mask), |window| {
+            let ring = fill(rect(x, y, w, h), rgba(0))
+                .corner_radii(radius)
+                .border_widths(px(edge))
+                .border_color(rgba((color << 8) | 0xff));
+            window.paint_quad(ring);
+        });
+    }
     #[allow(clippy::cast_precision_loss)] // 4 or 5 parts
     let parts = (colors.len() - 1) as f32;
     for (i, pair) in colors.windows(2).enumerate() {
         #[allow(clippy::cast_precision_loss)] // 0..5
         let (a, z) = (i as f32 / parts, (i as f32 + 1.0) / parts);
+        let (from, to) = ((x + w * a).max(x + r), (x + w * z).min(x + w - r));
         let stop = |c: u32, at: f32| linear_color_stop(rgba((c << 8) | 0xff), at);
         let mask = ContentMask {
-            bounds: rect(x + w * a, y, w * (z - a), h),
+            bounds: rect(from, y, to - from, h),
         };
         window.with_content_mask(Some(mask), |window| {
             let bg = linear_gradient(90.0, stop(pair[0], a), stop(pair[1], z));
-            window.paint_quad(fill(rect(x, y, w, h), bg).corner_radii(radius));
+            for top in [y, y + h - edge] {
+                let mask = ContentMask {
+                    bounds: rect(x, top, w, edge),
+                };
+                window.with_content_mask(Some(mask), |window| window.paint_quad(fill(rect(x, y, w, h), bg)));
+            }
         });
     }
-    let inner = rect(x + edge, y + edge, w - 2.0 * edge, h - 2.0 * edge);
-    window.paint_quad(fill(inner, rgba(0x1e1f_22ff)).corner_radii(Corners::all(px(12.0 * k))));
     let mut line_y = y + edge + pad_y;
     for line in &lines {
         let at = point(px(b.mid - f32::from(line.width) / 2.0), px(line_y));

@@ -386,7 +386,9 @@ impl RoomFx {
         }
         #[cfg(not(feature = "smoke"))]
         window.request_animation_frame();
-        draws.iter_mut().for_each(|d| d.zoom(z));
+        for d in &mut draws {
+            d.zoom(z);
+        }
         #[cfg(feature = "smoke")]
         let made = Instant::now();
         let cmds: Vec<paint::Cmd> = draws
@@ -855,6 +857,44 @@ mod tests {
         let out = f.frame(&VIEW, born + Duration::from_secs(2)).unwrap();
         assert!(out.len() <= 3 + 110 + 70 + 70, "{}", out.len());
         assert!(out.iter().any(|d| matches!(d, Draw::Art { art: Art::Drop(_), .. })));
+    }
+
+    #[test]
+    fn the_apps_zoom_scales_every_length_of_an_effect() {
+        let mut f = RoomFx::default();
+        f.play(&[Effect::Choco, Effect::Beth { text: None, msg: None }]);
+        let born = f.playing[0].born;
+        for mut d in f.frame(&VIEW, born + Duration::from_secs(1)).unwrap() {
+            let was = d.clone();
+            d.zoom(1.5);
+            let same = |a: f32, b: f32| assert!((a * 1.5 - b).abs() < 0.01, "{was:?}");
+            match (&was, &d) {
+                (
+                    Draw::Rect { x, w, radius, .. },
+                    Draw::Rect {
+                        x: x2,
+                        w: w2,
+                        radius: r2,
+                        ..
+                    },
+                ) => {
+                    same(*x, *x2);
+                    same(*w, *w2);
+                    same(*radius, *r2);
+                }
+                (Draw::Line { width, .. }, Draw::Line { width: w2, .. }) => same(*width, *w2),
+                (Draw::Banner { y, scale, .. }, Draw::Banner { y: y2, scale: s2, .. }) => {
+                    same(*y, *y2);
+                    assert!((scale - s2).abs() < 1e-6, "the pop is a ratio");
+                }
+                (Draw::Art { w, o, .. }, Draw::Art { w: w2, o: o2, .. }) => {
+                    same(*w, *w2);
+                    assert!((o - o2).abs() < 1e-6);
+                }
+                (Draw::Poly { pts, .. }, Draw::Poly { pts: p2, .. }) => same(pts[0].0, p2[0].0),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]

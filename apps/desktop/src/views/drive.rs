@@ -325,16 +325,24 @@ async fn find(st: &Value, need: Need, cx: &mut AsyncApp) -> Result<(AnyWindowHan
     }
 }
 
-fn look(st: &Value, label: &str, need: Need, window: &mut Window, cx: &mut App) -> Result<Point<Pixels>, String> {
-    // the tree is built only for an assistive app: ask as one would, then draw (the first draw only turns it on)
+/// The accessibility tree is built only for an assistive app: ask as one would.
+fn ask_for_tree(window: &Window) {
     #[cfg(target_os = "macos")]
-    pf_mac::activate_accessibility();
+    {
+        let _ = window;
+        pf_mac::activate_accessibility();
+    }
     #[cfg(windows)]
     if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window)
         && let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw()
     {
         pf_win::activate_accessibility(h.hwnd.get());
     }
+}
+
+fn look(st: &Value, label: &str, need: Need, window: &mut Window, cx: &mut App) -> Result<Point<Pixels>, String> {
+    // then draw (the first draw only turns it on)
+    ask_for_tree(window);
     window.draw(cx).clear(cx);
     window.draw(cx).clear(cx);
     let tree = window

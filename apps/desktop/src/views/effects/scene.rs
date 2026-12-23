@@ -171,13 +171,17 @@ impl Draw {
             Self::Art { x, y, w, h, .. } => all(&mut [x, y, w, h]),
             Self::Rect { x, y, w, h, radius, .. } => all(&mut [x, y, w, h, radius]),
             Self::Poly { pts, clip, .. } => {
-                pts.iter_mut().for_each(|(x, y)| all(&mut [x, y]));
+                for (x, y) in pts.iter_mut() {
+                    all(&mut [x, y]);
+                }
                 if let Some((x, y, w, h)) = clip {
                     all(&mut [x, y, w, h]);
                 }
             }
             Self::Line { pts, width, dash, .. } => {
-                pts.iter_mut().for_each(|(x, y)| all(&mut [x, y]));
+                for (x, y) in pts.iter_mut() {
+                    all(&mut [x, y]);
+                }
                 *width *= z;
                 if let Some((on, off)) = dash {
                     all(&mut [on, off]);
