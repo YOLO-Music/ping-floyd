@@ -13,6 +13,8 @@ use super::stickers::{SendInto, link_picture, picker_tabs, send_tile};
 use super::{Shell, pal};
 use crate::widgets::TextInput;
 use crate::widgets::a11y::focus_ring;
+use crate::widgets::motion::Motion as _;
+use crate::widgets::tokens as t;
 
 /// `s` as a URL query value.
 fn encode(s: &str) -> String {
@@ -137,24 +139,20 @@ impl Shell {
                 let rows = found.hits.iter().enumerate().map(|(i, h)| {
                     let label = format!("{} in #{}: {}", h.name, h.channel, h.text);
                     let channel = h.channel.clone();
-                    focus_ring(
-                        div()
-                            .id(("hit", i))
-                            .role(Role::Button)
-                            .aria_label(SharedString::from(label.clone()))
-                            .focusable()
-                            .tab_stop(true),
-                    )
-                    .p_1()
-                    .rounded(gpui::rems(6. / 16.))
-                    .hover(|d| d.bg(rgb(pal().row)))
-                    .child(label)
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.close_modal(w, cx);
-                        if let Some(c) = s.chat.channels.iter().position(|c| c.name == channel) {
-                            s.show_channel(c, cx);
-                        }
-                    }))
+                    focus_ring(super::chat::card_row(("hit", i), label))
+                        .child(
+                            div()
+                                .text_size(t::FS_SM)
+                                .text_color(rgb(pal().muted))
+                                .child(format!("#{} · {}", h.channel, h.name)),
+                        )
+                        .child(div().mt(t::S_1).child(h.text.clone()))
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.close_modal(w, cx);
+                            if let Some(c) = s.chat.channels.iter().position(|c| c.name == channel) {
+                                s.show_channel(c, cx);
+                            }
+                        }))
                 });
                 col.children(rows).into_any_element()
             },
@@ -164,6 +162,7 @@ impl Shell {
         window.focus(&input.focus_handle(cx), cx);
     }
 
+    #[allow(clippy::too_many_lines)] // one dialog, top to bottom
     /// The composer's GIF button: trending first, then what's typed; a pick sends its link to the open direct message
     /// or channel. Its Stickers tab (#623) lists the room's stickers over KLIPY's.
     pub(super) fn gif_dialog(&mut self, stickers: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -250,16 +249,17 @@ impl Shell {
                                 .focusable()
                                 .tab_stop(true),
                         )
-                        .w(gpui::rems(128. / 16.))
-                        .h(gpui::rems(96. / 16.))
-                        .rounded(gpui::rems(6. / 16.))
-                        .bg(rgb(pal().row))
+                        .w(t::u(128.))
+                        .h(t::u(96.))
+                        .rounded(t::R_MD)
+                        .bg(rgb(pal().raised))
                         .overflow_hidden()
                         .children(thumb)
                         .on_click(cx.listener(move |s, _, w, cx| {
                             s.post(&to, &text, cx);
                             s.close_modal(w, cx);
-                        })),
+                        }))
+                        .lift(-1.),
                     );
                 }
                 col.child(grid).into_any_element()

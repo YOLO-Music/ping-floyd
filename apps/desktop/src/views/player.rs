@@ -13,7 +13,7 @@ use std::time::Duration;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement,
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, hsla,
-    pulsating_between, px, rems, rgb,
+    pulsating_between, px, rems, rgb, rgba,
 };
 use pf_core::{Command, RiffVm};
 use pf_engine::{Kind, Sound};
@@ -21,6 +21,7 @@ use pf_proto::{BoardReq, MemberId};
 
 use super::{Shell, pal};
 use crate::widgets::button::icon_btn;
+use crate::widgets::tokens::u;
 use crate::widgets::{
     TextInput,
     a11y::{focus_ring, reduced_motion},
@@ -494,6 +495,7 @@ fn fetch_decode(url: &str, dir: &std::path::Path, name: &str, ext: &str, cut: us
 
 // ---------- the views
 
+#[allow(clippy::too_many_lines)] // one card, top to bottom
 /// A riff's card in chat: play or pause, its peaks as the bar (click one to seek there) and the time.
 pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<Shell>) -> AnyElement {
     let mine = now.blob.as_deref() == Some(r.blob.as_str());
@@ -512,7 +514,13 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
     };
     let (t, rr) = (this.clone(), r.clone());
     let (keys, rk) = (this.clone(), r.clone());
-    let button = icon_btn(SharedString::from(format!("riff-play-{key}")), glyph, label, None)
+    let on = pal();
+    // today's `.riff-play`: a round accent button
+    let button = crate::widgets::button::face_btn(SharedString::from(format!("riff-play-{key}")), label, false)
+        .rounded_full()
+        .bg(rgb(on.accent))
+        .child(crate::widgets::icon(glyph, 16., rgb(on.on_accent)))
+        .hover_ease(move |s| s.bg(rgb(on.accent_hover)))
         .on_click(move |_, _, cx| {
             let rr = rr.clone();
             t.update(cx, |s, cx| s.riff_press(&rr, cx)).ok();
@@ -539,9 +547,12 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
         .aria_label("Riff position")
         .flex()
         .items_center()
-        .h(px(32.))
-        .flex_1()
-        .min_w(px(0.));
+        .h(u(32.))
+        .w(u(200.))
+        .flex_shrink_1()
+        .min_w(u(40.));
+    // the unplayed part: --muted at 55% (45% of a darker grey on light)
+    let unplayed = if pal().light() { 0x5c5e_6673 } else { 0x949b_a48c };
     for (i, p) in r.peaks.iter().enumerate() {
         let at = (i as f32 + 0.5) / n as f32;
         let (t, rr) = (this.clone(), r.clone());
@@ -560,10 +571,10 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
                 })
                 .child(
                     div()
-                        .w(px(2.))
-                        .h(px(3. + 26. * p.clamp(0., 1.) as f32))
+                        .w(u(2.))
+                        .h(u(3. + 26. * p.clamp(0., 1.) as f32))
                         .rounded_full()
-                        .bg(rgb(if at <= frac { pal().accent } else { pal().muted })),
+                        .bg(if at <= frac { rgb(pal().accent) } else { rgba(unplayed) }),
                 ),
         );
     }
@@ -573,21 +584,29 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
         f64::from(cued) * r.length
     };
     let time = time_text(failed, busy, at, r.length);
+    let p = pal();
     div()
+        .mt(t::S_1)
         .flex()
+        .self_start()
+        .max_w_full()
         .items_center()
-        .gap_2()
-        .p_2()
-        .rounded(rems(8. / 16.))
-        .bg(rgb(pal().panel))
-        .max_w(px(420.))
+        .gap(t::S_2)
+        .py(u(6.))
+        .pl(u(6.))
+        .pr(t::S_3)
+        .rounded(t::R_LG)
+        .shadow(t::elev_1())
+        .bg(rgb(p.panel))
         .child(button)
         .child(bars)
         .child(
             div()
                 .flex_none()
-                .text_size(rems(12. / 16.))
-                .text_color(rgb(pal().muted))
+                .whitespace_nowrap()
+                .text_size(t::FS_SM)
+                .text_color(rgb(p.muted))
+                .font_features(crate::views::rich::tabular())
                 .child(time),
         )
         .into_any_element()

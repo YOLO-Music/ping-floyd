@@ -330,6 +330,7 @@ pub struct Shell {
     unread_held: Option<String>,
     /// Messages that arrived below the view while scrolled up (the jump pill says them).
     below: usize,
+    chat_fx: chat::ChatFx,
     offset_ms: i64,
     hovered: Option<String>,
     reply: Option<Reply>,

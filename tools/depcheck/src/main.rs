@@ -91,7 +91,7 @@ const OWN_CONTROLS: &[(&str, usize)] = &[
     ("apps/desktop/src/mixer/strip.rs", 2),
     ("apps/desktop/src/views/call_view/mod.rs", 5),
     ("apps/desktop/src/views/chat.rs", 4),
-    ("apps/desktop/src/views/chat/row.rs", 4),
+    ("apps/desktop/src/views/chat/row.rs", 5),
     ("apps/desktop/src/views/events.rs", 3),
     ("apps/desktop/src/views/find.rs", 2),
     ("apps/desktop/src/views/frame.rs", 1),
@@ -116,14 +116,13 @@ const OWN_CONTROLS: &[(&str, usize)] = &[
     ("apps/desktop/src/views/player.rs", 3),
     ("apps/desktop/src/views/profile.rs", 2),
     ("apps/desktop/src/views/rail.rs", 2),
-    ("apps/desktop/src/views/rich.rs", 1),
     ("apps/desktop/src/views/saved.rs", 1),
     ("apps/desktop/src/views/settings/app.rs", 2),
     ("apps/desktop/src/views/share.rs", 1),
     ("apps/desktop/src/views/share/buttons.rs", 1),
     ("apps/desktop/src/views/shortcuts.rs", 1),
     ("apps/desktop/src/views/stickers.rs", 1), // a sticker to send, as the GIF beside it
-    ("apps/desktop/src/views/viewer.rs", 1),
+    ("apps/desktop/src/views/viewer.rs", 2),   // the bar's Copy link, and the round × on the picture
 ];
 
 fn bad_controls(sources: &[(String, String)], own: &[(&str, usize)]) -> Vec<String> {

@@ -3,7 +3,8 @@
   // focused). In a call: who's in it and the controls.
   // A friend's tile opens the quick popover: your own mix of them.
   import { tick } from 'svelte';
-  import { baby } from './effects.svelte.js';
+  import Avatar from './Avatar.svelte';
+  import { badgeOf } from './me.js';
   import { fade } from 'svelte/transition';
   import { core, send, myVoice, camera, myCamera, cameraOf, switchCamera, phoneCamera, lossHint, linkStats } from './core.svelte.js';
   import { colorOf } from './pkg/pf_wasm.js';
@@ -70,7 +71,7 @@
 
 {#snippet face(m)}
   {#if m.isMe ? camera.on : core.room.call.cameras.includes(m.callId)}{@render video(m)}{:else}
-  <span class="avatar" {@attach baby(m.name)} class:speaking={core.room.call.speaking.includes(m.callId)} aria-hidden="true">{#if m.pic}<img src={m.pic} alt="" />{:else}{m.name.slice(0, 1).toUpperCase()}{/if}</span>
+  <Avatar class={core.room.call.speaking.includes(m.callId) ? 'speaking' : ''} name={m.name} pic={m.pic} presence={badgeOf(m.presence)} />
   {/if}
   <span class="who">{m.name}{#if m.isMe}<span class="you">{' (you)'}</span>{/if}</span>
   {#if !m.isMe}<Delay id={m.callId} />{/if}
@@ -101,6 +102,13 @@
     {#if hint}<p class="chip loss-hint" role="status" title={rtt ? `Round trip to friends: ${rtt} ms` : undefined}><Icon name="triangle-alert" /> {hint}</p>{/if}
   </section>
 {:else}
+  {#if ui.phone && core.room.voiceChannels.length && !core.room.voiceChannels.some((c) => inChannel(c).length)}
+    <div class="voice-empty">
+      <span class="start-disc" aria-hidden="true"><Icon name="volume-2" /></span>
+      <h2>No one's talking yet</h2>
+      <p>Join a voice channel to talk.</p>
+    </div>
+  {/if}
   <ul class="voice-cards">
     {#each core.room.voiceChannels as c (c)}
       <li
@@ -132,5 +140,9 @@
 {/if}
 
 <style>
-  .loss-hint { display: flex; align-items: center; gap: 6px; width: fit-content; margin: 8px auto; font-size: 0.85em; opacity: 0.8; }
+  .loss-hint { display: flex; align-items: center; gap: 6px; width: fit-content; margin: var(--s-2) auto; font-size: var(--fs-sm); color: var(--muted); }
+  .voice-empty { display: grid; justify-items: center; gap: var(--s-1); margin-top: auto; padding: var(--s-4); text-align: center; animation: pf-fade var(--t-2) var(--ease); }
+  .voice-empty h2 { font-size: var(--fs-lg); }
+  .voice-empty p { margin: 0; color: var(--muted); }
+  .voice-empty + .voice-cards { margin-bottom: auto; }
 </style>

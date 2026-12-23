@@ -14,6 +14,8 @@ macro_rules! icons {
 }
 
 icons!(
+    "arrow-down",
+    "image-off",
     "arrow-left",
     "arrow-right-to-line",
     "audio-lines",

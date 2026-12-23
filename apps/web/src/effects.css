@@ -1,14 +1,5 @@
 /* Chat effects: the .beth, .baby, .choco and .mw rules of today's renderer/style.css, line for line, so both apps look
-   the same. Above them, what they need from today's tokens.css and body; below, what only this page needs. */
-:root { --baby-bg: #5a4150; --glass-line: #949ba4; --glass-fill: rgba(255, 255, 255, .09); } /* behind /babytalk's babies (#718); the glass */
-:root[data-scheme='light'] { --baby-bg: #fde8f0; --glass-line: #5c5e66; --glass-fill: rgba(0, 0, 0, .06); }
-.beth-party, .baby-party, .choco, .choco-splat, .mw, .mw-mini, .mw-style, .mw-tile {
-  --r-2xs: 2px; --r-sm: 6px; --r-md: 8px; --r-xl: 16px; --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-5: 24px; --fs-md: 13px; --fs-xs: 11px; --fs-2xl: 24px; --fs-3xl: 28px;
-  --on-accent: #fff; /* the banner is dark in every theme */
-}
-.choco { --muted: var(--glass-line); --wash-2: var(--glass-fill); }
-.beth-party, .baby-party, .choco, .choco-splat, .mw { font: 15px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; }
-
+   the same. The tokens are today's own (main.js); below, what only this page needs. */
 /* Beth is gay (bethParty in effects.ts): a rainbow on the message; confetti and a banner over everything for 3 s, then removed */
 .messages li.beth { background: linear-gradient(90deg, #e4030333, #ff8c0033, #ffed0033, #00802633, #004dff33, #75078733); }
 .beth-party { position: fixed; inset: 0; z-index: 1000; overflow: hidden; pointer-events: none; }
@@ -201,16 +192,8 @@ body.babytalk .avatar[data-baby]:not(.baby-flip) img, body:not(.babytalk) .avata
 .messages li.msg.beth, .song-chat li.msg.beth { background: linear-gradient(90deg, #e4030333, #ff8c0033, #ffed0033, #00802633, #004dff33, #75078733); } /* over the list's own row colours */
 body.babytalk .avatar[data-baby]:not(.baby-flip), body:not(.babytalk) .avatar[data-baby].baby-flip { background: var(--baby) center / cover, var(--baby-bg) !important; } /* over an inline name colour */
 .mw-styles { padding: 0 2px; }
-button.mw-style { min-width: 0; align-content: start; justify-items: center; }
+button.mw-style { min-width: 0; align-content: start; justify-items: center; color: var(--text); }
 .mw-style[aria-pressed='true'] { box-shadow: inset 0 0 0 2px var(--accent); }
 .mw-style > span { justify-self: stretch; }
-.mw-style, .mw-tile { --surface: var(--bg-2); --line-2: color-mix(in srgb, var(--fg) 12%, transparent); --text-2: var(--muted); --hover: var(--raised); --elev-1: 0 1px 3px #0006; }
+button.mw-tile { color: var(--text); }
 @media (pointer: coarse) { button.mw-tile { width: 44px; height: 44px; } }
-/* reduced motion: today's page stops every animation; here, the effects' (their .mw.still bits say otherwise) */
-@media (prefers-reduced-motion: reduce) {
-  :where(.beth-party, .baby-party, .choco, .choco-splat, .mw, .mw-mini),
-  :where(.beth-party, .baby-party, .choco, .choco-splat, .mw, .mw-mini) *,
-  :where(.beth-party, .baby-party, .choco, .choco-splat, .mw, .mw-mini) ::before,
-  :where(.beth-party, .baby-party, .choco, .choco-splat, .mw, .mw-mini) ::after { animation: none !important; }
-  .avatar.baby-pop { animation: none !important; }
-}

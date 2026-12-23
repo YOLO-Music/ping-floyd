@@ -16,6 +16,7 @@ use super::people::now_ms;
 use super::{Shell, pal};
 use crate::widgets::MenuItem;
 use crate::widgets::a11y::focus_ring;
+use crate::widgets::tokens as t;
 
 /// The Saved list's length (as today: it keeps the synced settings under their cap).
 const MAX: usize = 50;
@@ -213,7 +214,7 @@ impl Shell {
                         .child("Nothing saved yet. Save a message with its bookmark button.")
                         .into_any_element();
                 }
-                let mut col = div().flex().flex_col().gap_1();
+                let mut col = div().flex().flex_col().gap(t::u(6.));
                 for (i, m) in s.saved_msgs.clone().iter().enumerate() {
                     col = col.child(s.saved_row(i, m, cx));
                 }
@@ -289,6 +290,13 @@ impl Shell {
             .debug_selector(|| "saved-row".into())
             .flex()
             .flex_col()
+            .gap(t::S_1)
+            .px(t::u(10.))
+            .py(t::S_2)
+            .rounded(t::R_MD)
+            .bg(rgb(pal().panel))
+            .shadow(t::elev_1())
+            .hover(|s| s.bg(rgb(pal().raised_hover)))
             .child(
                 div()
                     .flex()
@@ -301,7 +309,7 @@ impl Shell {
             .child(
                 div()
                     .px_2()
-                    .text_size(gpui::rems(12. / 16.))
+                    .text_size(t::FS_SM)
                     .text_color(rgb(pal().muted))
                     .child(when),
             )

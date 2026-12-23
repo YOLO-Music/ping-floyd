@@ -12,6 +12,8 @@ use super::rich::{Rich, open_link};
 use crate::images::{Load, size_of};
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
+use crate::widgets::motion::{Enter, Motion as _, T_2};
+use crate::widgets::tokens::{FS_SM, u};
 
 /// The open picture and how it's zoomed.
 pub(crate) struct Viewer {
@@ -176,7 +178,7 @@ pub(crate) fn overlay(r: &Rich, this: &WeakEntity<Rich>, window: &mut Window) ->
         .top_0()
         .left_0()
         .size_full()
-        .bg(rgba(0x1111_1bee))
+        .bg(rgba(0x0000_00d9))
         .occlude()
         .on_key_down(move |e: &KeyDownEvent, window, cx| {
             let k = &e.keystroke;
@@ -233,7 +235,12 @@ pub(crate) fn overlay(r: &Rich, this: &WeakEntity<Rich>, window: &mut Window) ->
     if let Some((image, _)) = picture {
         root = root.child(shown(image, at, size, link.clone()));
     }
-    Some(root.child(bar(&link, scale, this)).into_any_element())
+    Some(
+        root.child(bar(&link, scale))
+            .child(close_x(this))
+            .enter(Enter::FADE, T_2)
+            .into_any_element(),
+    )
 }
 
 /// The picture at its place and size; a right-click opens its link (a sent picture, data:, has none).
@@ -256,8 +263,8 @@ fn shown(image: std::sync::Arc<gpui::RenderImage>, at: Point<f32>, size: Size<f3
 }
 
 /// The bottom bar: the link (Copy link), the zoom, ×.
-fn bar(link: &str, scale: f32, this: &WeakEntity<Rich>) -> impl IntoElement {
-    let (copy, t) = (link.to_string(), this.clone());
+fn bar(link: &str, scale: f32) -> impl IntoElement {
+    let copy = link.to_string();
     let button = |id: &'static str, label: &'static str| {
         focus_ring(div().id(id))
             .role(Role::Button)
@@ -281,12 +288,24 @@ fn bar(link: &str, scale: f32, this: &WeakEntity<Rich>) -> impl IntoElement {
         .gap_2()
         .child(
             div()
-                .text_color(rgb(pal().muted))
+                .px(u(10.))
+                .py(u(4.))
+                .rounded(u(8.))
+                .bg(rgba(0x0000_0099))
+                .text_size(FS_SM)
+                .text_color(rgb(0x00ff_ffff))
                 .child(format!("{}%", (scale * 100.).round())),
         );
     if !link.is_empty() {
         row = row
-            .child(div().max_w(gpui::rems(600. / 16.)).truncate().child(link.to_string()))
+            .child(
+                div()
+                    .max_w(u(600.))
+                    .truncate()
+                    .text_size(FS_SM)
+                    .text_color(rgb(pal().viewer_text))
+                    .child(link.to_string()),
+            )
             .child(
                 button("viewer-copy", "Copy link")
                     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
@@ -295,13 +314,36 @@ fn bar(link: &str, scale: f32, this: &WeakEntity<Rich>) -> impl IntoElement {
     // the bar's clicks are its own: not a click beside the picture (which closes), nor a pan
     row.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(button("viewer-close", "Close").on_click(move |_, window, cx| {
+}
+
+/// Today's `.viewer-x`: a round × on a dark chip, top right.
+fn close_x(this: &WeakEntity<Rich>) -> impl IntoElement {
+    let t = this.clone();
+    focus_ring(div().id("viewer-close"))
+        .role(Role::Button)
+        .aria_label("Close")
+        .focusable()
+        .tab_stop(true)
+        .absolute()
+        .top(u(12.))
+        .right(u(12.))
+        .size(u(40.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(0x0000_0080))
+        .cursor_pointer()
+        .child(crate::widgets::icon("x", 20., rgb(0x00ff_ffff)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
             t.update(cx, |r, cx| {
                 close(r, window, cx);
                 cx.notify();
             })
             .ok();
-        }))
+        })
 }
 
 #[cfg(test)]

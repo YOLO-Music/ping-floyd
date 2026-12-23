@@ -1,5 +1,8 @@
 //! A posted file's card: its name, preview and player.
 use super::*;
+use crate::widgets::motion;
+use crate::widgets::tokens::{self as t, u};
+use gpui::rgba;
 
 /// `m:ss` (or `h:mm:ss`).
 pub(super) fn length(secs: f64) -> String {
@@ -110,6 +113,8 @@ pub(in crate::views) fn file_card(
     f: &FileVm,
     cards: &Cards,
     this: &WeakEntity<Shell>,
+    // the pointer is on the message: a picture's Download shows
+    hovered: bool,
     window: &mut gpui::Window,
     cx: &mut gpui::App,
 ) -> AnyElement {
@@ -164,6 +169,36 @@ pub(in crate::views) fn file_card(
     } else {
         format!("Downloads straight from {} while they're in the room.", m.name)
     };
+    // size, where it comes from, how a download goes: one line
+    let line = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .child(f.size.clone())
+        .when_some(chip, |d, (text, why)| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("file-chip-{}", f.id)))
+                    .ml(u(6.))
+                    .px(u(6.))
+                    .rounded_full()
+                    .bg(rgba(p.wash_2))
+                    .text_size(t::FS_XS)
+                    .line_height(u(16.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .tooltip(crate::views::call_view::tip(why))
+                    .child(text),
+            )
+        })
+        .when(!status.is_empty(), |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("file-status-{}", f.id)))
+                    .role(Role::Status)
+                    .aria_label(status.clone())
+                    .child(format!("\u{a0}· {status}")),
+            )
+        });
     // where it downloads from is about the file: on its name and size, never over the card's own buttons
     let meta = div()
         .id(SharedString::from(format!("file-about-{}", f.id)))
@@ -172,71 +207,48 @@ pub(in crate::views) fn file_card(
         .flex_col()
         .min_w(gpui::px(0.))
         .flex_1()
+        .text_size(if pic { t::FS_XS } else { t::FS_SM })
+        .text_color(rgb(p.muted))
         .child(
             div()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
+                .text_size(if pic { t::FS_SM } else { t::FS_BASE })
                 .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(p.text))
                 .child(f.name.clone()),
         )
-        .child(
-            div()
-                .text_size(gpui::rems(12. / 16.))
-                .text_color(rgb(p.muted))
-                .child(f.size.clone()),
-        )
-        .when_some(chip, |d, (text, why)| {
-            // in a row of its own: a column would stretch the chip into something like a field
-            d.child(
-                div().flex().child(
-                    div()
-                        .id(SharedString::from(format!("file-chip-{}", f.id)))
-                        .px_1()
-                        .rounded(gpui::rems(4. / 16.))
-                        .border_1()
-                        .border_color(rgb(p.row))
-                        .text_size(gpui::rems(11. / 16.))
-                        .text_color(rgb(p.muted))
-                        .tooltip(crate::views::call_view::tip(why))
-                        .child(text),
-                ),
-            )
-        })
-        .when(!status.is_empty(), |d| {
-            d.child(
-                div()
-                    .id(SharedString::from(format!("file-status-{}", f.id)))
-                    .role(Role::Status)
-                    .text_size(gpui::rems(12. / 16.))
-                    .text_color(rgb(p.muted))
-                    .aria_label(status.clone())
-                    .child(status),
-            )
-        });
+        .child(line);
     let mut card = div()
         .id(SharedString::from(format!("file-{}-{}", m.key, f.id)))
         .flex()
         .items_center()
-        .gap_2()
-        .max_w(gpui::rems(440. / 16.))
-        .when(!pic, |d| {
-            d.p_2()
-                .rounded(gpui::rems(8. / 16.))
-                .border_1()
-                .border_color(rgb(p.row))
-                .bg(rgb(p.panel))
-                .child(crate::widgets::icon(
-                    if audio {
-                        "file-audio"
-                    } else if video {
-                        "video"
-                    } else {
-                        "file"
-                    },
-                    28.,
-                    rgb(p.muted),
-                ))
+        .map(|d| {
+            if pic {
+                d.gap(t::S_1).max_w(u(320.))
+            } else {
+                d.gap(t::S_3)
+                    .max_w(u(432.))
+                    .mt(t::S_1)
+                    .py(u(10.))
+                    .pl(t::S_3)
+                    .pr(t::S_2)
+                    .rounded(t::R_MD)
+                    .shadow(t::elev_1())
+                    .bg(rgb(p.panel))
+                    .child(crate::widgets::icon(
+                        if audio {
+                            "file-audio"
+                        } else if video {
+                            "video"
+                        } else {
+                            "file"
+                        },
+                        30.,
+                        rgb(p.muted),
+                    ))
+            }
         })
         .child(meta);
     if audio || plays {
@@ -246,20 +258,28 @@ pub(in crate::views) fn file_card(
     if !m.mine || f.stored.is_some() {
         let (t, from, file) = (this.clone(), m.from.clone(), f.clone());
         let busy = matches!(cards.status.get(&f.id), Some(Status::Connecting | Status::Progress(_)));
-        card = card.child(
-            icon_btn(
-                SharedString::from(format!("file-get-{}", f.id)),
-                "download",
-                format!("Download {}", f.name),
-                None,
-            )
-            .when(busy, |b| b.opacity(0.5))
-            .on_click(move |_, _, cx| {
-                if !busy {
-                    t.update(cx, |s, cx| s.download(from.clone(), &file, cx)).ok();
-                }
-            }),
-        );
+        let get = icon_btn(
+            SharedString::from(format!("file-get-{}", f.id)),
+            "download",
+            format!("Download {}", f.name),
+            None,
+        )
+        .when(busy, |b| b.opacity(0.5))
+        .on_click(move |_, _, cx| {
+            if !busy {
+                t.update(cx, |s, cx| s.download(from.clone(), &file, cx)).ok();
+            }
+        });
+        card = if pic {
+            // a sent picture's Download fades in with the pointer
+            let id = SharedString::from(format!("file-get-fade-{}", f.id));
+            let show = if hovered || busy { 1. } else { 0. };
+            card.child(motion::tween(id, show, motion::T_1, move |a| {
+                div().opacity(a).child(get).into_any_element()
+            }))
+        } else {
+            card.child(get)
+        };
     }
     // Keep in the room's Drive (a room with a linked Google Drive): our own file, not yet stored or kept
     if m.mine && f.stored.is_none() && f.drive.is_none() && cards.drive_linked && cards.keepable.contains(&f.id) {
