@@ -230,7 +230,13 @@ fn base(art: &Art, px: u32, window: &mut Window, cx: &mut App) -> Option<Base> {
         })
     };
     match art {
-        Art::Emoji(e) => square(emoji(e, px, window, cx)?.into_iter().next()?),
+        Art::Emoji(e) => {
+            let (bmp, em) = emoji(e, px, window, cx)?.into_iter().next()?;
+            Some(Base {
+                bmp: Rc::new(bmp),
+                unit: (em as f32, em as f32),
+            })
+        }
         Art::Stamp(text) => stamp(text, window, cx),
         Art::Drop(step) => {
             // one size step's bar, 2 px by 24·s, leaning 11°, at twice the size
@@ -411,10 +417,10 @@ fn paci(cx: &mut App) -> Option<RgbaImage> {
     svg_bmp(svg, (128, 128), cx)
 }
 
-/// The emoji in `text`, one square bitmap each, `px` wide: Apple's own bitmaps on a Mac (what Chrome draws), read
+/// The emoji in `text`, one bitmap each with the px of its em square (which sits in its middle), `px` or less: Apple's own bitmaps on a Mac (what Chrome draws), read
 /// from the font by glyph, so the 180 MB file is never loaded.
 #[cfg(target_os = "macos")]
-fn emoji(text: &str, px: u32, window: &mut Window, _: &mut App) -> Option<Vec<RgbaImage>> {
+fn emoji(text: &str, px: u32, window: &mut Window, _: &mut App) -> Option<Vec<(RgbaImage, u32)>> {
     // the system's font: an emoji falls back to Apple's (GPUI won't load that one by name)
     let run = gpui::TextRun {
         len: text.len(),
@@ -440,7 +446,7 @@ fn emoji(text: &str, px: u32, window: &mut Window, _: &mut App) -> Option<Vec<Rg
             }
         }
         let px = px.min(bmp.width());
-        out.push(thumbnail(&bmp, px, px));
+        out.push((thumbnail(&bmp, px, px), px));
     }
     (!out.is_empty()).then_some(out)
 }
@@ -480,46 +486,56 @@ fn sbix(glyph: u32) -> Option<Vec<u8>> {
     bytes(strike + from + 8, len)
 }
 
-/// Elsewhere the system's colour font draws it through GPUI's SVG renderer (Segoe UI Emoji's layers).
+/// Elsewhere the system's colour font draws it through GPUI's SVG renderer (Segoe UI Emoji's layers), at the font
+/// size and baseline Chrome gives it in a box one line high (`.mw i`): the glyphs reach past their em, so the bitmap
+/// has room round it.
 #[cfg(not(target_os = "macos"))]
-fn emoji(text: &str, px: u32, _: &mut Window, cx: &mut App) -> Option<Vec<RgbaImage>> {
+fn emoji(text: &str, px: u32, _: &mut Window, cx: &mut App) -> Option<Vec<(RgbaImage, u32)>> {
     // one picture for the whole text, as wide as it draws: a custom stamp has up to three emoji
-    let w = px * 4;
+    let (w, h) = (px * 6, px * 3 / 2);
     let text = text.replace('&', "&amp;").replace('<', "&lt;");
+    // Segoe's baseline is .414 em under the middle of its line (ascent 1.079, descent .251)
     let svg = format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{px}'><text x='{}' y='{}' text-anchor='middle' \
-         font-family='Segoe UI Emoji' font-size='{}'>{text}</text></svg>",
+        "<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{h}'><text x='{}' y='{}' text-anchor='middle' \
+         font-family='Segoe UI Emoji' font-size='{px}'>{text}</text></svg>",
         w / 2,
-        px as f32 * 0.82,
-        px as f32 * 0.8,
+        h as f32 / 2.0 + px as f32 * 0.414,
     );
-    Some(vec![inked(&svg_bmp(&svg, (w, px), cx)?, px)])
+    Some(vec![(inked(&svg_bmp(&svg, (w, h), cx)?, px), px)])
 }
 
-/// `pic` cut to the columns it draws in, never narrower than `least` about the middle.
+/// `pic` cut to the columns it draws in, evenly about its middle, never narrower than `least`.
 #[cfg(any(not(target_os = "macos"), test))]
 fn inked(pic: &RgbaImage, least: u32) -> RgbaImage {
     let (w, h) = pic.dimensions();
     let ink = |x: &u32| (0..h).any(|y| pic.get_pixel(*x, y).0[3] > 0);
-    let left = (0..w).find(ink).unwrap_or(w / 2).min((w - least) / 2);
-    let right = (0..w).rfind(ink).map_or(w / 2, |x| x + 1).max(u32::midpoint(w, least));
-    image::imageops::crop_imm(pic, left, 0, right - left, h).to_image()
+    let mid = w / 2;
+    let left = (0..w).find(ink).map_or(0, |x| mid.saturating_sub(x));
+    let right = (0..w).rfind(ink).map_or(0, |x| (x + 1).saturating_sub(mid));
+    let half = left.max(right).max(least / 2).min(mid);
+    image::imageops::crop_imm(pic, mid - half, 0, half * 2, h).to_image()
 }
 
 /// The stamp at twice 160 px: its words or emoji with a hard drop and a soft shadow (`.mw-stamp i`).
 fn stamp(text: &str, window: &mut Window, cx: &mut App) -> Option<Base> {
     const F: u32 = 320;
     let face = if text.is_ascii() {
-        // yellow, outlined, heavy. shortcut: Arial Black squeezed to the width of today's San Francisco Black, which
-        // GPUI's SVG renderer can't pick; draw SF's own glyphs when GPUI can rasterize them
+        // yellow, outlined, heavy: today's system font at 900, which on Windows is Segoe UI Black.
+        // shortcut: elsewhere Arial Black squeezed to the width of today's San Francisco Black, which GPUI's SVG
+        // renderer can't pick; draw SF's own glyphs when GPUI can rasterize them
+        let (family, squeeze, baseline) = if cfg!(windows) {
+            ("Segoe UI", 1.0, 914)
+        } else {
+            ("Arial Black", 0.86, 855)
+        };
         let w = F * 2;
         let svg = format!(
             "<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{F}'>\
-             <g transform='translate({x} 0) scale(0.86 1)'><text y='{y}' text-anchor='middle' \
-             font-family='Arial Black' font-weight='900' font-size='{F}' letter-spacing='-12.8' fill='#ffd23f' \
+             <g transform='translate({x} 0) scale({squeeze} 1)'><text y='{y}' text-anchor='middle' \
+             font-family='{family}' font-weight='900' font-size='{F}' letter-spacing='-12.8' fill='#ffd23f' \
              stroke='#1b1b1f' stroke-width='8' stroke-linejoin='round'>{t}</text></g></svg>",
             x = w / 2,
-            y = F * 855 / 1000,
+            y = F * baseline / 1000,
             t = text.replace('&', "&amp;").replace('<', "&lt;"),
         );
         svg_bmp(&svg, (w, F), cx)?
@@ -527,11 +543,12 @@ fn stamp(text: &str, window: &mut Window, cx: &mut App) -> Option<Base> {
         // Apple's largest is 160 px: stretched to the size the words are made at
         let each: Vec<_> = emoji(text, F, window, cx)?
             .iter()
-            .map(|e| resize(e, e.width() * F / e.height(), F, FilterType::Triangle))
+            .map(|(e, em)| resize(e, e.width() * F / em, e.height() * F / em, FilterType::Triangle))
             .collect();
         // letter-spacing -.04em
         let gap = F * 4 / 100;
-        let mut row = RgbaImage::new(each.iter().map(|e| e.width() - gap).sum(), F);
+        let tall = each.iter().map(RgbaImage::height).max()?;
+        let mut row = RgbaImage::new(each.iter().map(|e| e.width() - gap).sum(), tall);
         let mut x = 0;
         for e in &each {
             over(&mut row, e, x, 0);
@@ -600,14 +617,14 @@ mod tests {
     }
 
     #[test]
-    fn a_text_picture_is_cut_to_its_ink() {
-        let mut pic = RgbaImage::new(8, 2);
-        pic.put_pixel(4, 1, image::Rgba([9, 9, 9, 255]));
+    fn a_text_picture_is_cut_to_its_ink_about_its_middle() {
+        let mut pic = RgbaImage::new(12, 2);
+        pic.put_pixel(6, 1, image::Rgba([9, 9, 9, 255]));
         assert_eq!(inked(&pic, 4).dimensions(), (4, 2), "never narrower than one emoji");
         pic.put_pixel(1, 0, image::Rgba([9, 9, 9, 255]));
-        pic.put_pixel(6, 0, image::Rgba([9, 9, 9, 255]));
         let cut = inked(&pic, 4);
-        assert_eq!((cut.width(), cut.get_pixel(0, 0).0[3]), (6, 255));
+        // ink 5 px left of the middle: as much is kept right of it, so the middle stays the middle
+        assert_eq!((cut.width(), cut.get_pixel(0, 0).0[3]), (10, 255));
     }
 
     #[cfg(target_os = "macos")]

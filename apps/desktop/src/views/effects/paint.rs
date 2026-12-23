@@ -49,7 +49,7 @@ fn faded(d: &Draw) -> f32 {
 
 /// The frame's element: one canvas for each run of draws as faded as each other, with no hit box and nothing in the
 /// accessibility tree.
-pub(super) fn element(cmds: Vec<Cmd>) -> AnyElement {
+pub(super) fn element(cmds: Vec<Cmd>, zoom: f32) -> AnyElement {
     let mut layers: Vec<(f32, Vec<Cmd>)> = Vec::new();
     for c in cmds {
         let o = faded(&c.draw);
@@ -58,12 +58,12 @@ pub(super) fn element(cmds: Vec<Cmd>) -> AnyElement {
             _ => layers.push((o, vec![c])),
         }
     }
-    let layers = layers.into_iter().map(|(o, run)| {
+    let layers = layers.into_iter().map(move |(o, run)| {
         let c = canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
                 let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-                paint(&run, origin, window, cx);
+                paint(&run, origin, zoom, window, cx);
             },
         )
         .absolute()
@@ -86,7 +86,7 @@ fn path(pts: &[(f32, f32)], mut b: PathBuilder, closed: bool, color: Rgba, windo
     }
 }
 
-fn paint(cmds: &[Cmd], origin: (f32, f32), window: &mut Window, cx: &mut App) {
+fn paint(cmds: &[Cmd], origin: (f32, f32), zoom: f32, window: &mut Window, cx: &mut App) {
     let (ox, oy) = origin;
     let moved = |pts: &[(f32, f32)]| pts.iter().map(|(x, y)| (x + ox, y + oy)).collect::<Vec<_>>();
     for c in cmds {
@@ -168,6 +168,7 @@ fn paint(cmds: &[Cmd], origin: (f32, f32), window: &mut Window, cx: &mut App) {
                     top: oy + y,
                     scale: *scale,
                     baby: *baby,
+                    zoom,
                     rattle: rattle.and(c.picture.as_ref()),
                 },
                 window,
@@ -183,13 +184,18 @@ struct Banner<'a> {
     top: f32,
     scale: f32,
     baby: bool,
+    zoom: f32,
     rattle: Option<&'a Picture>,
 }
 
 fn shape(text: &str, font_px: f32, window: &mut Window) -> ShapedLine {
     let mut font = gpui::font(".SystemUIFont");
-    // a step under CSS's 800: GPUI picks the system font's heavier cut for it
-    font.weight = FontWeight::BOLD;
+    // CSS's 800: Segoe UI has no 800 and Chrome takes its Black; on a Mac, GPUI picks the heavier cut for Bold
+    font.weight = if cfg!(windows) {
+        FontWeight::BLACK
+    } else {
+        FontWeight::BOLD
+    };
     let run = TextRun {
         len: text.len(),
         font,
@@ -226,20 +232,21 @@ fn wrap(text: &str, font_px: f32, most: f32, window: &mut Window) -> Vec<ShapedL
 
 /// The dark pill with a many-coloured border (`.beth-banner`, `.baby-banner`), its words centred.
 fn banner(b: &Banner<'_>, window: &mut Window, cx: &mut App) {
-    let view = f32::from(window.viewport_size().width);
+    // the page's width, and its sizes drawn `zoom` times as large
+    let view = f32::from(window.viewport_size().width) / b.zoom;
     let full = if b.baby {
         (view * 0.045).clamp(20.0, 40.0)
     } else {
         (view * 0.06).clamp(22.0, 44.0)
     };
     // whole even sizes only: each new size is a new set of glyphs kept
-    let font_px = ((full * b.scale) / 2.0).round().max(1.0) * 2.0;
+    let font_px = ((full * b.zoom * b.scale) / 2.0).round().max(1.0) * 2.0;
     let k = font_px / full;
     let (pad_x, pad_y, edge) = (24.0 * k, 12.0 * k, 4.0 * k);
     let line_h = font_px * 1.4;
     let rattles = if b.rattle.is_some() { 2.0 * font_px } else { 0.0 };
     let lines = if b.baby {
-        let most = view * 0.9 * k - 2.0 * (pad_x + edge) - rattles;
+        let most = view * 0.9 * font_px / full - 2.0 * (pad_x + edge) - rattles;
         wrap(b.text, font_px, most, window)
     } else {
         vec![shape(b.text, font_px, window)]
@@ -251,7 +258,7 @@ fn banner(b: &Banner<'_>, window: &mut Window, cx: &mut App) {
     #[allow(clippy::cast_precision_loss)] // a line or two
     let h = line_h * lines.len() as f32 + 2.0 * (pad_y + edge);
     // it grows about its middle, where it would sit full size
-    let full_h = h / k;
+    let full_h = h * b.zoom / k;
     let (x, y) = (b.mid - w / 2.0, b.top + (full_h - h) / 2.0);
     let radius = Corners::all(px(16.0 * k));
     window.paint_drop_shadows(
@@ -266,22 +273,44 @@ fn banner(b: &Banner<'_>, window: &mut Window, cx: &mut App) {
         }],
     );
     let colors: &[u32] = if b.baby { &PASTEL } else { &RAINBOW };
+    // the border and the dark inside never overlap: GPUI fades each on its own, so a border under the inside would
+    // tint it while the banner fades
+    let inner = rect(x + edge, y + edge, w - 2.0 * edge, h - 2.0 * edge);
+    window.paint_quad(fill(inner, rgba(0x1e1f_22ff)).corner_radii(Corners::all(px(12.0 * k))));
+    let r = (16.0 * k).min(w / 2.0);
+    // the gradient runs across, so each end is one colour
+    for (from, color) in [(x, colors[0]), (x + w - r, colors[colors.len() - 1])] {
+        let mask = ContentMask {
+            bounds: rect(from, y, r, h),
+        };
+        window.with_content_mask(Some(mask), |window| {
+            let ring = fill(rect(x, y, w, h), rgba(0))
+                .corner_radii(radius)
+                .border_widths(px(edge))
+                .border_color(rgba((color << 8) | 0xff));
+            window.paint_quad(ring);
+        });
+    }
     #[allow(clippy::cast_precision_loss)] // 4 or 5 parts
     let parts = (colors.len() - 1) as f32;
     for (i, pair) in colors.windows(2).enumerate() {
         #[allow(clippy::cast_precision_loss)] // 0..5
         let (a, z) = (i as f32 / parts, (i as f32 + 1.0) / parts);
+        let (from, to) = ((x + w * a).max(x + r), (x + w * z).min(x + w - r));
         let stop = |c: u32, at: f32| linear_color_stop(rgba((c << 8) | 0xff), at);
         let mask = ContentMask {
-            bounds: rect(x + w * a, y, w * (z - a), h),
+            bounds: rect(from, y, to - from, h),
         };
         window.with_content_mask(Some(mask), |window| {
             let bg = linear_gradient(90.0, stop(pair[0], a), stop(pair[1], z));
-            window.paint_quad(fill(rect(x, y, w, h), bg).corner_radii(radius));
+            for top in [y, y + h - edge] {
+                let mask = ContentMask {
+                    bounds: rect(x, top, w, edge),
+                };
+                window.with_content_mask(Some(mask), |window| window.paint_quad(fill(rect(x, y, w, h), bg)));
+            }
         });
     }
-    let inner = rect(x + edge, y + edge, w - 2.0 * edge, h - 2.0 * edge);
-    window.paint_quad(fill(inner, rgba(0x1e1f_22ff)).corner_radii(Corners::all(px(12.0 * k))));
     let mut line_y = y + edge + pad_y;
     for line in &lines {
         let at = point(px(b.mid - f32::from(line.width) / 2.0), px(line_y));
