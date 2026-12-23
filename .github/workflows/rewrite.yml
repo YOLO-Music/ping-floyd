@@ -301,6 +301,19 @@ jobs:
         run: |
           node tools/side-by-side/side.mjs --out pictures/room
           node tools/side-by-side/side.mjs tools/side-by-side/baby.mjs --out pictures/baby
+      # the runner has Windows' animations off: the style tiles hold still there, then everything moves
+      - name: the magic word dialog with animations off
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          APP: ${{ github.workspace }}/target/release/pf-desktop.exe
+        run: node tools/side-by-side/side.mjs tools/side-by-side/settings-magic.mjs --out pictures/settings-magic-calm
+      - name: animations on
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Add-Type 'using System; using System.Runtime.InteropServices; public class Spi { [DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfo(uint action, uint param, IntPtr value, uint flags); }'
+          if (-not [Spi]::SystemParametersInfo(0x1043, 0, [IntPtr]1, 3)) { throw "SPI_SETCLIENTAREAANIMATION failed" }
       - name: magic words sent in the room, chat, settings
         if: ${{ !cancelled() }}
         shell: bash
@@ -308,7 +321,7 @@ jobs:
           APP: ${{ github.workspace }}/target/release/pf-desktop.exe
         run: |
           bad=0
-          for c in magic chat-text chat-cards chat-people settings-user settings-magic people-room people-menus; do
+          for c in magic chat-text chat-cards chat-people settings-user settings-magic people-room people-menus people-call chat-states; do
             node tools/side-by-side/side.mjs tools/side-by-side/$c.mjs --out pictures/$c || bad=1
           done
           exit $bad

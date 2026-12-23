@@ -298,9 +298,8 @@ impl Shell {
         for (i, (&(id, name, says), mini)) in MAGIC_STYLES.iter().zip(&mut e.minis).enumerate() {
             let on = i == e.style;
             let marker = json!({ "style": id, "emoji": emoji }).to_string();
-            let live = (!cx.reduce_motion())
-                .then(|| mini.mini(&marker, (112., 56.), window, cx))
-                .flatten();
+            let calm = cx.reduce_motion();
+            let live = mini.mini(&marker, calm, (112., 56.), window, cx);
             grid = grid.child(
                 // a radio group: one Tab stop, the arrows pick (and go round)
                 focus_ring(div().id(("magic-style", i)).rounded(t::R_MD))
@@ -337,7 +336,7 @@ impl Shell {
                             .rounded(t::R_SM)
                             .bg(rgb(p.deep))
                             .map(|d| match live {
-                                Some(fx) if id == "shake" => jiggling(d.child(fx)),
+                                Some(fx) if id == "shake" && !calm => jiggling(d.child(fx)),
                                 Some(fx) => d.child(fx).into_any_element(),
                                 None => d
                                     .flex()
