@@ -554,6 +554,7 @@ impl Shell {
             body
         };
         let close = crate::widgets::button::icon_btn("close-settings", "x", "Close settings", None)
+            .mr(-t::S_2) // today's `.dialog-head` reaches 8 px past the cards
             .on_click(click(&this, Self::close_settings));
         let head = if section.admin_only() {
             "Room settings"
