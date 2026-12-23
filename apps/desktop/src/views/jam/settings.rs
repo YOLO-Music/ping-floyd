@@ -489,10 +489,10 @@ impl JamView {
                     "Notifications…",
                     "Notifications for this song's chat and notes",
                 )
-                .on_click(cx.listener(|s, _, _, cx| {
+                .on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| {
                     s.name_apply(cx);
                     s.bars = None;
-                    cx.emit(side::SongBell);
+                    cx.emit(side::SongBell(e.position()));
                     cx.notify();
                 })),
             )

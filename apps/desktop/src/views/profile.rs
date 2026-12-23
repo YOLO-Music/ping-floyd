@@ -32,6 +32,12 @@ pub(crate) enum Pending {
 }
 
 /// A menu row that runs `f` on the shell.
+/// Today's status dots (index.html's `i-st-*`).
+const ST_ONLINE: u32 = 0x0023_a559;
+const ST_IDLE: u32 = 0x00f0_b232;
+const ST_DND: u32 = 0x00da_373c;
+const ST_INVISIBLE: u32 = 0x0080_848e;
+
 fn act(
     cx: &mut Context<Shell>,
     label: impl Into<SharedString>,
@@ -146,6 +152,7 @@ impl Shell {
             .iter()
             .map(|(after, text)| act(cx, *text, pick(Some(Presence::Dnd), *after)))
             .collect();
+        dnd.push(MenuItem::separator());
         dnd.push(act(cx, "Custom…", |s, w, cx| {
             if !s.people_ui.me.me.status.dnd() {
                 s.set_presence(Some(Presence::Dnd), None);
@@ -164,23 +171,29 @@ impl Shell {
         };
         let custom = people::status_line(Some(&st.emoji), Some(&st.text), None);
         let custom = if custom.is_empty() {
-            act(cx, "Set a custom status", Shell::open_status_dialog)
+            act(cx, "Set a custom status", Shell::open_status_dialog).icon("smile")
         } else {
-            act(cx, custom, Shell::open_status_dialog).hint("Edit")
+            act(cx, custom, Shell::open_status_dialog).icon("smile").hint("Edit")
         };
         let items = vec![
-            act(cx, "Online", pick(None, ClearAfter::Never)).checked(st.presence.is_none()),
+            act(cx, "Online", pick(None, ClearAfter::Never))
+                .tinted("st-online", ST_ONLINE)
+                .checked(st.presence.is_none()),
             act(cx, "Idle", pick(Some(Presence::Idle), ClearAfter::Never))
-                .hint(desc(Some(Presence::Idle), "Shown as away"))
+                .tinted("st-idle", ST_IDLE)
+                .desc(desc(Some(Presence::Idle), "Shown as away"))
                 .checked(st.presence == Some(Presence::Idle)),
             MenuItem::sub("Do Not Disturb", dnd)
-                .hint(desc(Some(Presence::Dnd), "No sounds or pop-ups"))
+                .tinted("st-dnd", ST_DND)
+                .desc(desc(Some(Presence::Dnd), "No sounds or pop-ups"))
                 .checked(st.dnd()),
             act(cx, "Invisible", pick(Some(Presence::Invisible), ClearAfter::Never))
-                .hint(desc(Some(Presence::Invisible), "Shown as offline"))
+                .tinted("st-invisible", ST_INVISIBLE)
+                .desc(desc(Some(Presence::Invisible), "Shown as offline"))
                 .checked(st.presence == Some(Presence::Invisible)),
+            MenuItem::separator(),
             custom,
-            act(cx, "Edit profile", Shell::open_profile),
+            act(cx, "Edit profile", Shell::open_profile).icon("user"),
         ];
         self.open_menu("Your status", at, items, w, cx);
     }
@@ -191,28 +204,69 @@ impl Shell {
         self.send_status(false);
     }
 
-    /// Right-click a person: Profile, Message, Mention, Copy name, Volume, Mute for me; an admin's Make admin, Kick and
-    /// Ban.
-    pub(super) fn person_menu(&mut self, id: &MemberId, at: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
+    /// Right-click a person, in today's order: Set status (you) or Profile and Message, Mention and Copy name (not on
+    /// someone in voice), their volume and Mute for me; an admin's moderation.
+    pub(super) fn person_menu(
+        &mut self,
+        id: &MemberId,
+        voice: bool,
+        at: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(p) = self.person(id).cloned() else { return };
         let id = p.id.clone();
-        let mut items = vec![act(cx, "Profile", move |s, w, cx| s.open_person(&id, w, cx))];
-        if !p.is_me {
+        let mut items = Vec::new();
+        if p.is_me {
+            let st = &self.people_ui.me.me.status;
+            let (icon, color) = if st.dnd() {
+                ("st-dnd", ST_DND)
+            } else {
+                match st.presence {
+                    Some(Presence::Idle) => ("st-idle", ST_IDLE),
+                    Some(Presence::Invisible) => ("st-invisible", ST_INVISIBLE),
+                    _ => ("st-online", ST_ONLINE),
+                }
+            };
+            items.push(act(cx, "Set status", move |s, w, cx| s.open_status_menu(at, w, cx)).tinted(icon, color));
+            items.push(act(cx, "Edit profile", Shell::open_profile).icon("user"));
+        } else {
+            items.push(act(cx, "Profile", move |s, w, cx| s.open_person(&id, w, cx)).icon("user"));
             let id = p.id.clone();
-            items.push(act(cx, "Message", move |s, _, cx| s.open_dm(&id, cx)));
+            items.push(act(cx, "Message", move |s, _, cx| s.open_dm(&id, cx)).icon("message-circle"));
             let id = p.id.clone();
             let block = if self.is_blocked(&p) { "Unblock" } else { "Block" };
-            items.push(act(cx, block, move |s, _, cx| s.toggle_block(&id, cx)));
+            items.push(act(cx, block, move |s, _, cx| s.toggle_block(&id, cx)).icon("eye-off"));
         }
-        items.extend(self.shared_items(&p, true, cx));
+        items.extend(self.shared_items(&p, Some(voice), cx));
         self.open_menu(p.name.clone(), at, items, w, cx);
     }
 
-    /// What the card's ⋯ and the right-click menu share: Mention, Copy name, Mute for me and an admin's moderation.
-    /// `volume`: a Volume row opening the card (its fader), for the right-click menu.
-    fn shared_items(&self, p: &PersonVm, volume: bool, cx: &mut Context<Self>) -> Vec<MenuItem> {
+    /// What the card's ⋯ and the right-click menu share. `right`: a right-click (whether on someone in voice), which
+    /// has their volume here; None is the card's ⋯, whose card has its own.
+    fn shared_items(&self, p: &PersonVm, right: Option<bool>, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let (name, n2) = (p.name.clone(), p.name.clone());
-        let mut items = vec![
+        let mut items = Vec::new();
+        let mute = (!p.is_me).then(|| {
+            let (name, ears) = (p.name.clone(), p.ears);
+            act(cx, "Mute for me", move |s, _, _| {
+                let ears = pf_core::Ears {
+                    muted: !ears.muted,
+                    ..ears
+                };
+                s.send_command(Command::SetEars {
+                    name: name.clone(),
+                    ears,
+                });
+            })
+            .icon("volume-x")
+            .toggle(p.ears.muted)
+        });
+        // today's card: Mute for me first, while they are in voice
+        if right.is_none() && p.voice != pf_proto::Voice::Out {
+            items.extend(mute.clone());
+        }
+        let words = [
             act(cx, "Mention", move |s, w, cx| {
                 let text = s.message.read(cx).text().to_string();
                 let gap = if text.is_empty() || text.ends_with(' ') {
@@ -232,34 +286,43 @@ impl Shell {
                 s.close_card(cx);
                 s.inbox.shown = false;
                 s.focus = Some(super::Focus::Message);
-            }),
+            })
+            .icon("at-sign"),
             act(cx, "Copy name", move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(n2.clone()));
-            }),
+            })
+            .icon("copy"),
         ];
-        items.extend(self.invite_items(p, cx));
-        if !p.is_me {
-            if volume && p.voice != pf_proto::Voice::Out {
-                let id = p.id.clone();
-                items.push(act(cx, "Volume…", move |s, w, cx| s.open_person(&id, w, cx)));
-            }
-            let (name, ears) = (p.name.clone(), p.ears);
-            items.push(
-                act(cx, "Mute for me", move |s, _, _| {
-                    let ears = pf_core::Ears {
-                        muted: !ears.muted,
-                        ..ears
-                    };
-                    s.send_command(Command::SetEars {
-                        name: name.clone(),
-                        ears,
-                    });
-                })
-                .checked(p.ears.muted),
-            );
+        if right != Some(true) {
+            items.extend(words);
         }
-        if !self.am_admin() || p.is_me {
-            return items;
+        items.extend(self.invite_items(p, cx));
+        if right.is_some() && !p.is_me {
+            let (name, ears) = (p.name.clone(), p.ears);
+            let (t, at) = (cx.weak_entity(), f64::from((ears.volume * 100.).round()));
+            items.push(MenuItem::separator());
+            items.push(MenuItem::fader(format!("Volume of {name}"), at, move |v, _, cx| {
+                let ears = pf_core::Ears {
+                    volume: v as f32 / 100.,
+                    ..ears
+                };
+                let name = name.clone();
+                t.update(cx, |s, _| s.send_command(Command::SetEars { name, ears }))
+                    .ok();
+            }));
+            items.extend(mute);
+        }
+        if self.am_admin() && !p.is_me {
+            items.extend(self.admin_items(p, right, cx));
+        }
+        items
+    }
+
+    /// An admin's part: Make or Remove admin, Kick and Ban.
+    fn admin_items(&self, p: &PersonVm, right: Option<bool>, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let mut items = vec![MenuItem::separator()];
+        if right.is_none() {
+            items.push(MenuItem::heading("Moderation"));
         }
         if p.voice != pf_proto::Voice::Out {
             let id = self.voice_people().call_id(&p.id).clone();
@@ -268,23 +331,32 @@ impl Shell {
             }));
         }
         let (id, admin) = (p.id.clone(), p.admin);
-        items.push(act(
-            cx,
-            if admin { "Remove admin" } else { "Make admin" },
-            move |s, _, _| {
+        let word = if admin { "Remove admin" } else { "Make admin" };
+        items.push(
+            act(cx, word, move |s, _, _| {
                 let id = id.clone();
                 s.send_command(Command::Admin(if admin {
                     AdminReq::Unadmin { id }
                 } else {
                     AdminReq::Admin { id }
                 }));
-            },
-        ));
+            })
+            .icon("crown"),
+        );
         if !admin {
             for ban in [false, true] {
                 let (id, name) = (p.id.clone(), p.name.clone());
-                let label = if ban { "Ban…" } else { "Kick…" };
-                items.push(act(cx, label, move |s, _, cx| s.confirm_remove(&id, &name, ban, cx)).danger());
+                // today's words: the card's Ban says it asks
+                let (label, icon) = match (ban, right) {
+                    (false, _) => ("Kick", "user-x"),
+                    (true, None) => ("Ban…", "ban"),
+                    (true, Some(_)) => ("Ban", "ban"),
+                };
+                items.push(
+                    act(cx, label, move |s, _, cx| s.confirm_remove(&id, &name, ban, cx))
+                        .icon(icon)
+                        .danger(),
+                );
             }
         }
         items
@@ -495,7 +567,7 @@ impl Shell {
         let more = icon_btn("card-more", "ellipsis", format!("More for {}", p.name), None)
             .bg(rgb(pal().secondary))
             .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
-                let items = s.shared_items(&p2, false, cx);
+                let items = s.shared_items(&p2, None, cx);
                 s.open_menu(p2.name.clone(), e.position(), items, w, cx);
             }));
         let message = message_btn().on_click(cx.listener(move |s, _, _, cx| s.open_dm(&id1, cx)));

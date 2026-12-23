@@ -118,11 +118,6 @@ impl NotifyUi {
     }
 }
 
-/// A segment of a segmented control: a pressed toggle that keeps its one name.
-fn segment(id: impl Into<gpui::ElementId>, label: &'static str, on: bool) -> crate::widgets::motion::Eased {
-    crate::widgets::segmented::face(id, label, on).aria_toggled(on.into())
-}
-
 /// "until 3:40 PM", or "until you turn it back on".
 fn until(t: u64) -> String {
     if t == 0 {
@@ -356,197 +351,93 @@ impl Shell {
         cx.notify();
     }
 
-    /// The bell: the channel's level as segments, its mute as chips (or Unmute), the same for the room, and the
-    /// notification settings. Everything takes effect at once; the dialog stays open.
-    fn bell_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The bell (today's `bellMenu`): this chat's level as segments (it stays open) and its mute; then the room's, apart
+    /// (its default and mute, in This room ▸, showing its state), and the notification settings. `song`: the open song's
+    /// name, for its chat.
+    fn bell_items(&self, channel: &str, song: Option<&str>, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let url = self.here_url().unwrap_or_default();
+        let core = &self.notify_ui.core;
+        let name = song.map_or_else(|| format!("#{channel}"), |n| format!("♫ {n}"));
+        let level = core.level_of(&url, channel);
+        let at = Level::ALL.iter().position(|&l| l == level).unwrap_or(0);
+        let (t, set_url, c) = (cx.weak_entity(), url.clone(), channel.to_owned());
+        let seg = MenuItem::segments(
+            format!("Notify me about {name}"),
+            ["All", "@mentions", "Nothing"].map(Into::into).to_vec(),
+            at,
+            move |i, _, cx| {
+                t.update(cx, |s, cx| {
+                    s.notify_ui.core.set_level(&set_url, &c, Level::ALL[i]);
+                    s.paint_unread(false, cx);
+                    cx.notify();
+                })
+                .ok();
+            },
+        );
+        let room = core.room_level(&url);
+        let room_muted = core.muted(&url, None, now_ms()).is_some();
+        let mut sub = Vec::new();
+        // a song's chat has its own default (User settings)
+        if song.is_none() {
+            sub.push(MenuItem::heading("Room default"));
+            sub.extend(Self::level_items(&url, room, cx));
+            sub.push(MenuItem::separator());
+        }
+        sub.push(self.mute_item(&url, None, cx));
+        let mut this_room = MenuItem::sub("This room", sub).icon("users");
+        if room_muted {
+            this_room = this_room.hint("Muted");
+        } else if song.is_none() {
+            this_room = this_room.hint(channels::short(room));
+        }
+        let t = cx.weak_entity();
+        vec![
+            MenuItem::heading(name),
+            seg,
+            self.mute_item(&url, Some(channel), cx),
+            MenuItem::separator(),
+            this_room,
+            MenuItem::new("Notification settings", move |_, cx| {
+                t.update(cx, |s, cx| {
+                    s.show_main(cx);
+                    s.open_settings(crate::settings_nav::Section::Notifications, cx);
+                })
+                .ok();
+            })
+            .icon("settings"),
+        ]
+    }
+
+    fn bell_menu(&mut self, e: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(channel) = self.chat.channels.get(self.channel).map(|c| c.name.clone()) else {
             return;
         };
-        self.open_modal(
-            format!("Notifications for #{channel}"),
-            move |s, _, cx| {
-                let url = s.here_url().unwrap_or_default();
-                let n = &s.notify_ui.core;
-                let now = now_ms();
-                let own = n
-                    .muted(&url, Some(&channel), now)
-                    .filter(|_| n.muted(&url, None, now).is_none());
-                let col = div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(Self::levels_row(
-                        "chan",
-                        &url,
-                        Some(&channel),
-                        n.level_of(&url, &channel),
-                        cx,
-                    ))
-                    .child(Self::mutes_row("chan-mute", &url, Some(&channel), own, cx))
-                    .child(div().pt_2().font_weight(gpui::FontWeight::BOLD).child("This room"))
-                    .child(Self::levels_row("room", &url, None, n.room_level(&url), cx))
-                    .child(Self::mutes_row("room-mute", &url, None, n.muted(&url, None, now), cx))
-                    .child(
-                        quiet("notify-settings", "Notification settings").on_click(cx.listener(|s, _, w, cx| {
-                            s.close_modal(w, cx);
-                            s.open_settings(crate::settings_nav::Section::Notifications, cx);
-                        })),
-                    );
-                col.into_any_element()
-            },
-            window,
-            cx,
-        );
+        let items = self.bell_items(&channel, None, cx);
+        self.menu_by_key = e.is_keyboard();
+        self.open_menu(format!("Notifications for #{channel}"), e.position(), items, window, cx);
     }
 
-    /// The song's bell (the jam room's chat and notes panels): its level and mute, as a channel's (#1194).
-    pub(super) fn song_bell(&mut self, cx: &mut Context<Self>) {
-        let Some(h) = self.notify_ui.window else { return };
-        // asked from the song's own window: the dialog is the main window's
-        if self.jam_window.is_some() {
-            self.show_main(cx);
-        }
-        let this = cx.weak_entity();
-        cx.defer(move |cx| {
-            drop(h.update(cx, |_, w, cx| {
-                this.update(cx, |s, cx| s.song_bell_dialog(w, cx)).ok();
-            }));
-        });
-    }
-
-    fn song_bell_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The song's bell (the jam room's Notifications…, #1194): the same menu, in the window that asked.
+    pub(super) fn song_bell(&mut self, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         let Some((id, name)) = self.jam.read(cx).song_label() else {
             return;
         };
-        let channel = format!("jam:{id}");
-        self.open_modal(
-            format!("Notifications for ♫ {name}"),
-            move |s, _, cx| {
-                let url = s.here_url().unwrap_or_default();
-                let n = &s.notify_ui.core;
-                let own = n.muted(&url, Some(&channel), now_ms());
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_color(rgb(pal().muted))
-                            .child("The song's chat and its notes."),
-                    )
-                    .child(Self::levels_row(
-                        "song",
-                        &url,
-                        Some(&channel),
-                        n.level_of(&url, &channel),
-                        cx,
-                    ))
-                    .child(Self::mutes_row("song-mute", &url, Some(&channel), own, cx))
-                    .into_any_element()
-            },
-            window,
-            cx,
-        );
-    }
-
-    /// All / Only @mentions / Nothing as segments (a channel's own, or the room's default with `channel` None).
-    fn levels_row(
-        id: &'static str,
-        url: &str,
-        channel: Option<&str>,
-        level: Level,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let segs = Level::ALL.iter().enumerate().map(|(i, &l)| {
-            let (url, c) = (url.to_owned(), channel.map(str::to_owned));
-            segment((id, i), l.name(), l == level).on_click(cx.listener(move |s, _, _, cx| {
-                match &c {
-                    Some(c) => s.notify_ui.core.set_level(&url, c, l),
-                    None => s.notify_ui.core.set_room_level(&url, l),
-                }
-                s.paint_unread(false, cx);
-                cx.notify();
-            }))
-        });
-        crate::widgets::segmented::seg_track()
-            .id(id)
-            .role(Role::Group)
-            .aria_label(if channel.is_some() {
-                "Notify me of"
-            } else {
-                "This room's default"
-            })
-            .children(segs)
-    }
-
-    /// Mute chips (15 minutes … until turned back on), or "Muted until …" with Unmute.
-    fn mutes_row(
-        id: &'static str,
-        url: &str,
-        channel: Option<&str>,
-        muted: Option<u64>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let what = if channel.is_some() { "channel" } else { "room" };
-        let (url, c) = (url.to_owned(), channel.map(str::to_owned));
-        let set = move |ms: Option<u64>| {
-            let (url, c) = (url.clone(), c.clone());
-            move |s: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
-                s.notify_ui.core.mute(&url, c.as_deref(), ms, now_ms());
-                s.paint_unread(false, cx);
-                cx.notify();
-            }
+        let Some(h) = self.jam_window.map(Into::into).or(self.notify_ui.window) else {
+            return;
         };
-        if let Some(end) = muted {
-            return div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_color(rgb(pal().muted))
-                        .child(crate::widgets::icon("bell-off", 16., rgb(pal().muted)))
-                        .child(format!("Muted {}", until(end))),
-                )
-                .child(
-                    quiet(
-                        id,
-                        if channel.is_some() {
-                            "Unmute channel"
-                        } else {
-                            "Unmute room"
-                        },
-                    )
-                    .on_click(cx.listener(set(None))),
-                )
-                .into_any_element();
-        }
-        let chips = MUTES.iter().enumerate().map(|(i, &(label, ms))| {
-            focus_ring(
-                div()
-                    .id((id, i))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!("Mute {what}: {label}")))
-                    .focusable()
-                    .tab_stop(true),
-            )
-            .px_2()
-            .rounded(gpui::rems(10. / 16.))
-            .bg(rgb(pal().row))
-            .child(label)
-            .on_click(cx.listener(set(Some(ms))))
+        let h: gpui::AnyWindowHandle = h;
+        let items = self.bell_items(&format!("jam:{id}"), Some(&name), cx);
+        let label = format!("Notifications for ♫ {name}");
+        let (popped, this, jam) = (self.jam_window.is_some(), cx.weak_entity(), self.jam.clone());
+        cx.defer(move |cx| {
+            drop(h.update(cx, |_, w, cx| {
+                if popped {
+                    jam.update(cx, |j, cx| j.open_menu(label, at, items, w, cx));
+                } else {
+                    this.update(cx, |s, cx| s.open_menu(label, at, items, w, cx)).ok();
+                }
+            }));
         });
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1()
-            .child(div().text_color(rgb(pal().muted)).child(format!("Mute {what}:")))
-            .children(chips)
-            .into_any_element()
     }
 
     /// User settings > Notifications (Do Not Disturb, the pop-ups and what raises them) and, with `sounds`, Sounds.

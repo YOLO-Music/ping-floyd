@@ -242,4 +242,55 @@ mod tests {
             assert_eq!(*picked.borrow(), ["Beta"], "rest {rest}");
         }
     }
+
+    /// Today's menu keys: the arrows skip lines and headings, → flies a submenu out, ← and Escape leave it, and a
+    /// hover opens it after its wait.
+    #[gpui::test]
+    fn a_submenu_flies_out_by_keys_and_by_hover(cx: &mut gpui::TestAppContext) {
+        let h = shell("flyout-menu", false, cx);
+        cx.run_until_parked();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        let picked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let open = |v: &mut gpui::VisualTestContext| {
+            h.window
+                .update(v, |s, w, cx| {
+                    let item = |name: &'static str| {
+                        let picked = picked.clone();
+                        MenuItem::new(name, move |_, _| picked.borrow_mut().push(name))
+                    };
+                    let items = vec![
+                        item("Alpha"),
+                        MenuItem::separator(),
+                        MenuItem::heading("Group"),
+                        MenuItem::sub("More", vec![item("Gamma"), item("Delta")]),
+                    ];
+                    s.open_menu("M", gpui::point(px(200.), px(200.)), items, w, cx);
+                })
+                .unwrap();
+            v.run_until_parked();
+        };
+        open(&mut v);
+        v.simulate_keystrokes("down down right");
+        assert!(v.debug_bounds("menu-row-Gamma").is_some(), "flown out");
+        assert!(v.debug_bounds("menu-row-Alpha").is_some(), "beside, not instead");
+        v.simulate_keystrokes("left");
+        v.run_until_parked();
+        assert!(v.debug_bounds("menu-row-Gamma").is_none());
+        v.simulate_keystrokes("right escape");
+        v.run_until_parked();
+        assert!(v.debug_bounds("menu-row-Gamma").is_none() && v.debug_bounds("menu-row-Alpha").is_some());
+        v.simulate_keystrokes("right down enter");
+        assert_eq!(*picked.borrow(), ["Delta"]);
+        v.executor().advance_clock(T_OUT);
+        v.run_until_parked();
+        open(&mut v);
+        let at = v.debug_bounds("menu-row-More").unwrap().center();
+        v.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        v.executor().advance_clock(std::time::Duration::from_millis(200));
+        v.run_until_parked();
+        let inside = v.debug_bounds("menu-row-Gamma").expect("hover opened it").center();
+        // a press in the flyout is not a press outside the menu
+        v.simulate_click(inside, gpui::Modifiers::none());
+        assert_eq!(*picked.borrow(), ["Delta", "Gamma"]);
+    }
 }
