@@ -569,7 +569,7 @@ impl Shell {
         let hint =
             (self.chat.channels.get(self.channel)).map_or_else(|| "Message".into(), |c| format!("Message #{}", c.name));
         self.message.update(cx, |e, _| e.set_placeholder(hint));
-        let boxed = Self::box_keys(div().flex_1().min_w(gpui::rems(10.)), cx).child(self.message.clone());
+        let boxed = Self::box_keys(div().flex_1().min_w(gpui::rems(5.)), cx).child(self.message.clone());
         let mut buttons = self.box_buttons(Which::Message, cx);
         if let Some(cmds) = cmds {
             buttons.insert(1, cmds.into_any_element());
