@@ -10,8 +10,11 @@ use pf_core::chat::tools::Action;
 use pf_core::{ChannelVm, ChatVm, MessageVm};
 use pf_proto::{MsgId, Reply};
 
+use super::keys::Copy;
 use super::{JamView, btn, u};
 use crate::palette::pal;
+use crate::views::chat::card_parts;
+use crate::views::chat::select::{Part, Sel, seg, words};
 use crate::views::chat::{poll_card, typing_line};
 use crate::views::composer::TypingNote;
 use crate::widgets::button::tool_btn;
@@ -45,6 +48,9 @@ pub(super) struct SongChat {
     pub held: Option<String>,
     typing: TypingNote,
     pub scroll: ScrollHandle,
+    /// The messages' selected text, and the focus its copy key needs.
+    select: Sel,
+    focus: gpui::FocusHandle,
     /// The last message we scrolled to, so a new one (not a redraw) moves the list.
     pub scrolled: Option<usize>,
     /// The messages that set off the party: a rainbow behind each (the shell says which).
@@ -77,10 +83,44 @@ impl SongChat {
             held: None,
             typing: TypingNote::default(),
             scroll: ScrollHandle::new(),
+            select: Sel::default(),
+            focus: cx.focus_handle(),
             scrolled: None,
             rainbows: Vec::new(),
         }
     }
+}
+
+/// The room's own line, as drawn and copied.
+fn system_line(m: &MessageVm) -> String {
+    format!("{}  {}", m.text, crate::views::time::clock(&m.ts))
+}
+
+/// A reply's quoted line, as drawn and copied.
+fn reply_line(r: &Reply) -> String {
+    format!("{}: {}", r.name, r.text.chars().take(80).collect::<String>())
+}
+
+/// A message as it's copied: what its row draws, in that order.
+fn song_parts(m: &MessageVm) -> Vec<Part> {
+    if m.system {
+        return vec![Part::new(seg::BODY, system_line(m))];
+    }
+    let mut out = vec![
+        Part::new(seg::NAME, m.name.clone()),
+        Part::new(seg::TIME, crate::views::time::clock(&m.ts)).glued(""),
+    ];
+    if m.edited {
+        out.push(Part::new(seg::EDITED, "(edited)").glued(""));
+    }
+    if let Some(r) = &m.reply {
+        out.push(Part::new(seg::FWD, reply_line(r)));
+    }
+    if m.poll.is_none() {
+        out.push(Part::new(seg::BODY, split_spots(&m.text).0));
+    }
+    card_parts(m, &mut out);
+    out
 }
 
 impl JamView {
@@ -356,9 +396,10 @@ impl JamView {
         let Some(channel) = self.chan_name() else {
             return div().into_any_element();
         };
+        let at = self.sc.select.row(i, &m.key);
         // the room's own line (#637): small and grey, nothing to click
         if m.system {
-            let line = format!("{}  {}", m.text, crate::views::time::clock(&m.ts));
+            let line = system_line(m);
             return div()
                 .id(("jam-msg", i))
                 .role(Role::ListItem)
@@ -366,7 +407,7 @@ impl JamView {
                 .px_2()
                 .text_size(u(11.))
                 .text_color(rgb(pal().muted))
-                .child(line)
+                .child(words(Some(&at), seg::BODY, line))
                 .into_any_element();
         }
         let picked = m.id.as_ref().is_some_and(|id| self.sc.picked.as_ref() == Some(id));
@@ -399,9 +440,10 @@ impl JamView {
                 div()
                     .text_size(u(13.))
                     .font_weight(gpui::FontWeight::BOLD)
+                    .when_some(at.ink(seg::NAME, m.name.len()), gpui::Styled::text_color)
                     .child(m.name.clone()),
                 m,
-                None,
+                Some(&at),
             ));
         if let Some(r) = &m.reply {
             row = row.child(
@@ -411,7 +453,7 @@ impl JamView {
                     .border_l_2()
                     .border_color(rgb(pal().muted))
                     .pl_1()
-                    .child(format!("{}: {}", r.name, r.text.chars().take(80).collect::<String>())),
+                    .child(words(Some(&at), seg::FWD, reply_line(r))),
             );
         }
         // a shared spot is a button, not the raw `jam:<song>@<bar>` token (#1194)
@@ -423,9 +465,13 @@ impl JamView {
                 let send = move |c, _: &mut gpui::App| {
                     let _ = commands.send(c);
                 };
-                row = row.child(div().text_size(u(13.)).child(poll_card(send, &channel, m, p, None)));
+                row = row.child(
+                    div()
+                        .text_size(u(13.))
+                        .child(poll_card(send, &channel, m, p, Some(&at))),
+                );
             }
-            None => row = row.child(div().text_size(u(13.)).child(text)),
+            None => row = row.child(div().text_size(u(13.)).child(words(Some(&at), seg::BODY, text))),
         }
         for (k, (song, bar)) in spots.into_iter().enumerate() {
             row = row.child(
@@ -444,14 +490,28 @@ impl JamView {
             let mut chips = div().flex().flex_wrap().gap_1();
             for (k, r) in m.reactions.iter().enumerate() {
                 let (ch, id, emoji) = (channel.clone(), m.id.clone(), r.emoji.clone());
+                let dragged = at.clone();
+                let label = format!("{} {}", r.emoji, r.who.len());
                 chips = chips.child(
                     btn(
                         format!("jam-react-{i}-{k}"),
-                        format!("{} {}", r.emoji, r.who.len()),
+                        "",
                         &format!("{} reacted {}", r.who.join(", "), r.emoji),
                     )
                     .when(r.mine, |d| d.bg(rgb(pal().accent)).text_color(rgb(pal().on_accent)))
+                    .child({
+                        let n = seg::REACT + u32::try_from(k).unwrap_or(0);
+                        let ink = at.ink(n, label.len());
+                        at.boxed(
+                            n,
+                            label.len(),
+                            div().when_some(ink, gpui::Styled::text_color).child(label.clone()),
+                        )
+                    })
                     .on_click(cx.listener(move |s, _, _, _| {
+                        if dragged.dragged() {
+                            return;
+                        }
                         if let Some(id) = id.clone() {
                             s.chat_cmd(Command::React {
                                 channel: ch.clone(),
@@ -468,6 +528,10 @@ impl JamView {
             row = row.on_click(cx.listener({
                 let id = id.clone();
                 move |s, e: &gpui::ClickEvent, _, cx| {
+                    // a drag that selected its words doesn't open its tools
+                    if s.sc.select.dragged() {
+                        return;
+                    }
                     // Alt + click marks it unread from here, as in a channel
                     if e.modifiers().alt {
                         s.chat_mark_unread(id.clone());
@@ -560,6 +624,7 @@ impl JamView {
     }
 
     /// The chat panel under the tracks' right edge, when open.
+    #[allow(clippy::too_many_lines)] // one panel, top to bottom
     pub(super) fn render_side(&mut self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         if self.side == Side::Notes {
             return Some(self.render_notes(cx));
@@ -633,31 +698,56 @@ impl JamView {
                             ),
                         ),
                 )
-                .child(crate::widgets::scroll_tracked(
-                    "jam-chat-bar",
-                    &self.sc.scroll,
-                    div()
-                        .id("jam-chat-list")
-                        .role(Role::List)
-                        .aria_label("Messages")
-                        .flex_1()
-                        .min_h(u(0.))
-                        .overflow_y_scroll()
-                        .track_scroll(&self.sc.scroll)
-                        .children(rows)
-                        .when(n == 0, |d| {
-                            d.child(
-                                div()
-                                    .p_2()
-                                    .text_color(rgb(pal().muted))
-                                    .child("Nothing here yet. Say something about the song."),
-                            )
-                        }),
-                ))
+                .child(
+                    self.song_select(crate::widgets::scroll_tracked(
+                        "jam-chat-bar",
+                        &self.sc.scroll,
+                        div()
+                            .id("jam-chat-list")
+                            .role(Role::List)
+                            .aria_label("Messages")
+                            .track_focus(&self.sc.focus)
+                            // the room's own Copy (its regions), taken here for the words
+                            .on_action(cx.listener(|s, _: &Copy, _, cx| s.copy_text(cx)))
+                            .flex_1()
+                            .min_h(u(0.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.sc.scroll)
+                            .children(rows)
+                            .when(n == 0, |d| {
+                                d.child(
+                                    div()
+                                        .p_2()
+                                        .text_color(rgb(pal().muted))
+                                        .child("Nothing here yet. Say something about the song."),
+                                )
+                            }),
+                    )),
+                )
                 .child(typing_line(&typing).px_2().flex_none())
                 .children(bar)
                 .child(div().p_2().child(self.sc.input.clone())),
         )
+    }
+
+    /// The chat's text can be selected, as a channel's can.
+    fn song_select(&self, list: impl IntoElement) -> impl IntoElement {
+        let keys: Vec<String> =
+            (self.song_channel()).map_or_else(Vec::new, |c| c.messages.iter().map(|m| m.key.clone()).collect());
+        let scroll = self.sc.scroll.clone();
+        self.sc.select.area(
+            move |key| keys.iter().position(|x| x == key),
+            move |by| scroll.set_offset(scroll.offset() - gpui::point(gpui::px(0.), by)),
+            list.into_any_element(),
+        )
+    }
+
+    /// Cmd/Ctrl+C on the chat's list.
+    fn copy_text(&mut self, cx: &mut Context<Self>) {
+        let msgs = self.song_channel().map_or(&[][..], |c| &c.messages);
+        if let Some(text) = (self.sc.select).text(|i| msgs.get(i).map_or_else(Vec::new, song_parts)) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
     }
 
     /// The Chat button for the control bar, with the unread count.

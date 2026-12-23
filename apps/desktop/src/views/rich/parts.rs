@@ -1,12 +1,22 @@
 //! What a message body draws besides its text: the chips behind it, the picture placeholders, captions, code colours.
 use super::*;
 
-/// Text with rounded backgrounds under some of its ranges: inline code, mentions, spoiler bars.
+/// Text with rounded backgrounds under some of its ranges (inline code, mentions, spoiler bars) and room emoji in it.
 pub(super) struct Chips {
     pub(super) text: AnyElement,
     pub(super) layout: gpui::TextLayout,
     /// Byte range and colour.
     pub(super) spans: Vec<(Range<usize>, gpui::Hsla)>,
+    /// The emoji, each at the byte its [`HOLE`] starts.
+    pub(super) pics: Vec<(usize, Inline)>,
+    /// Their elements, once the text is laid out.
+    pub(super) drawn: Vec<AnyElement>,
+}
+
+/// What fills a [`HOLE`].
+pub(super) enum Inline {
+    Room(std::sync::Arc<gpui::RenderImage>),
+    Voice,
 }
 
 impl gpui::Element for Chips {
@@ -41,6 +51,30 @@ impl gpui::Element for Chips {
         cx: &mut App,
     ) {
         self.text.prepaint(window, cx);
+        // 1.375 em of the text around them (`img.emoji`), headings' too
+        let em = window.text_style().font_size.to_pixels(window.rem_size());
+        let (across, line) = (em * 1.375, self.layout.line_height());
+        let first = HOLE.chars().next().map_or(0, char::len_utf8);
+        for (at, pic) in &self.pics {
+            // inside the hole, so a wrap at either end of it can't answer with the other line
+            let at_byte = |i| self.layout.position_for_index(at + i);
+            let (Some(a), Some(b), Some(end)) = (at_byte(first), at_byte(2 * first), at_byte(HOLE.len())) else {
+                continue;
+            };
+            let left = a.x - (b.x - a.x);
+            let middle = gpui::point((left + end.x) / 2., a.y + line / 2.);
+            let mut el = match pic {
+                Inline::Room(image) => crate::views::anim::picture(image.clone(), ObjectFit::Contain, u(0.))
+                    .w(across)
+                    .h(across)
+                    .into_any_element(),
+                Inline::Voice => crate::widgets::icon("volume-2", 14., rgb(pal().muted)).into_any_element(),
+            };
+            let space = gpui::size(gpui::AvailableSpace::MinContent, gpui::AvailableSpace::MinContent);
+            let size = el.layout_as_root(space, window, cx);
+            el.prepaint_at(middle - gpui::point(size.width / 2., size.height / 2.), window, cx);
+            self.drawn.push(el);
+        }
     }
 
     fn paint(
@@ -75,6 +109,9 @@ impl gpui::Element for Chips {
             }
         }
         self.text.paint(window, cx);
+        for el in &mut self.drawn {
+            el.paint(window, cx);
+        }
     }
 }
 

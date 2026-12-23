@@ -440,6 +440,19 @@ pub(crate) fn mix(a: u32, b: u32, k: f64) -> u32 {
     })
 }
 
+/// The page's highlight of selected text, and the colour it writes that text in. Measured on today's page in Chrome:
+/// Windows paints one blue at 80 % with white text in both themes; macOS tints and leaves the text its colour.
+pub fn selection() -> (gpui::Rgba, Option<gpui::Hsla>) {
+    if cfg!(windows) {
+        (gpui::rgba(0x0041_c5cc), Some(gpui::white()))
+    } else {
+        (
+            gpui::rgb(if current().light() { 0x00b3_d7fe } else { 0x003c_597a }),
+            None,
+        )
+    }
+}
+
 /// CSS `filter: brightness(k)`: every channel times `k`.
 #[must_use]
 pub fn brightness(c: u32, k: f64) -> u32 {
