@@ -2,19 +2,18 @@
 //! typed back), Your rooms, room and password, Join, the launch join's quiet "Joining <room>…", and the update button.
 mod account;
 
-use crate::widgets::button::link;
+use crate::widgets::button::{discord, link};
 use crate::widgets::motion::{Enter, Motion as _, T_2};
 use crate::widgets::tokens as t;
 
 use gpui::{
-    Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage as _, div, prelude::FluentBuilder as _, rgb, rgba,
+    Context, Entity, Focusable as _, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement, Role,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage as _, StyledText, div, rgb, rgba,
 };
 use pf_core::{AccountCommand, Phase};
 
 use super::rail::{rail_icons, room_face};
 use super::{Shell, button, pal, problem_text, quiet, retry_text};
-use crate::mixer::look;
 use crate::rooms::room_id;
 use crate::settings_nav::Section;
 use crate::update::update_box;
@@ -231,45 +230,10 @@ impl Shell {
         let guest = vm.signed_in.is_none();
         // a private server leads with Sign in with Discord (#694)
         if guest && vm.discord_on && vm.private {
-            let t = this.clone();
-            card = card
-                .child(
-                    // the one main action, until the room fields bring Join
-                    if self.join_folded() {
-                        button("discord-lead", "Sign in with Discord")
-                    } else {
-                        quiet("discord-lead", "Sign in with Discord")
-                    }
-                    .flex()
-                    .justify_center()
-                    .py_2()
-                    .font_weight(FontWeight::BOLD)
-                    .on_click(move |_, _, cx| {
-                        t.update(cx, |s, cx| s.discord_start(false, cx)).ok();
-                    }),
-                )
-                .child(
-                    div()
-                        .text_center()
-                        .text_color(rgb(p.muted))
-                        .child("This server is for invited members."),
-                );
+            card = card.child(self.who(cx));
         }
         if let Some(name) = &self.acct.not_listed {
-            card = card.child(
-                div()
-                    .id("not-listed")
-                    .role(Role::Alert)
-                    .p_3()
-                    .rounded(gpui::rems(0.25))
-                    .bg(rgb(p.row))
-                    .flex()
-                    .flex_wrap()
-                    .aria_label(format!("You're not on this server's list. Ask an admin to add {name}."))
-                    .child("You're not on this server's list. Ask an admin to add\u{a0}")
-                    .child(div().font_weight(FontWeight::BOLD).child(name.clone()))
-                    .child("."),
-            );
+            card = card.child(self.not_listed(name, cx));
         }
         if vm.signed_in.as_ref().is_some_and(|s| s.relink) {
             let t = this.clone();
@@ -285,117 +249,27 @@ impl Shell {
                     .gap_2()
                     .aria_label("Sign in with Discord again to confirm your access")
                     .child("Sign in with Discord again to confirm your access")
-                    .child(button("relink-go", "Sign in with Discord").on_click(move |_, _, cx| {
+                    .child(discord("relink-go", "Sign in with Discord").on_click(move |_, _, cx| {
                         t.update(cx, |s, cx| s.discord_start(true, cx)).ok();
                     })),
             );
         }
 
-        // a private server folds the room fields away until asked for (remembered)
-        let another = guest && vm.discord_on && vm.private;
-        if another {
-            let t = this.clone();
-            let open = self.prefs.join_another_way;
-            card = card.child(
-                div().flex().justify_center().child(
-                    link("another-way", "Join a room another way")
-                        .aria_expanded(open)
-                        .on_click(move |_, _, cx| {
-                            t.update(cx, |s, cx| {
-                                s.set_prefs(|p| p.join_another_way = !p.join_another_way, cx);
-                            })
-                            .ok();
-                        }),
-                ),
-            );
-        }
         // outside the fold: a failed sign-in must say why on the folded card too
         if let Some(e) = self.acct.error.clone() {
             card = card.child(error_line(e));
         }
         let folded = self.join_folded();
 
-        // your picture beside your name
-        let name_now = self.name.read(cx).text().to_string();
-        let pic = self.people_ui.me.me.pic.clone();
         if !folded {
-            card = card.child(
-                div()
-                    .flex()
-                    .items_end()
-                    .gap_3()
-                    .child(super::people::avatar(&name_now, pic.as_deref(), None, 40.))
-                    .child(div().flex_1().child(field("Your name", &self.name))),
-            );
-            // the account line: signed in (name, Sign out); the ways in are under Join
-            if let Some(s) = &vm.signed_in {
-                let (t, t0) = (this.clone(), this.clone());
-                card = card.child(
-                    div()
-                        .id("signed-in")
-                        .flex()
-                        .justify_center()
-                        .items_center()
-                        .gap_1()
-                        .text_color(rgb(p.link))
-                        .child("Signed in as")
-                        .child(div().font_weight(FontWeight::BOLD).child(s.user.clone()))
-                        .when(s.discord, |d| {
-                            d.child(div().text_color(rgb(p.muted)).child("(Discord)"))
-                        })
-                        .child(link("manage", "Manage").on_click(move |_, w, cx| {
-                            t0.update(cx, |s, cx| s.account_dialog(w, cx)).ok();
-                        }))
-                        .child(div().text_color(rgb(p.muted)).child("·"))
-                        .child(link("sign-out", "Sign out").on_click(move |_, _, cx| {
-                            t.update(cx, |s, cx| {
-                                s.acct.send(AccountCommand::SignOut { everywhere: false });
-                                cx.notify();
-                            })
-                            .ok();
-                        })),
-                );
-            }
-            if guest {
-                let t = this.clone();
-                let discord = vm.discord_on && !vm.private;
-                let (id, text) = if discord {
-                    ("discord", "Sign in with Discord")
-                } else {
-                    ("sign-in-pw", "Sign in · optional, keeps your settings on every device")
-                };
-                let go = move |_: &gpui::ClickEvent, w: &mut gpui::Window, cx: &mut gpui::App| {
-                    t.update(cx, |s, cx| {
-                        if discord {
-                            s.discord_start(false, cx);
-                        } else {
-                            s.account_dialog(w, cx);
-                        }
-                    })
-                    .ok();
-                };
-                card = if discord {
-                    card.child(quiet(id, text).flex().justify_center().py_2().on_click(go))
-                        .child(
-                            div()
-                                .text_center()
-                                .text_size(t::FS_SM)
-                                .text_color(rgb(p.muted))
-                                .child("Optional: you can join without an account."),
-                        )
-                } else {
-                    // today's `.account-link`
-                    let way = link(id, text)
-                        .self_center()
-                        .text_center()
-                        .text_size(t::FS_MD)
-                        .font_weight(FontWeight::SEMIBOLD);
-                    card.child(way.on_click(go))
-                };
+            card = card.child(self.name_row(cx));
+            // the account line: signed in (Manage, Sign out), or the way in (the folded card's own is above)
+            if let Some(line) = self.account_line(cx) {
+                card = card.child(line);
             }
             if !self.saved.rooms.is_empty() {
                 card = card.child(
-                    (div().flex().flex_col().gap_1())
+                    (div().flex().flex_col().gap(t::u(6.)))
                         .child(label("Your rooms"))
                         .child(self.your_rooms(cx)),
                 );
@@ -410,8 +284,8 @@ impl Shell {
                 button("join", "Join")
                     .flex()
                     .justify_center()
-                    .py_2()
-                    .font_weight(FontWeight::BOLD)
+                    .py(t::u(10.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .on_click(move |_, _, cx| {
                         t.update(cx, Shell::join_another).ok();
                     }),
@@ -450,6 +324,177 @@ impl Shell {
         page(card.child(foot))
     }
 
+    /// A private server's way in (`#who`): Sign in with Discord leads, then the two other ways.
+    fn who(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (t1, t2, t3) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+        let folded = self.join_folded();
+        let mut more = div()
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .items_center()
+            .gap_x(t::S_2)
+            .text_size(t::FS_MD)
+            .text_color(rgb(pal().text_2))
+            .child(
+                link("who-user", "Sign in with a username").on_click(move |_, w, cx| {
+                    t2.update(cx, |s, cx| s.account_dialog(w, cx)).ok();
+                }),
+            );
+        // once the fields are open this device isn't asked again
+        if folded {
+            more = more
+                .child("·")
+                .child(
+                    link("who-guest", "Join a room another way").on_click(move |_, w, cx| {
+                        t3.update(cx, |s, cx| {
+                            s.set_prefs(|p| p.join_another_way = true, cx);
+                            let name = s.name.focus_handle(cx);
+                            w.focus(&name, cx);
+                        })
+                        .ok();
+                    }),
+                );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(t::u(10.))
+            .text_center()
+            .child(
+                discord("discord-lead", "Sign in with Discord")
+                    .w_full()
+                    .min_h(t::u(52.))
+                    .text_size(t::FS_LG)
+                    .on_click(move |_, _, cx| {
+                        t1.update(cx, |s, cx| s.discord_start(false, cx)).ok();
+                    }),
+            )
+            .child(
+                div()
+                    .mt(t::u(-2.))
+                    .text_size(t::FS_MD)
+                    .text_color(rgb(pal().text_2))
+                    .child("This server is for invited members. Anyone can run their own: Host a room."),
+            )
+            .child(more)
+    }
+
+    /// A Discord sign-in this private server refused: who to ask, or host your own.
+    fn not_listed(&self, name: &str, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.weak_entity();
+        let text = format!("You're not on this server's list. Ask an admin to add {name}, or host your own room.");
+        let at = text.find(" add ").map_or(0, |i| i + 5);
+        let bold = HighlightStyle {
+            font_weight: Some(FontWeight::BOLD),
+            ..HighlightStyle::default()
+        };
+        div()
+            .id("not-listed")
+            .role(Role::Alert)
+            .aria_label(text.clone())
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .p(t::S_3)
+            .text_center()
+            .rounded(t::R_MD)
+            .bg(rgb(pal().panel))
+            .shadow(t::elev_1())
+            // the name is Discord's: plain text
+            .child(StyledText::new(text).with_highlights([(at..at + name.len(), bold)]))
+            .child(quiet("not-listed-host", "Host a room").on_click(move |_, w, cx| {
+                t.update(cx, |s, cx| {
+                    s.set_prefs(|p| p.join_another_way = true, cx);
+                    s.open_host(w, cx);
+                })
+                .ok();
+            }))
+    }
+
+    /// Your picture (a click picks one) beside your name, and Remove picture under it (`.pic-row`).
+    fn name_row(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (t1, t2) = (cx.weak_entity(), cx.weak_entity());
+        let pic = self.people_ui.me.me.pic.clone();
+        let face = super::people::avatar(self.name.read(cx).text(), pic.as_deref(), None, 38.);
+        let button = crate::widgets::a11y::focus_ring(div().id("join-pic").flex_none().rounded_full())
+            .role(Role::Button)
+            .aria_label("Choose a profile picture")
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .border_2()
+            .border_color(gpui::transparent_black())
+            .m(t::u(-2.))
+            .hover(|s| s.border_color(rgba(pal().line_2)))
+            .child(face)
+            .tooltip(crate::widgets::tooltip::tip("Profile picture"))
+            .on_click(move |_, _, cx| {
+                t1.update(cx, |_, cx| Self::pick_picture(cx)).ok();
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap(t::S_1)
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(t::S_3)
+                    .child(button)
+                    .child(div().flex_1().child(field("Your name", &self.name))),
+            )
+            .children(pic.is_some().then(|| {
+                link("pic-remove", "Remove picture")
+                    .self_start()
+                    .ml(t::u(50.)) // under the field
+                    .text_size(t::FS_MD)
+                    .on_click(move |_, _, cx| {
+                        t2.update(cx, |s, cx| {
+                            s.apply_picture(None);
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+            }))
+    }
+
+    /// `#acct-line`: who is signed in, or Sign in. A private server's guest has `who` instead.
+    fn account_line(&self, cx: &Context<Self>) -> Option<gpui::Div> {
+        let vm = &self.acct.vm;
+        let (t0, t1) = (cx.weak_entity(), cx.weak_entity());
+        let open = move |_: &gpui::ClickEvent, w: &mut gpui::Window, cx: &mut gpui::App| {
+            t0.update(cx, |s, cx| s.account_dialog(w, cx)).ok();
+        };
+        let line = div()
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .items_center()
+            .gap_x(t::S_1);
+        let Some(s) = &vm.signed_in else {
+            if vm.discord_on && vm.private {
+                return None;
+            }
+            let text = "Sign in · optional, keeps your settings on every device".to_string();
+            return Some(line.child(account_link(text, 0.."Sign in".len(), false).on_click(open)));
+        };
+        let text = format!("Signed in as {} · Manage", s.user);
+        let strong = "Signed in as ".len().."Signed in as ".len() + s.user.len();
+        Some(
+            line.child(account_link(text, strong, s.discord).on_click(open))
+                .child(link("sign-out", "Sign out").on_click(move |_, _, cx| {
+                    t1.update(cx, |s, cx| {
+                        s.acct.send(AccountCommand::SignOut { everywhere: false });
+                        cx.notify();
+                    })
+                    .ok();
+                })),
+        )
+    }
+
     /// Your rooms: a row each with the rail's letter icon; a click (or Enter) joins with the name as typed, × forgets.
     fn your_rooms(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
@@ -461,13 +506,8 @@ impl Shell {
             .aria_label("Your rooms")
             .flex()
             .flex_col()
-            .max_h(gpui::rems(17.)) // about five: the form below stays in sight
-            .overflow_y_scroll()
-            .p_1()
-            .rounded(gpui::rems(0.5))
-            .border_1()
-            .border_color(rgb(look::line()))
-            .bg(rgb(p.bg));
+            .gap(t::u(2.))
+            .mx(-t::S_2);
         for (i, (r, icon)) in self.saved.rooms.iter().zip(rail_icons(&addresses)).enumerate() {
             let color = pf_core::people::color_of(&room_id(&r.address));
             let title = self.saved.title_at(&r.address);
@@ -480,12 +520,13 @@ impl Shell {
                     .focusable()
                     .tab_stop(true)
                     .flex_1()
+                    .min_w(gpui::px(0.))
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .p_2()
-                    .rounded(gpui::rems(6. / 16.))
-                    .hover(|s| s.bg(rgb(p.hover)))
+                    .gap(t::u(10.))
+                    .py(t::u(6.))
+                    .px(t::S_2)
+                    .rounded(t::R_MD)
                     .child(
                         div()
                             .flex_none()
@@ -496,11 +537,11 @@ impl Shell {
                             .items_center()
                             .bg(rgb(color))
                             .text_color(rgb(pf_core::people::ink_on(color)))
-                            .text_size(gpui::rems(12. / 16.))
+                            .text_size(t::FS_SM)
                             .font_weight(FontWeight::BOLD)
                             .child(room_face(self.saved.pic(&r.address), icon, gpui::rems(18. / 16.))),
                     )
-                    .child(div().font_weight(FontWeight::MEDIUM).child(title.clone()))
+                    .child(div().min_w(gpui::px(0.)).truncate().child(title.clone()))
                     .on_click(move |_, _, cx| {
                         t1.update(cx, |s, cx| {
                             s.address.update(cx, |t, cx| t.set_text(&room.address, cx));
@@ -530,12 +571,15 @@ impl Shell {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(t::S_1)
+                    .pr(t::S_1)
+                    .rounded(t::R_MD)
+                    .hover(|s| s.bg(rgb(p.row)))
                     .child(join)
                     .child(forget),
             );
         }
-        crate::widgets::scroll("recent-scroll", list)
+        list
     }
 }
 
@@ -548,7 +592,6 @@ impl Shell {
             && self.returning
             && vm.ready
             && vm.signed_in.is_none()
-            && vm.discord_on
             && !vm.discord_waiting
             && !self.prefs.signin_hint_off
             && !self.signin_hint_seen
@@ -558,11 +601,15 @@ impl Shell {
         }
         let p = pal();
         let (t1, t2) = (cx.weak_entity(), cx.weak_entity());
+        let done = |s: &mut Self, cx: &mut Context<Self>| {
+            s.signin_hint_seen = true;
+            s.set_prefs(|p| p.signin_hint_off = true, cx);
+        };
         Some(
             div()
                 .id("signin-hint")
                 .role(Role::Group)
-                .aria_label("Sign in")
+                .aria_label("New: sign in")
                 .absolute()
                 .bottom(t::S_4)
                 .right(t::S_4)
@@ -576,29 +623,27 @@ impl Shell {
                 .border_1()
                 .border_color(rgba(p.line_2))
                 .shadow(t::elev_3())
-                .child(div().font_weight(FontWeight::BOLD).child("Sign in to keep your rooms"))
                 .child(
                     div()
-                        .text_color(rgb(p.muted))
-                        .child("With Discord, your rooms, status and settings follow you to every device."),
+                        .flex()
+                        .gap(t::S_3)
+                        .child(div().mt(t::u(2.)).child(crate::widgets::icon("log-in", 20., rgb(p.link))))
+                        .child(div().flex_1().line_height(gpui::relative(t::LH_READ)).child(
+                            "New: sign in with Discord or a password to keep your rooms and settings on every device. Optional.",
+                        )),
                 )
                 .child(
                     div()
                         .flex()
                         .justify_end()
                         .gap_2()
+                        .child(quiet("hint-not-now", "Not now").on_click(move |_, _, cx| {
+                            t2.update(cx, done).ok();
+                        }))
                         .child(button("hint-sign-in", "Sign in").on_click(move |_, w, cx| {
                             t1.update(cx, |s, cx| {
-                                s.signin_hint_seen = true;
+                                done(s, cx);
                                 s.account_dialog(w, cx);
-                                s.sign_in_here(cx);
-                            })
-                            .ok();
-                        }))
-                        .child(quiet("hint-not-now", "Not now").on_click(move |_, _, cx| {
-                            t2.update(cx, |s, cx| {
-                                s.signin_hint_seen = true;
-                                s.set_prefs(|p| p.signin_hint_off = true, cx);
                             })
                             .ok();
                         })),
@@ -607,6 +652,32 @@ impl Shell {
                 .into_any_element(),
         )
     }
+}
+
+/// Today's `.account-link`: centred words, some in bold, underlined under the pointer; with `mark`, Discord's before them.
+fn account_link(label: String, strong: std::ops::Range<usize>, mark: bool) -> gpui::Stateful<gpui::Div> {
+    let p = pal();
+    let bold = HighlightStyle {
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..HighlightStyle::default()
+    };
+    crate::widgets::a11y::focus_ring(div().id("account-open").rounded(t::R_SM))
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .focusable()
+        .tab_stop(true)
+        .flex()
+        .items_center()
+        .gap(t::u(6.))
+        .py(t::u(6.))
+        .px(t::u(10.))
+        .text_center()
+        .text_size(t::FS_MD)
+        .text_color(rgb(p.link))
+        .cursor_pointer()
+        .hover(gpui::Styled::underline)
+        .children(mark.then(|| crate::widgets::icon("discord", 16., rgb(p.discord))))
+        .child(StyledText::new(label).with_highlights([(strong, bold)]))
 }
 
 fn label(text: &'static str) -> impl IntoElement {

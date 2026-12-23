@@ -38,9 +38,9 @@ const ONE: (f32, f32) = (320., 260.);
 const TILE: (f32, f32) = (160., 120.);
 
 #[cfg(target_os = "macos")]
-const MONO: &str = "Menlo";
+pub(super) const MONO: &str = "Menlo";
 #[cfg(not(target_os = "macos"))]
-const MONO: &str = "Consolas";
+pub(super) const MONO: &str = "Consolas";
 
 /// What a message body needs besides the message: the chat (link previews, room emoji, quoted messages) and who an
 /// `@` can name.

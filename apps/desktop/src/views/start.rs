@@ -271,6 +271,7 @@ impl Shell {
             fading: None,
             modal_typed: false,
             modal_sub: None,
+            modal_title: None,
             modal_wide: None,
             rang: None,
             update: UpdateState::default(),

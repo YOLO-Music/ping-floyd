@@ -317,7 +317,9 @@ pub struct Shell {
     /// The dialog up holds something typed: a click outside leaves it.
     modal_typed: bool,
     /// The open dialog's line under its title; its body says so as it draws.
-    modal_sub: Option<&'static str>,
+    modal_sub: Option<gpui::SharedString>,
+    /// A title the body changed its mind about.
+    modal_title: Option<gpui::SharedString>,
     /// The dialog up asks for more than the usual width.
     modal_wide: Option<f32>,
     /// Who we rang last and until when their card says so.
