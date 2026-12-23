@@ -49,7 +49,7 @@ impl Render for Shell {
             window.set_window_title(&title);
             self.title = title;
         }
-        let dialog = self.render_dialog(cx);
+        let dialog = self.render_dialog(window, cx);
         let in_room = screen(&self.room.phase, self.entered) == Screen::Room;
         if in_room {
             self.phone_frame(window);

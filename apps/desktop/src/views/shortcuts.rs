@@ -498,10 +498,10 @@ impl Shell {
     }
 
     /// The dialog over the window, if one is open.
-    pub(super) fn render_dialog(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    pub(super) fn render_dialog(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if self.dialog_open() {
             self.left_keys.clear();
-            return self.dialog_drawn(false, cx);
+            return self.dialog_drawn(false, window, cx);
         }
         // fading out: the state it was drawn from is put back for this one call
         let Some((switcher, shortcuts)) = self.left_keys.get(cx).map(|((w, s), _)| {
@@ -517,12 +517,17 @@ impl Shell {
             return None;
         };
         (self.switcher, self.shortcuts) = (switcher, shortcuts);
-        let drawn = self.dialog_drawn(true, cx);
+        let drawn = self.dialog_drawn(true, window, cx);
         (self.switcher, self.shortcuts) = (None, None);
         drawn
     }
 
-    fn dialog_drawn(&mut self, closing: bool, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn dialog_drawn(&mut self, closing: bool, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        // today's `.switcher { margin-top: 15vh }`; the shortcuts' own place otherwise
+        let top = match self.switcher {
+            Some(_) => window.viewport_size().height * 0.15,
+            None => gpui::rems(80. / 16.).to_pixels(window.rem_size()),
+        };
         let panel = if self.switcher.is_some() {
             self.render_switcher(cx)?
         } else {
@@ -532,7 +537,7 @@ impl Shell {
         Some(
             fading_scrim("dialog-backdrop", closing)
                 .items_start()
-                .pt(gpui::rems(80. / 16.))
+                .pt(top)
                 .on_click(move |_, _, cx| {
                     t.update(cx, Self::close_dialog).ok();
                 })

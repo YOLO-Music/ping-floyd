@@ -689,22 +689,23 @@ impl Shell {
 fn chip(c: people::Chip) -> gpui::Div {
     let p = pal();
     let (lamp, ink) = match c.tone {
-        people::Tone::Green => (p.green, p.positive),
-        people::Tone::Amber => (crate::palette::AMBER, p.caution),
-        people::Tone::Red => (p.red, p.error),
-        people::Tone::Plain | people::Tone::Low => (p.text_2, p.text),
+        people::Tone::Green => (p.led_green, p.positive),
+        people::Tone::Amber => (p.led_amber, p.caution),
+        people::Tone::Red => (p.led_red, p.led_red_text),
+        people::Tone::Low => (p.led_low, p.led_low_text),
+        people::Tone::Plain => (p.text_2, p.text),
     };
     div()
         .flex()
         .items_center()
         .h(t::u(20.))
-        .px(t::u(7.))
+        .px(t::u(8.)) // 7 and `.ui-chip`'s clear 1 px border
         .rounded_full()
         .bg(rgb(crate::palette::mix(p.panel, lamp, 0.2)))
         .text_color(rgb(ink))
         .text_size(t::FS_XS)
         .font_weight(gpui::FontWeight::BOLD)
-        .child(c.text)
+        .child(crate::widgets::lettering::spaced(c.text, t::LS_CAPS))
 }
 
 /// What Kick and Ban do, said the same way everywhere.
