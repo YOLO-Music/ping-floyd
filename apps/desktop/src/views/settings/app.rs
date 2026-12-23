@@ -616,16 +616,22 @@ fn theme_mini(side: &Palette, chat: &Palette) -> gpui::Div {
                         .items_center()
                         .gap(t::u(6.))
                         .child(div().size(t::u(14.)).flex_none().rounded_full().bg(rgb(chat.accent)))
-                        // today's bubble: a line round it and a tick of text at its left
+                        // today's bubble: a line round it, and the text colour showing round its left end (an inset shadow)
                         .child(
                             div()
                                 .flex_1()
                                 .h(t::u(10.))
                                 .rounded(t::R_XS)
-                                .bg(rgb(chat.input))
-                                .border_1()
-                                .border_color(rgba(chat.line))
-                                .child(div().w(t::u(3.)).h_full().bg(rgb(chat.text))),
+                                .bg(rgb(chat.text))
+                                .pl(t::u(4.))
+                                .child(
+                                    div()
+                                        .size_full()
+                                        .rounded(t::R_XS)
+                                        .bg(rgb(chat.input))
+                                        .border_1()
+                                        .border_color(rgba(chat.line)),
+                                ),
                         ),
                 )
                 .child(
@@ -687,7 +693,8 @@ fn system_mini() -> gpui::Div {
             rect(6., 17., 28.8, 4., 2., side.muted),
             rect(6., 26., 28.8, 4., 2., side.muted),
             rect(48.8, 8., 14., 14., 7., p.accent),
-            rect(68.8, 10., 43.2, 10., 4., p.input),
+            rect(68.8, 10., 43.2, 10., 4., p.text),
+            rect(72.8, 10., 39.2, 10., 4., p.input),
             rect(86., 42., 26., 10., 4., p.accent),
         ]
         .concat()
@@ -699,5 +706,7 @@ fn system_mini() -> gpui::Div {
         mini(&light, &light),
     );
     // the height on the picture itself: left to its box it kept the SVG's 2:1 and grew past a wide card
-    div().child(svg_img(svg).w_full().h(t::u(60.)).object_fit(gpui::ObjectFit::Fill))
+    div()
+        .h(t::u(60.))
+        .child(svg_img(svg).w_full().h_full().object_fit(gpui::ObjectFit::Fill))
 }
