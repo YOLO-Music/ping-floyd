@@ -1,7 +1,7 @@
 // Every chat effect in Next and in today's app, held at the same moments with randomness seeded alike: one picture each
 // and a sheet (today's left, Next right). Next draws them itself (`--smoke`'s fx step); today's are renderer/effects.ts and
 // style.css on a bare page in headless Chrome, at Next's window size.
-//   node tools/side-by-side/fx.mjs [name…] [--out dir] [--at 0.6,1.5,3]
+//   node tools/side-by-side/fx.mjs [name…] [--out dir] [--at 0.6,1.5,3] [--zoom 100]
 // Next: a `--features pf-desktop/smoke` build in $CARGO_TARGET_DIR/debug (or APP=<exe>). Runs on a Mac and on Windows.
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -16,6 +16,7 @@ const argv = process.argv.slice(2);
 const opt = (name, or) => (argv.includes(`--${name}`) ? argv.splice(argv.indexOf(`--${name}`), 2)[1] : or);
 const out = path.resolve(opt('out', fs.mkdtempSync(path.join(os.tmpdir(), 'pf-fx-'))));
 const at = opt('at', '0.6,1.5,3').split(',').map(Number);
+const zoom = Number(opt('zoom', 100));
 const only = argv;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-fx-run-'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -47,15 +48,21 @@ process.on('exit', () => kids.forEach(kill));
 
 // Next
 const home = path.join(tmp, 'home');
-fs.mkdirSync(home, { recursive: true });
+const data = path.join(home, win ? 'Ping Floyd Next' : 'Library/Application Support/Ping Floyd Next');
+fs.mkdirSync(data, { recursive: true });
+fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ zoom }));
 const each = shots.map((s) => ({ at_s: s.at, still: s.still, seed: 1, words: s.words, party: s.party, choco: s.choco, baby: s.baby, path: path.join(out, `next-${s.file}.png`) }));
-fs.writeFileSync(path.join(tmp, 'steps.json'), JSON.stringify([{ do: 'wait', label: 'Join', for: 60000 }, { do: 'fx', each }, { do: 'quit' }]));
+// then a few played live, for the time between frames as the window shows them
+const live = ['pizza', 'boom', 'love', 'storm'].filter((id) => !only.length || only.includes(id));
+const frames = live.map((id) => ({ do: 'fx', each: [{ words: [{ id }], frames: 4 }] }));
+fs.writeFileSync(path.join(tmp, 'steps.json'), JSON.stringify([{ do: 'wait', label: 'Settings', for: 60000 }, { do: 'fx', each }, ...frames, { do: 'quit' }]));
 const app = process.env.APP ?? path.join(process.env.CARGO_TARGET_DIR ?? path.join(ROOT, 'target'), 'debug/pf-desktop');
 const log = fs.openSync(path.join(out, 'fx.log'), 'w');
 const next = spawn(app, ['--mute-audio', '--smoke', path.join(tmp, 'steps.json')], { env: { ...process.env, HOME: home, APPDATA: home }, stdio: ['ignore', log, log] });
 kids.push(next);
 const code = await Promise.race([new Promise((r) => next.once('exit', r)), sleep(900000).then(() => 'timeout')]);
 if (code !== 0) throw new Error(`Next: exit ${code}\n${fs.readFileSync(path.join(out, 'fx.log'), 'utf8').slice(-3000)}`);
+console.log(fs.readFileSync(path.join(out, 'fx.log'), 'utf8').split('\n').filter((l) => l.startsWith('fx frames')).map((l, i) => `${live[Math.floor(i / 3)]}: ${l}`).join('\n'));
 const png = fs.readFileSync(each[0].path);
 const [pw, ph] = [png.readUInt32BE(16), png.readUInt32BE(20)];
 const scale = Number(process.env.SCALE ?? (win ? 1 : 2));
@@ -121,7 +128,7 @@ const evaluate = async (expression) => {
   if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
 };
 await send('Page.enable');
-await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: scale, mobile: false });
+await send('Emulation.setDeviceMetricsOverride', { width: Math.round((w * 100) / zoom), height: Math.round((h * 100) / zoom), deviceScaleFactor: (scale * zoom) / 100, mobile: false });
 for (const s of shots) {
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: s.still ? 'reduce' : 'no-preference' }] });
   const load = new Promise((r) => (loaded = r));

@@ -122,7 +122,7 @@ pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
             }
         }
         "shot" => shot(st, cx).await?,
-        "fx" => fx(st, cx)?,
+        "fx" => fx(st, cx).await?,
         other => return Err(format!("unknown step {other}")),
     }
     pause(cx, 100).await; // let what it set off land before the next step
@@ -186,7 +186,7 @@ fn save(win: AnyWindowHandle, path: &str, cx: &mut AsyncApp) -> Result<(), Strin
 
 /// The chat effects held at a moment (`effects/stage.rs`); `each` is a list of them, each saved to its `path` at once
 /// (no waits between: macOS slows a hidden app's timers).
-fn fx(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
+async fn fx(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
     let win = window(st, cx)?
         .downcast::<Shell>()
         .ok_or("effects play in the main window")?;
@@ -201,6 +201,9 @@ fn fx(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
         }
         if let Some(secs) = one["bench"].as_f64() {
             bench(win, secs, cx)?;
+        }
+        if let Some(secs) = one["frames"].as_f64() {
+            frames(win, secs, cx).await?;
         }
     }
     Ok(())
@@ -241,6 +244,35 @@ fn bench(win: gpui::WindowHandle<Shell>, secs: f64, cx: &mut AsyncApp) -> Result
             v.len()
         );
     }
+    Ok(())
+}
+
+/// What the window showed of the effects playing live over `secs` (an entry with no `at_s`): the time between one
+/// frame and the next, and what making each frame's pictures cost, printed.
+async fn frames(win: gpui::WindowHandle<Shell>, secs: f64, cx: &mut AsyncApp) -> Result<(), String> {
+    win.update(cx, |s, _, _| s.notify_ui.fx.frames.clear())
+        .map_err(|e| e.to_string())?;
+    cx.background_executor().timer(Duration::from_secs_f64(secs)).await;
+    let got = win
+        .update(cx, |s, _, _| std::mem::take(&mut s.notify_ui.fx.frames))
+        .map_err(|e| e.to_string())?;
+    let mut gaps: Vec<f32> = (got.windows(2))
+        .map(|w| (w[1].0 - w[0].0).as_secs_f32() * 1000.0)
+        .collect();
+    let long = gaps.iter().filter(|g| **g > 25.0).count();
+    let mut made: Vec<f32> = got.iter().map(|f| f.1).collect();
+    for (name, v) in [("between frames", &mut gaps), ("making pictures", &mut made)] {
+        v.sort_by(f32::total_cmp);
+        let at = |q: usize| v.get(v.len().saturating_sub(1) * q / 100).copied().unwrap_or_default();
+        eprintln!(
+            "fx frames: {name} median {:.1} p95 {:.1} max {:.1} ms ({})",
+            at(50),
+            at(95),
+            at(100),
+            v.len()
+        );
+    }
+    eprintln!("fx frames: {long} over 25 ms");
     Ok(())
 }
 

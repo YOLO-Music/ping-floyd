@@ -49,7 +49,7 @@ fn faded(d: &Draw) -> f32 {
 
 /// The frame's element: one canvas for each run of draws as faded as each other, with no hit box and nothing in the
 /// accessibility tree.
-pub(super) fn element(cmds: Vec<Cmd>) -> AnyElement {
+pub(super) fn element(cmds: Vec<Cmd>, zoom: f32) -> AnyElement {
     let mut layers: Vec<(f32, Vec<Cmd>)> = Vec::new();
     for c in cmds {
         let o = faded(&c.draw);
@@ -58,12 +58,12 @@ pub(super) fn element(cmds: Vec<Cmd>) -> AnyElement {
             _ => layers.push((o, vec![c])),
         }
     }
-    let layers = layers.into_iter().map(|(o, run)| {
+    let layers = layers.into_iter().map(move |(o, run)| {
         let c = canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
                 let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-                paint(&run, origin, window, cx);
+                paint(&run, origin, zoom, window, cx);
             },
         )
         .absolute()
@@ -86,7 +86,7 @@ fn path(pts: &[(f32, f32)], mut b: PathBuilder, closed: bool, color: Rgba, windo
     }
 }
 
-fn paint(cmds: &[Cmd], origin: (f32, f32), window: &mut Window, cx: &mut App) {
+fn paint(cmds: &[Cmd], origin: (f32, f32), zoom: f32, window: &mut Window, cx: &mut App) {
     let (ox, oy) = origin;
     let moved = |pts: &[(f32, f32)]| pts.iter().map(|(x, y)| (x + ox, y + oy)).collect::<Vec<_>>();
     for c in cmds {
@@ -168,6 +168,7 @@ fn paint(cmds: &[Cmd], origin: (f32, f32), window: &mut Window, cx: &mut App) {
                     top: oy + y,
                     scale: *scale,
                     baby: *baby,
+                    zoom,
                     rattle: rattle.and(c.picture.as_ref()),
                 },
                 window,
@@ -183,6 +184,7 @@ struct Banner<'a> {
     top: f32,
     scale: f32,
     baby: bool,
+    zoom: f32,
     rattle: Option<&'a Picture>,
 }
 
@@ -226,20 +228,21 @@ fn wrap(text: &str, font_px: f32, most: f32, window: &mut Window) -> Vec<ShapedL
 
 /// The dark pill with a many-coloured border (`.beth-banner`, `.baby-banner`), its words centred.
 fn banner(b: &Banner<'_>, window: &mut Window, cx: &mut App) {
-    let view = f32::from(window.viewport_size().width);
+    // the page's width, and its sizes drawn `zoom` times as large
+    let view = f32::from(window.viewport_size().width) / b.zoom;
     let full = if b.baby {
         (view * 0.045).clamp(20.0, 40.0)
     } else {
         (view * 0.06).clamp(22.0, 44.0)
     };
     // whole even sizes only: each new size is a new set of glyphs kept
-    let font_px = ((full * b.scale) / 2.0).round().max(1.0) * 2.0;
+    let font_px = ((full * b.zoom * b.scale) / 2.0).round().max(1.0) * 2.0;
     let k = font_px / full;
     let (pad_x, pad_y, edge) = (24.0 * k, 12.0 * k, 4.0 * k);
     let line_h = font_px * 1.4;
     let rattles = if b.rattle.is_some() { 2.0 * font_px } else { 0.0 };
     let lines = if b.baby {
-        let most = view * 0.9 * k - 2.0 * (pad_x + edge) - rattles;
+        let most = view * 0.9 * font_px / full - 2.0 * (pad_x + edge) - rattles;
         wrap(b.text, font_px, most, window)
     } else {
         vec![shape(b.text, font_px, window)]
@@ -251,7 +254,7 @@ fn banner(b: &Banner<'_>, window: &mut Window, cx: &mut App) {
     #[allow(clippy::cast_precision_loss)] // a line or two
     let h = line_h * lines.len() as f32 + 2.0 * (pad_y + edge);
     // it grows about its middle, where it would sit full size
-    let full_h = h / k;
+    let full_h = h * b.zoom / k;
     let (x, y) = (b.mid - w / 2.0, b.top + (full_h - h) / 2.0);
     let radius = Corners::all(px(16.0 * k));
     window.paint_drop_shadows(

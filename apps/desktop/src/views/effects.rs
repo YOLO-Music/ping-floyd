@@ -79,6 +79,9 @@ pub(crate) struct RoomFx {
     /// A test copy's still picture (`effects/stage.rs`).
     #[cfg(feature = "smoke")]
     stage: Option<stage::Stage>,
+    /// A test copy's live frames: when each was drawn, and the ms spent making its pictures.
+    #[cfg(feature = "smoke")]
+    pub(crate) frames: Vec<(Instant, f32)>,
 }
 
 impl RoomFx {
@@ -353,13 +356,15 @@ impl RoomFx {
 
     /// Draws the layers still playing; asks for the next frame while any plays, and lets the pictures go after.
     pub(crate) fn render(&mut self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        // laid out in the page's own px, as today's zoomed page is, and drawn the app's zoom times as large
+        let z = f32::from(window.rem_size()) / 16.0;
         let size = window.viewport_size();
         let p = crate::views::pal();
         let light = scene::hsl(0.0, 0.0, 0.5) < p.bg;
         #[allow(unused_mut)] // a test copy's still picture takes its own
         let mut view = View {
-            w: f32::from(size.width),
-            h: f32::from(size.height),
+            w: f32::from(size.width) / z,
+            h: f32::from(size.height) / z,
             accent: p.accent,
             muted: p.muted,
             // today's --wash-2
@@ -381,6 +386,9 @@ impl RoomFx {
         }
         #[cfg(not(feature = "smoke"))]
         window.request_animation_frame();
+        draws.iter_mut().for_each(|d| d.zoom(z));
+        #[cfg(feature = "smoke")]
+        let made = Instant::now();
         let cmds: Vec<paint::Cmd> = draws
             .into_iter()
             .map(|draw| {
@@ -397,8 +405,10 @@ impl RoomFx {
                 paint::Cmd { draw, picture }
             })
             .collect();
+        #[cfg(feature = "smoke")]
+        self.frames.push((made, made.elapsed().as_secs_f32() * 1000.0));
         // the message itself is already in the chat: nothing here for a screen reader, and no mouse handlers
-        Some(paint::element(cmds))
+        Some(paint::element(cmds, z))
     }
 
     /// How many layers are playing.
