@@ -99,7 +99,7 @@ fn message_btn() -> crate::widgets::motion::Eased {
 
 /// One segment of a row of choices: lit when picked.
 fn segment(id: String, label: impl Into<SharedString>, on: bool) -> crate::widgets::motion::Eased {
-    btn(id, label, on).role(Role::RadioButton).aria_selected(on)
+    crate::widgets::segmented::face(gpui::ElementId::Name(id.into()), label.into(), on).role(Role::RadioButton)
 }
 
 fn section(title: impl Into<SharedString>) -> gpui::Div {
@@ -123,7 +123,7 @@ fn clear_row(
     let all = keep
         .into_iter()
         .chain(ClearAfter::ALL.iter().map(|a| (Some(*a), a.label().to_string())));
-    div().flex().flex_wrap().gap_1().children(all.map(|(a, label)| {
+    crate::widgets::segmented::seg_track().children(all.map(|(a, label)| {
         let p = pick.clone();
         segment(format!("{id}-{label}"), label, picked == a).on_click(cx.listener(move |s, _, _, cx| {
             p(s, a);
@@ -319,7 +319,7 @@ impl Shell {
         self.open_modal("Your profile", |s, _, cx| s.profile_body(cx), w, cx);
     }
 
-    fn open_status_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_status_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let st = self.people_ui.me.me.status.clone();
         self.people_ui.status_text.update(cx, |t, cx| t.set_text(&st.text, cx));
         self.people_ui.emoji_search.update(cx, |t, cx| t.set_text("", cx));
@@ -612,19 +612,15 @@ impl Shell {
             (Some(Presence::Dnd), "Do Not Disturb"),
             (Some(Presence::Invisible), "Invisible"),
         ];
-        let status = div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .children(presences.into_iter().map(|(p, label)| {
-                let on = st.presence == p;
-                segment(format!("presence-{label}"), label, on).on_click(cx.listener(move |s, _, _, cx| {
-                    let after = s.people_ui.presence_after.unwrap_or(ClearAfter::Never);
-                    s.people_ui.presence_after = Some(after);
-                    s.set_presence(p.clone(), after.at(now_ms(), next_midnight()));
-                    cx.notify();
-                }))
-            }));
+        let status = crate::widgets::segmented::seg_track().children(presences.into_iter().map(|(p, label)| {
+            let on = st.presence == p;
+            segment(format!("presence-{label}"), label, on).on_click(cx.listener(move |s, _, _, cx| {
+                let after = s.people_ui.presence_after.unwrap_or(ClearAfter::Never);
+                s.people_ui.presence_after = Some(after);
+                s.set_presence(p.clone(), after.at(now_ms(), next_midnight()));
+                cx.notify();
+            }))
+        }));
         let presence_clear = clear_row(
             "presence-after",
             st.presence_until,
@@ -760,7 +756,9 @@ impl Shell {
                     .into_any_element()
             })
             .collect();
-        div().flex().flex_wrap().gap_1().children(chips).into_any_element()
+        crate::widgets::segmented::seg_track()
+            .children(chips)
+            .into_any_element()
     }
 
     fn profile_body(&mut self, cx: &mut Context<Self>) -> AnyElement {

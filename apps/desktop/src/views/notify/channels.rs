@@ -254,6 +254,7 @@ impl Shell {
             .items_center()
             .gap(gpui::rems(2. / 16.))
             .when(self.room.babytalk, |d| {
+                // today's .baby-chip
                 d.child(
                     div()
                         .id("babytalk-chip")

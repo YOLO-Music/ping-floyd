@@ -79,6 +79,9 @@ pub(crate) struct RoomFx {
     /// A test copy's still picture (`effects/stage.rs`).
     #[cfg(feature = "smoke")]
     stage: Option<stage::Stage>,
+    /// A test copy's live frames: when each was drawn, and the ms spent making its pictures.
+    #[cfg(feature = "smoke")]
+    pub(crate) frames: Vec<(Instant, f32)>,
 }
 
 impl RoomFx {
@@ -353,13 +356,15 @@ impl RoomFx {
 
     /// Draws the layers still playing; asks for the next frame while any plays, and lets the pictures go after.
     pub(crate) fn render(&mut self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        // laid out in the page's own px, as today's zoomed page is, and drawn the app's zoom times as large
+        let z = f32::from(window.rem_size()) / 16.0;
         let size = window.viewport_size();
         let p = crate::views::pal();
         let light = scene::hsl(0.0, 0.0, 0.5) < p.bg;
         #[allow(unused_mut)] // a test copy's still picture takes its own
         let mut view = View {
-            w: f32::from(size.width),
-            h: f32::from(size.height),
+            w: f32::from(size.width) / z,
+            h: f32::from(size.height) / z,
             accent: p.accent,
             muted: p.muted,
             // today's --wash-2
@@ -381,6 +386,11 @@ impl RoomFx {
         }
         #[cfg(not(feature = "smoke"))]
         window.request_animation_frame();
+        for d in &mut draws {
+            d.zoom(z);
+        }
+        #[cfg(feature = "smoke")]
+        let made = Instant::now();
         let cmds: Vec<paint::Cmd> = draws
             .into_iter()
             .map(|draw| {
@@ -397,8 +407,10 @@ impl RoomFx {
                 paint::Cmd { draw, picture }
             })
             .collect();
+        #[cfg(feature = "smoke")]
+        self.frames.push((made, made.elapsed().as_secs_f32() * 1000.0));
         // the message itself is already in the chat: nothing here for a screen reader, and no mouse handlers
-        Some(paint::element(cmds))
+        Some(paint::element(cmds, z))
     }
 
     /// How many layers are playing.
@@ -845,6 +857,44 @@ mod tests {
         let out = f.frame(&VIEW, born + Duration::from_secs(2)).unwrap();
         assert!(out.len() <= 3 + 110 + 70 + 70, "{}", out.len());
         assert!(out.iter().any(|d| matches!(d, Draw::Art { art: Art::Drop(_), .. })));
+    }
+
+    #[test]
+    fn the_apps_zoom_scales_every_length_of_an_effect() {
+        let mut f = RoomFx::default();
+        f.play(&[Effect::Choco, Effect::Beth { text: None, msg: None }]);
+        let born = f.playing[0].born;
+        for mut d in f.frame(&VIEW, born + Duration::from_secs(1)).unwrap() {
+            let was = d.clone();
+            d.zoom(1.5);
+            let same = |a: f32, b: f32| assert!((a * 1.5 - b).abs() < 0.01, "{was:?}");
+            match (&was, &d) {
+                (
+                    Draw::Rect { x, w, radius, .. },
+                    Draw::Rect {
+                        x: x2,
+                        w: w2,
+                        radius: r2,
+                        ..
+                    },
+                ) => {
+                    same(*x, *x2);
+                    same(*w, *w2);
+                    same(*radius, *r2);
+                }
+                (Draw::Line { width, .. }, Draw::Line { width: w2, .. }) => same(*width, *w2),
+                (Draw::Banner { y, scale, .. }, Draw::Banner { y: y2, scale: s2, .. }) => {
+                    same(*y, *y2);
+                    assert!((scale - s2).abs() < 1e-6, "the pop is a ratio");
+                }
+                (Draw::Art { w, o, .. }, Draw::Art { w: w2, o: o2, .. }) => {
+                    same(*w, *w2);
+                    assert!((o - o2).abs() < 1e-6);
+                }
+                (Draw::Poly { pts, .. }, Draw::Poly { pts: p2, .. }) => same(pts[0].0, p2[0].0),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]

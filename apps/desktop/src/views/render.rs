@@ -130,7 +130,7 @@ impl Render for Shell {
         let share = (in_room && !self.adding)
             .then(|| self.render_share_dialogs(window, cx))
             .flatten();
-        // over the dialogs, under a question and a notice
+        // over everything, as today's (its dialogs and pictures shown large included)
         let effects = self.render_effects(window, cx);
         // the person card dims everything, its ⋯ menu (an overlay) over it
         let card = (in_room && !self.adding)
@@ -148,10 +148,10 @@ impl Render for Shell {
             .child(self.announcer.element())
             .children(dialog)
             .children(overlays)
-            .children(effects)
             .children(confirm)
             .children(viewer)
             .children(self.render_notice(cx))
+            .children(effects)
             // the screen shake: everything moves together, on the window's own colour
             .relative()
             .left(px(dx))
