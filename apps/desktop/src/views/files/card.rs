@@ -339,8 +339,8 @@ pub(in crate::views) fn file_card(
         card = card.flex_wrap().child(audio_player(m, f, cards, this));
     }
     if let Some(c) = shown {
-        let clip = clip::clip_view(c, &f.name, this, window, cx);
-        card = card.flex_wrap().child(div().w_full().child(clip));
+        let video = clip::clip_view(c, &f.name, this, window, cx);
+        card = card.flex_wrap().child(div().w_full().child(video));
     }
     card.into_any_element()
 }

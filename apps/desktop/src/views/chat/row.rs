@@ -564,6 +564,7 @@ pub(super) fn body(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> AnyElement {
 }
 
 /// A poll and its votes; `send` takes the vote. The song's chat draws it too.
+#[allow(clippy::too_many_lines)] // one card, top to bottom
 pub(in crate::views) fn poll_card(
     send: impl Fn(Command, &mut App) + Clone + 'static,
     channel: &str,

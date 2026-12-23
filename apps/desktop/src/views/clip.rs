@@ -602,6 +602,7 @@ pub(super) fn clip_view(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use gpui::px;
 
     /// Pictures 30 ms apart from the first field on, up to the second; the third is the stated length (all ms).
     struct Fake(u64, u64, u64);

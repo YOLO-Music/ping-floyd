@@ -38,7 +38,7 @@ fn frame_at(delays: impl Iterator<Item = Duration> + Clone, at: Duration) -> (us
     let mut into = Duration::from_nanos((at.as_nanos() % all.as_nanos().max(1)) as u64);
     for (i, d) in delays.enumerate() {
         if into < d {
-            return (i, d - into);
+            return (i, d.saturating_sub(into));
         }
         into -= d;
     }

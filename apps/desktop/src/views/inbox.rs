@@ -671,7 +671,7 @@ impl Shell {
                         .text_color(rgb(pal().muted))
                         .font_features(super::rich::tabular())
                         .invisible()
-                        .group_hover(row.clone(), |s| s.visible())
+                        .group_hover(row.clone(), gpui::Styled::visible)
                         .tooltip(crate::widgets::tooltip::tip(time::full(&ts)))
                         .child(time::clock(&ts)),
                 )

@@ -407,7 +407,7 @@ pub(crate) fn byline(
             styled_name(name, who.and_then(|p| p.profile.as_ref()))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 // `strong[role=button]:hover`: only a name that opens a card
-                .when(who.is_some(), |d| d.hover(|s| s.underline())),
+                .when(who.is_some(), |d| d.hover(gpui::Styled::underline)),
         );
     // someone still here opens their card, by mouse or keyboard; a name from history is just a name
     let Some(id) = who.map(|p| p.id.clone()) else { return by };

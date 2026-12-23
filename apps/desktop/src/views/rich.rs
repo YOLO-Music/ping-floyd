@@ -1079,7 +1079,11 @@ mod tests {
         let s = &hidden.runs.iter().find(|(r, _)| *r == (2..8)).unwrap().1;
         assert_eq!(s.color, s.background_color);
         let shown = flat_of("x ||secret|| y", &|_| true);
-        assert!(shown.runs.iter().all(|(r, _)| *r != (2..8)), "shown: plain text");
+        let s = &shown.runs.iter().find(|(r, _)| *r == (2..8)).unwrap().1;
+        assert!(
+            s.color.is_none() && s.background_color.is_some(),
+            "shown: plain text on a faint ground"
+        );
     }
 
     #[test]
