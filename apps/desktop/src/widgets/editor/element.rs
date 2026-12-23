@@ -28,13 +28,17 @@ impl Element for EditorElement {
         let (text, runs) = (ed.content.clone(), ed.runs(window));
         let mut style = gpui::Style::default();
         style.size.width = relative(1.).into();
+        // read here: the measure closure runs outside the box's text style (its height came out 4 px too tall)
+        let (lh, font) = (window.line_height(), font_size(window));
         let id = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.or(match available.width {
                 gpui::AvailableSpace::Definite(w) => Some(w),
                 _ => None,
             });
-            let lh = window.line_height();
-            size(width.unwrap_or(px(0.)), height(&shape(&text, &runs, width, window), lh))
+            size(
+                width.unwrap_or(px(0.)),
+                height(&shape(&text, &runs, width, font, window), lh),
+            )
         });
         (id, ())
     }
@@ -49,7 +53,13 @@ impl Element for EditorElement {
         cx: &mut App,
     ) -> Vec<WrappedLine> {
         let ed = self.editor.read(cx);
-        shape(&ed.content, &ed.runs(window), Some(bounds.size.width), window)
+        shape(
+            &ed.content,
+            &ed.runs(window),
+            Some(bounds.size.width),
+            font_size(window),
+            window,
+        )
     }
 
     fn paint(
@@ -87,12 +97,21 @@ impl Element for EditorElement {
 }
 
 /// Each hard line shaped and wrapped at `width`.
-pub(super) fn shape(text: &str, runs: &[TextRun], width: Option<Pixels>, window: &Window) -> Vec<WrappedLine> {
-    let size = window.text_style().font_size.to_pixels(window.rem_size());
+pub(super) fn shape(
+    text: &str,
+    runs: &[TextRun],
+    width: Option<Pixels>,
+    size: Pixels,
+    window: &Window,
+) -> Vec<WrappedLine> {
     window
         .text_system()
         .shape_text(text.to_string().into(), size, runs, width, None)
         .map_or_else(|_| Vec::new(), |l| l.into_iter().collect())
+}
+
+fn font_size(window: &Window) -> Pixels {
+    window.text_style().font_size.to_pixels(window.rem_size())
 }
 
 pub(super) fn height(lines: &[WrappedLine], lh: Pixels) -> Pixels {

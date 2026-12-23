@@ -13,6 +13,9 @@ use pf_engine::Kind;
 use super::player::riff_card;
 use super::{Shell, button, pal};
 use crate::call::Recording;
+use crate::widgets::motion::T_2;
+use crate::widgets::tokens::{self as t, u};
+use crate::widgets::{Enter, Motion as _};
 
 const RATE: usize = 48_000;
 /// rules.ts `RIFF`: seconds at most, and the waveform's bars.
@@ -361,7 +364,7 @@ impl Shell {
     }
 
     /// The bar over the message box while recording or holding a take.
-    pub(super) fn riff_bar(&mut self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+    pub(super) fn riff_bar(&mut self, cx: &mut Context<Self>) -> Option<crate::widgets::motion::Eased> {
         if self.riffs.take.as_ref().is_some_and(|t| t.room != self.current_url) {
             self.riff_forget();
         }
@@ -372,10 +375,15 @@ impl Shell {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
+            .gap(t::S_2)
+            .py(u(6.))
+            .pl(t::S_3)
+            .pr(t::S_2)
+            .rounded_t(t::R_MD)
+            .text_size(t::FS_MD)
+            .text_color(rgb(p.muted))
             .bg(rgb(p.panel));
+        let acts = || div().ml_auto().flex().gap(t::S_2);
         let status = |text: String| {
             div()
                 .id("riff-state")
@@ -398,13 +406,14 @@ impl Shell {
                 .aria_numeric_value(f64::from(level))
                 .aria_min_numeric_value(0.)
                 .aria_max_numeric_value(1.)
-                .w(gpui::rems(6.))
-                .h(gpui::rems(0.5))
+                .w(u(120.))
+                .h(u(8.))
                 .rounded_full()
                 .bg(rgb(p.row))
                 .child(div().h_full().w(gpui::relative(level)).rounded_full().bg(rgb(p.accent)));
             let stop = button("riff-stop", "Stop").on_click(cx.listener(|s, _, _, cx| s.riff_stop(cx)));
-            return Some(bar.child(status(text)).child(meter).child(stop));
+            let bar = bar.child(status(text)).child(meter).child(acts().child(stop));
+            return Some(bar.enter(Enter::RISE, T_2));
         }
         let take = self.riffs.take.as_ref()?;
         let text = match (take.sending, take.ready.is_some()) {
@@ -419,14 +428,17 @@ impl Shell {
             bar = bar
                 .child(riff_card(&card, &self.riff_now(), "take", &cx.weak_entity()))
                 .child(
-                    button("riff-discard", "Discard")
-                        .bg(rgb(p.row))
-                        .text_color(rgb(p.text))
-                        .on_click(cx.listener(|s, _, _, cx| s.riff_discard(cx))),
-                )
-                .child(button("riff-send", send).on_click(cx.listener(|s, _, _, cx| s.riff_send(cx))));
+                    acts()
+                        .child(
+                            button("riff-discard", "Discard")
+                                .bg(rgb(p.row))
+                                .text_color(rgb(p.text))
+                                .on_click(cx.listener(|s, _, _, cx| s.riff_discard(cx))),
+                        )
+                        .child(button("riff-send", send).on_click(cx.listener(|s, _, _, cx| s.riff_send(cx)))),
+                );
         }
-        Some(bar)
+        Some(bar.enter(Enter::RISE, T_2))
     }
 }
 

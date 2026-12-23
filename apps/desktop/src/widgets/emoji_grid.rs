@@ -1,5 +1,6 @@
 //! The one emoji picker's body (ADR-027, #1452): the groups as tabs, or what the owner's search box finds. The owner
 //! keeps the search box and which tab is open.
+use super::tokens as t;
 use std::rc::Rc;
 
 use gpui::{
@@ -73,13 +74,13 @@ fn cell(id: (&'static str, usize), label: SharedString, on: bool) -> gpui::State
         .aria_selected(on)
         .focusable()
         .tab_stop(true)
-        .size(gpui::rems(32. / 16.))
+        .size(t::u(40.))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .text_size(gpui::rems(20. / 16.))
-        .rounded(gpui::rems(4. / 16.))
+        .text_size(t::u(24.))
+        .rounded(t::R_SM)
         .when(on, |d| d.bg(rgb(pal().accent)))
         .hover(|d| d.bg(rgb(pal().row)))
 }
@@ -120,7 +121,7 @@ pub fn emoji_grid(at: &EmojiGrid<'_>, mut face: impl FnMut(&Emoji) -> Option<Any
             .id("emoji-grid")
             .flex()
             .flex_wrap()
-            .max_h(gpui::rems(200. / 16.))
+            .max_h(t::u(240.))
             .overflow_y_scroll()
             .children(cells);
         super::scroll("emoji-bar", grid).into_any_element()
@@ -133,7 +134,8 @@ pub fn emoji_grid(at: &EmojiGrid<'_>, mut face: impl FnMut(&Emoji) -> Option<Any
         .children(row)
         .child(
             div()
-                .text_size(gpui::rems(11. / 16.))
+                .mt(t::S_2)
+                .text_size(t::FS_SM)
                 .text_color(rgb(pal().muted))
                 .child(heading),
         )

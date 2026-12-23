@@ -6,7 +6,7 @@ use base64::Engine as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _, ObjectFit,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, WeakEntity,
-    div, img, prelude::FluentBuilder as _, px, rgb,
+    div, img, prelude::FluentBuilder as _, rgb,
 };
 use image::AnimationDecoder as _;
 use pf_core::chat::{Sticker, sticker_of};
@@ -19,7 +19,9 @@ use super::{Shell, pal, quiet};
 use crate::images::Load;
 use crate::widgets::TextInput;
 use crate::widgets::a11y::focus_ring;
+use crate::widgets::motion::{Eased, Motion as _};
 use crate::widgets::segmented::segment;
+use crate::widgets::tokens::{self as t, u};
 
 /// A sticker in the chat, and a tile of one in the picker.
 const SHOWN: f32 = 160.;
@@ -37,8 +39,8 @@ impl Rich {
         };
         Some(
             img(gpui::ImageSource::Render(image.clone()))
-                .w(px(size))
-                .h(px(size))
+                .w(u(size))
+                .h(u(size))
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
         )
@@ -74,7 +76,7 @@ impl Rich {
                 .id(SharedString::from(format!("sticker-{}", m.key)))
                 .role(Role::Image)
                 .aria_label(SharedString::from(label))
-                .size(px(SHOWN))
+                .size(u(SHOWN))
                 .children(picture)
                 .into_any_element(),
         )
@@ -121,7 +123,7 @@ pub(super) fn send_tile(
     to: SendInto,
     text: String,
     cx: &mut Context<Shell>,
-) -> gpui::Stateful<gpui::Div> {
+) -> Eased {
     let send = cx.listener(move |s: &mut Shell, _: &gpui::ClickEvent, w, cx| {
         s.post(&to, &text, cx);
         s.close_modal(w, cx);
@@ -134,11 +136,13 @@ pub(super) fn send_tile(
             .focusable()
             .tab_stop(true),
     )
-    .size(px(TILE))
-    .rounded(gpui::rems(6. / 16.))
-    .hover(|s| s.bg(rgb(pal().row)))
+    .size(u(TILE))
+    .rounded(t::R_MD)
+    .overflow_hidden()
+    .bg(rgb(pal().raised))
     .children(picture)
     .on_click(send)
+    .lift(-1.)
 }
 
 pub(super) fn sticker_picture(rich: &Entity<Rich>, s: &StickerVm, cx: &mut App) -> Option<AnyElement> {
@@ -206,12 +210,12 @@ impl Shell {
             let picture = sticker_picture(&rich, sticker, cx);
             grid = grid.child(
                 div()
-                    .w(px(TILE + 24.))
+                    .w(u(TILE + 24.))
                     .flex()
                     .flex_col()
                     .gap_1()
                     .items_center()
-                    .child(div().size(px(TILE)).children(picture))
+                    .child(div().size(u(TILE)).children(picture))
                     .child(div().max_w_full().truncate().child(name.clone()))
                     .child(
                         quiet(("del-sticker", i), "Delete")
