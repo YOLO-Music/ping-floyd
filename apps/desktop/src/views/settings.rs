@@ -577,7 +577,9 @@ impl Shell {
             );
             for s in sections {
                 let mut item = nav_item(("section", s as usize), s.label(), s == section && !list_only);
-                if s == section {
+                // only the narrow list sends focus here; on a wide window a clicked item keeps the handle it was
+                // clicked with, or the focus is lost and Tab goes dead
+                if s == section && list_only {
                     item = item.track_focus(&item_focus);
                 }
                 // today's Danger zone: apart, in red
@@ -588,10 +590,13 @@ impl Shell {
                 } else {
                     item
                 };
-                nav = nav.child(item.on_click(click(&this, move |sh, cx| {
-                    sh.enter_section(s, cx);
-                    cx.notify();
-                })));
+                nav = nav.child(
+                    item.debug_selector(move || format!("settings-item-{}", s as usize))
+                        .on_click(click(&this, move |sh, cx| {
+                            sh.enter_section(s, cx);
+                            cx.notify();
+                        })),
+                );
             }
         }
         // today's .set-nav-foot
@@ -1002,6 +1007,29 @@ mod column_tests {
                 );
                 let zoom = s.search_hits("zoom", false, cx);
                 assert_eq!(zoom[0].spot, Some("Zoom"));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn tab_still_works_after_a_section_is_clicked(cx: &mut TestAppContext) {
+        cx.update(crate::views::bind_keys);
+        let h = shell("settings-tab", false, cx);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| s.open_settings(Section::Profile, cx))
+            .unwrap();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        v.run_until_parked();
+        let item = format!("settings-item-{}", Section::Appearance as usize).leak();
+        let item = v.debug_bounds(item).unwrap().center();
+        v.simulate_click(item, Modifiers::none());
+        v.run_until_parked();
+        let at = h.window.update(&mut v, |_, window, cx| window.focused(cx)).unwrap();
+        v.simulate_keystrokes("tab");
+        h.window
+            .update(&mut v, |_, window, cx| {
+                assert!(window.focused(cx) != at, "Tab moves on")
             })
             .unwrap();
     }

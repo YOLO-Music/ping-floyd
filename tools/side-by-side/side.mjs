@@ -138,6 +138,12 @@ const page = {
     for (const t = Date.now(); Date.now() - t < ms; await sleep(100)) if (await page.run(js).catch(() => 0)) return;
     throw new Error(`today's page never had: ${js}`);
   },
+  // the pointer over what `selector` names, so :hover rules apply
+  async hover(selector) {
+    const at = await page.run(`const r = $(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 };`);
+    await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+    await sleep(400);
+  },
   async shot(name) {
     fs.writeFileSync(path.join(out, `today-${name}.png`), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
     fs.writeFileSync(path.join(out, `today-${name}.json`), JSON.stringify({ scale, items: await page.run(ITEMS) }));
