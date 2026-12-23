@@ -15,7 +15,7 @@ use gpui::{
 
 use crate::mixer::look::{LED_AMBER, LED_GREEN, LED_RED, tint as look_tint};
 use crate::widgets::a11y::reduced_motion;
-use crate::widgets::motion::{self, Eased, T_3, T_OUT, glide};
+use crate::widgets::motion::{self, Eased, T_3, T_OUT};
 use crate::widgets::tokens::{FS_2XL, FS_MD, FS_SM, FS_UI, FS_XS, R_LG, R_MD, R_SM, R_XS, u};
 use crate::widgets::{Enter, Motion as _};
 use pf_core::jam::state::JamCmd;
@@ -335,7 +335,7 @@ fn tile(t: &TileVm, w: f32, strip: bool, extras: &mut Extras, on: &OnAction, sta
         .child(ring(t));
     let el = opens_ears(el, t, on).leaving(stay == Stay::Leaving);
     if stay == Stay::New {
-        el.enter(Enter::Pop, T_3)
+        el.enter(Enter::Arrive, T_3)
     } else {
         el
     }
@@ -565,7 +565,7 @@ pub(in crate::views) fn call_dock(s: &CallScreen, small: bool, on: &OnAction) ->
             .on_click(move |e, w, cx| arrow(CallAction::OutputMenu(e.position()), w, cx));
         vec![button.into_any_element(), arrow.into_any_element()]
     }))
-    .enter(Enter::RISE, T_3)
+    .enter(Enter::Settle, T_3) // today's pf-dock: on --ease
 }
 
 /// Today's `#voice-bar` on a phone: the controls' row on the panel, under a line.
@@ -642,11 +642,7 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
     // `px`, not `gap_2`: the fit counts GAP, and a zoomed rem gap wrapped every row early (one tile under another)
     let mut grid = div().w(px(grid_w)).flex().flex_wrap().gap(px(GAP));
     for (t, stay) in &tiles {
-        grid = grid.child(glide(
-            ("glide", t.id.0),
-            (width, height),
-            tile(t, w, false, &mut x, on, *stay),
-        ));
+        grid = grid.child(tile(t, w, false, &mut x, on, *stay)); // today's grid re-lays out at once
     }
     let m = measured.clone();
     // a resize re-fits the tiles on the next frame (today's ResizeObserver)

@@ -127,6 +127,8 @@ pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
             }
         }
         "shot" => shot(st, cx).await?,
+        // holds the motion clock before the step that starts the motion, so `frames` counts from its start
+        "hold" => hold(cx),
         "frames" => motion_frames(st, cx).await?,
         "fx" => fx(st, cx).await?,
         // a share with no media peer: {"who":"Robin"} (none: yours), {"watch":false}: its Watch card

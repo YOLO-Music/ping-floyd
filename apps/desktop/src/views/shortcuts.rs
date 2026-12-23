@@ -556,7 +556,7 @@ impl Shell {
         let panel = if self.switcher.is_some() {
             self.render_switcher(cx)?
         } else {
-            self.render_shortcuts(closing, cx)?
+            self.render_shortcuts(cx)?
         };
         let t = cx.weak_entity();
         Some(
@@ -658,7 +658,7 @@ impl Shell {
     }
 
     #[allow(clippy::too_many_lines)] // the dialog, row by row
-    fn render_shortcuts(&mut self, closing: bool, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn render_shortcuts(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (status, taking) = self.shortcuts.as_ref().map(|s| (s.status.clone(), s.taking.clone()))?;
         let t = cx.weak_entity();
         let close = icon_btn("shortcuts-close", "x", "Close", None)
@@ -782,7 +782,6 @@ impl Shell {
                     .child(status),
             );
         }
-        let body = body.enter(Enter::RISE, T_3).leaving(closing);
         Some(crate::widgets::scroll("shortcuts-bar", body).into_any_element())
     }
 }

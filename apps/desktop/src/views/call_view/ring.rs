@@ -9,7 +9,7 @@ use super::OnAction;
 use crate::views::call_model::{CallAction, RingVm};
 use crate::widgets::a11y::FocusRule;
 use crate::widgets::modal::fading_scrim;
-use crate::widgets::motion::{Enter, Motion as _, T_3};
+use crate::widgets::motion::{Enter, Motion as _, Presence, T_3};
 
 /// The ring dialog's view; the shell sets `vm` and `on` each frame (`vm: None` hides it).
 #[derive(Default)]
@@ -20,6 +20,8 @@ pub struct RingPop {
     pub on: Option<OnAction>,
     focus: Option<FocusRule>,
     shown: bool,
+    /// What is drawn: `vm`, and while it fades out what it was.
+    kept: Presence<RingVm>,
 }
 
 impl Render for RingPop {
@@ -37,15 +39,22 @@ impl Render for RingPop {
         }
         rule.settle(window, cx, open, None);
         let first = rule.first.clone();
-        let (Some(vm), Some(on)) = (&self.vm, &self.on) else {
+        self.kept.set(self.vm.clone(), cx);
+        let (Some((vm, closing)), Some(on)) = (self.kept.get(cx), &self.on) else {
             return div().into_any_element();
+        };
+        // on its way out it takes no clicks
+        let on: OnAction = if closing {
+            std::rc::Rc::new(|_, _, _| {})
+        } else {
+            on.clone()
         };
         // today's `showModal`: a backdrop over the window, the card in its middle
         let size = window.viewport_size();
-        let layer = fading_scrim("ring", false)
+        let layer = fading_scrim("ring", closing)
             .w(size.width)
             .h(size.height)
-            .child(dialog(vm, on, &first).enter(Enter::RISE, T_3)); // shortcut: no way out motion, the ring just goes
+            .child(dialog(vm, &on, &first).enter(Enter::RISE, T_3).leaving(closing));
         deferred(anchored().position(point(px(0.), px(0.))).child(layer))
             .with_priority(2)
             .into_any_element()
