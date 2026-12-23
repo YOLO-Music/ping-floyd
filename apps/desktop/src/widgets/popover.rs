@@ -26,15 +26,21 @@ pub fn popover_frame(id: impl Into<gpui::ElementId>, label: impl Into<SharedStri
         .enter(Enter::POPOVER, T_2)
 }
 
-/// The popover's frame, 240 px wide: add its rows as children.
+/// The popover's frame, 240 px wide: add its rows as children. `closing`: it has closed and is fading out (keep
+/// drawing it from a [`Presence`](super::motion::Presence)); it then takes neither clicks nor keys.
 pub fn popover(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
+    closing: bool,
     close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Eased {
     let close = Rc::new(close);
     let esc = close.clone();
-    popover_frame(id, label)
+    let frame = popover_frame(id, label).leaving(closing);
+    if closing {
+        return frame;
+    }
+    frame
         // stopped here, so a click on what opened it closes it rather than opening it again
         .on_mouse_down_out(move |_, w, cx| {
             close(w, cx);

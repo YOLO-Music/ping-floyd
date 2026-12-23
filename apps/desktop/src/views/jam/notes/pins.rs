@@ -289,6 +289,7 @@ impl JamView {
 
     fn open_pin(&mut self, id: Value, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.nt.song.clone_from(&self.song_id); // Reply and Edit are about this song's note
+        self.nt.left.clear();
         self.nt.open = Some((id, at));
         self.nt.focus.1 = window.focused(cx);
         window.focus(&self.nt.focus.0, cx);
@@ -297,8 +298,10 @@ impl JamView {
 
     /// Closes a pin's popover, giving the keyboard back. Whether one was open.
     pub(in crate::views::jam) fn close_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let open = self.nt.open.take().is_some();
-        if open {
+        let was = self.nt.open.take();
+        let open = was.is_some();
+        if let Some(was) = was {
+            self.nt.left.dismiss(was, cx);
             let back = self.nt.focus.1.take().unwrap_or_else(|| self.focus.clone());
             window.focus(&back, cx);
         }
@@ -306,11 +309,14 @@ impl JamView {
     }
 
     pub(in crate::views::jam) fn render_pin_popover(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (id, at) = self.nt.open.as_ref()?;
+        let ((id, at), closing) = match &self.nt.open {
+            Some(o) => (o, false),
+            None => (self.nt.left.get(cx)?.0, true),
+        };
         let s = self.song.clone()?;
         let (i, n) = s.notes.iter().enumerate().find(|(_, n)| n.id == *id)?;
         let me = cx.weak_entity();
-        let panel = popover("jam-pin-popover", format!("Note by {}", n.by), move |w, cx| {
+        let panel = popover("jam-pin-popover", format!("Note by {}", n.by), closing, move |w, cx| {
             me.update(cx, |s, cx| {
                 s.close_pin(w, cx);
                 cx.notify();

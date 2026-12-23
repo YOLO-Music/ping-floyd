@@ -57,6 +57,8 @@ pub(super) struct NotesState {
     pub editing: Option<String>,
     /// The pin whose popover is open, and where.
     pub open: Option<(Value, gpui::Point<gpui::Pixels>)>,
+    /// The popover just closed, fading out.
+    pub left: crate::widgets::motion::Presence<(Value, gpui::Point<gpui::Pixels>)>,
     /// What takes the keyboard in the popover, and what had it before.
     pub focus: (gpui::FocusHandle, Option<gpui::FocusHandle>),
     /// A chat link just followed (song, bar): that bar's notes show although notes are hidden.
@@ -113,6 +115,7 @@ impl NotesState {
             lyrics,
             editing: None,
             open: None,
+            left: crate::widgets::motion::Presence::default(),
             focus: (cx.focus_handle(), None),
             peek: None,
         }

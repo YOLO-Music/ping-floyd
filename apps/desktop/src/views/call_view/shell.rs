@@ -418,7 +418,10 @@ impl Shell {
         }
         pop.update(cx, |p, cx| {
             p.vm = vm;
-            p.at = open.map_or_else(Point::default, |(_, at)| at);
+            // kept while it fades out
+            if let Some((_, at)) = open {
+                p.at = at;
+            }
             p.on = Some(on.clone());
             cx.notify();
         });

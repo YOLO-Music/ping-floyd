@@ -549,94 +549,131 @@ impl Shell {
             .into_any_element()
     }
 
-    /// User settings > Notifications: Do Not Disturb and every switch, each a toggle, and Send a test notification.
-    pub(super) fn notify_section(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// User settings > Notifications (Do Not Disturb, the pop-ups and what raises them) and, with `sounds`, Sounds.
+    #[allow(clippy::too_many_lines)] // one flat list of rows
+    pub(super) fn notify_section(&self, sounds: bool, cx: &mut Context<Self>) -> AnyElement {
         let n = &self.notify_ui.core;
         let dnd = self.people_ui.me.me.status.dnd();
-        let mut col = div().flex().flex_col().gap_2().child(switch(
-            "dnd-btn",
-            "Do Not Disturb",
-            "No notifications, sounds or flashes; the badge stays.",
-            dnd,
-            Box::new(cx.listener(move |s, _, _, cx| {
-                s.set_presence((!dnd).then_some(pf_proto::Presence::Dnd), None);
-                cx.notify();
-            })),
-        ));
-        col = col.child(switch(
-            "dms-on",
-            "Direct messages",
-            "Off: nothing anyone sends you is shown or kept, in any room, and nothing of yours is sent.",
-            !self.inbox.core.off(),
-            cx.listener(|s, _, _, cx| s.set_dms_off(!s.inbox.core.off(), cx)),
-        ));
-        // the OS has notifications off for the app: a quiet line saying how to allow them (read only, never asked)
-        if n.switch(Switch::Toast) && self.notifications_blocked(cx) {
-            col = col.child(
-                div()
-                    .id("notify-blocked")
-                    .role(Role::Status)
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .aria_label(platform::how_to_allow(platform::Permission::Notifications))
-                    .text_color(rgb(pal().muted))
-                    .child(crate::widgets::icon("bell-off", 16., rgb(pal().muted)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(platform::how_to_allow(platform::Permission::Notifications)),
-                    )
-                    .when(cfg!(any(target_os = "macos", windows)), |d| {
-                        d.child(quiet("notify-open-settings", "Open settings").on_click(|_, _, cx| {
-                            platform::open_settings(platform::Permission::Notifications, cx);
-                        }))
-                    }),
+        let mut col = Vec::new();
+        if !sounds {
+            col.push(
+                switch(
+                    "dnd-btn",
+                    "Do Not Disturb",
+                    "No notifications, sounds or flashes; the badge stays.",
+                    dnd,
+                    Box::new(cx.listener(move |s, _, _, cx| {
+                        s.set_presence((!dnd).then_some(pf_proto::Presence::Dnd), None);
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
             );
+            col.push(
+                switch(
+                    "dms-on",
+                    "Direct messages",
+                    "Off: nothing anyone sends you is shown or kept, in any room, and nothing of yours is sent.",
+                    !self.inbox.core.off(),
+                    cx.listener(|s, _, _, cx| s.set_dms_off(!s.inbox.core.off(), cx)),
+                )
+                .into_any_element(),
+            );
+            // the OS has notifications off for the app: a quiet line saying how to allow them (read only, never asked)
+            if n.switch(Switch::Toast) && self.notifications_blocked(cx) {
+                col.push(
+                    div()
+                        .id("notify-blocked")
+                        .role(Role::Status)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .aria_label(platform::how_to_allow(platform::Permission::Notifications))
+                        .text_color(rgb(pal().muted))
+                        .child(crate::widgets::icon("bell-off", 16., rgb(pal().muted)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(platform::how_to_allow(platform::Permission::Notifications)),
+                        )
+                        .when(cfg!(any(target_os = "macos", windows)), |d| {
+                            d.child(quiet("notify-open-settings", "Open settings").on_click(|_, _, cx| {
+                                platform::open_settings(platform::Permission::Notifications, cx);
+                            }))
+                        })
+                        .into_any_element(),
+                );
+            }
         }
         // shortcut: the join switch is stored (today's key, synced) but nothing reads it until the voice cues' rules
         // take it
         for (i, &sw) in Switch::ALL.iter().enumerate() {
-            let head = match sw {
-                Switch::MessageSound => Some("Sounds"),
-                Switch::JamVoice => Some("Jam activity"),
-                _ => None,
+            // today's words under each (index.html)
+            let (sound, help) = match sw {
+                Switch::Toast => (
+                    false,
+                    "Pop-ups for messages that are for you while Ping Floyd isn't in front",
+                ),
+                Switch::Badge => (false, "The number or dot on the taskbar, Dock and tray icon"),
+                Switch::Flash => (false, "Flash or bounce the app's icon for a mention or a DM"),
+                Switch::MessageSound => (true, "A soft ping for a new message"),
+                Switch::JoinSound => (true, "A knock and a door"),
+                Switch::BoardSound => (true, "Off: you don't hear the sounds friends play (yours still play)"),
+                Switch::JamVoice => (
+                    false,
+                    "A pop-up when someone joins a song's jam voice (once in 10 minutes per song)",
+                ),
+                Switch::JamSongs => (false, "A pop-up when someone makes a song"),
+                Switch::JamTakes => (false, "A pop-up when someone adds a take or a track to a song"),
             };
-            if let Some(h) = head {
-                col = col.child(div().pt_2().font_weight(gpui::FontWeight::BOLD).child(h));
+            if sound != sounds {
+                continue;
             }
-            col = col.child(switch(
-                ("notify-switch", i),
-                sw.label(),
-                "",
-                n.switch(sw),
-                Box::new(cx.listener(move |s, _, _, cx| {
-                    let on = s.notify_ui.core.switch(sw);
-                    s.notify_ui.core.set_switch(sw, !on);
-                    s.paint_unread(false, cx);
-                    cx.notify();
-                })),
-            ));
+            col.push(
+                switch(
+                    ("notify-switch", i),
+                    sw.label(),
+                    help,
+                    n.switch(sw),
+                    Box::new(cx.listener(move |s, _, _, cx| {
+                        let on = s.notify_ui.core.switch(sw);
+                        s.notify_ui.core.set_switch(sw, !on);
+                        s.paint_unread(false, cx);
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
+            );
             if sw == Switch::MessageSound {
-                col = col.child(self.msg_sound_row(cx));
+                col.push(
+                    div()
+                        .py(crate::widgets::tokens::S_2)
+                        .child(self.msg_sound_row(cx))
+                        .into_any_element(),
+                );
             }
             if sw == Switch::Toast {
-                col = col.child(
-                    quiet("notify-test", "Send a test notification")
-                        .self_start()
-                        .on_click(cx.listener(|s, _, _, _| {
-                            let general = s.chat.channels.first().map_or_else(String::new, |c| c.name.clone());
-                            os::show(
-                                crate::APP_NAME,
-                                "Notifications are on.",
-                                &s.notify_ui.clicks,
-                                Target::Channel(general),
-                            );
-                        })),
+                col.push(
+                    super::settings::row(
+                        "Send a test notification",
+                        "One pop-up now, to see it works",
+                        quiet("notify-test", "Send")
+                            .aria_label("Send a test notification")
+                            .on_click(cx.listener(|s, _, _, _| {
+                                let general = s.chat.channels.first().map_or_else(String::new, |c| c.name.clone());
+                                os::show(
+                                    crate::APP_NAME,
+                                    "Notifications are on.",
+                                    &s.notify_ui.clicks,
+                                    Target::Channel(general),
+                                );
+                            })),
+                    )
+                    .into_any_element(),
                 );
             }
         }
-        col.into_any_element()
+        super::settings::ruled(col).into_any_element()
     }
 
     /// The OS turned notifications off for the app (read at most every 3 s: the answer comes from the system).

@@ -2,15 +2,12 @@
 use super::*;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::segmented::seg_track;
+use gpui::StyledImage as _;
+use std::fmt::Write as _;
 
 impl Shell {
-    #[allow(clippy::too_many_lines)] // one card each: theme, accent, zoom, jam height
-    pub(super) fn appearance(
-        &self,
-        this: &WeakEntity<Self>,
-        hex: &Entity<TextInput>,
-        cx: &gpui::App,
-    ) -> gpui::AnyElement {
+    #[allow(clippy::too_many_lines)] // one card: theme, accent, zoom
+    pub(super) fn appearance(&self, this: &WeakEntity<Self>, hex: &Entity<TextInput>) -> gpui::AnyElement {
         let p = pal();
         // today's gallery order (me.ts)
         let themes = [
@@ -26,15 +23,16 @@ impl Shell {
         let mut gallery = div().flex().flex_wrap().gap(t::S_3).py(t::S_2);
         for (i, theme) in themes.into_iter().enumerate() {
             let on = self.prefs.theme() == theme;
-            // Follow system: Dark's list beside Light's chat (today splits it on a slant)
-            let (side, chat) = match theme {
-                Theme::System => (Palette::of(Theme::Dark), Palette::of(Theme::Light)),
-                of => (Palette::of(of).side(), Palette::of(of)),
-            };
+            let (side, chat) = (Palette::of(theme).side(), Palette::of(theme));
             let mut ring = t::elev_1();
             if on {
                 ring = vec![spread(2., p.accent)];
             }
+            let mini = if theme == Theme::System {
+                system_mini().into_any_element()
+            } else {
+                theme_mini(&side, &chat).into_any_element()
+            };
             let card = focus_ring(div().id(("theme", i)))
                 .role(Role::RadioButton)
                 .aria_label(theme.label())
@@ -56,7 +54,7 @@ impl Shell {
                 .on_click(click(this, move |s, cx| {
                     s.set_prefs(|p| p.theme = theme.key().into(), cx);
                 }))
-                .child(theme_mini(&side, &chat))
+                .child(mini)
                 .child(theme.label());
             gallery = gallery.child(if on {
                 card.font_weight(gpui::FontWeight::SEMIBOLD)
@@ -77,7 +75,9 @@ impl Shell {
                 .cursor_pointer()
                 .size(t::u(28.))
                 .rounded_full()
-                .bg(rgb(fill));
+                .bg(rgb(fill))
+                // outside the dot: an inset ring is lost on a coloured (or the rainbow) fill
+                .focus_visible(move |s| s.shadow(vec![spread(4., p.focus), spread(2., p.panel)]));
             // a ring in the text colour, 2 px off it
             if on {
                 s.shadow(vec![spread(4., p.text), spread(2., p.panel)])
@@ -105,22 +105,22 @@ impl Shell {
                 click(this, move |s, cx| s.set_prefs(|p| p.zoom = z, cx)),
             ));
         }
-        let mut heights = seg_track();
-        let height = self.jam.read(cx).default_size();
-        for (i, z) in [TrackSize::S, TrackSize::M, TrackSize::L, TrackSize::Xl]
-            .into_iter()
-            .enumerate()
-        {
-            heights = heights.child(choice(
-                ("jam-height", i),
-                format!("{z:?}").to_uppercase(),
-                height == z,
-                click(this, move |s, cx| {
-                    s.jam.update(cx, |j, _| j.set_default_size(z));
-                    cx.notify();
-                }),
-            ));
-        }
+        // today's `.accent-custom`: any colour, a rainbow until one is picked
+        let own_pick = picked.filter(|c| ACCENTS.iter().all(|(_, a)| a != c));
+        let fill = own_pick.unwrap_or(p.panel);
+        let any =
+            swatch("accent-any".into(), "Custom colour", own_pick.is_some(), fill).on_click(click(this, |s, cx| {
+                if let Some(u) = &mut s.settings_ui {
+                    u.custom = !u.custom;
+                }
+                cx.notify();
+            }));
+        swatches = swatches.child(if own_pick.is_some() {
+            any
+        } else {
+            any.child(svg_img(rainbow()).size(t::u(28.)))
+        });
+        let custom_out = own_pick.is_some() || self.settings_ui.as_ref().is_some_and(|u| u.custom);
         let custom = quiet("accent-custom", "Use this colour").on_click(click(this, |s, cx| {
             let typed = s.settings_ui.as_ref().map(|u| u.hex.read(cx).text().trim().to_string());
             if typed.as_deref().and_then(palette::parse_hex).is_some() {
@@ -137,78 +137,123 @@ impl Shell {
             .gap_3()
             .child(
                 card("Appearance")
-                    .child(named("Theme", "Applies at once, on every device you sign in on"))
+                    .child(named_info(
+                        "Theme",
+                        "Applies at once, on every device you sign in on",
+                        "theme-info",
+                        "Follow system switches between Dark and Light with your computer.",
+                    ))
                     .child(gallery)
-                    .child(named("Accent colour", "Buttons, links and focus rings"))
+                    .child(named_info(
+                        "Accent colour",
+                        "Buttons, links and focus rings",
+                        "accent-info",
+                        "A colour too light or too dark for the theme is adjusted, so text on it and links stay readable.",
+                    ))
                     .child(swatches)
-                    .child(
+                    .children(custom_out.then(|| {
                         div()
                             .flex()
                             .gap_2()
                             .items_center()
                             .child(div().w(t::u(200.)).child(hex.clone()))
-                            .child(custom),
-                    )
+                            .child(custom)
+                    }))
                     .child(row("Zoom", "Also Ctrl/⌘ + = − 0", zooms)),
             )
-            .child(card("Jam room").child(row(
-                "Default track height",
-                "For songs you haven't sized on this device",
-                heights,
-            )))
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_lines)] // one card a group: the window, voice and audio, updates
+    #[allow(clippy::too_many_lines)] // one card a group: the window, updates
     pub(super) fn app_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
         let pr = &self.prefs;
-        let mut c = card("The window")
-            .child(switch(
+        let mut c = vec![
+            switch(
                 "close-quits",
                 "Close button quits the app",
                 "Off: the window's X hides Ping Floyd to the tray and your call keeps going.",
                 pr.close_quits,
                 click(this, |s, cx| s.set_prefs(|p| p.close_quits = !p.close_quits, cx)),
-            ))
-            .child(switch(
+            )
+            .into_any_element(),
+            switch(
                 "start-with-computer",
                 "Start with the computer",
                 "Launches hidden in the tray when you sign in.",
                 pr.start_with_computer,
                 click(this, Self::toggle_start_with_computer),
-            ))
-            .child(switch(
+            )
+            .into_any_element(),
+            switch(
                 "jam-own-window",
                 "Open songs in their own window",
                 "Off: the jam room opens inside this window.",
                 pr.jam_own_window,
                 click(this, |s, cx| s.set_prefs(|p| p.jam_own_window = !p.jam_own_window, cx)),
-            ));
+            )
+            .into_any_element(),
+        ];
         if cfg!(target_os = "macos") {
-            c = c
-                .child(switch(
+            c.push(
+                switch(
                     "menu-bar",
                     "Show in menu bar",
                     "The menu bar icon with the unread count.",
                     pr.show_menu_bar,
                     click(this, Self::toggle_menu_bar),
-                ))
-                .child(switch(
+                )
+                .into_any_element(),
+            );
+            c.push(
+                switch(
                     "dock-icon",
                     "Show Dock icon",
                     "Off: Ping Floyd lives in the menu bar.",
                     pr.show_dock_icon,
                     click(this, Self::toggle_dock_icon),
-                ));
+                )
+                .into_any_element(),
+            );
             if !pr.show_dock_icon {
                 // macOS may still show the app among the Dock's suggested and recent apps (#628)
-                c = c.child(
-                    quiet("dock-settings", "Desktop & Dock settings").on_click(click(this, |_, cx| {
-                        crate::platform::open_url(crate::platform::DOCK_SETTINGS_URL, cx);
-                    })),
+                c.push(
+                    quiet("dock-settings", "Desktop & Dock settings")
+                        .on_click(click(this, |_, cx| {
+                            crate::platform::open_url(crate::platform::DOCK_SETTINGS_URL, cx);
+                        }))
+                        .into_any_element(),
                 );
             }
         }
+        let t = this.clone();
+        let updates = card("Updates")
+            .child(self.version_text())
+            .child(
+                update_box(&self.update, move |_, cx| {
+                    t.update(cx, Self::press_update).ok();
+                })
+                .items_start(),
+            )
+            .child(
+                quiet("us-whats-new", "What's new")
+                    .self_start()
+                    .on_click(click(this, |_, cx| {
+                        crate::platform::open_url("https://github.com/YOLO-Music/ping-floyd/releases/latest", cx);
+                    })),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(card("The window").child(ruled(c)))
+            .child(updates)
+            .into_any_element()
+    }
+
+    /// Voice and audio: the mixer, what you send, where you hear it, and the overlay.
+    #[allow(clippy::too_many_lines)] // one card, row by row
+    pub(super) fn voice_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        let pr = &self.prefs;
         let call = &self.room.call;
         let off = call.instruments_off;
         let mut quality = seg_track();
@@ -249,26 +294,38 @@ impl Shell {
                 }),
             ));
         }
-        let mut voice = card("Voice and audio")
-            .child(titled(
-                "quality-help",
-                "Audio quality",
-                "What you send friends. Max by default; High or Data saver for a weak or mobile upload.",
-            ))
-            .child(quality);
-        if let Some(hint) = self.loss_hint() {
-            voice = voice.child(hint);
-        }
-        voice = voice
-            .child(titled(
-                "output-help",
-                "Output",
-                "Where you hear friends, and your own Hear and Solo.",
-            ))
-            .child(self.output_setting())
-            // in a row, so it's as wide as its words
-            .child(div().flex().child(quiet("open-mixer", "Open the mixer").on_click(click(this, Self::show_mixer))))
-            .child(switch(
+        // a setting's name over its segments, as one row
+        let under = |head: gpui::AnyElement, control: gpui::AnyElement| {
+            div().flex().flex_col().gap_2().py(t::S_2).child(head).child(control)
+        };
+        let mut rows = vec![
+            row(
+                "Mixer",
+                "Your inputs, what friends hear from you, where you hear them, and friends' instruments",
+                quiet("open-mixer", "Open the mixer").on_click(click(this, |s, cx| {
+                    s.close_settings(cx);
+                    s.show_mixer(cx);
+                })),
+            )
+            .into_any_element(),
+            under(
+                titled(
+                    "quality-help",
+                    "Audio quality",
+                    "What you send friends. Max by default; High or Data saver for a weak or mobile upload.",
+                )
+                .into_any_element(),
+                quality.into_any_element(),
+            )
+            .children(self.loss_hint())
+            .into_any_element(),
+            under(
+                titled("output-help", "Output", "Where you hear friends, and your own Hear and Solo.")
+                    .into_any_element(),
+                self.output_setting().into_any_element(),
+            )
+            .into_any_element(),
+            switch(
                 "max-all",
                 "Max everything",
                 "Speech at the music rate too (510 kbps on Max).",
@@ -277,27 +334,35 @@ impl Shell {
                     s.send_command(Command::SetMaxEverything(!max_all));
                     s.set_prefs(|p| p.max_all = !max_all, cx);
                 }),
-            ))
-            .child(titled(
-                "buffer-help",
-                "Voice buffer",
-                "How long friends' audio waits to smooth out a bumpy line. Lowest latency holds nothing extra: best with an interface and wired headphones. Smoothest holds at least 60 ms, so a busy line crackles less but you hear friends later.",
-            ))
-            .child(buffer)
-            .child(switch(
+            )
+            .into_any_element(),
+            under(
+                titled(
+                    "buffer-help",
+                    "Voice buffer",
+                    "How long friends' audio waits to smooth out a bumpy line. Lowest latency holds nothing extra: best with an interface and wired headphones. Smoothest holds at least 60 ms, so a busy line crackles less but you hear friends later.",
+                )
+                .into_any_element(),
+                buffer.into_any_element(),
+            )
+            .into_any_element(),
+            switch(
                 "instruments-off",
                 "Mute friends' instruments",
                 "You stop hearing the instrument tracks; their voices stay.",
                 off,
                 click(this, move |s, _| s.send_command(Command::SetInstrumentsOff(!off))),
-            ))
-            .child(switch(
+            )
+            .into_any_element(),
+            switch(
                 "overlay",
                 "In-game overlay",
                 "Over your game while in voice: who is talking, Mute and Deafen.",
                 pr.overlay,
                 click(this, |s, cx| s.set_prefs(|p| p.overlay = !p.overlay, cx)),
-            ));
+            )
+            .into_any_element(),
+        ];
         if pr.overlay {
             let here = crate::ingame::Corner::from_key(&pr.overlay_corner);
             let mut corners = seg_track();
@@ -311,22 +376,104 @@ impl Shell {
                     }),
                 ));
             }
-            voice = voice.child(row("Overlay corner", "", corners));
+            rows.push(row("Overlay corner", "", corners).into_any_element());
         }
-        let t = this.clone();
-        let updates = card("Updates").child(self.version_text()).child(
-            update_box(&self.update, move |_, cx| {
-                t.update(cx, Self::press_update).ok();
-            })
-            .items_start(),
-        );
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(c)
-            .child(voice)
-            .child(updates)
+        card("Voice and audio").child(ruled(rows)).into_any_element()
+    }
+
+    pub(super) fn jam_section(&self, this: &WeakEntity<Self>, cx: &gpui::App) -> gpui::AnyElement {
+        let mut heights = seg_track();
+        let height = self.jam.read(cx).default_size();
+        for (i, z) in [TrackSize::S, TrackSize::M, TrackSize::L, TrackSize::Xl]
+            .into_iter()
+            .enumerate()
+        {
+            heights = heights.child(choice(
+                ("jam-height", i),
+                format!("{z:?}").to_uppercase(),
+                height == z,
+                click(this, move |s, cx| {
+                    s.jam.update(cx, |j, _| j.set_default_size(z));
+                    cx.notify();
+                }),
+            ));
+        }
+        card("Jam room")
+            .child(row(
+                "Default track height",
+                "For songs you haven't sized on this device",
+                heights,
+            ))
+            .into_any_element()
+    }
+
+    /// Today's Profile: the dialogs and the name box are elsewhere; a button closes the page and opens one.
+    pub(super) fn profile_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        let c = card("Profile");
+        if !self.entered {
+            return c.child("Join a room to change these.").into_any_element();
+        }
+        c.child(ruled([
+            row(
+                "Profile",
+                "Your picture, name color and font, about me, chat font",
+                quiet("us-profile", "Edit profile").on_click(click_in(this, |s, w, cx| {
+                    s.close_settings(cx);
+                    s.open_profile(w, cx);
+                })),
+            )
+            .into_any_element(),
+            row(
+                "Name",
+                "What friends see in this room",
+                quiet("us-rename", "Change")
+                    .aria_label("Change your name")
+                    .on_click(click_in(this, |s, w, cx| {
+                        s.close_settings(cx);
+                        s.start_rename(w, cx);
+                    })),
+            )
+            .into_any_element(),
+            row(
+                "Status",
+                "Online, Idle, Do Not Disturb or Invisible, and a custom status",
+                quiet("us-status", "Set status").on_click(click_in(this, |s, w, cx| {
+                    s.close_settings(cx);
+                    s.open_status_dialog(w, cx);
+                })),
+            )
+            .into_any_element(),
+        ]))
+        .into_any_element()
+    }
+
+    /// Today's Account section: where you stand, and the dialog behind a button.
+    pub(super) fn account_row(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        let (help, go) = match &self.acct.vm.signed_in {
+            Some(s) => (format!("Signed in as {}: your settings sync", s.user), "Manage"),
+            None => ("Optional: keeps your settings on every device".into(), "Sign in"),
+        };
+        card("Account")
+            .child(row(
+                "Settings on every device",
+                &help,
+                quiet("us-sync", go).on_click(click_in(this, Self::account_dialog)),
+            ))
+            .into_any_element()
+    }
+
+    pub(super) fn keys_section(this: &WeakEntity<Self>) -> gpui::AnyElement {
+        card("Keybinds")
+            .child(row(
+                "Keyboard shortcuts",
+                "Hotkeys, push-to-talk and a MIDI pedal; also Ctrl/⌘ + /",
+                quiet("keys-open", "Open")
+                    .aria_label("Open keyboard shortcuts")
+                    .on_click(click_in(this, |s, w, cx| {
+                        s.close_settings(cx);
+                        s.open_shortcuts(w, cx);
+                    })),
+            ))
             .into_any_element()
     }
 
@@ -410,4 +557,70 @@ fn theme_mini(side: &Palette, chat: &Palette) -> gpui::Div {
                         .child(div().w(t::u(26.)).h(t::u(10.)).rounded(t::R_XS).bg(rgb(chat.accent))),
                 ),
         )
+}
+
+/// An SVG drawn as a picture: what GPUI's boxes can't (a slant, a sweep of colour).
+fn svg_img(svg: String) -> gpui::Img {
+    gpui::img(std::sync::Arc::new(gpui::Image::from_bytes(
+        gpui::ImageFormat::SVG,
+        svg.into_bytes(),
+    )))
+}
+
+/// Today's custom swatch: a conic sweep of six colours, drawn as wedges.
+#[allow(clippy::many_single_char_names)] // colour channels and two points
+fn rainbow() -> String {
+    const STOPS: [u32; 7] = [
+        0xf4_3f5e, 0xf5_9e0b, 0x22_c55e, 0x14_b8a6, 0x1d_8cf8, 0xa8_55f7, 0xf4_3f5e,
+    ];
+    const WEDGES: u8 = 72;
+    let mut svg =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="84" height="84" viewBox="-14 -14 28 28">"#);
+    svg.push_str(r#"<clipPath id="c"><circle r="14"/></clipPath><g clip-path="url(#c)">"#);
+    let point = |i: f32| {
+        let a = (i / f32::from(WEDGES) * 360.).to_radians();
+        format!("{:.3},{:.3}", 20. * a.sin(), -20. * a.cos())
+    };
+    for i in 0..WEDGES {
+        let per = WEDGES / 6;
+        let (at, along) = (usize::from(i / per), f32::from(i % per) / f32::from(per));
+        let from: gpui::Hsla = rgb(STOPS[at]).into();
+        let c = gpui::Rgba::from(crate::widgets::motion::mix(from, rgb(STOPS[at + 1]).into(), along));
+        let hex = [c.r, c.g, c.b].map(|v| (v * 255.) as u8);
+        // the next wedge's start, a hair over, so no seam shows
+        let (a, b) = (point(f32::from(i)), point(f32::from(i) + 1.1));
+        let [r, g, bl] = hex;
+        _ = write!(svg, r##"<path d="M0,0L{a}L{b}Z" fill="#{r:02x}{g:02x}{bl:02x}"/>"##);
+    }
+    svg.push_str("</g></svg>");
+    svg
+}
+
+/// Follow system's card: Dark's mini with Light's over its lower right, cut on the slant.
+fn system_mini() -> gpui::Div {
+    let mini = |p: &Palette, side: &Palette| {
+        let rect = |x: f32, y: f32, w: f32, h: f32, r: f32, c: u32| {
+            format!(r##"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{r}" fill="#{c:06x}"/>"##)
+        };
+        [
+            rect(0., 0., 120., 60., 0., p.bg),
+            rect(0., 0., 40.8, 60., 0., side.panel),
+            rect(6., 8., 20., 4., 2., side.text),
+            rect(6., 17., 28.8, 4., 2., side.muted),
+            rect(6., 26., 28.8, 4., 2., side.muted),
+            rect(48.8, 8., 14., 14., 7., p.accent),
+            rect(68.8, 10., 43.2, 10., 4., p.input),
+            rect(86., 42., 26., 10., 4., p.accent),
+        ]
+        .concat()
+    };
+    let (dark, light) = (Palette::of(Theme::Dark), Palette::of(Theme::Light));
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="360" height="180" viewBox="0 0 120 60"><clipPath id="o"><rect width="120" height="60" rx="6"/></clipPath><clipPath id="s"><path d="M120,0V60H0Z"/></clipPath><g clip-path="url(#o)">{}<g clip-path="url(#s)">{}</g></g></svg>"#,
+        mini(&dark, &dark),
+        mini(&light, &light),
+    );
+    div()
+        .h(t::u(60.))
+        .child(svg_img(svg).size_full().object_fit(gpui::ObjectFit::Fill))
 }

@@ -52,7 +52,10 @@ struct Form {
 
 #[derive(Default)]
 struct State {
+    /// The add form under the list, or the jam being changed (today's `#event-form`).
     form: Option<Form>,
+    /// The calendar and clock are out, under the When field.
+    picking: bool,
     /// What the last save-to-file said.
     saved: Option<String>,
 }
@@ -166,8 +169,15 @@ impl Shell {
     }
 
     fn events_body(&mut self, st: &Rc<RefCell<State>>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if st.borrow().form.is_some() {
-            return self.events_form(st, window, cx);
+        if st.borrow().form.is_none() {
+            let voice = self
+                .room
+                .call
+                .voice
+                .clone()
+                .filter(|v| self.room.voice_channels.contains(v));
+            let title = cx.new(|cx| TextInput::new("Jam title", "Thursday jam", cx));
+            st.borrow_mut().form = Some(Form::new(title, next_hour(now_ms()), None, voice));
         }
         let now = now_ms();
         let admin = self.am_admin();
@@ -182,7 +192,11 @@ impl Shell {
             .cloned()
             .collect();
         if list.is_empty() {
-            col = col.child(div().text_color(rgb(pal().muted)).child("No jams scheduled yet."));
+            col = col.child(
+                div()
+                    .text_color(rgb(pal().muted))
+                    .child("Nothing planned yet. Everyone going gets a reminder 10 minutes before."),
+            );
         }
         for (i, e) in list.into_iter().enumerate() {
             col = col.child(Self::event_row(i, &e, admin, &room, st, cx));
@@ -197,29 +211,7 @@ impl Shell {
                     .child(t),
             );
         }
-        let voice = self
-            .room
-            .call
-            .voice
-            .clone()
-            .filter(|v| self.room.voice_channels.contains(v));
-        col.child(
-            super::button("event-new", "Schedule a jam")
-                .debug_selector(|| "event-new".into())
-                .on_click(cx.listener({
-                    let st = st.clone();
-                    move |s, _, w, cx| {
-                        let title = cx.new(|cx| TextInput::new("Jam title", "What are you jamming?", cx));
-                        // the button just pressed is gone: type straight into the form
-                        w.focus(&title.focus_handle(cx), cx);
-                        let form = Form::new(title, next_hour(now_ms()), None, voice.clone());
-                        st.borrow_mut().form = Some(form);
-                        s.events_ui.want = false;
-                        cx.notify();
-                    }
-                })),
-        )
-        .into_any_element()
+        col.child(self.events_form(st, window, cx)).into_any_element()
     }
 
     fn event_row(
@@ -524,20 +516,29 @@ impl Shell {
                     cx.notify();
                 }))
         };
-        let back = {
+        // only a change can be given up: the add form stays
+        let back = editing.is_some().then(|| {
             let st = st.clone();
-            crate::widgets::button::quiet("event-back", "Back")
+            crate::widgets::button::quiet("event-back", "Cancel")
                 .debug_selector(|| "event-back".into())
                 .on_click(cx.listener(move |s, _, w, cx| {
                     st.borrow_mut().form = None;
                     s.focus_modal(w, cx);
                     cx.notify();
                 }))
+        });
+        let label = |text: &'static str| {
+            div()
+                .pt_2()
+                .text_size(t::FS_SM)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(pal().text_2))
+                .child(text)
         };
-        let label = |t: &'static str| div().pt_2().font_weight(gpui::FontWeight::BOLD).child(t);
+        let picking = st.borrow().picking;
         // Day and Time side by side when the window has room, so the form fits without scrolling
         let wide = window.viewport_size().width >= window.rem_size() * (WIDE / 16. + 2.);
-        self.modal_wide = wide.then_some(WIDE);
+        self.modal_wide = (wide && picking).then_some(WIDE);
         let column = || div().flex().flex_col().gap_2();
         let day = column()
             .child(label("Day"))
@@ -599,9 +600,38 @@ impl Shell {
         } else {
             column()
         };
-        let fields = column()
+        // today's When: one field, its calendar and clock behind it
+        let pick = {
+            let st = st.clone();
+            focus_ring(div().id("event-when"))
+                .debug_selector(|| "event-when".into())
+                .role(Role::Button)
+                .aria_label(SharedString::from(format!("When: {summary}")))
+                .aria_expanded(picking)
+                .focusable()
+                .tab_stop(true)
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(t::u(34.))
+                .px(t::S_2)
+                .rounded(t::u(4.))
+                .bg(rgb(p.deep))
+                .child(summary)
+                .child(crate::widgets::icon("calendar-days", 16., rgb(p.muted)))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    let mut state = st.borrow_mut();
+                    state.picking = !state.picking;
+                    cx.notify();
+                }))
+        };
+        column()
+            .child(label("Title"))
             .child(title)
-            .child(when.child(day).child(time))
+            .child(label("When"))
+            .child(pick)
+            .children(picking.then(|| when.child(day).child(time)))
             .child(label("Voice channel"))
             .child(
                 div()
@@ -612,30 +642,6 @@ impl Shell {
                     .flex_wrap()
                     .gap_1()
                     .children(voices),
-            );
-        // the fields scroll; what was picked, what is wrong and the buttons stay in view (#1374)
-        let room_for = window.viewport_size().height * 0.9 - window.rem_size() * 13.;
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(crate::widgets::scroll(
-                "event-fields-bar",
-                // the scrollbar sits in the card's padding, not over the title field (as in `widgets::modal`)
-                fields
-                    .id("event-fields")
-                    .max_h(room_for)
-                    .overflow_y_scroll()
-                    .mr(rems(-12. / 16.))
-                    .pr_3(),
-            ))
-            .child(
-                div()
-                    .id("event-when")
-                    .pt_2()
-                    .role(Role::Status)
-                    .aria_label(summary.clone())
-                    .child(summary),
             )
             .children(error.map(|e| {
                 div()
@@ -645,7 +651,7 @@ impl Shell {
                     .text_color(rgb(p.error))
                     .child(e)
             }))
-            .child(div().flex().justify_end().gap_2().child(back).child(save))
+            .child(div().pt_2().flex().justify_end().gap_2().children(back).child(save))
             .into_any_element()
     }
 }
@@ -730,10 +736,11 @@ mod shell_tests {
         v.simulate_resize(size(px(1280.), px(800.)));
         h.window.update(&mut v, super::super::Shell::events_dialog).unwrap();
         v.run_until_parked();
-        let at = v.debug_bounds("event-new").unwrap().center();
+        let at = v.debug_bounds("event-when").unwrap().center();
         v.simulate_click(at, Modifiers::none());
         v.run_until_parked();
-        for button in ["event-save", "event-back"] {
+        {
+            let button = "event-save";
             let b = v.debug_bounds(button).unwrap();
             // the card is at most 90% of the window, in its middle, with 24 px under its last row
             assert!(b.bottom() <= px(800. * 0.95 - 24.), "{button} ends at {:?}", b.bottom());
@@ -748,7 +755,7 @@ mod shell_tests {
         cx.update(crate::widgets::bind_text_field_keys);
         let mut v = VisualTestContext::from_window(h.window.into(), cx);
         v.simulate_resize(size(px(1280.), px(800.)));
-        for path in [&["event-new"][..], &["event-new", "event-back"]] {
+        for path in [&["event-when"][..], &["event-when", "event-when"]] {
             h.window.update(&mut v, super::super::Shell::events_dialog).unwrap();
             v.run_until_parked();
             for button in path {
