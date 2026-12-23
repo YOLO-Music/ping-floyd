@@ -338,8 +338,8 @@ impl Shell {
                         .when(s.discord, |d| {
                             d.child(div().text_color(rgb(p.muted)).child("(Discord)"))
                         })
-                        .child(link("manage", "Manage").on_click(move |_, _, cx| {
-                            t0.update(cx, |s, cx| s.open_settings(Section::Account, cx)).ok();
+                        .child(link("manage", "Manage").on_click(move |_, w, cx| {
+                            t0.update(cx, |s, cx| s.account_dialog(w, cx)).ok();
                         }))
                         .child(div().text_color(rgb(p.muted)).child("·"))
                         .child(link("sign-out", "Sign out").on_click(move |_, _, cx| {
@@ -359,12 +359,12 @@ impl Shell {
                 } else {
                     ("sign-in-pw", "Sign in with a password")
                 };
-                let go = move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                let go = move |_: &gpui::ClickEvent, w: &mut gpui::Window, cx: &mut gpui::App| {
                     t.update(cx, |s, cx| {
                         if discord {
                             s.discord_start(false, cx);
                         } else {
-                            s.open_settings(Section::Account, cx);
+                            s.account_dialog(w, cx);
                         }
                     })
                     .ok();
@@ -545,7 +545,7 @@ impl Shell {
 
 impl Shell {
     /// The one-time sign-in hint (parity row 417): a small corner card for a returning guest after joining, never modal
-    /// and never on a fresh profile. Sign in opens Settings › Account; Not now hides it for good.
+    /// and never on a fresh profile. Sign in opens the account dialog; Not now hides it for good.
     pub(super) fn render_signin_hint(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let vm = &self.acct.vm;
         let show = self.entered
@@ -591,10 +591,10 @@ impl Shell {
                         .flex()
                         .justify_end()
                         .gap_2()
-                        .child(button("hint-sign-in", "Sign in").on_click(move |_, _, cx| {
+                        .child(button("hint-sign-in", "Sign in").on_click(move |_, w, cx| {
                             t1.update(cx, |s, cx| {
                                 s.signin_hint_seen = true;
-                                s.open_settings(Section::Account, cx);
+                                s.account_dialog(w, cx);
                                 s.sign_in_here(cx);
                             })
                             .ok();

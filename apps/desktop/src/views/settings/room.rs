@@ -1,6 +1,6 @@
 //! Settings for the room: channels, people, looks, emoji, storage, magic words and delete.
 use super::*;
-use crate::widgets::button::{button, icon_btn};
+use crate::widgets::button::{button, danger, icon_btn};
 use crate::widgets::segmented::seg_track;
 use gpui::rgba;
 use serde_json::json;
@@ -52,6 +52,24 @@ impl Shell {
                         })),
                 ),
         );
+        let text = text.child(set_hint("Letters, numbers, - or _, up to 24."));
+        let baby = card("Babytalk").child(switch(
+            "babytalk",
+            "Babytalk",
+            "Turns every new message into baby talk. 🍼",
+            self.room.babytalk,
+            click(this, |s, _| s.admin(AdminReq::Babytalk { on: !s.room.babytalk })),
+        ));
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(text)
+            .child(baby)
+            .into_any_element()
+    }
+
+    pub(super) fn voice_channels_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
         let mut voice = card("Voice channels");
         for (i, name) in self.room.voice_channels.iter().enumerate() {
             let name = name.clone();
@@ -96,25 +114,13 @@ impl Shell {
                         })),
                 ),
         );
-        let baby = card("Babytalk").child(switch(
-            "babytalk",
-            "Babytalk",
-            "Turns every new message into baby talk. 🍼",
-            self.room.babytalk,
-            click(this, |s, _| s.admin(AdminReq::Babytalk { on: !s.room.babytalk })),
-        ));
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(text)
-            .child(voice)
-            .child(baby)
+        voice
+            .child(set_hint("Letters, numbers, - or _, up to 24."))
             .into_any_element()
     }
 
     pub(super) fn people_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
-        let mut c = card("People in the room");
+        let mut c = card("Members");
         for (i, m) in self.people.members.iter().enumerate() {
             let (id, name, is_admin, me) = (m.id.clone(), m.name.clone(), m.admin, m.is_me);
             let mut row = div()
@@ -177,12 +183,18 @@ impl Shell {
             }
             c = c.child(row);
         }
-        c = c.child(
-            quiet("unban", "Unban everyone")
-                .self_start()
-                .on_click(click(this, |s, _| s.admin(AdminReq::Unban))),
-        );
         div().flex().flex_col().gap_3().child(c).into_any_element()
+    }
+
+    pub(super) fn bans_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        card("Bans")
+            .child(
+                quiet("unban", "Let everyone banned join again")
+                    .aria_label("Unban everyone")
+                    .self_start()
+                    .on_click(click(this, |s, _| s.admin(AdminReq::Unban))),
+            )
+            .into_any_element()
     }
 
     pub(super) fn look_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
@@ -343,7 +355,6 @@ impl Shell {
             .gap_3()
             .child(have)
             .child(add)
-            .children(self.sticker_settings(this, cx))
             .into_any_element()
     }
 
@@ -713,32 +724,37 @@ impl Shell {
 
     pub(super) fn danger_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
         let room = self.current.clone().unwrap_or_default();
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                card("Delete room")
-                    // today's `.set-danger`
-                    .border_1()
-                    .border_color(rgb(pal().red))
-                    .child("Deletes the room for everyone: its chat and its password.")
-                    .child(
-                        crate::widgets::button::danger("delete-room", "Delete room").on_click(click(
-                            this,
-                            move |s, cx| {
-                                s.ask(
-                                    format!("Delete {room} for everyone? Its chat and password are lost."),
-                                    "Delete room",
-                                    |s, _| s.admin(AdminReq::DeleteRoom),
-                                    cx,
-                                );
-                            },
-                        )),
-                    ),
-            )
+        card("Danger zone")
+            // today's `.set-danger`
+            .border_1()
+            .border_color(rgb(pal().red))
+            .child(row(
+                "Leave this room",
+                "Its invite brings you back",
+                danger("set-leave", "Leave room").on_click(click(this, |s, cx| {
+                    s.close_settings(cx);
+                    s.leave_room(cx);
+                })),
+            ))
+            .child(row(
+                "Delete this room",
+                "Its chat, songs and settings, for everyone",
+                danger("delete-room", "Delete room").on_click(click(this, move |s, cx| {
+                    s.ask(
+                        format!("Delete {room} for everyone? Its chat, songs and settings are gone for good."),
+                        "Delete",
+                        |s, _| s.admin(AdminReq::DeleteRoom),
+                        cx,
+                    );
+                })),
+            ))
             .into_any_element()
     }
+}
+
+/// Today's `.hint` under a section's list.
+pub(super) fn set_hint(text: &'static str) -> gpui::Div {
+    div().text_size(t::FS_SM).text_color(rgb(pal().muted)).child(text)
 }
 
 /// Today's `.mw-row`: a hairline over each.

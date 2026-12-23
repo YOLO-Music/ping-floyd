@@ -4,13 +4,8 @@ use crate::widgets::a11y::focus_ring;
 use crate::widgets::segmented::seg_track;
 
 impl Shell {
-    #[allow(clippy::too_many_lines)] // one card each: theme, accent, zoom, jam height
-    pub(super) fn appearance(
-        &self,
-        this: &WeakEntity<Self>,
-        hex: &Entity<TextInput>,
-        cx: &gpui::App,
-    ) -> gpui::AnyElement {
+    #[allow(clippy::too_many_lines)] // one card: theme, accent, zoom
+    pub(super) fn appearance(&self, this: &WeakEntity<Self>, hex: &Entity<TextInput>) -> gpui::AnyElement {
         let p = pal();
         // today's gallery order (me.ts)
         let themes = [
@@ -105,22 +100,6 @@ impl Shell {
                 click(this, move |s, cx| s.set_prefs(|p| p.zoom = z, cx)),
             ));
         }
-        let mut heights = seg_track();
-        let height = self.jam.read(cx).default_size();
-        for (i, z) in [TrackSize::S, TrackSize::M, TrackSize::L, TrackSize::Xl]
-            .into_iter()
-            .enumerate()
-        {
-            heights = heights.child(choice(
-                ("jam-height", i),
-                format!("{z:?}").to_uppercase(),
-                height == z,
-                click(this, move |s, cx| {
-                    s.jam.update(cx, |j, _| j.set_default_size(z));
-                    cx.notify();
-                }),
-            ));
-        }
         let custom = quiet("accent-custom", "Use this colour").on_click(click(this, |s, cx| {
             let typed = s.settings_ui.as_ref().map(|u| u.hex.read(cx).text().trim().to_string());
             if typed.as_deref().and_then(palette::parse_hex).is_some() {
@@ -151,15 +130,10 @@ impl Shell {
                     )
                     .child(row("Zoom", "Also Ctrl/⌘ + = − 0", zooms)),
             )
-            .child(card("Jam room").child(row(
-                "Default track height",
-                "For songs you haven't sized on this device",
-                heights,
-            )))
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_lines)] // one card a group: the window, voice and audio, updates
+    #[allow(clippy::too_many_lines)] // one card a group: the window, updates
     pub(super) fn app_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
         let pr = &self.prefs;
         let mut c = card("The window")
@@ -209,6 +183,35 @@ impl Shell {
                 );
             }
         }
+        let t = this.clone();
+        let updates = card("Updates")
+            .child(self.version_text())
+            .child(
+                update_box(&self.update, move |_, cx| {
+                    t.update(cx, Self::press_update).ok();
+                })
+                .items_start(),
+            )
+            .child(
+                quiet("us-whats-new", "What's new")
+                    .self_start()
+                    .on_click(click(this, |_, cx| {
+                        crate::platform::open_url("https://github.com/YOLO-Music/ping-floyd/releases/latest", cx);
+                    })),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(c)
+            .child(updates)
+            .into_any_element()
+    }
+
+    /// Voice and audio: the mixer, what you send, where you hear it, and the overlay.
+    #[allow(clippy::too_many_lines)] // one card, row by row
+    pub(super) fn voice_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        let pr = &self.prefs;
         let call = &self.room.call;
         let off = call.instruments_off;
         let mut quality = seg_track();
@@ -250,6 +253,15 @@ impl Shell {
             ));
         }
         let mut voice = card("Voice and audio")
+            // in a row, so it's as wide as its words
+            .child(row(
+                "Mixer",
+                "Your inputs, what friends hear from you, where you hear them, and friends' instruments",
+                quiet("open-mixer", "Open the mixer").on_click(click(this, |s, cx| {
+                    s.close_settings(cx);
+                    s.show_mixer(cx);
+                })),
+            ))
             .child(titled(
                 "quality-help",
                 "Audio quality",
@@ -266,8 +278,6 @@ impl Shell {
                 "Where you hear friends, and your own Hear and Solo.",
             ))
             .child(self.output_setting())
-            // in a row, so it's as wide as its words
-            .child(div().flex().child(quiet("open-mixer", "Open the mixer").on_click(click(this, Self::show_mixer))))
             .child(switch(
                 "max-all",
                 "Max everything",
@@ -313,20 +323,97 @@ impl Shell {
             }
             voice = voice.child(row("Overlay corner", "", corners));
         }
-        let t = this.clone();
-        let updates = card("Updates").child(self.version_text()).child(
-            update_box(&self.update, move |_, cx| {
-                t.update(cx, Self::press_update).ok();
-            })
-            .items_start(),
-        );
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(c)
-            .child(voice)
-            .child(updates)
+        voice.into_any_element()
+    }
+
+    pub(super) fn jam_section(&self, this: &WeakEntity<Self>, cx: &gpui::App) -> gpui::AnyElement {
+        let mut heights = seg_track();
+        let height = self.jam.read(cx).default_size();
+        for (i, z) in [TrackSize::S, TrackSize::M, TrackSize::L, TrackSize::Xl]
+            .into_iter()
+            .enumerate()
+        {
+            heights = heights.child(choice(
+                ("jam-height", i),
+                format!("{z:?}").to_uppercase(),
+                height == z,
+                click(this, move |s, cx| {
+                    s.jam.update(cx, |j, _| j.set_default_size(z));
+                    cx.notify();
+                }),
+            ));
+        }
+        card("Jam room")
+            .child(row(
+                "Default track height",
+                "For songs you haven't sized on this device",
+                heights,
+            ))
+            .into_any_element()
+    }
+
+    /// Today's Profile: the dialogs and the name box are elsewhere; a button closes the page and opens one.
+    pub(super) fn profile_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        let c = card("Profile");
+        if !self.entered {
+            return c.child("Join a room to change these.").into_any_element();
+        }
+        c.child(row(
+            "Profile",
+            "Your picture, name color and font, about me, chat font",
+            quiet("us-profile", "Edit profile").on_click(click_in(this, |s, w, cx| {
+                s.close_settings(cx);
+                s.open_profile(w, cx);
+            })),
+        ))
+        .child(row(
+            "Name",
+            "What friends see in this room",
+            quiet("us-rename", "Change")
+                .aria_label("Change your name")
+                .on_click(click_in(this, |s, w, cx| {
+                    s.close_settings(cx);
+                    s.start_rename(w, cx);
+                })),
+        ))
+        .child(row(
+            "Status",
+            "Online, Idle, Do Not Disturb or Invisible, and a custom status",
+            quiet("us-status", "Set status").on_click(click_in(this, |s, w, cx| {
+                s.close_settings(cx);
+                s.open_status_dialog(w, cx);
+            })),
+        ))
+        .into_any_element()
+    }
+
+    /// Today's Account section: where you stand, and the dialog behind a button.
+    pub(super) fn account_row(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        let (help, go) = match &self.acct.vm.signed_in {
+            Some(s) => (format!("Signed in as {}: your settings sync", s.user), "Manage"),
+            None => ("Optional: keeps your settings on every device".into(), "Sign in"),
+        };
+        card("Account")
+            .child(row(
+                "Settings on every device",
+                &help,
+                quiet("us-sync", go).on_click(click_in(this, Self::account_dialog)),
+            ))
+            .into_any_element()
+    }
+
+    pub(super) fn keys_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        card("Keybinds")
+            .child(row(
+                "Keyboard shortcuts",
+                "Hotkeys, push-to-talk and a MIDI pedal; also Ctrl/⌘ + /",
+                quiet("keys-open", "Open")
+                    .aria_label("Open keyboard shortcuts")
+                    .on_click(click_in(this, |s, w, cx| {
+                        s.close_settings(cx);
+                        s.open_shortcuts(w, cx);
+                    })),
+            ))
             .into_any_element()
     }
 

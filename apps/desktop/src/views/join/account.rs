@@ -491,7 +491,7 @@ impl Shell {
         col.into_any_element()
     }
 
-    /// Sign in with Discord from inside a room (the hint, Settings › Account): the code comes back in Settings › Account.
+    /// Sign in with Discord from inside a room (the hint, Settings › Account): the code comes back in the account dialog.
     pub(in crate::views) fn sign_in_here(&mut self, cx: &mut Context<Self>) {
         self.acct.error = None;
         self.acct.not_listed = None;

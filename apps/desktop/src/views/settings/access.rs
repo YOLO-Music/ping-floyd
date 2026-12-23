@@ -1,16 +1,16 @@
 //! Room settings > Access (#546): the password, the open switch, who can invite and who has access.
 use pf_core::people::access_name;
 
+use super::room::set_hint;
 use super::*;
 use crate::widgets::button::danger;
 
 impl Shell {
-    pub(super) fn access_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+    pub(super) fn password_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
         let server = self.keeps_access();
-        let pw = card("Room password")
+        card("Password")
             .child(self.admin_in.pw.clone())
             .child(self.admin_in.pw2.clone())
-            .child("People here stay; people with access still get in.")
             .child(
                 div()
                     .flex()
@@ -19,8 +19,14 @@ impl Shell {
                     .children(server.then(|| {
                         danger("remove-password", "Remove password").on_click(click(this, Self::remove_password))
                     })),
-            );
-        let open = card("Open room").child(switch(
+            )
+            .child(set_hint("People here stay; people with access still get in."))
+            .into_any_element()
+    }
+
+    pub(super) fn who_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+        let server = self.keeps_access();
+        let open = card("Who can join").child(switch(
             "open-room",
             "Anyone can join without a password",
             "Off again brings the password back.",
@@ -42,7 +48,6 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_3()
-            .child(pw)
             .child(open)
             .children(server.then(|| self.who_can_invite(this)))
             .children(server.then(|| self.with_access(this)))
@@ -175,6 +180,7 @@ mod tests {
 
     use super::super::super::call_model::tests::roster;
     use super::super::super::harness::{Harness, shell};
+    use super::room::set_hint;
     use super::*;
 
     type Press = Box<dyn Fn(&mut Shell, &mut Context<Shell>)>;
@@ -228,7 +234,7 @@ mod tests {
                 s.people = people.into();
                 s.room.me = Some(s.people.members[0].id.clone());
                 s.room.file_max = file_max;
-                s.enter_section(Section::Access, cx);
+                s.enter_section(Section::Who, cx);
             })
             .unwrap();
             sent(&mut h)

@@ -287,7 +287,7 @@ impl Shell {
         self.open_modal("Your profile", |s, _, cx| s.profile_body(cx), w, cx);
     }
 
-    fn open_status_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_status_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let st = self.people_ui.me.me.status.clone();
         self.people_ui.status_text.update(cx, |t, cx| t.set_text(&st.text, cx));
         self.people_ui.emoji_search.update(cx, |t, cx| t.set_text("", cx));

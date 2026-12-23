@@ -449,21 +449,23 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.switcher = None;
+        self.shortcuts = Some(Shortcuts {
+            recording: None,
+            status: String::new(),
+            capture: None,
+            taking: None,
+        });
+        self.hot.devices = pf_midi::inputs();
+        self.open_dialog(window, cx);
+        self.save_keys(cx);
+    }
+
     /// Wires the actions onto the window's root element.
     pub(super) fn on_shortcut_actions(root: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         root.on_action(cx.listener(|s, _: &OpenSwitcher, w, cx| s.open_switcher(w, cx)))
-            .on_action(cx.listener(|s, _: &OpenShortcuts, w, cx| {
-                s.switcher = None;
-                s.shortcuts = Some(Shortcuts {
-                    recording: None,
-                    status: String::new(),
-                    capture: None,
-                    taking: None,
-                });
-                s.hot.devices = pf_midi::inputs();
-                s.open_dialog(w, cx);
-                s.save_keys(cx);
-            }))
+            .on_action(cx.listener(|s, _: &OpenShortcuts, w, cx| s.open_shortcuts(w, cx)))
             .on_action(
                 cx.listener(|s, _: &OpenSettings, _, cx| s.open_settings(crate::settings_nav::Section::Appearance, cx)),
             )

@@ -14,7 +14,7 @@ use pf_proto::{AdminReq, DriveReq, EmojiReq, Invites, MagicChange, MagicOp};
 use super::{Shell, pal, quiet};
 use crate::palette::{self, ACCENTS, Palette, Theme};
 use crate::prefs::{Prefs, ZOOMS};
-use crate::settings_nav::{self, Group, Section};
+use crate::settings_nav::{self, Section};
 use crate::update::update_box;
 use crate::widgets::button::{link, nav_item};
 use crate::widgets::meter::usage;
@@ -82,7 +82,7 @@ impl SettingsUi {
         Self {
             section,
             room_name: cx.new(|cx| TextInput::new("Room name", "up to 40 characters", cx)),
-            emoji_name: cx.new(|cx| TextInput::new("Emoji name", "name (letters, numbers, _)", cx)),
+            emoji_name: cx.new(|cx| TextInput::new("New emoji name", "name", cx)),
             emoji_pic: None,
             sticker: super::stickers::Form::new(cx),
             magic_word: cx.new(|cx| TextInput::new("Magic word", "e.g. purple monkey", cx)),
@@ -90,7 +90,7 @@ impl SettingsUi {
             magic_style: 0,
             magic_sound: 0,
             magic_was: None,
-            search: cx.new(|cx| TextInput::new("Search settings", "Search settings", cx)),
+            search: cx.new(|cx| TextInput::new("Search settings", "Search", cx)),
             hit: None,
             hex: cx.new(|cx| TextInput::new("Custom accent colour", "#rrggbb", cx)),
             focused: false,
@@ -109,6 +109,18 @@ impl SettingsUi {
 }
 
 pub(super) type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// [`click`] for what needs the window too.
+pub(super) fn click_in(
+    this: &WeakEntity<Shell>,
+    f: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + Clone + 'static,
+) -> Handler {
+    let this = this.clone();
+    Box::new(move |_, w, cx| {
+        let f = f.clone();
+        this.update(cx, |s, cx| f(s, w, cx)).ok();
+    })
+}
 
 /// A click that runs `f` on the shell.
 pub(super) fn click(
@@ -344,22 +356,33 @@ impl Shell {
         );
 
         let body = match section {
-            Section::Account => card("Account").child(self.account_section(&this)).into_any_element(),
-            Section::Appearance => self.appearance(&this, &hex, cx),
+            Section::Profile => self.profile_section(&this),
+            Section::Account => self.account_row(&this),
+            Section::Notifications => card("Notifications")
+                .child(self.notify_section(false, cx))
+                .into_any_element(),
+            Section::Sounds => card("Sounds").child(self.notify_section(true, cx)).into_any_element(),
+            Section::Keybinds => self.keys_section(&this),
+            Section::Voice => self.voice_section(&this),
+            Section::Jam => self.jam_section(&this, cx),
+            Section::Appearance => self.appearance(&this, &hex),
+            Section::App => self.app_section(&this),
             Section::Room => self.look_section(&this),
+            Section::Channels => self.channels_section(&this),
+            Section::VoiceChannels => self.voice_channels_section(&this),
             Section::Emoji => self.emoji_section(&this, cx),
+            Section::Stickers => div().children(self.sticker_settings(&this, cx)).into_any_element(),
             Section::Magic => self.magic_section(&this),
             Section::Storage => self.storage_section(&this),
-            Section::Notifications => card("Notifications").child(self.notify_section(cx)).into_any_element(),
-            Section::App => self.app_section(&this),
-            Section::Channels => self.channels_section(&this),
             Section::People => self.people_section(&this),
-            Section::Access => self.access_section(&this),
+            Section::Who => self.who_section(&this),
+            Section::Password => self.password_section(&this),
+            Section::Bans => self.bans_section(&this),
             Section::Danger => self.danger_section(&this),
         };
         let close = crate::widgets::button::icon_btn("close-settings", "x", "Close settings", None)
             .on_click(click(&this, Self::close_settings));
-        let head = if section.group() == Group::Room {
+        let head = if section.admin_only() {
             "Room settings"
         } else {
             "User settings"
@@ -385,7 +408,7 @@ impl Shell {
                     )
                     .child(close),
             )
-            .children((section.group() == Group::Room).then(|| self.space.clone()))
+            .children(section.admin_only().then(|| self.space.clone()))
             .child(body);
         if let Some(n) = &self.info {
             col = col.child(
@@ -479,11 +502,8 @@ impl Shell {
             let name = self.room.name.clone().unwrap_or_default();
             u.room_name.update(cx, |t, cx| t.set_text(&name, cx));
         }
-        if to == Section::Access {
+        if matches!(to, Section::Who | Section::Password) {
             self.access_opened();
-        }
-        if to == Section::Account {
-            self.account_opened();
         }
         // the meters as they are now (a Link being waited on is left alone)
         if to == Section::Storage && !self.room.drive.linking {

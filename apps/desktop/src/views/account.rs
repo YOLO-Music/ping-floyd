@@ -2,8 +2,8 @@
 //! reset with the recovery code beside Sign in with Discord; signed in, Link or Unlink Discord, the passphrase for the
 //! synced secrets, the password and recovery code, the devices and Server access. The account task does the work.
 use gpui::{
-    AppContext as _, Context, Entity, FontWeight, ParentElement, StatefulInteractiveElement, Styled, WeakEntity, div,
-    prelude::FluentBuilder as _, rgb,
+    AppContext as _, Context, Entity, FontWeight, ParentElement, StatefulInteractiveElement, Styled, WeakEntity,
+    Window, div, prelude::FluentBuilder as _, rgb,
 };
 use pf_core::AccountCommand;
 
@@ -133,6 +133,17 @@ impl Shell {
         }
     }
 
+    /// The account dialog (today's `#account-dialog`), from the join screen and from Settings › Account.
+    pub(super) fn account_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.account_opened();
+        let title = if self.acct.vm.signed_in.is_some() {
+            "Account"
+        } else {
+            "Sign in to Ping Floyd"
+        };
+        self.open_modal(title, |s, _, cx| s.account_section(&cx.weak_entity()), window, cx);
+    }
+
     /// The signed-out form: Sign in, Create an account, or Reset your password.
     fn account_form(&self, this: &WeakEntity<Self>) -> gpui::Div {
         let mode = self.acct_ui.mode;
@@ -157,7 +168,8 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().font_weight(FontWeight::BOLD).child(title))
+            // signing in, the dialog's own title has said it
+            .children((mode != Mode::SignIn).then(|| div().font_weight(FontWeight::BOLD).child(title)))
             .child(div().text_color(rgb(p.muted)).child(sub))
             .child(field("Username", &u.user))
             .when(mode == Mode::Create, |d| {
