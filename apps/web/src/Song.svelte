@@ -214,8 +214,8 @@
   .lcd span { display: grid; text-align: center; }
   .lcd small { font-size: 12px; color: var(--muted); white-space: nowrap; }
   .clock { min-width: 4.5em; }
-  .dot-rec { width: 8px; height: 8px; border-radius: 50%; background: #ed4245; display: inline-block; }
-  .warn { color: #f0b232; }
+  .dot-rec { width: 8px; height: 8px; border-radius: 50%; background: var(--red); display: inline-block; }
+  .warn { color: var(--led-amber-text); }
   .song-chat { padding-bottom: 8px; }
   .found li.system { color: var(--muted); font-size: 12px; }
   .song-chat h3 { display: flex; align-items: center; gap: 6px; }
