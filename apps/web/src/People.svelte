@@ -1,6 +1,7 @@
 <script>
   import Icon from './Icon.svelte';
-  import { baby } from './effects.svelte.js';
+  import Avatar from './Avatar.svelte';
+  import { badgeOf, nameOf } from './me.js';
   // Who's here, then the Offline group. A tap opens a person's card; a long press opens their menu.
   import { core, inbox } from './core.svelte.js';
   import { ui, message, openEars } from './page.svelte.js';
@@ -29,12 +30,15 @@
           use:longpress={() => (menu = p)}
           onclick={() => (ui.card = p)}
         >
-          <span class="avatar" {@attach baby(p.name)} aria-hidden="true">{#if p.pic}<img src={p.pic} alt="" />{:else}{p.name.slice(0, 1).toUpperCase()}{/if}</span>
-          <span class="who">{p.name}{p.isMe ? ' (you)' : ''}</span>
+          <Avatar name={p.name} pic={p.pic} presence={badgeOf(p.presence)} />
+          <span class="person-who">
+            <span class="who" {...nameOf(p.profile)}>{p.name}</span>
+            {#if p.status}<span class="status">{p.emoji ?? ''} {p.status}</span>{/if}
+          </span>
+          {#if p.isMe}<span class="you-tag">you</span>{/if}
           {#if p.voice !== false}<span class="state" title="In voice"><Icon name="volume-2" /></span>{/if}
           {#if p.voice !== false && !p.isMe}<Delay id={p.callId} />{/if}
           <LiveTag member={p} />
-          {#if p.status}<span class="status">{p.emoji ?? ''} {p.status}</span>{/if}
         </button>
       </li>
     {/each}
@@ -45,13 +49,13 @@
       {#each away as p (p.id)}
         <li class="offline">
           <button class="person" use:longpress={() => (menu = p)} onclick={() => (ui.card = p)}>
-            <span class="avatar" {@attach baby(p.name)} aria-hidden="true">{#if p.pic}<img src={p.pic} alt="" />{:else}{p.name.slice(0, 1).toUpperCase()}{/if}</span>
+            <Avatar name={p.name} pic={p.pic} presence="offline" />
             <span class="who">{p.name}{p.isMe ? ' (you)' : ''}</span>
           </button>
         </li>
       {/each}
       {#each core.people.offline as o (o.who)}
-        <li class="offline"><span class="avatar" {@attach baby(o.name)} aria-hidden="true">{o.name.slice(0, 1).toUpperCase()}</span> <span class="who">{o.name}</span></li>
+        <li class="offline"><Avatar name={o.name} pic={o.pic} presence="offline" /> <span class="who">{o.name}</span></li>
       {/each}
     </ul>
   {/if}

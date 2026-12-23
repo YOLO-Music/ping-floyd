@@ -1,5 +1,7 @@
 //! The quick switcher: every place, found by typing.
 use super::*;
+use crate::widgets::motion::{Enter, Motion as _, T_3};
+use crate::widgets::tokens as t;
 
 impl Shell {
     pub(super) fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -172,7 +174,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .rounded(gpui::rems(6. / 16.))
-                    .when(on, |d| d.bg(rgb(p.row)))
+                    .when(on, |d| d.bg(gpui::rgba(p.wash_2)))
                     .child(match &f.place {
                         Place::Person(id) => {
                             let who = self.people.members.iter().find(|m| &m.id == id);
@@ -212,6 +214,7 @@ impl Shell {
                         .ok();
                     })
             }));
+        let closing = !self.dialog_open();
         Some(
             div()
                 .id("switcher")
@@ -219,17 +222,19 @@ impl Shell {
                 .aria_label("Quick switcher")
                 .key_context("Dialog Switcher")
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .w(gpui::rems(480. / 16.))
+                .w(t::u(520.))
                 .max_h(gpui::rems(420. / 16.))
                 .flex()
                 .flex_col()
-                .gap_1()
-                .p_2()
-                .rounded(gpui::rems(12. / 16.))
-                .shadow_lg()
-                .bg(rgb(pal().panel))
+                .gap_2()
+                .p(t::S_4)
+                .rounded(t::R_LG)
+                .shadow(t::elev_3())
+                .bg(rgb(pal().bg))
                 .child(input)
                 .child(results)
+                .enter(Enter::RISE, T_3)
+                .leaving(closing)
                 .into_any_element(),
         )
     }

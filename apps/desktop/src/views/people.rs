@@ -9,8 +9,8 @@ use std::time::Duration;
 use base64::Engine as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable, Image, ImageFormat, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, img, prelude::*,
-    px, rgb,
+    MouseButton, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Transformation, Window, div,
+    img, prelude::*, px, radians, rgb,
 };
 use pf_core::people::{self, Idle, MyStatus, Shown, color_of, ink_on, letter_of, name_color, name_font, presence_of};
 use pf_core::{Command, PersonVm, Phase};
@@ -19,9 +19,10 @@ use pf_proto::{MemberId, Profile};
 use super::Shell;
 use crate::me::MeFile;
 use crate::palette::pal;
-use crate::widgets::TextInput;
 use crate::widgets::a11y::{FocusRule, disclosure, focus_ring};
+use crate::widgets::motion::{Presence, T_1};
 use crate::widgets::tokens as t;
+use crate::widgets::{Motion as _, TextInput};
 
 /// What the people views keep between frames.
 pub(crate) struct PeopleUi {
@@ -35,6 +36,8 @@ pub(crate) struct PeopleUi {
     pub card: Option<MemberId>,
     /// Or the card of someone in the Offline list, by account.
     pub(super) offline_card: Option<String>,
+    /// Whichever of the two is drawn, kept while it fades.
+    pub(super) shown_card: Presence<(Option<MemberId>, Option<String>)>,
     pub card_focus: FocusRule,
     /// The open conversation, shown in place of the channel; its scroll, and how many messages it had.
     pub dm_scroll: gpui::ScrollHandle,
@@ -49,8 +52,6 @@ pub(crate) struct PeopleUi {
     pub emoji_pick: String,
     /// The status picker's open group.
     pub emoji_tab: usize,
-    /// Where the click that opened the person card was; `None` (opened by keyboard): beside the list.
-    pub card_at: Option<gpui::Point<gpui::Pixels>>,
     /// The status dialog's Clear after picks: `None` keeps the time it has.
     pub presence_after: Option<people::ClearAfter>,
     pub custom_after: Option<people::ClearAfter>,
@@ -84,6 +85,23 @@ fn person_row(id: String, name: &str) -> gpui::Stateful<gpui::Div> {
             .focusable()
             .tab_stop(true),
     )
+}
+
+/// A member list row (today's `.members li`): a light wash under the pointer; `off`: someone who isn't here.
+fn member_line(row: gpui::Stateful<gpui::Div>, off: bool) -> crate::widgets::motion::Eased {
+    let p = pal();
+    row.flex()
+        .flex_none()
+        .items_center()
+        .gap_3()
+        .px_2()
+        .py(t::u(5.))
+        .rounded(t::R_XS)
+        .text_color(rgb(if off { p.muted } else { p.text_2 }))
+        .hover_ease(move |s| {
+            s.bg(gpui::rgba(p.wash_1))
+                .text_color(rgb(if off { p.muted } else { p.text }))
+        })
 }
 
 /// Whole local days between `ms` and today (an Offline row's "Last seen …").
@@ -452,6 +470,7 @@ impl PeopleUi {
             folded: [false; 3],
             card: None,
             offline_card: None,
+            shown_card: Presence::default(),
             card_focus: FocusRule::new(cx),
             dm_scroll: gpui::ScrollHandle::new(),
             renaming: None,
@@ -462,7 +481,6 @@ impl PeopleUi {
             emoji_search,
             emoji_pick: String::new(),
             emoji_tab: 0,
-            card_at: None,
             presence_after: None,
             custom_after: None,
             pending: None,
@@ -559,19 +577,19 @@ impl Shell {
         let shown = presence_of(p.presence.as_ref());
         let line = people::shown_line(p);
         let title = people::member_title(p);
-        // today's member tags: a crown for an admin, "you", a speaker while in voice (the tooltip says which channel)
+        // today's member tags: "you", a crown for an admin, a speaker while in voice (the tooltip says which channel)
         let in_voice = matches!(&p.voice, pf_proto::Voice::In(_)) && shown != Shown::Offline;
         let tags = div()
             .flex_none()
             .flex()
             .items_center()
             .gap_1()
-            .text_size(gpui::rems(12. / 16.))
-            .text_color(rgb(pal().muted))
+            .text_size(t::FS_SM)
+            .text_color(rgb(pal().text_2))
+            .when(p.is_me, |d| d.child("you"))
             .when(p.admin, |d| {
                 d.child(crate::widgets::icon("crown", 14., rgb(crate::palette::AMBER)))
             })
-            .when(p.is_me, |d| d.child("you"))
             .when(in_voice, |d| {
                 d.child(crate::widgets::icon("volume-2", 14., rgb(pal().muted)))
             });
@@ -588,22 +606,22 @@ impl Shell {
         if !line.is_empty() {
             who = who.child(
                 div()
-                    .text_size(gpui::rems(12. / 16.))
-                    .text_color(rgb(pal().muted))
+                    .text_size(t::FS_XS)
+                    .text_color(rgb(pal().text_2))
                     .truncate()
                     .child(line),
             );
         }
-        person_row(format!("member-{}", p.id.0), &p.name)
+        let off = shown == Shown::Offline;
+        let face = if off {
+            offline_avatar(&p.name, p.pic.as_deref(), 32.)
+        } else {
+            avatar(&p.name, p.pic.as_deref(), Some(shown), 32.)
+        };
+        member_line(person_row(format!("member-{}", p.id.0), &p.name), off)
             .aria_description(title.clone())
             .tooltip(tip(title))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_1()
-            .py(gpui::rems(2. / 16.))
-            .when(shown == Shown::Offline || p.ghost, |d| d.opacity(0.5))
-            .hover(|d| d.bg(rgb(pal().row)))
+            .when(p.ghost, |d| d.opacity(0.5))
             .on_click(open)
             .on_mouse_down(MouseButton::Right, move |e, w, cx| {
                 let (id, pos) = (id2.clone(), e.position);
@@ -622,7 +640,7 @@ impl Shell {
                     }
                 }
             })
-            .child(avatar(&p.name, p.pic.as_deref(), Some(shown), 32.))
+            .child(face)
             .child(who.flex_1())
             .child(tags)
             .into_any_element()
@@ -639,6 +657,11 @@ impl Shell {
                 .focusable()
                 .tab_stop(true),
         );
+        let turn = crate::widgets::motion::tween(("people-caret", i), if folded { 1. } else { 0. }, T_1, |v| {
+            crate::widgets::icon("caret-down", 8., rgb(pal().muted))
+                .with_transformation(Transformation::rotate(radians(-v * std::f32::consts::FRAC_PI_2)))
+                .into_any_element()
+        });
         disclosure(head, !folded, move |_, cx| {
             t.update(cx, |s, cx| {
                 s.people_ui.folded[i] ^= true;
@@ -647,18 +670,16 @@ impl Shell {
             .ok();
         })
         .flex()
+        .flex_none()
         .items_center()
-        .gap_1()
-        .text_size(gpui::rems(12. / 16.))
+        .text_size(t::FS_SM)
+        .line_height(gpui::relative(t::LH_TIGHT))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(pal().muted))
-        .pt_4()
-        .pb_1()
-        .child(crate::widgets::icon(
-            if folded { "chevron-right" } else { "chevron-down" },
-            12.,
-            rgb(pal().muted),
-        ))
+        .mx_2()
+        .mt_4()
+        .mb_1()
+        .child(div().ml(t::u(2.)).mr_2().flex_none().child(turn))
         .child(title.to_uppercase())
         .into_any_element()
     }
@@ -672,8 +693,7 @@ impl Shell {
             .aria_label("People")
             .flex()
             .flex_col()
-            .overflow_y_scroll()
-            .gap(gpui::rems(1. / 16.));
+            .overflow_y_scroll();
         for (i, (title, rows)) in [("Online", &g.online), ("Guests", &g.guests)].into_iter().enumerate() {
             if rows.is_empty() {
                 continue;
@@ -700,15 +720,11 @@ impl Shell {
                     } else {
                         div().id(SharedString::from(id)).aria_label(o.name.clone())
                     };
-                    row.aria_description(seen.clone())
+                    member_line(row, true)
+                        .aria_description(seen.clone())
                         .tooltip(tip(seen))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_1()
-                        .opacity(0.5)
                         .child(offline_avatar(&o.name, o.pic.as_deref(), 32.))
-                        .child(o.name.clone())
+                        .child(div().min_w(px(0.)).truncate().child(o.name.clone()))
                 }));
             }
         }
@@ -779,17 +795,17 @@ impl Shell {
             })
             .child(
                 styled_name(&name, my.profile.as_ref())
-                    .font_weight(gpui::FontWeight::BOLD)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .truncate(),
             )
             .into_any_element()
         };
-        div().id("me-row").flex().items_center().gap_2().p_1().child(pic).child(
+        div().id("me-row").flex().items_center().gap(t::u(6.)).child(pic).child(
             div().flex().flex_col().min_w(px(0.)).flex_1().child(name_el).child(
                 div()
                     .id("me-status")
-                    .text_size(gpui::rems(12. / 16.))
-                    .text_color(rgb(pal().muted))
+                    .text_size(t::FS_XS)
+                    .text_color(rgb(pal().text_2))
                     .truncate()
                     .when(line.is_empty(), gpui::Styled::hidden)
                     .child(line),
@@ -846,7 +862,6 @@ impl Shell {
             self.people_ui.card_focus.opening(w, cx);
             self.people_ui.offline_card = None;
             self.people_ui.card = Some(id.clone());
-            self.people_ui.card_at = (!w.last_input_was_keyboard()).then(|| w.mouse_position());
         }
         cx.notify();
     }
@@ -855,7 +870,6 @@ impl Shell {
         self.close_card(cx);
         self.people_ui.card_focus.opening(w, cx);
         self.people_ui.offline_card = Some(who);
-        self.people_ui.card_at = (!w.last_input_was_keyboard()).then(|| w.mouse_position());
     }
 
     pub(super) fn close_card(&mut self, cx: &mut Context<Self>) {

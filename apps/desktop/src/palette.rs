@@ -433,7 +433,7 @@ impl Palette {
 
 /// `a` moved `k` (0..1) of the way to `b`.
 #[allow(clippy::many_single_char_names)]
-fn mix(a: u32, b: u32, k: f64) -> u32 {
+pub(crate) fn mix(a: u32, b: u32, k: f64) -> u32 {
     let (x, y) = (channels(a), channels(b));
     (0..3).fold(0u32, |acc, n| {
         (acc << 8) | ((x[n] + (y[n] - x[n]) * k).round() as u32).min(255)

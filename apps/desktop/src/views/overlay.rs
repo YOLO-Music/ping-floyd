@@ -1,5 +1,6 @@
 //! What opens over the room: one popup menu at a time (anchored where it was opened) and one modal dialog (a card
 //! over a dimmed window, × or Escape or a click outside closes it, focus goes back where it was).
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
@@ -15,6 +16,7 @@ use crate::widgets::{Menu, MenuItem};
 pub(crate) type ModalBody = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>) -> AnyElement>;
 
 /// The open dialog.
+#[derive(Clone)]
 pub(crate) struct Modal {
     title: SharedString,
     body: ModalBody,
@@ -28,6 +30,8 @@ pub(crate) struct OpenMenu {
     /// Opens upwards from `at`, so it never covers the row of buttons it was opened from.
     pub(super) above: bool,
     pub(super) menu: Entity<Menu>,
+    /// Set as it closes: the menu draws itself fading.
+    leaving: Rc<Cell<bool>>,
     back: Option<FocusHandle>,
 }
 
@@ -53,20 +57,28 @@ impl Shell {
         // what had focus before the menu takes it, so closing gives it back
         let back = window.focused(cx);
         window.focus(&menu.focus_handle(cx), cx);
+        // a right-click on a focusable row would take the focus back, and Escape with it
+        window.prevent_default();
+        let leaving = menu.read(cx).leaving.clone();
+        self.left_menu.clear();
         self.menu = Some(OpenMenu {
             at,
             above: false,
             menu,
+            leaving,
             back,
         });
         cx.notify();
     }
 
     pub(crate) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(m) = self.menu.take()
-            && let Some(f) = m.back
-        {
-            window.focus(&f, cx);
+        if let Some(mut m) = self.menu.take() {
+            if let Some(f) = m.back.take() {
+                window.focus(&f, cx);
+            }
+            // not through the entity: it may be the one calling
+            m.leaving.set(true);
+            self.left_menu.dismiss(m, cx);
         }
         cx.notify();
     }
@@ -82,6 +94,7 @@ impl Shell {
         let focus = cx.focus_handle();
         let back = window.focused(cx);
         window.focus(&focus, cx);
+        self.left_modal.clear();
         self.modal = Some(Modal {
             title: title.into(),
             body: Rc::new(body),
@@ -92,10 +105,11 @@ impl Shell {
     }
 
     pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(d) = self.modal.take()
-            && let Some(f) = d.back
-        {
-            window.focus(&f, cx);
+        if let Some(d) = self.modal.take() {
+            if let Some(f) = &d.back {
+                window.focus(f, cx);
+            }
+            self.left_modal.dismiss(d, cx);
         }
         cx.notify();
     }
@@ -110,21 +124,30 @@ impl Shell {
     /// The dialog and the menu, drawn last so they sit on top.
     pub(super) fn render_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
-        if let Some((title, body, focus)) = self
-            .modal
-            .as_ref()
-            .map(|d| (d.title.clone(), d.body.clone(), d.focus.clone()))
-        {
+        let dialog = (self.modal.clone().map(|d| (d, false)))
+            .or_else(|| self.left_modal.get(cx).map(|(d, _)| (d.clone(), true)));
+        if let Some((d, closing)) = dialog {
             (self.modal_typed, self.modal_wide) = (false, None); // the body says
-            let inner = body(self, window, cx);
+            let inner = (d.body)(self, window, cx);
             let outside = !self.modal_typed;
             let close = cx.listener(|s, (): &(), w, cx| s.close_modal(w, cx));
             let width = self.modal_wide.unwrap_or(440.);
-            out.push(modal(title, inner, &focus, width, outside, move |w, cx| {
-                close(&(), w, cx);
-            }));
+            out.push(modal(
+                d.title,
+                inner,
+                &d.focus,
+                width,
+                outside,
+                closing,
+                move |w, cx| {
+                    close(&(), w, cx);
+                },
+            ));
+        } else {
+            self.left_modal.clear();
         }
-        if let Some(m) = &self.menu {
+        let menu = self.menu.as_ref().or_else(|| self.left_menu.get(cx).map(|(m, _)| m));
+        if let Some(m) = menu {
             out.push(
                 deferred(
                     anchored()
@@ -135,7 +158,53 @@ impl Shell {
                 .with_priority(1)
                 .into_any_element(),
             );
+        } else {
+            self.left_menu.clear();
         }
         out
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use gpui::{InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, div, px};
+
+    use super::super::harness::shell;
+    use crate::widgets::motion::T_OUT;
+
+    /// A closed dialog stays for `--t-out`, takes no clicks meanwhile, and is then gone.
+    #[gpui::test]
+    fn a_closed_dialog_fades_out_and_lets_clicks_through(cx: &mut gpui::TestAppContext) {
+        let h = shell("leaving", false, cx);
+        cx.update(|cx| cx.set_reduce_motion(false));
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, w, cx| {
+                let body = |_: &mut super::Shell, _: &mut gpui::Window, _: &mut gpui::Context<super::Shell>| {
+                    div()
+                        .debug_selector(|| "in-it".into())
+                        .size(px(20.))
+                        .child("x")
+                        .into_any_element()
+                };
+                s.open_modal("T", body, w, cx);
+            })
+            .unwrap();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        v.run_until_parked();
+        let at = v.debug_bounds("in-it").unwrap().center();
+        h.window.update(&mut v, super::super::Shell::close_modal).unwrap();
+        v.run_until_parked();
+        assert!(v.debug_bounds("in-it").is_some(), "still drawn");
+        // a click where its scrim was is not the dialog's any more
+        v.simulate_click(at, gpui::Modifiers::none());
+        v.executor().advance_clock(T_OUT);
+        v.update(|w, _| w.refresh());
+        v.run_until_parked();
+        assert!(v.debug_bounds("in-it").is_none(), "gone");
+        h.window
+            .update(&mut v, |s, _, cx| assert!(s.left_modal.get(cx).is_none()))
+            .unwrap();
     }
 }

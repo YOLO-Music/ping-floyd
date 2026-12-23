@@ -17,11 +17,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    A11ySubtreeBuilder, AbsoluteLength, AnyElement, App, Background, Bounds, DefiniteLength, DispatchPhase, Div,
-    Element, ElementId, Fill, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, Instant,
-    InteractiveElement, Interactivity, LayoutId, Length, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Refineable as _, Rgba, Stateful, StatefulInteractiveElement, StyleRefinement, Styled,
-    Window, point, px,
+    A11ySubtreeBuilder, AbsoluteLength, AnyElement, App, Background, Bounds, ContentMask, DefiniteLength,
+    DispatchPhase, Div, Element, ElementId, Fill, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
+    Instant, InteractiveElement, Interactivity, LayoutId, Length, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Refineable as _, Rgba, Stateful, StatefulInteractiveElement, StyleRefinement,
+    Styled, Window, point, px,
 };
 
 pub const T_1: Duration = Duration::from_millis(120);
@@ -166,6 +166,18 @@ impl<T> Presence<T> {
         } else if let Some(old) = old {
             self.left = Some((old, cx.background_executor().now()));
         }
+    }
+
+    /// What just closed, for an owner that keeps its own `Option` of the open one. Draw [`Self::get`] with
+    /// `.leaving(true)` and [`Self::clear`] it once that is `None`.
+    pub fn dismiss(&mut self, value: T, cx: &App) {
+        self.now = Some(value);
+        self.set(None, cx);
+    }
+
+    /// Drops what left (it may hold an entity or a focus handle).
+    pub fn clear(&mut self) {
+        (self.now, self.left) = (None, None);
     }
 
     /// The open one.
@@ -460,7 +472,7 @@ impl Eased {
         let (inn, out) = (s.enter.value(now), s.leave.value(now));
         match look.enter {
             Some((Enter::Slide(y), _)) => {
-                self.offset += y * (1. - inn) + y * out;
+                self.offset += y * (1. - inn) + y.clamp(-4., 4.) * out;
                 if inn < 1. {
                     style.opacity = Some(style.opacity.unwrap_or(1.) * inn);
                 }
@@ -474,11 +486,12 @@ impl Eased {
         if out > 0. {
             style.opacity = Some(style.opacity.unwrap_or(1.) * (1. - out));
         }
-        let moving = !(s.hover.done(now)
-            && s.active.done(now)
-            && s.selected.done(now)
-            && s.enter.done(now)
-            && s.leave.done(now));
+        let moving = look.leaving
+            || !(s.hover.done(now)
+                && s.active.done(now)
+                && s.selected.done(now)
+                && s.enter.done(now)
+                && s.leave.done(now));
         drop(s);
         if moving {
             window.request_animation_frame();
@@ -540,14 +553,17 @@ impl Element for Eased {
         let at = bounds;
         let by = point(px(0.), px(self.offset * f32::from(window.rem_size()) / 16.));
         bounds.origin += by;
-        let inner = window.with_element_offset(by, |w| self.el.prepaint(id, inspector, bounds, layout, w, cx));
-        // over the element: it blocks clicks on the way out, else only watches (where it is laid out, not lifted)
-        let hitbox = if self.look.leaving {
-            Some(window.insert_hitbox(at, HitboxBehavior::BlockMouse))
-        } else {
-            self.follows_the_pointer()
-                .then(|| window.insert_hitbox(at, HitboxBehavior::Normal))
-        };
+        // on the way out it takes no clicks, today's `pointer-events: none`: its hitboxes get an empty mask, so
+        // the pointer goes through to what is under it
+        let mask = self.look.leaving.then(|| ContentMask {
+            bounds: Bounds::new(point(px(-1e6), px(-1e6)), gpui::Size::default()),
+        });
+        let inner = window.with_content_mask(mask, |w| {
+            w.with_element_offset(by, |w| self.el.prepaint(id, inspector, bounds, layout, w, cx))
+        });
+        // over the element: it only watches (where it is laid out, not lifted)
+        let hitbox = (!self.look.leaving && self.follows_the_pointer())
+            .then(|| window.insert_hitbox(at, HitboxBehavior::Normal));
         (inner, hitbox)
     }
 
@@ -567,9 +583,6 @@ impl Element for Eased {
         let (Some(state), Some(hitbox)) = (self.state.clone(), prepaint.1.clone()) else {
             return;
         };
-        if self.look.leaving {
-            return;
-        }
         // it may have appeared, or scrolled, under a pointer that never moved
         let over = hitbox.is_hovered(window) && !cx.has_active_drag();
         if state.borrow().hovered != over {

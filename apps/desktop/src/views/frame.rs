@@ -2,47 +2,76 @@
 //! and your row) and the member list. The rooms rail is `rail.rs`; the main column is the chat or the call (`room.rs`).
 use gpui::{
     Context, Focusable as _, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled,
-    div, prelude::FluentBuilder as _, px, rgb,
+    div, prelude::FluentBuilder as _, px, rgb, rgba,
 };
 use pf_core::Command;
 
 use super::{Shell, pal};
 use crate::palette::{AMBER, RED};
 use crate::settings_nav::Section;
+use crate::widgets::button::face_btn;
 pub(super) use crate::widgets::button::icon_btn;
-use crate::widgets::icon;
+use crate::widgets::motion::{Eased, T_2};
+use crate::widgets::{Enter, Motion, icon, tokens as t};
 
-/// A sidebar section's caps heading (today's `h2`: 12 px, bold, muted).
+/// A sidebar section's caps heading (today's `h2`: 12 px bold muted, margin 16 8 4).
 pub(super) fn heading(text: &'static str) -> gpui::Div {
     div()
         .flex()
         .items_center()
         .gap_1()
-        .px_2()
-        .pt_4()
-        .pb_1()
-        .text_size(gpui::rems(12. / 16.))
+        .px(t::S_2)
+        .pt(t::S_4)
+        .pb(t::S_1)
+        .text_size(t::FS_SM)
+        .line_height(gpui::relative(t::LH_TIGHT))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(pal().muted))
         .child(text.to_uppercase())
+}
+
+/// A sidebar row (today's `.channel`): padding 6 8, radius 6, the raised wash easing in under the pointer.
+pub(super) fn channel_row(id: impl Into<gpui::ElementId>, on: bool) -> Eased {
+    let p = pal();
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(t::u(6.))
+        .px(t::S_2)
+        .py(t::u(6.))
+        .rounded(t::R_SM)
+        .cursor_pointer()
+        .when(on, |d| d.bg(rgb(p.row)))
+        .hover_ease(move |s| s.bg(rgb(if on { p.row } else { p.raised })).text_color(rgb(p.text)))
 }
 
 /// A red count pill (unread mentions), as today's `.badge`.
 pub(super) fn badge(n: u32) -> gpui::Div {
     div()
         .flex_none()
-        .min_w(gpui::rems(1.))
-        .h(gpui::rems(1.))
-        .px(gpui::rems(4. / 16.))
+        .min_w(t::u(18.))
+        .h(t::u(16.))
+        .px(t::u(5.))
         .rounded_full()
         .flex()
         .items_center()
         .justify_center()
         .bg(rgb(RED))
-        .text_color(rgb(0x00ff_ffff))
-        .text_size(gpui::rems(11. / 16.))
+        .text_color(rgb(pal().on_accent))
+        .text_size(t::FS_XS)
         .font_weight(gpui::FontWeight::BOLD)
         .child(n.to_string())
+}
+
+/// A call control beside the status or your name (today's `.call-btn`): the text's colour, a red tint while pressed.
+fn call_btn(id: &'static str, glyph: &'static str, label: &'static str, pressed: bool) -> Eased {
+    let p = pal();
+    let color = if pressed { p.error } else { p.text };
+    let b = face_btn(id, label, false)
+        .press_scale(0.94)
+        .child(icon(glyph, 20., rgb(color)));
+    if pressed { b.bg(rgba((RED << 8) | 0x26)) } else { b }
 }
 
 impl Shell {
@@ -68,70 +97,53 @@ impl Shell {
 
     /// The sidebar: room name and its buttons, channels, voice channels, then the voice panel and your row.
     #[allow(clippy::too_many_lines)]
-    pub(super) fn render_sidebar(&mut self, window: &gpui::Window, narrow: bool, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn render_sidebar(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> gpui::Div {
         // Aubergine's sidebar is dark in a light theme
         let _side = crate::palette::side_scope();
         let p = pal();
         let this = cx.weak_entity();
         let room = self.current.clone().unwrap_or_default();
-        let t = |cx: &Context<Self>| cx.weak_entity();
         let title = self.saved.title(&room);
         let pic = self.saved.pic(&room).and_then(super::people::pic_image);
-        // the narrow sidebar has no room for the picture (the rail shows it); the name gets a line of its own
-        let pic = pic.filter(|_| !narrow);
+        // one row, as today's `.server-name`: the name gets the ellipsis, never the buttons a second line
         let header = div()
             .flex()
+            .flex_none()
             .items_center()
-            .when(!narrow, gpui::Styled::gap_1)
-            .when(narrow, gpui::Styled::pl_2)
-            .when(!narrow, gpui::Styled::pl_4)
+            .gap_1()
+            .pl(t::S_4)
             .pr_2()
-            .when(narrow, |d| d.flex_wrap().py_1())
+            .py_2()
             .min_h(gpui::rems(48. / 16.))
-            .border_b_1()
-            .border_color(rgb(p.deep))
-            .children(pic.map(|i| {
-                gpui::img(i)
-                    .flex_none()
-                    .size(gpui::rems(28. / 16.))
-                    .rounded(gpui::rems(0.5))
-            }))
+            .bg(rgb(p.panel)) // a box-shadow with no fill of its own shows through it
+            .shadow(t::hair())
+            .children(pic.map(|i| gpui::img(i).flex_none().size(gpui::rems(28. / 16.)).rounded(t::R_MD)))
             .child(
                 div()
-                    .when(!narrow, gpui::Styled::flex_1)
-                    .when(narrow, gpui::Styled::w_full)
+                    .flex_1()
                     .min_w(px(0.))
-                    .line_clamp(2)
+                    .truncate()
                     .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(p.header()))
                     .child(title),
             )
+            .children(self.am_admin().then(|| {
+                icon_btn("room-settings", "settings", "Room settings", None)
+                    .on_click(cx.listener(|s, _, _, cx| s.open_settings(Section::Channels, cx)))
+            }))
+            .children(self.room.schedule.known.then(|| {
+                icon_btn("events-btn", "calendar", "Scheduled jams", None)
+                    .on_click(cx.listener(|s, _, w, cx| s.events_dialog(w, cx)))
+            }))
             .child({
-                let t = t(cx);
                 let r = room.clone();
-                icon_btn("invite", "link", "Copy invite link", None).on_click(move |_, _, cx| {
-                    t.update(cx, |s, cx| s.copy_invite(&r, cx)).ok();
-                })
+                icon_btn("invite", "user-plus", "Copy invite link", None)
+                    .on_click(cx.listener(move |s, _, _, cx| s.copy_invite(&r, cx)))
             })
-            .child({
-                let t = t(cx);
-                icon_btn("room-settings", "settings", "Room settings", None).on_click(move |_, _, cx| {
-                    t.update(cx, |s, cx| {
-                        let to = if s.am_admin() {
-                            Section::Channels
-                        } else {
-                            Section::Appearance
-                        };
-                        s.open_settings(to, cx);
-                    })
-                    .ok();
-                })
-            })
-            .child({
-                let t = t(cx);
-                icon_btn("leave-room", "log-out", "Leave this room", None).on_click(move |_, _, cx| {
-                    t.update(cx, Shell::leave_room).ok();
-                })
-            });
+            .child(
+                icon_btn("leave-room", "log-out", "Leave this room", None)
+                    .on_click(cx.listener(|s, _, _, cx| s.leave_room(cx))),
+            );
 
         let channel_list = self.render_channels(cx);
         let voice_list = self.render_voice_list(cx);
@@ -140,28 +152,21 @@ impl Shell {
         let (songs_new, song_mentions) = self.jam.read(cx).songs_look();
         // each song listed under the row shows its own count: the row counts only while none is listed
         let songs = self.render_songs(window, cx);
-        let song_mentions = if songs.is_none() { song_mentions } else { 0 };
+        let no_songs = songs.is_none();
+        let song_mentions = if no_songs { song_mentions } else { 0 };
         let jam_name = match (jam_on, song_mentions, songs_new) {
             (true, ..) => "Back to chat".to_owned(),
             (false, 0, false) => "Jam room".to_owned(),
             (false, 0, true) => "Jam room, unread".to_owned(),
             (false, m, _) => format!("Jam room, {m} mentioning you"),
         };
-        let jam_row = crate::widgets::a11y::focus_ring(div().id("jam-room"))
+        let jam_picked = jam_on && self.open_song_shown(cx).is_none();
+        let jam_row = crate::widgets::a11y::focus_ring(channel_row("jam-room", jam_picked))
             .role(Role::Button)
             .aria_label(jam_name)
             .focusable()
             .tab_stop(true)
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .gap(gpui::rems(6. / 16.))
-            .px_2()
-            .py(gpui::rems(5. / 16.))
-            .rounded(gpui::rems(4. / 16.))
-            .when(jam_on && self.open_song_shown(cx).is_none(), |d| d.bg(rgb(p.row)))
-            .hover(move |s| s.bg(rgb(p.row)))
-            .text_color(rgb(if jam_on || songs_new { p.text } else { p.muted }))
+            .text_color(rgb(if jam_on || songs_new { p.text } else { p.channel_name() }))
             .when(songs_new && !jam_on, |d| {
                 // today's song rows: bold and bright with the pill at the sidebar's edge
                 d.relative().font_weight(gpui::FontWeight::BOLD).child(
@@ -212,6 +217,14 @@ impl Shell {
             .child(voice_list)
             .child(heading("Jams").child(icon("flask-conical", 14., rgb(AMBER))))
             .child(jam_row)
+            .children(no_songs.then(|| {
+                div()
+                    .px(t::S_2)
+                    .py(t::u(6.))
+                    .text_size(t::FS_MD)
+                    .text_color(rgb(p.muted))
+                    .child("No songs yet.")
+            }))
             .children(songs);
         let t2 = this.clone();
         let update_wanted = matches!(
@@ -223,38 +236,42 @@ impl Shell {
         });
 
         let update = update.items_center();
-        let mut me_panel = div().flex().flex_col().bg(rgb(p.panel_2));
+        let mut me_panel = div().flex().flex_col().p_2().bg(rgb(p.panel_2));
         // the dock has every call control: while it shows, this keeps the status only
         let dock = self.call_shown();
-        // the connection's state stays put above your row, never scrolled away under the channel list
-        if self.room.phase != pf_core::Phase::Joined {
-            me_panel = me_panel.child(crate::widgets::notice::line("reconnecting", "Reconnecting…".into()).p_2());
-        }
         if let Some(channel) = self.me_in_voice() {
-            let mixer_btn = icon_btn("mixer", "sliders-vertical", "Mixer", None)
-                .debug_selector(|| "mixer-button".into())
-                .on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx)));
-            let leave_btn = icon_btn("leave-voice", "phone-off", "Leave voice", Some(true))
-                .on_click(cx.listener(|s, _, _, _| s.send_command(Command::SetVoice(None))));
-            let controls = (!dock).then(|| {
+            let mut head = div().flex().items_center().gap_1().child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(div().flex_1().child(self.render_share_buttons(cx)))
-                    .child(mixer_btn)
-                    .child(leave_btn)
-            });
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(self.render_voice_where(&channel, cx)),
+            );
+            if !dock {
+                head = head
+                    .child(
+                        call_btn("mixer", "sliders-vertical", "Mixer", false)
+                            .debug_selector(|| "mixer-button".into())
+                            .on_click(cx.listener(|s, _, _, cx| s.toggle_mixer(cx))),
+                    )
+                    .child(
+                        face_btn("leave-voice", "Leave voice", false)
+                            .press_scale(0.94)
+                            .hover_ease(move |s| s.bg(rgba((RED << 8) | 0x26)))
+                            .child(icon("phone-off", 20., rgb(p.error)))
+                            .on_click(cx.listener(|s, _, _, _| s.send_command(Command::SetVoice(None)))),
+                    );
+            }
             me_panel = me_panel.child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .p_2()
+                    .gap_2()
+                    .pb_2()
+                    .mb(t::u(6.))
                     .border_b_1()
-                    .border_color(rgb(p.panel))
-                    .child(self.render_voice_where(channel, cx))
-                    .children(controls),
+                    .border_color(rgb(p.deep))
+                    .child(head)
+                    .children((!dock).then(|| self.render_share_buttons(cx))),
             );
         }
         let (muted, deafened) = (self.room.call.muted, self.room.call.deafened);
@@ -262,27 +279,28 @@ impl Shell {
         let mut row = div()
             .flex()
             .items_center()
-            .gap_2()
-            .p_1()
+            .gap(t::u(2.))
             .child(div().flex_1().min_w(px(0.)).child(self.render_me_row(cx)));
         if self.room.call.voice.is_some() && !dock {
             row = row
                 .child(
-                    icon_btn(
+                    call_btn(
                         "mute",
                         if muted { "mic-off" } else { "mic" },
                         if muted { "Unmute" } else { "Mute" },
-                        Some(muted),
+                        muted,
                     )
+                    .aria_toggled(muted.into())
                     .on_click(cx.listener(|s, _, _, _| s.toggle_mute())),
                 )
                 .child(
-                    icon_btn(
+                    call_btn(
                         "deafen",
                         if deafened { "headphone-off" } else { "headphones" },
                         if deafened { "Undeafen" } else { "Deafen" },
-                        Some(deafened),
+                        deafened,
                     )
+                    .aria_toggled(deafened.into())
                     .on_click(cx.listener(|s, _, _, _| s.toggle_deafen()))
                     .on_mouse_down(gpui::MouseButton::Right, {
                         let s = cx.weak_entity();
@@ -327,6 +345,7 @@ impl Shell {
     /// The member list (the right column): theirs groups Online, Guests and Offline (people.rs).
     pub(super) fn render_member_column(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
+            .id("members-column")
             .w(gpui::rems(220. / 16.))
             .flex_none()
             .h_full()
@@ -335,5 +354,6 @@ impl Shell {
             .bg(rgb(pal().panel))
             .p_2()
             .child(self.render_members(cx))
+            .enter(Enter::FADE, T_2)
     }
 }

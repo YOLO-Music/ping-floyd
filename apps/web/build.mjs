@@ -29,5 +29,7 @@ await build({
 // the release page (status.html, in public/): today's renderer/status.ts bundled as status.js, with its styles
 const status = await bundle({ metafile: true, entryPoints: [path.join(root, 'renderer/status.ts')], bundle: true, format: 'esm', target: 'es2022', outfile: path.join(here, 'dist/status.js'), logLevel: 'warning' });
 used(Object.keys(status.metafile.inputs).map((f) => path.resolve(f)));
+// today's themes (renderer/theme.ts), shared as it is: a classic script, so its THEMES, ACCENTS and applyTheme are globals
+await bundle({ entryPoints: [path.join(root, 'renderer/theme.ts')], bundle: false, target: 'es2022', outfile: path.join(here, 'dist/theme.js'), logLevel: 'warning' });
 if (licences) notices.write(path.join(here, 'dist/licenses.txt'), packages);
 for (const f of ['tokens.css', 'status.css']) fs.copyFileSync(path.join(root, 'renderer', f), path.join(here, 'dist', f));

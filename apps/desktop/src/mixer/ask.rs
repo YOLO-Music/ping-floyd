@@ -46,6 +46,7 @@ impl MixerWindow {
             q.yes,
             true,
             &self.asked_focus,
+            false, // shortcut: the mixer's window drops it at once
             move |ok, w, cx| answer(&ok, w, cx),
         ))
     }

@@ -7,12 +7,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, Focusable, Instant, InteractiveElement, IntoElement,
     MouseButton, ObjectFit, ParentElement, Pixels, Point, RenderImage, Role, SharedString, StatefulInteractiveElement,
-    Styled, StyledImage, Window, canvas, div, img, px, rgb, rgba, transparent_black,
+    Styled, StyledImage, Window, canvas, div, img, px, rgb, rgba,
 };
 
-use crate::widgets::tokens::{FS_2XL, FS_SM, u};
+use crate::widgets::motion::{self, Eased, T_3, T_OUT};
+use crate::widgets::tokens::{FS_2XL, FS_MD, FS_SM, FS_UI, FS_XS, R_LG, R_MD, R_SM, R_XS, u};
+use crate::widgets::{Enter, Motion as _};
 use pf_core::jam::state::JamCmd;
 use pf_core::people::ink_on;
 use pf_core::{Command, PeopleVm};
@@ -27,11 +29,12 @@ use shell::parse_click;
 use super::Shell;
 use super::call_model::cues::{BlipRules, Cue, RING_EVERY_MS, dock_cue, roster_cues};
 use super::call_model::{
-    CallAction, CallFeed, CallScreen, DockButton, Mic, Status, TileVm, VoiceChannelVm, call_screen, fit_grid,
-    my_channel, my_mic,
+    CallAction, CallFeed, CallScreen, DockButton, Mic, TileVm, VoiceChannelVm, call_screen, fit_grid, my_channel,
+    my_mic,
 };
 use super::call_model::{RING_MS, RingVm, Ringing, can_add_voice, channel_menu, ring_vm, voice_link};
 use super::ears::{EarsPop, ears_vm};
+use super::frame::{channel_row, heading};
 use super::people::now_ms;
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
@@ -54,21 +57,17 @@ pub(super) use crate::widgets::tooltip::tip;
 /// The space the tiles have, as last laid out (the grid fits itself to it).
 pub type Measured = Rc<Cell<(f32, f32)>>;
 
-/// `color` at 12% over the tile's own background: a camera-less tile tinted by its person's colour.
-fn tint(color: u32) -> u32 {
-    let mix = |shift: u32| {
-        let (c, b) = ((color >> shift) & 0xff, (TILE >> shift) & 0xff);
-        ((c * 12 + b * 88) / 100) << shift
-    };
-    mix(16) | mix(8) | mix(0)
+/// `color` at 12% over `base`: a camera-less tile tinted by its person's colour.
+fn tint(color: u32, base: u32) -> u32 {
+    crate::palette::mix(base, color, 0.12)
 }
 
-fn avatar(t: &TileVm, size: f32) -> gpui::Div {
-    // ringed in the tile's own colour (`.ptile .avatar`), so it reads on any picture
-    let status = super::people::status_dot(t.shown, size, tint(t.color));
+/// A voice row's or a tile's picture, its status dot ringed in `ring`.
+fn avatar(t: &TileVm, size: f32, ring: u32, dot: bool) -> gpui::Div {
+    let status = dot.then(|| super::people::status_dot(t.shown, size, ring));
     let face = div().relative().flex_none().size(u(size));
     if let Some(i) = t.pic.as_deref().and_then(super::people::pic_image) {
-        return face.child(gpui::img(i).size_full().rounded_full()).child(status);
+        return face.child(gpui::img(i).size_full().rounded_full()).children(status);
     }
     face.rounded_full()
         .flex()
@@ -81,7 +80,7 @@ fn avatar(t: &TileVm, size: f32) -> gpui::Div {
         .font_weight(gpui::FontWeight::BOLD)
         .line_height(gpui::relative(1.))
         .child(t.initial.clone())
-        .child(status)
+        .children(status)
 }
 
 /// 1–3 bars in green, amber or red, with the connection in their tooltip.
@@ -124,63 +123,57 @@ pub struct Extras {
 /// The strip's tile width while a share fills the area.
 const STRIP_W: f32 = 176.0;
 
-/// A small marker chip (their mic, Mute for me).
-fn chip(text: &'static str) -> gpui::Div {
+/// A red icon after a name (today's `.mic-badge`, `.muted-badge`), named for a screen reader.
+fn mark(id: String, glyph: &'static str, label: &'static str) -> gpui::AnyElement {
     div()
-        .px_1()
-        .rounded_sm()
-        .bg(rgb(crate::mixer::look::LED_AMBER))
-        .text_color(rgb(0x001b_1d20))
-        .text_xs()
-        .child(text)
+        .id(SharedString::from(id))
+        .role(Role::Image)
+        .aria_label(label)
+        .flex_none()
+        .child(crate::widgets::icon(glyph, 14., rgb(pal().error)))
+        .into_any_element()
 }
 
-/// The marks after a name: you, their mic, Mute for me, Connecting…, their delay and bars.
+/// The marks after a name: you, their mic, Mute for me, Connecting… (tiles only), their delay and bars.
 fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
-    // tiles are dark in every theme; the sidebar's rows are the theme's
-    let (colors, muted) = if key == "tile" {
+    // a tile's chip is dark in a dark theme; a light theme's chip and the sidebar's rows are the theme's
+    let tile = key == "tile";
+    let (colors, muted) = if tile && !pal().light() {
         ([RED, AMBER, GREEN], ON_TILE_MUTED)
     } else {
         ([pal().error, pal().caution, pal().positive], pal().muted)
     };
+    let soft = |text: SharedString| {
+        div()
+            .flex_none()
+            .font_weight(gpui::FontWeight::NORMAL)
+            .text_color(rgb(muted))
+            .child(text)
+    };
     let mut out = Vec::new();
-    if t.you {
-        out.push(div().text_color(rgb(muted)).child("you").into_any_element());
+    if t.you && tile {
+        out.push(soft("you".into()).into_any_element());
     }
     if let Some(m) = t.mic.label() {
-        out.push(
-            chip(if t.mic == Mic::Deafened { "deafened" } else { "mic off" })
-                .id(SharedString::from(format!("{key}-mic-{}", t.id.0)))
-                .role(Role::Image)
-                .aria_label(m)
-                .into_any_element(),
-        );
+        let glyph = if t.mic == Mic::Deafened {
+            "headphone-off"
+        } else {
+            "mic-off"
+        };
+        out.push(mark(format!("{key}-mic-{}", t.id.0), glyph, m));
     }
     if t.muted_for_me {
-        out.push(
-            chip("muted for you")
-                .id(SharedString::from(format!("{key}-mfm-{}", t.id.0)))
-                .role(Role::Image)
-                .aria_label("Muted for you")
-                .into_any_element(),
-        );
+        out.push(mark(format!("{key}-mfm-{}", t.id.0), "volume-x", "Muted for you"));
     }
-    if t.connecting {
-        // a narrow row cuts it with dots, not mid-letter
-        let word = div()
-            .min_w(gpui::px(0.))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis();
-        out.push(word.text_color(rgb(colors[1])).child("Connecting…").into_any_element());
+    if t.connecting && tile {
+        out.push(soft("Connecting…".into()).into_any_element());
     }
     if let (Some(d), Some(level), Some(text)) = (&t.delay, t.bars, &t.tip) {
         out.push(
-            div()
+            soft(d.clone().into())
                 .id(SharedString::from(format!("{key}-ms-{}", t.id.0)))
                 .tooltip(tip(text.clone()))
-                .text_color(rgb(muted))
-                .child(d.clone())
+                .text_size(FS_XS)
                 .into_any_element(),
         );
         out.push(bars(format!("{key}-bars-{}", t.id.0).into(), level, text, colors).into_any_element());
@@ -214,8 +207,25 @@ fn opens_ears(el: gpui::Stateful<gpui::Div>, t: &TileVm, on: &OnAction) -> gpui:
         .on_click(move |_, w, cx| a(CallAction::OpenEars(id.clone()), w, cx))
 }
 
-fn tile(t: &TileVm, w: f32, extras: &mut Extras, on: &OnAction) -> gpui::Stateful<gpui::Div> {
+/// The speaking ring over a tile: in over 80 ms, out over 200.
+fn ring(t: &TileVm) -> impl IntoElement {
+    let dur = Duration::from_millis(if t.speaking { 80 } else { 200 });
+    let on = if t.speaking { 1. } else { 0. };
+    motion::tween(("ring", t.id.0), on, dur, |v| {
+        let alpha = (v * 255.).round() as u32;
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(R_MD)
+            .border_3()
+            .border_color(rgba((pal().green << 8) | alpha))
+            .into_any_element()
+    })
+}
+
+fn tile(t: &TileVm, w: f32, extras: &mut Extras, on: &OnAction, leaving: bool) -> Eased {
     let h = w / ASPECT;
+    let base = tint(t.color, pal().panel);
     let face = match extras.cameras.get(&t.id) {
         // a camera fills its tile (cover), as today
         Some(c) => img(c.clone())
@@ -224,7 +234,7 @@ fn tile(t: &TileVm, w: f32, extras: &mut Extras, on: &OnAction) -> gpui::Statefu
             .size_full()
             .object_fit(ObjectFit::Cover)
             .into_any_element(),
-        None => avatar(t, (h * 0.3).clamp(40.0, 72.0)).into_any_element(),
+        None => avatar(t, (w * 0.3).clamp(40.0, 72.0), base, true).into_any_element(),
     };
     let live = extras.live.contains(&t.id).then(|| {
         div()
@@ -232,30 +242,46 @@ fn tile(t: &TileVm, w: f32, extras: &mut Extras, on: &OnAction) -> gpui::Statefu
             .top(px(8.))
             .left(px(8.))
             .px_1()
-            .rounded_sm()
+            .rounded(R_XS)
             .bg(rgb(RED))
             .text_color(rgb(0x00ff_ffff))
-            .text_xs()
+            .text_size(FS_XS)
             .font_weight(gpui::FontWeight::BOLD)
             .child("LIVE")
     });
     let flip = if t.you { extras.flip.take() } else { None };
+    let caption = div()
+        .absolute()
+        .left(u(6.))
+        .bottom(u(6.))
+        .max_w(px((w - 52.).max(60.)))
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py(u(2.))
+        .rounded(R_SM)
+        .overflow_hidden()
+        // today: a dark chip, a light one in a light theme
+        .bg(rgba(if pal().light() { 0xffff_ffeb } else { 0x0000_00a6 }))
+        .text_color(rgb(if pal().light() { pal().text } else { 0x00ff_ffff }))
+        .text_size(FS_SM)
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(
+            super::people::styled_name(&t.name, t.profile.as_ref())
+                .min_w(px(0.))
+                .truncate(),
+        )
+        .children(marks(t, "tile"));
     let el = div()
         .id(("tile", t.id.0))
         .relative()
         .flex_none()
         .w(px(w))
         .h(px(h))
-        .rounded_lg()
+        .rounded(R_MD)
         .overflow_hidden()
-        .bg(rgb(tint(t.color)))
-        // the speaking ring: always 3 px, only its colour changes, so nothing moves
-        .border_3()
-        .border_color(if t.speaking {
-            rgb(GREEN).into()
-        } else {
-            transparent_black()
-        })
+        .bg(rgb(base))
         .opacity(if t.connecting { 0.55 } else { 1.0 })
         .flex()
         .items_center()
@@ -263,29 +289,48 @@ fn tile(t: &TileVm, w: f32, extras: &mut Extras, on: &OnAction) -> gpui::Statefu
         .child(face)
         .children(live)
         .children(flip.map(|f| div().absolute().top(px(6.)).right(px(6.)).child(f)))
-        .child(
-            div()
-                .absolute()
-                .left(gpui::rems(8. / 16.))
-                .bottom(gpui::rems(8. / 16.))
-                .max_w(px(w - 16.))
-                .flex()
-                .items_center()
-                .gap_1()
-                .px_2()
-                .py_0p5()
-                .rounded_md()
-                .overflow_hidden()
-                .bg(rgba(0x0000_0099))
-                .text_color(rgb(0x00ff_ffff))
-                .text_sm()
-                .child(
-                    // the name keeps its room; marks past the edge are cut instead
-                    div().flex_shrink_0().whitespace_nowrap().child(t.name.clone()),
-                )
-                .children(marks(t, "tile")),
-        );
-    opens_ears(el, t, on)
+        .child(caption)
+        .child(ring(t));
+    let el = opens_ears(el, t, on).enter(Enter::FADE, T_3).leaving(leaving);
+    if t.you {
+        el
+    } else {
+        el.hover_ease(move |s| s.bg(rgb(crate::palette::mix(base, 0x00ff_ffff, 0.04))))
+    }
+}
+
+/// Tiles that just left the call, kept in their places while they fade (today's `.ptile.leaving`).
+#[derive(Default)]
+pub struct Left {
+    channel: String,
+    now: Vec<TileVm>,
+    gone: Vec<(usize, TileVm, Instant)>,
+}
+
+impl Left {
+    /// Takes this frame's tiles; gives back what to draw, each with whether it is on its way out.
+    fn merge(&mut self, channel: &str, tiles: &[TileVm], at: Instant) -> Vec<(TileVm, bool)> {
+        if self.channel != channel {
+            *self = Self {
+                channel: channel.to_owned(),
+                ..Self::default()
+            };
+        }
+        let here = |id: &MemberId| tiles.iter().any(|t| t.id == *id);
+        self.gone
+            .retain(|(_, t, since)| at.duration_since(*since) < T_OUT && !here(&t.id));
+        for (i, t) in self.now.iter().enumerate() {
+            if !here(&t.id) {
+                self.gone.push((i, t.clone(), at));
+            }
+        }
+        self.now = tiles.to_vec();
+        let mut out: Vec<_> = tiles.iter().map(|t| (t.clone(), false)).collect();
+        for (i, t, _) in &self.gone {
+            out.insert((*i).min(out.len()), (t.clone(), true));
+        }
+        out
+    }
 }
 
 /// Deafen's small arrow: the outputs, for a quick switch.
@@ -302,7 +347,7 @@ pub(super) fn output_arrow() -> gpui::Stateful<gpui::Div> {
         .child(crate::widgets::icon("chevron-down", 12., rgb(pal().muted)))
 }
 
-fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
+fn dock_button(b: &DockButton, on: &OnAction) -> Eased {
     let lit = b.pressed == Some(true);
     let glyph = match b.id {
         "mute" if lit => "mic-off",
@@ -319,17 +364,17 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         "dock-click" => "timer",
         _ => "x",
     };
-    // amber = muted, red = leaving or stopping
-    let amber = lit && matches!(b.id, "mute" | "deafen");
-    let fill = match (amber, b.apart || lit) {
-        (true, _) => crate::mixer::look::LED_AMBER,
-        (false, true) => crate::palette::RED,
-        _ => pal().row,
-    };
-    let ink = match (amber, b.apart || lit) {
-        (true, _) => 0x001b_1d20,
-        (false, true) => 0x00ff_ffff,
-        _ => pal().text,
+    // red: leaving; a red tint: muted; the accent: live (sharing, camera, the click)
+    let p = pal();
+    let (fill, over, ink) = match b.id {
+        "leave-voice" => (p.red, crate::palette::brightness(p.red, 1.1), p.on_accent),
+        "mute" | "deafen" if lit => (
+            crate::palette::mix(p.raised, p.red, 0.28),
+            crate::palette::mix(p.raised, p.red, 0.38),
+            p.on_accent,
+        ),
+        _ if lit => (p.accent, crate::palette::brightness(p.accent, 1.1), p.on_accent),
+        _ => (p.raised, p.raised_hover, p.text),
     };
     let (action, a) = (b.action.clone(), on.clone());
     let mut el = focus_ring(div().id(b.id))
@@ -339,35 +384,41 @@ fn dock_button(b: &DockButton, on: &OnAction) -> gpui::Stateful<gpui::Div> {
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
-        .size(gpui::rems(44. / 16.))
+        .size(u(44.))
+        .flex_none()
         .rounded_full()
         .flex()
         .items_center()
         .justify_center()
         .bg(rgb(fill))
+        .hover_ease(move |s| s.bg(rgb(over)))
+        .press_scale(0.94)
         .on_click(move |_, w, cx| a(action.clone(), w, cx))
-        .child(crate::widgets::icon(glyph, 22., rgb(ink)));
+        .child(crate::widgets::icon(glyph, 20., rgb(ink)));
     if let Some(p) = b.pressed {
         el = el.aria_toggled(p.into());
     }
     if b.apart {
-        el = el.ml_4();
+        el = el.ml(u(8.));
     }
     el
 }
 
 /// The dock: the call's controls, Deafen with its output arrow and right-click.
-fn call_dock(s: &CallScreen, on: &OnAction) -> gpui::Stateful<gpui::Div> {
+fn call_dock(s: &CallScreen, on: &OnAction) -> Eased {
     div()
         .id("call-dock")
         .role(Role::Toolbar)
         .aria_label("Call controls")
         .flex()
         .items_center()
-        .gap_2()
-        .p_2()
-        .rounded_full()
+        .flex_none()
+        .gap(u(6.))
+        .p(u(6.))
+        .mb_2()
+        .rounded(R_LG)
         .bg(rgb(pal().panel))
+        .shadow(crate::widgets::tokens::elev_2())
         .children(s.dock.iter().flat_map(|b| {
             let button = dock_button(b, on);
             if b.id != "deafen" {
@@ -384,42 +435,35 @@ fn call_dock(s: &CallScreen, on: &OnAction) -> gpui::Stateful<gpui::Div> {
                 .on_click(move |e, w, cx| arrow(CallAction::OutputMenu(e.position()), w, cx));
             vec![button.into_any_element(), arrow.into_any_element()]
         }))
+        .enter(Enter::RISE, T_3)
 }
 
 /// The call view: the channel and status, the tiles fitted into what `measured` says is left, the dock under them.
 /// While someone shares (`x.stage`), the share fills the area and the tiles become a strip under it, as today.
-pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, on: &OnAction) -> gpui::Div {
-    let status_color = if s.status == Status::Connecting {
-        pal().caution
-    } else {
-        pal().positive
-    };
+pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut Left, on: &OnAction) -> gpui::Div {
     let dock = call_dock(s, on);
+    // today's `#call-title`, over the well
     let head = div()
         .w_full()
+        .flex_none()
         .flex()
         .items_center()
         .gap_2()
+        .px_4()
+        .h(u(46.))
+        .bg(rgb(pal().bg))
         .child(crate::widgets::icon("volume-2", 20., rgb(pal().muted)))
-        .child(div().font_weight(gpui::FontWeight::BOLD).child(s.channel.clone()))
-        .child(
-            div()
-                .id("voice-status")
-                .role(Role::Status)
-                .text_color(rgb(status_color))
-                .aria_label(s.status.text())
-                .child(s.status.text()),
-        );
+        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(s.channel.clone()));
     let area = div()
         .size_full()
         .flex()
         .flex_col()
         .items_center()
         .gap_2()
-        .p_2()
-        .bg(rgb(pal().deep))
+        .bg(rgb(pal().well))
         .text_color(rgb(pal().text))
         .child(head);
+    let tiles = left.merge(&s.channel, &s.tiles, Instant::now());
     if let Some(stage) = x.stage.take() {
         let mut strip = div()
             .id("call-strip")
@@ -430,8 +474,8 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, on: &OnActi
             .flex()
             .gap_2()
             .overflow_x_scroll();
-        for t in &s.tiles {
-            strip = strip.child(tile(t, STRIP_W, &mut x, on));
+        for (t, leaving) in &tiles {
+            strip = strip.child(tile(t, STRIP_W, &mut x, on, *leaving));
         }
         return area
             .child(div().w_full().flex_1().min_h(px(0.)).flex().child(stage))
@@ -439,21 +483,23 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, on: &OnActi
             .child(dock);
     }
     let (width, height) = measured.get();
-    let (cols, w) = fit_grid(s.tiles.len(), width, height, ASPECT, GAP);
+    let (cols, w) = fit_grid(tiles.len(), width - 2. * GAP, height, ASPECT, GAP);
     // the grid's own width, so the tiles wrap after `cols` of them
     let grid_w = cols as f32 * w + (cols - 1) as f32 * GAP;
-    let mut grid = div().w(px(grid_w)).flex().flex_wrap().justify_center().gap_2();
-    for t in &s.tiles {
-        grid = grid.child(tile(t, w, &mut x, on));
+    // a short last row starts at the left, as today's grid
+    let mut grid = div().w(px(grid_w)).flex().flex_wrap().gap_2();
+    for (t, leaving) in &tiles {
+        grid = grid.child(tile(t, w, &mut x, on, *leaving));
     }
     let m = measured.clone();
     // a resize re-fits the tiles on the next frame (today's ResizeObserver)
     let measure = canvas(
-        move |b, w, _| {
+        move |b, w, cx| {
             let size = (f32::from(b.size.width), f32::from(b.size.height));
-            // a refresh asked for mid-draw is dropped, so ask for it once this frame is done
+            // a refresh asked for mid-draw is dropped, so ask for it once this draw is done (not at the next frame: a
+            // covered window has none, and the tiles stayed at their smallest)
             if m.replace(size) != size {
-                w.on_next_frame(|w, _| w.refresh());
+                w.defer(cx, |w, _| w.refresh());
             }
         },
         |_, (), _, _| {},
@@ -473,33 +519,58 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, on: &OnActi
         .gap_2()
         .child(grid);
     if s.alone {
-        middle = middle.child(div().text_color(rgb(pal().muted)).child("Waiting for friends to join…"));
+        let words = div().text_size(FS_MD).text_color(rgb(pal().muted));
+        middle = middle.child(words.child("Waiting for friends to join…"));
     }
     area.child(middle).child(dock)
 }
 
 /// Who is in a voice channel (or a song's jam voice), a row each under it.
-pub(super) fn voice_people(c: &VoiceChannelVm, on: &OnAction) -> Vec<gpui::Stateful<gpui::Div>> {
+pub(super) fn voice_people(c: &VoiceChannelVm, on: &OnAction) -> Vec<Eased> {
     (c.people.iter())
         .map(|p| {
+            let speaking = p.speaking.then(|| {
+                div()
+                    .absolute()
+                    .top(u(-2.))
+                    .left(u(-2.))
+                    .size(u(28.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(rgb(pal().green))
+            });
             let row = div()
                 .id(("voice-row", p.id.0))
-                .pl(gpui::rems(26. / 16.))
-                .py(gpui::rems(3. / 16.))
+                .flex_none()
+                .pl(u(18.))
+                .pr_2()
+                .py(u(3.))
+                .rounded(R_XS)
                 .flex()
                 .items_center()
                 .gap_2()
                 .overflow_hidden()
-                .text_sm()
+                .text_size(FS_UI)
                 .text_color(rgb(if p.speaking { pal().text } else { pal().muted }))
-                .child(avatar(p, 24.0).border_2().border_color(if p.speaking {
-                    rgb(pal().positive).into()
-                } else {
-                    transparent_black()
-                }))
-                .child(div().flex_shrink_0().whitespace_nowrap().child(p.name.clone()))
-                .children(marks(p, "row"));
-            opens_ears(row, p, on)
+                .opacity(if p.connecting { 0.55 } else { 1.0 })
+                // today: presence, name style and marks only in the call we are in; other channels are plain rows
+                .child(avatar(p, 24.0, pal().panel, c.here).children(speaking))
+                .child(
+                    if c.here {
+                        super::people::styled_name(&p.name, p.profile.as_ref())
+                    } else {
+                        div().child(p.name.clone())
+                    }
+                    .min_w(px(0.))
+                    .truncate(),
+                )
+                .children(c.here.then(|| marks(p, "row")).into_iter().flatten());
+            let row = opens_ears(row, p, on).eased();
+            if p.you {
+                row
+            } else {
+                row.hover_ease(|s| s.bg(rgba(pal().wash_1)))
+            }
         })
         .collect()
 }
@@ -516,41 +587,25 @@ fn join_here() -> gpui::Div {
 pub fn voice_list(
     list: &[VoiceChannelVm],
     can_add: bool,
+    showing: bool,
     on: &OnAction,
     mut renaming: Option<(String, gpui::AnyElement)>,
 ) -> gpui::Div {
-    let mut head = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .px_2()
-        .pt_4()
-        .pb_1()
-        .text_size(gpui::rems(12. / 16.))
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(crate::palette::current().muted))
-        .child("VOICE CHANNELS");
+    let mut head = heading("Voice channels").justify_between();
     if can_add {
         let a = on.clone();
         head = head.child(
-            focus_ring(div().id("add-voice"))
-                .role(Role::Button)
-                .aria_label("Add a voice channel")
+            crate::widgets::button::face_btn("add-voice", "Add a voice channel", false)
                 .tooltip(tip("Add a voice channel"))
-                .focusable()
-                .tab_stop(true)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(gpui::rems(6. / 16.))
-                .px_2()
-                .py(gpui::rems(5. / 16.))
-                .rounded(gpui::rems(4. / 16.))
+                .size(u(22.))
+                .my(u(-4.))
+                .mr(u(-4.))
+                .rounded(R_XS)
                 .on_click(move |_, w, cx| a(CallAction::AskVoiceName, w, cx))
                 .child(crate::widgets::icon("plus", 16., rgb(pal().muted))),
         );
     }
-    let mut out = div().flex().flex_col().gap_1().child(head);
+    let mut out = div().flex().flex_col().gap(u(1.)).child(head);
     for c in list {
         if renaming.as_ref().is_some_and(|r| r.0 == c.name)
             && let Some((_, field)) = renaming.take()
@@ -561,7 +616,7 @@ pub fn voice_list(
                     .items_center()
                     .gap(gpui::rems(6. / 16.))
                     .px_2()
-                    .py(gpui::rems(5. / 16.))
+                    .py(gpui::rems(6. / 16.))
                     .child(crate::widgets::icon("volume-2", 18., rgb(pal().muted)))
                     .child(field),
             );
@@ -578,21 +633,14 @@ pub fn voice_list(
         } else {
             format!("Join voice: {}", c.name)
         };
+        let id = SharedString::from(format!("voice-channel-{}", c.name));
         out = out.child(
-            focus_ring(div().id(SharedString::from(format!("voice-channel-{}", c.name))))
+            focus_ring(channel_row(id, c.here && showing))
                 .role(Role::Button)
                 .aria_label(label)
                 .focusable()
                 .tab_stop(true)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(gpui::rems(6. / 16.))
-                .px_2()
-                .py(gpui::rems(5. / 16.))
-                .rounded(gpui::rems(4. / 16.))
-                .hover(|s| s.bg(rgb(pal().row)))
-                .text_color(rgb(if c.here { pal().text } else { pal().muted }))
+                .text_color(rgb(if c.here { pal().text } else { pal().channel_name() }))
                 .on_click(move |_, w, cx| a(CallAction::JoinVoice(name.clone()), w, cx))
                 .on_mouse_down(MouseButton::Right, move |_, w, cx| {
                     m(CallAction::ChannelMenu(menu_name.clone()), w, cx);
@@ -609,7 +657,12 @@ pub fn voice_list(
                     18.,
                     rgb(if c.here { pal().positive } else { pal().muted }),
                 ))
-                .child(c.name.clone())
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .truncate()
+                        .child(pf_core::people::voice_title(&c.name)),
+                )
                 .children(c.elsewhere.then(join_here)),
         );
         out = out.children(voice_people(c, on));
@@ -625,6 +678,8 @@ pub(super) struct VoiceUi {
     /// In voice, a text channel picked: the chat instead of the call (like Discord).
     pub(super) show_chat: bool,
     measured: Measured,
+    /// The tiles of the last draw, so one that leaves can fade.
+    left: std::cell::RefCell<Left>,
     /// The friend whose quick popover is open, and where it was clicked.
     ears_open: Option<(MemberId, Point<Pixels>)>,
     pop: Option<Entity<EarsPop>>,
@@ -683,15 +738,39 @@ mod tests {
         ] {
             assert!(contrast(ink_on(c), c) >= 3.0, "{c:06x}: {}", contrast(ink_on(c), c));
         }
-        for fg in [pal().positive, pal().caution, pal().text, pal().muted] {
-            assert!(contrast(fg, pal().deep) >= 4.5, "{fg:06x} on the well");
+        for fg in [pal().text, pal().muted] {
+            assert!(contrast(fg, pal().well) >= 4.5, "{fg:06x} on the well");
         }
     }
 
     #[test]
     fn a_tint_is_twelve_percent_of_the_colour() {
-        assert_eq!(tint(TILE), TILE);
-        // white over 0x181825: (255 × 12 + 0x18 × 88) / 100 = 0x33, and 0x3f for the blue
-        assert_eq!(tint(0x00ff_ffff), 0x0033_333f);
+        assert_eq!(tint(TILE, TILE), TILE);
+        // white over 0x181825: 12% of the way, 0x34, and 0x3f for the blue
+        assert_eq!(tint(0x00ff_ffff, TILE), 0x0034_343f);
+    }
+
+    #[test]
+    fn a_tile_that_leaves_stays_in_its_place_while_it_fades() {
+        use pf_proto::Voice;
+        let people = crate::views::call_model::tests::roster();
+        let all = call_screen(&people, &CallFeed::default()).unwrap().tiles;
+        assert!(
+            all.len() > 1
+                && all
+                    .iter()
+                    .all(|t| people.members.iter().any(|p| p.voice != Voice::Out && p.id == t.id))
+        );
+        let (mut left, at) = (Left::default(), gpui::Instant::now());
+        left.merge("lounge", &all, at);
+        let after = left.merge("lounge", &all[1..], at);
+        assert_eq!(
+            after.iter().map(|t| (t.0.id.clone(), t.1)).next(),
+            Some((all[0].id.clone(), true))
+        );
+        assert_eq!(after.len(), all.len());
+        assert_eq!(left.merge("lounge", &all[1..], at + T_OUT).len(), all.len() - 1);
+        // another channel starts clean
+        assert_eq!(left.merge("studio", &[], at).len(), 0);
     }
 }

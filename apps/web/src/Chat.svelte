@@ -20,6 +20,9 @@
   import Player from './Player.svelte';
   import Icon from './Icon.svelte';
   import { partied, partyKey } from './effects.svelte.js';
+  import Avatar from './Avatar.svelte';
+  import { nameOf } from './me.js';
+  import { chatRows, firstUnread } from './chat-rows.js';
   import { uploads, store, mine, urls } from './upload.svelte.js';
   import { streamDirect } from './direct.js';
 
@@ -53,7 +56,6 @@
   let picking = $state(false); // the GIF picker
   let list = $state();
   let box = $state();
-  let extras = $state(false); // a narrow phone: Aa, emoji and GIF are behind one button
 
   // read while we look at it (and the tab is visible): the dot on ☰ and the Chat tab clears
   const reading = reader();
@@ -62,6 +64,48 @@
     if (!ui.visible) return;
     if (channel) reading.see(channel); // a conversation: Inbox.svelte
   });
+
+  // today's list: the New line as it was on opening, bylines from who is (or was) here
+  const unreadAtOpen = channel?.unread ?? 0;
+  let newKey = $state(null);
+  let newSince = $state(null); // {n, at}: the New bar's words, gone once read
+  $effect(() => {
+    if (newKey || !unreadAtOpen || !messages.length) return;
+    newKey = firstUnread(messages, unreadAtOpen);
+    const m = messages.find((x) => x.key === newKey);
+    if (m) newSince = { n: unreadAtOpen, at: m.ts };
+  });
+  const rows = $derived(chatRows(messages, newKey));
+  const HISTORY = 100; // what a join brings per channel (rules.ts SEND): fewer means the channel starts here
+  const people = $derived(new Map([...core.people.offline, ...core.people.members].map((p) => [p.name, p])));
+  const opened = Date.now();
+  let popped = $state(''); // `${id} ${emoji}`: your own click, never someone else's
+  let away = $state(false); // scrolled up
+  let below = $state(0); // messages that arrived meanwhile
+  let newAbove = $state(false);
+  function onscroll() {
+    if (!list) return; // a last scroll event while the list is taken down
+    away = list.scrollHeight - list.scrollTop - list.clientHeight >= 80;
+    if (!away) below = 0;
+    const line = list.querySelector('.new-line');
+    newAbove = !!line && line.getBoundingClientRect().bottom < list.getBoundingClientRect().top;
+  }
+  let count = 0;
+  $effect(() => {
+    const n = messages.length;
+    if (away && count && n > count) below += n - count;
+    count = n;
+  });
+  const smooth = () => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
+  const jump = () => list.scrollTo({ top: list.scrollHeight, behavior: smooth() });
+  const jumpNew = () => list.querySelector('.new-line')?.scrollIntoView({ block: 'center', behavior: smooth() });
+  const readNew = () => ((newSince = null), send('markRead', { channel: channel.name }));
+  const since = (at) => {
+    const d = new Date(at);
+    const day = d.toDateString() === new Date().toDateString() ? {} : { month: 'short', day: 'numeric' };
+    return d.toLocaleString([], { ...day, hour: 'numeric', minute: '2-digit' });
+  };
+  const openCard = (name) => people.get(name)?.id != null && (ui.card = people.get(name));
 
   // opens at the newest message and follows new ones, unless we've scrolled up to read (measured before the update,
   // so a tall new message doesn't count as scrolled up). Room remounts this per conversation.
@@ -201,7 +245,7 @@
     actions = m;
   }
   const target = () => (dm ? null : channel?.name);
-  const react = (m, emoji) => target() && m.id != null && send('react', { channel: target(), id: m.id, emoji });
+  const react = (m, emoji) => target() && m.id != null && ((popped = `${m.id} ${emoji}`), send('react', { channel: target(), id: m.id, emoji }));
   const startEdit = (m) => {
     editing = m;
     reply = null;
@@ -424,26 +468,49 @@
 <svelte:window {ondragover} {ondrop} />
 
 <section class="chat" aria-label={dm ? `Conversation with ${dm.name}` : `#${channel?.name ?? ''}`}>
-  {#if channel?.topic}<p class="topic">{channel.topic}</p>{/if}
-  <ol class="messages" bind:this={list}>
+  {#if newSince && newAbove}
+    <div class="new-bar">
+      <button type="button" class="new-jump" onclick={jumpNew}>{newSince.n} new message{newSince.n > 1 ? 's' : ''} since {since(newSince.at)}</button>
+      <button type="button" onclick={readNew}>Mark as read</button>
+    </div>
+  {/if}
+  <ol class="messages" bind:this={list} {onscroll}>
     {#if dm}<li class="hint kept">{keptOn(dm.key)}</li>{/if}
-    {#each messages as m (m.key)}
+    {#if channel && messages.length && messages.length < HISTORY}
+      <li class="channel-start">
+        <span class="start-disc" aria-hidden="true"><Icon name="hash" /></span>
+        <h2>Welcome to #{channel.name}!</h2>
+        <p>This is the start of the #{channel.name} channel.</p>
+      </li>
+    {/if}
+    {#each rows as row (row.key)}
+      {@const m = row.m}
+      {#if !m}
+        <li class="divider" class:new-line={row.isNew}><span>{row.line}</span></li>
+      {:else if m.system}
+        <li class="notice">{m.text}</li>
+      {:else}
       {@const sticker = stickerOf(m, core.chat.stickers)}
       {@const g = gifOf(m.text)}
+      {@const who = people.get(m.name)}
       <li
         class="msg"
+        class:cont={row.cont}
+        class:arrive={m.ts > opened}
+        class:pending={m.delivery === 'pending'}
         class:mine={m.mine}
         class:mention={m.mentionsMe}
         class:beth={channel && partied.has(partyKey(m.id))}
         tabindex="-1"
         use:longpress={(el) => open(m, el)}
       >
+        {#if m.reply}<blockquote class="reply-quote"><strong>{m.reply.name}</strong>{m.reply.text}</blockquote>{/if}
+        {#if !row.cont}<Avatar class={m.reply ? 'msg-avatar replied' : 'msg-avatar'} name={m.name} pic={who?.pic} onclick={() => openCard(m.name)} />{/if}
         <div class="msg-head">
-          <span class="who">{m.name}</span>
-          <time>{timeOf(m.ts)}</time>
+          {#if who?.id != null && !ui.phone}<button type="button" class="who" {...nameOf(who.profile)} onclick={() => openCard(m.name)}>{m.name}</button>{:else}<span class="who" {...nameOf(who?.profile)}>{m.name}</span>{/if}
+          <time datetime={new Date(m.ts).toISOString()} title={new Date(m.ts).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' })}>{timeOf(m.ts)}</time>
           {#if m.pinned}<span class="tag">pinned</span>{/if}
         </div>
-        {#if m.reply}<blockquote class="quote"><b>{m.reply.name}</b> {m.reply.text}</blockquote>{/if}
         {#if m.fwd}<p class="fwd">Forwarded from {m.fwd.name}</p>{/if}
         {#if sticker}
           <Sticker {sticker} />
@@ -489,7 +556,7 @@
         {#if m.reactions.length}
           <div class="reactions">
             {#each m.reactions as r (r.emoji)}
-              <button class="chip" class:on={r.mine} title={r.who.join(', ')} onclick={() => react(m, r.emoji)}>{r.emoji} {r.who.length}</button>
+              <button class="chip reaction" class:on={r.mine} class:pop={popped === `${m.id} ${r.emoji}`} onanimationend={() => (popped = '')} aria-pressed={r.mine} title={r.who.join(', ')} onclick={() => react(m, r.emoji)}>{r.emoji} {r.who.length}</button>
             {/each}
           </div>
         {/if}
@@ -504,13 +571,28 @@
         <!-- what waits is always the end: said once, under it -->
         {#if m.waiting && m === messages.at(-1)}<p class="pending" role="status">Waiting to send</p>{/if}
         <button class="tools-toggle icon" aria-label="Message actions" onclick={(e) => open(m, e.currentTarget.closest('li'))}><Icon name="ellipsis" /></button>
+        {#if !dm && m.id != null}
+          <!-- a mouse's bar on the hovered row (today's .msg-tools); touch holds the message for the sheet -->
+          <div class="msg-tools">
+            {#each ['👍', '❤️', '😂'] as e (e)}<button type="button" aria-label={`React ${e}`} onclick={() => react(m, e)}>{e}</button>{/each}
+            <span class="tools-sep"></span>
+            <button type="button" aria-label="Reply" title="Reply" onclick={() => startReply(m)}><Icon name="reply" /></button>
+            {#if m.mine && !m.file}<button type="button" aria-label="Edit" title="Edit" onclick={() => startEdit(m)}><Icon name="pencil" /></button>{/if}
+            <button type="button" aria-label="More" title="More" onclick={(e) => open(m, e.currentTarget.closest('li'))}><Icon name="ellipsis" /></button>
+          </div>
+        {/if}
       </li>
+      {/if}
     {/each}
   </ol>
-  {#each Object.entries(uploads) as [id, u] (id)}
-    <p class="file-status" role="status">Uploading {u.name}{u.pct == null ? '…' : ` ${u.pct}%`}</p>
-  {/each}
-  <TypingLine names={channel?.typing} />
+  <div class="chat-form">
+  {#if away}
+    <button type="button" class="jump-pill" onclick={jump}><Icon name="chevron-down" /> <span>{below ? `${below} new message${below > 1 ? 's' : ''}` : 'Jump to present'}</span></button>
+  {/if}
+    {#each Object.entries(uploads) as [id, u] (id)}
+      <p class="file-status" role="status">Uploading {u.name}{u.pct == null ? '…' : ` ${u.pct}%`}</p>
+    {/each}
+    <TypingLine names={channel?.typing} />
   <form class="composer" bind:this={form} onsubmit={submit}>
     {#if sugg.length}
       <ul class="suggest" id="suggest" role="listbox" aria-label="Suggestions">
@@ -543,12 +625,6 @@
         <button type="button" class="icon" aria-label="Cancel" onclick={unreply}><Icon name="x" /></button>
       </div>
     {/if}
-    <!-- Lucide's paperclip (ISC) -->
-    <button type="button" class="clip-btn icon" title="Send a file" aria-label="Send a file" onclick={() => picker.click()}>
-      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-        ><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551" /></svg
-      >
-    </button>
     <textarea
       {onpaste}
       bind:this={box}
@@ -570,13 +646,16 @@
     <!-- after the message box: `.composer input` stays the message box -->
     <input type="file" hidden bind:this={picker} onchange={(e) => (e.target.files[0] && sendFile(e.target.files[0]), (e.target.value = ''))} />
     <!-- as today's composer: GIF is a word, Send is Lucide's send-horizontal (ISC) -->
-    <button type="button" class="clip-btn icon extras-btn" title="More" aria-label="Formatting, emoji and GIFs" aria-expanded={extras} onclick={() => (extras = !extras)}><Icon name={extras ? 'x' : 'plus'} /></button>
-    <div class="extras" class:open={extras}>
-      <button type="button" class="clip-btn icon" title="Formatting" aria-label="Formatting" aria-pressed={aa} onclick={() => (aa = !aa)}><Icon name="a-large-small" /></button>
-      <button type="button" class="clip-btn icon" title="Emoji" aria-label="Emoji" onclick={() => ((emojis = true), (extras = false))}><Icon name="smile" /></button>
-      <button type="button" class="gif-btn" title="Send a GIF" aria-label="Send a GIF" onclick={() => ((picking = true), (extras = false))}>GIF</button>
-    </div>
-    <button class="primary send" type="submit" aria-label="Send">
+    <button type="button" class="clip-btn icon" title="Formatting" aria-label="Formatting" aria-pressed={aa} onclick={() => (aa = !aa)}><Icon name="a-large-small" /></button>
+    <button type="button" class="clip-btn icon" title="Emoji" aria-label="Emoji" onclick={() => (emojis = true)}><Icon name="smile" /></button>
+    <button type="button" class="gif-btn" title="Send a GIF" aria-label="Send a GIF" onclick={() => (picking = true)}>GIF</button>
+    <!-- Lucide's paperclip (ISC) -->
+    <button type="button" class="clip-btn icon" title="Send a file" aria-label="Send a file" onclick={() => picker.click()}>
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+        ><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551" /></svg
+      >
+    </button>
+    <button class="send" type="submit" aria-label="Send">
       <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
         ><path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z" /><path
           d="M6 12h16"
@@ -584,6 +663,7 @@
       >
     </button>
   </form>
+  </div>
 </section>
 
 {#if emojis}
@@ -615,45 +695,37 @@
 {/if}
 
 <style>
-  .suggest { width: 100%; list-style: none; margin: 0; padding: 4px; background: var(--bg-2, #2b2d31); border-radius: 8px; max-height: 220px; overflow-y: auto; }
-  .suggest button { width: 100%; min-height: 40px; display: flex; gap: 8px; align-items: center; text-align: left; background: none; }
-  .suggest button.on { background: rgba(88, 101, 242, 0.25); }
-  .muted { color: var(--muted); font-size: 12px; }
-  .live { order: 9; width: 100%; max-height: 30vh; overflow: auto; padding: 4px 8px; border-left: 3px solid var(--accent); color: var(--muted); font-size: 13px; }
-  .aa { width: 100%; display: flex; flex-wrap: wrap; gap: 4px; }
-  .aa .chip[aria-pressed='true'] { border-color: var(--accent); background: rgba(88, 101, 242, 0.15); }
-  .link-ask { width: 100%; display: flex; gap: 8px; }
+  .suggest { position: absolute; left: var(--s-4); right: var(--s-4); bottom: 100%; z-index: 5; margin-bottom: 6px; max-height: min(220px, 50vh); overflow-y: auto; padding: var(--s-1); background: var(--float); border-radius: var(--r-md); box-shadow: var(--elev-2); animation: pf-rise var(--t-2) var(--ease); }
+  .suggest button { width: 100%; min-height: 40px; display: flex; gap: 10px; align-items: center; text-align: left; background: none; color: var(--text); padding: var(--s-2) 10px; border-radius: var(--r-xs); }
+  .suggest button:is(:hover, .on) { background: var(--wash-2); filter: none; }
+  .muted { color: var(--muted); font-size: var(--fs-md); }
+  .live { order: 9; width: 100%; max-height: 30vh; overflow: auto; padding: var(--s-1) var(--s-3); margin: 0 -6px 6px 0; box-shadow: inset 4px 0 var(--secondary); color: var(--muted); font-size: var(--fs-md); }
+  .aa { width: 100%; display: flex; flex-wrap: wrap; gap: 2px; padding: var(--s-1) 0 0 var(--s-1); animation: pf-rise var(--t-2) var(--ease); }
+  .aa .chip { background: none; color: var(--muted); border-radius: var(--r-sm); }
+  .aa .chip[aria-pressed='true'] { background: var(--wash-2); color: var(--text); }
+  .link-ask { width: 100%; display: flex; gap: var(--s-2); padding: var(--s-1) 0 0 var(--s-1); }
   .link-ask input { flex: 1; }
-  textarea { resize: none; line-height: 1.35; min-width: 0; }
+  textarea { resize: none; }
   textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .extras { display: contents; }
-  .extras-btn { display: none; }
-  /* by the composer's own width: a tablet's side columns leave it narrow too */
-  @container (max-width: 500px) {
-    .extras-btn { display: grid; }
-    .extras { display: none; }
-    .extras.open { display: flex; order: -1; width: 100%; gap: 8px; }
-  }
-  @container (max-width: 360px) {
-    .composer textarea { order: 1; flex-basis: 100%; }
-    .clip-btn:not(.extras .clip-btn), .send { order: 2; }
-    .send { margin-left: auto; }
-  }
-  .gif-btn { background: none; color: var(--muted); font-size: 13px; font-weight: 600; letter-spacing: 0.5px; }
-  .gif-btn:hover { color: var(--fg); }
-  .send { display: grid; place-items: center; }
-  .clip-btn { background: none; color: var(--muted); display: grid; place-items: center; }
-  .clip-btn svg, .file-get svg { width: 20px; height: 20px; }
-  .file-card { display: flex; align-items: center; gap: 8px; max-width: 440px; padding: 8px; border: 1px solid var(--line, #3f4147); border-radius: 8px; }
-  .file-card.pic-file { border: none; padding: 2px 0; }
-  .file-meta { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-  .file-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .file-size, .file-status { color: var(--muted); font-size: 12px; }
-  .file-play { background: none; color: var(--muted); display: grid; place-items: center; }
+  /* an empty box shows no Send, as today's (Enter or the keyboard's own key sends) */
+  .composer:has(textarea:placeholder-shown) .send { display: none; }
+  .composer textarea { min-width: 170px; } /* narrower than that, the buttons wrap under it */
+  /* today's .composer-btn: ghost icons inside the field */
+  .clip-btn, .gif-btn, .send { flex: none; min-width: 32px; min-height: 32px; height: 32px; margin: 6px 0; padding: 0 6px; display: grid; place-items: center; background: none; color: var(--muted); border-radius: var(--r-sm); }
+  .clip-btn:hover, .gif-btn:hover, .send:hover { color: var(--text); background: var(--line-2); filter: none; }
+  .gif-btn { color: var(--muted-2); font-size: var(--fs-sm); font-weight: 700; letter-spacing: .5px; }
+  .send { color: var(--accent-text); }
+  .clip-btn svg, .file-get svg, .send svg { width: 20px; height: 20px; }
+  @media (pointer: coarse) { .clip-btn, .gif-btn, .send { min-width: 44px; height: 44px; margin: 0; } }
+  /* today's file card */
+  .file-card { display: flex; align-items: center; gap: var(--s-3); max-width: 432px; margin-top: 4px; padding: 10px var(--s-2) 10px var(--s-3); background: var(--surface); border-radius: var(--r-md); box-shadow: var(--elev-1); }
+  .file-card.pic-file { box-shadow: none; background: none; padding: 2px 0; gap: var(--s-1); max-width: min(100%, 320px); }
+  .file-meta { display: flex; flex-direction: column; min-width: 0; flex: 1; font-size: var(--fs-sm); color: var(--muted); }
+  .file-name { font-size: var(--fs-base); font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pic-file .file-name { font-size: var(--fs-sm); }
+  .file-play, .file-get { background: none; color: var(--muted); display: grid; place-items: center; }
   video.pic { max-width: min(440px, 100%); }
-  .chip-note { align-self: flex-start; font-size: 12px; color: var(--muted); padding: 0 6px; border-radius: 10px; background: var(--bg-2, #2b2d31); }
-  .file-keep { min-height: 32px; padding: 0 12px; border-radius: 16px; background: none; color: var(--muted); border: 1px solid var(--line, #3f4147); }
-  .file-get { background: none; color: var(--muted); display: grid; place-items: center; }
-  .send svg { width: 20px; height: 20px; }
-  .kept { padding: 0 16px 8px; }
+  .chip-note { align-self: flex-start; min-height: 16px; margin-top: 2px; padding: 0 6px; border-radius: var(--r-pill); background: var(--wash-2); color: var(--muted); font-size: var(--fs-sm); font-weight: 600; line-height: 16px; }
+  .file-keep { min-height: 32px; padding: 0 var(--s-3); border-radius: var(--btn-r); background: var(--secondary); font-size: var(--fs-sm); font-weight: 600; }
+  .chat-form > .file-status { margin: 0; padding: var(--s-1) 0; color: var(--muted); font-size: var(--fs-sm); }
 </style>

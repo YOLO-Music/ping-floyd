@@ -56,6 +56,7 @@ struct Demo {
     feed: CallFeed,
     channels: Vec<String>,
     measured: Measured,
+    left: call_view::Left,
     open: Option<(MemberId, Point<Pixels>)>,
     pop: Entity<EarsPop>,
     ringing: Option<Ringing>,
@@ -113,7 +114,10 @@ impl Render for Demo {
         });
         let list = voice_list(&self.channels, &self.people, &self.feed);
         let main = match call_screen(&self.people, &self.feed) {
-            Some(s) => call_view::call_area(&s, call_view::Extras::default(), &self.measured, &on).into_any_element(),
+            Some(s) => {
+                let extras = call_view::Extras::default();
+                call_view::call_area(&s, extras, &self.measured, &mut self.left, &on).into_any_element()
+            }
             None => div()
                 .p_4()
                 .child("Out of voice: pick a voice channel.")
@@ -139,15 +143,16 @@ impl Render for Demo {
             cx.notify();
         });
         let card = ears::card_voice(&self.people, &self.feed, &bob, NOW).map(|c| {
-            div()
+            let d = div()
                 .w(px(300.))
                 .p_2()
                 .flex()
                 .flex_col()
                 .gap_2()
                 .bg(rgb(0x0031_3244))
-                .child("bob's card: the voice part")
-                .child(ears::draw_card_voice(&c, &bob, "bob", &on, window, cx))
+                .child("bob's card: the voice part");
+            let v = ears::draw_card_voice(&c, &bob, "bob", &on, window, cx);
+            d.child(v.above).children(v.ring).children(v.volume)
         });
         div()
             .size_full()
@@ -160,7 +165,7 @@ impl Render for Demo {
                     .w(px(240.))
                     .p_2()
                     .bg(rgb(0x0031_3244))
-                    .child(call_view::voice_list(&list, true, &on, None)),
+                    .child(call_view::voice_list(&list, true, true, &on, None)),
             )
             .child(div().flex_1().min_w(px(0.)).child(main))
             .children(card)
@@ -238,6 +243,7 @@ fn main() {
                 feed,
                 channels: vec!["Lounge".into(), "Studio".into(), "Late night".into()],
                 measured: Measured::default(),
+                left: call_view::Left::default(),
                 open: popover.then(|| (MemberId(2), point(px(760.), px(140.)))),
                 pop,
                 ringing,

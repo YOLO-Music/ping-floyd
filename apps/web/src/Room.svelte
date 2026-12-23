@@ -1,6 +1,5 @@
 <script>
   import Rename from './ui/Rename.svelte';
-  import { baby } from './effects.svelte.js';
   import Question from './ui/Question.svelte';
   // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
@@ -14,8 +13,6 @@
   import Inbox from './Inbox.svelte';
   import { draftOf, renameDraft } from './drafts.svelte.js';
   import Voice from './Voice.svelte';
-  import { colorOf } from './pkg/pf_wasm.js';
-  import { onColor } from './appearance.js';
   import People from './People.svelte';
   import Sheet from './ui/Sheet.svelte';
   import Mixer from './Mixer.svelte';
@@ -36,6 +33,8 @@
   import Invited from './Invited.svelte';
   import SongTree from './SongTree.svelte';
   import RoomFace from './RoomFace.svelte';
+  import Avatar from './Avatar.svelte';
+  import { badgeOf, nameOf } from './me.js';
   import VoiceList from './VoiceList.svelte';
   import ShareStage from './ShareStage.svelte';
   import Icon from './Icon.svelte';
@@ -329,7 +328,7 @@
         {#each channels as c (c.name)}
           <li>
             {#if renaming && !renaming.voice && renaming.name === c.name}{@render field(false, c.name)}{:else}<button class="chan" class:here={!onCall && !inSong && ui.view.kind === 'channel' && ui.view.name === c.name} class:unread={c.unread > 0 && !muted(c.name)} class:muted={muted(c.name)} use:longpress={() => self?.admin && (channelMenu = c.name)} onclick={() => pickChannel(c.name)}>
-              # {c.name}{#if draftOf(c.name)}<span class="draft-mark" title="You have an unsent draft here">✎</span>{/if}{#if c.mentions}<span class="badge">{c.mentions}</span>{/if}
+              <Icon name="hash" /><span class="sr-only">{'# '}</span>{c.name}{#if draftOf(c.name)}<span class="draft-mark" title="You have an unsent draft here">✎</span>{/if}{#if c.mentions}<span class="badge">{c.mentions}</span>{/if}
             </button>{/if}
           </li>
         {/each}
@@ -351,8 +350,8 @@
       {#if side}{@render voiceBar(true)}{/if}
       {#if !ui.phone && self}
         <div class="me-row" class:alone={!side} role="group" aria-label="You">
-          <span class="avatar" {@attach baby(self.name)} style:background={colorOf(self.name, self.profile?.color)} style:color={onColor(colorOf(self.name, self.profile?.color))}>{self.name.slice(0, 1).toUpperCase()}</span>
-          <span class="me-name">{self.name}</span>
+          <Avatar name={self.name} pic={self.pic} presence={badgeOf(self.presence)} />
+          <span class="me-name" {...nameOf(self.profile)}>{self.name}</span>
           {#if side}
             <button class="icon" aria-pressed={self.muted} aria-label={self.muted ? 'Unmute' : 'Mute'} onclick={() => mic(!self.muted, self.deafened)}><Icon name={self.muted ? 'mic-off' : 'mic'} /></button>
             <button class="icon" aria-pressed={self.deafened} aria-label={self.deafened ? 'Undeafen' : 'Deafen'} onclick={() => mic(self.muted, !self.deafened)}><Icon name={self.deafened ? 'headphone-off' : 'headphones'} /></button>
@@ -373,7 +372,14 @@
       {#if core.room.babytalk && !inbox && !inSong && !calling}<span class="baby-chip" title="Baby talk is on: new messages come out as baby talk">🍼{ui.phone ? '' : ' Baby talk'}</span>{/if}
       {#if calling && here}<span class="connected">Voice connected</span>{/if}
       {#if core.room.phase.kind === 'reconnecting'}<span class="pill" role="status">Reconnecting…</span>{/if}
+      <span class="spring topic">{!calling && !inSong && !inbox && (!ui.phone || ui.tab === 'chat') ? (channels.find((c) => c.name === ui.view.name)?.topic ?? '') : ''}</span>
       {#if !inSong && !(inbox && !calling) && (!ui.phone || ui.tab === 'chat')}
+        {#if !ui.phone}
+          <button class="icon" aria-label="Pinned messages" title="Pinned messages" onclick={showPins}><Icon name="pin" /></button>
+          <button class="icon" aria-label="Mentions" title="Mentions" onclick={() => (more = 'mentions')}><Icon name="at-sign" /></button>
+          <button class="icon" aria-label="Saved messages" title="Saved messages" onclick={() => (more = 'saved')}><Icon name="bookmark" /></button>
+          <button class="icon" aria-label="Notifications" title="Notifications" onclick={() => (more = 'notify')}><Icon name="bell" /></button>
+        {/if}
         <button class="icon" aria-label="Search" onclick={() => (searching = true)}><Icon name="search" /></button>
         <button class="icon" aria-label="More" onclick={() => (more = 'menu')}><Icon name="ellipsis" /></button>
       {/if}
@@ -401,7 +407,7 @@
       <nav class="tabs" aria-label="Sections">
         {#each tabs as [id, label] (id)}
           <button class="tab" class:dot={(id === 'chat' && news) || (id === 'jams' && core.jam.songs.some((s) => s.news))} class:live={id === 'voice' && here} aria-current={ui.tab === id ? 'page' : undefined} onclick={() => (ui.tab = id)}
-            >{label}</button
+            ><Icon name={{ chat: 'message-circle', voice: 'volume-2', jams: 'music', people: 'users' }[id]} /><span>{label}</span></button
           >
         {/each}
       </nav>

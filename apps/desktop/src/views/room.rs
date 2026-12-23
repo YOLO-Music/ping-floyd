@@ -6,6 +6,8 @@ use gpui::{
 };
 
 use super::{Shell, pal};
+use crate::widgets::motion::T_2;
+use crate::widgets::{Enter, Motion as _, tokens as t};
 
 impl Shell {
     pub(super) fn render_room(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -13,43 +15,37 @@ impl Shell {
         let open = self.chat.channels.get(self.channel);
         let title = open.map_or(String::new(), |c| c.name.clone());
         let topic = open.map_or(String::new(), |c| c.topic.clone());
+        // today's `.chat-head`: "# name" as text, the topic, the tools; one row at any zoom
         let header = div()
             .flex()
             .flex_none()
             .items_center()
-            .gap_2()
-            .px_4()
-            .min_h(gpui::rems(48. / 16.))
-            .border_b_1()
-            .border_color(rgb(p.deep))
-            .child(crate::widgets::icon("hash", 22., rgb(p.muted)))
-            // one line: a narrow window shortens the name and the topic (wrapped buttons drew over the messages)
+            .gap(gpui::rems(2. / 16.))
+            .pr_2()
+            .min_h(gpui::rems(46. / 16.))
+            .bg(rgb(p.bg))
+            .shadow(t::hair())
             .child(
                 div()
                     .min_w(px(0.))
                     .truncate()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child(title),
+                    .px_4()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.header()))
+                    .child(format!("# {title}")),
             )
             .child(
                 div()
                     .id("topic")
                     .flex_1()
                     .min_w(px(0.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
+                    .truncate()
+                    .pr_2()
+                    .text_size(gpui::rems(13. / 16.))
                     .text_color(rgb(p.muted))
                     .aria_label(SharedString::from(format!("Topic: {topic}")))
                     .child(topic),
             )
-            .child(
-                super::frame::icon_btn("pins-btn", "pin", "Pinned messages", None)
-                    .on_click(cx.listener(|s, _, w, cx| s.pins_dialog(w, cx))),
-            )
-            .children(self.room.schedule.known.then(|| {
-                super::frame::icon_btn("events-btn", "calendar-days", "Scheduled jams", None)
-                    .on_click(cx.listener(|s, _, w, cx| s.events_dialog(w, cx)))
-            }))
             .child(self.render_header_tools(cx));
         let messages = self.render_messages(cx);
         let mut chat = div()
@@ -68,15 +64,39 @@ impl Shell {
         self.read_dm_if_seen(window);
         self.events_if_wanted(window, cx);
         let main = self.main_column(chat, window, cx);
-        let narrow = window.viewport_size().width < window.rem_size() * 64.;
-        let sidebar = self.render_sidebar(window, narrow, cx);
-        let sidebar = if narrow { sidebar.w(gpui::rems(12.)) } else { sidebar };
+        // today's phone breakpoint: the people list goes under 700 px of zoomed window, and never shows in the call
+        let narrow = window.viewport_size().width < window.rem_size() * (700. / 16.);
+        let sidebar = self.render_sidebar(window, cx);
         // the jam room keeps the width for the timeline (#1147)
-        // under ~64 rems the chat would be squeezed: the people list waits for a wider window
-        let members = (!narrow && (self.pane != super::Pane::Jam || self.jam_window.is_some()))
+        let members = (!narrow && !self.call_shown() && (self.pane != super::Pane::Jam || self.jam_window.is_some()))
             .then(|| self.render_member_column(cx));
         let keys = cx.listener(|s, e, _, cx| s.notify_key(e, cx));
-        let card = self.render_people_overlays(window, cx);
+        // today's `.reconnecting`: a pill over the top of the window, dropping in
+        let joined = self.room.phase == pf_core::Phase::Joined;
+        let reconnecting = (!joined).then(|| {
+            div()
+                .absolute()
+                .top(t::S_2)
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("reconnecting")
+                        .px(t::S_4)
+                        .py(t::u(6.))
+                        .rounded_full()
+                        .bg(rgb(p.raised))
+                        .shadow(t::elev_2())
+                        .text_size(t::FS_MD)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .role(gpui::Role::Status)
+                        .aria_label("Reconnecting…")
+                        .child("Reconnecting…")
+                        .enter(Enter::DROP, T_2),
+                )
+        });
         div()
             .size_full()
             .relative()
@@ -86,7 +106,7 @@ impl Shell {
             .child(sidebar)
             .child(div().flex_1().min_w(px(0.)).h_full().child(main))
             .children(members)
-            .children(card)
+            .children(reconnecting)
     }
 
     /// What the middle column shows: the chat, a DM, the call or the jam room. The message box draws the riff bar;

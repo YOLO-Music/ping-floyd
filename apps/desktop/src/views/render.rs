@@ -94,7 +94,10 @@ impl Render for Shell {
                 }
             }
         }
-        let settings = self.settings_ui.is_some().then(|| self.render_settings(cx));
+        let settings = match self.settings_ui {
+            Some(_) => Some(self.render_settings(false, cx)),
+            None => self.render_left_settings(cx),
+        };
         let confirm = (!self.confirm_in_song())
             .then(|| self.render_confirm(window, cx))
             .flatten();
@@ -129,8 +132,13 @@ impl Render for Shell {
             .flatten();
         // over the dialogs, under a question and a notice
         let effects = self.render_effects(window, cx);
+        // the person card dims everything, its ⋯ menu (an overlay) over it
+        let card = (in_room && !self.adding)
+            .then(|| self.render_people_overlays(window, cx))
+            .flatten();
         let (dx, dy) = self.notify_ui.fx.shaken();
         let root = Self::on_shortcut_actions(root, cx)
+            .children(card)
             .children(share)
             .children(pill)
             .children(settings)

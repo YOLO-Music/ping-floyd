@@ -18,9 +18,10 @@ use crate::palette::pal;
 use crate::views::call_model::CallAction;
 use crate::views::call_view::{GREEN, OnAction, TILE};
 use crate::widgets::a11y::{FocusRule, focus_ring};
-use crate::widgets::button::{quiet, small};
+use crate::widgets::button::{icon_btn, quiet, small};
 use crate::widgets::lamp::lamp;
-use crate::widgets::{Slider, slider_capped};
+use crate::widgets::tooltip::tip;
+use crate::widgets::{Slider, icon, slider_capped};
 use pf_core::people::ink_on;
 
 /// A volume fader's range: −∞ to 0 dB in 0.5 dB steps (no boost, as today).
@@ -38,23 +39,19 @@ fn pressed(
     focus_ring(el).on_click(move |_, w, cx| run(w, cx))
 }
 
-/// One fader row: its title, its mute lamp, the fader with its dB, and under it the live level of what they send.
-#[allow(clippy::too_many_arguments)] // the row's data, plus GPUI's window and app the fader needs
-pub fn fader_row(
-    key: &str,
+/// A friend's volume fader (their voice or their instrument, only for you).
+fn fader(
+    id: SharedString,
     f: &FaderVm,
-    name: &str,
+    name: String,
     ears: Ears,
-    level_db: Option<f32>,
     on: &OnAction,
     window: &mut Window,
     cx: &mut App,
-) -> gpui::Div {
-    let id = SharedString::from(format!("{key}-{:?}", f.track));
-    let (track, name) = (f.track, name.to_string());
-    let (a, b, n2) = (on.clone(), on.clone(), name.clone());
-    let fader = slider_capped(
-        id.clone(),
+) -> gpui::Stateful<gpui::Div> {
+    let (track, a) = (f.track, on.clone());
+    slider_capped(
+        id,
         &f.label,
         f64::from(f.db),
         VOLUME,
@@ -72,7 +69,24 @@ pub fn fader_row(
         cx,
         pal().accent,
     )
-    .w_full();
+}
+
+/// One fader row: its title, its mute lamp, the fader with its dB, and under it the live level of what they send.
+#[allow(clippy::too_many_arguments)] // the row's data, plus GPUI's window and app the fader needs
+pub fn fader_row(
+    key: &str,
+    f: &FaderVm,
+    name: &str,
+    ears: Ears,
+    level_db: Option<f32>,
+    on: &OnAction,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Div {
+    let id = SharedString::from(format!("{key}-{:?}", f.track));
+    let (track, name) = (f.track, name.to_string());
+    let (b, n2) = (on.clone(), name.clone());
+    let fader = fader(id.clone(), f, name, ears, on, window, cx).w_full();
     let mute = lamp(
         SharedString::from(format!("{id}-mute")),
         // the name holds the words it shows (WCAG 2.5.3)
@@ -205,7 +219,9 @@ fn ears_popover(
     let mut body = popover("ears-pop", format!("{}: volume, mute", vm.name), move |w, cx| {
         close(CallAction::CloseEars, w, cx);
     })
-    .child(div().h(gpui::rems(6. / 16.)).bg(rgb(vm.color)))
+    // today's `.ears-pop`: 320 px with the person's colour along its top
+    .w(gpui::rems(320. / 16.))
+    .child(div().h(gpui::rems(3. / 16.)).bg(rgb(vm.color)))
     .child(
         div()
             .p_2()
@@ -214,7 +230,10 @@ fn ears_popover(
             .gap_2()
             .child(
                 div()
-                    .size(gpui::rems(28. / 16.))
+                    .flex_none()
+                    .size(gpui::rems(32. / 16.))
+                    .text_size(gpui::rems(14. / 16.))
+                    .font_weight(gpui::FontWeight::BOLD)
                     .rounded_full()
                     .flex()
                     .items_center()
@@ -299,8 +318,14 @@ impl Render for EarsPop {
     }
 }
 
-/// The voice part of a friend's person card: delay, its 2-minute graph and the jam tip, Volume with its Mute for me
-/// (both while they are in voice), and Ring.
+/// The voice part of a friend's person card, laid out as today's: the delay, its 2-minute graph and the jam tip over the
+/// actions; Ring and their voice's volume (both while they are in voice) among them.
+pub struct CardVoice {
+    pub above: gpui::Div,
+    pub ring: Option<gpui::AnyElement>,
+    pub volume: Option<gpui::AnyElement>,
+}
+
 pub fn card_voice(
     vm: &CardVoiceVm,
     id: &MemberId,
@@ -308,31 +333,67 @@ pub fn card_voice(
     on: &OnAction,
     window: &mut Window,
     cx: &mut App,
-) -> gpui::Div {
-    let mut out = div().flex().flex_col().gap_2();
+) -> CardVoice {
+    let mut above = div().flex().flex_col().gap_2();
     if let Some(d) = &vm.delay {
-        out = out.child(div().text_color(rgb(pal().muted)).child(d.clone()));
+        above = above.child(div().text_color(rgb(pal().muted)).child(d.clone()));
     }
     if let Some(g) = &vm.graph {
-        out = out.child(graph("card", g, 56.0, window, cx));
+        above = above.child(graph("card", g, 56.0, window, cx));
     }
     if vm.jam_tip {
-        out = out.child(div().text_xs().text_color(rgb(pal().muted)).child(JAM_TIP));
+        above = above.child(div().text_xs().text_color(rgb(pal().muted)).child(JAM_TIP));
     }
-    let mut row = div().flex().flex_col().gap_2();
-    if let Some(f) = &vm.volume {
-        row = row.child(fader_row("card", f, name, vm.ears, None, on, window, cx));
-    }
-    if vm.ring && vm.ringing {
+    let ring = vm.ring.then(|| {
+        let says = if vm.ringing {
+            format!("Ringing {name}")
+        } else {
+            format!("Ring {name} into voice")
+        };
+        let button = icon_btn("card-ring", "phone", says.clone(), None)
+            .bg(rgb(pal().secondary))
+            .tooltip(tip(says));
         // not pressed again while it rings
-        let ringing = quiet("card-ring", "Ringing…").aria_label(format!("Ringing {name}"));
-        row = row.child(ringing.aria_disabled(true).opacity(0.5));
-    } else if vm.ring {
-        let (id, r) = (id.clone(), on.clone());
-        row = row.child(pressed(
-            quiet("card-ring", "Ring into voice").aria_label(format!("Ring {name} into voice")),
-            move |w, cx| r(CallAction::Ring(id.clone()), w, cx),
-        ));
-    }
-    out.child(row)
+        if vm.ringing {
+            button.aria_disabled(true).opacity(0.5).into_any_element()
+        } else {
+            let (id, r) = (id.clone(), on.clone());
+            pressed(button, move |w, cx| r(CallAction::Ring(id.clone()), w, cx)).into_any_element()
+        }
+    });
+    let volume = vm.volume.as_ref().map(|f| {
+        let glyph = if f.muted { "volume-x" } else { "volume-2" };
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .items_center()
+            .gap_1()
+            .opacity(if f.off { 0.45 } else { 1.0 })
+            .child(icon(glyph, 16., rgb(pal().text_2)))
+            .child(
+                div().flex_1().min_w(px(0.)).child(
+                    fader(
+                        SharedString::from(format!("card-{:?}", f.track)),
+                        f,
+                        name.to_string(),
+                        vm.ears,
+                        on,
+                        window,
+                        cx,
+                    )
+                    .w_full()
+                    .min_w(px(0.)),
+                ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(gpui::rems(12. / 16.))
+                    .text_color(rgb(pal().text_2))
+                    .child(f.value.clone()),
+            )
+            .into_any_element()
+    });
+    CardVoice { above, ring, volume }
 }
