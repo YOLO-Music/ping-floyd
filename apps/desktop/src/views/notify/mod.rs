@@ -622,6 +622,7 @@ impl Shell {
         }
         controls = controls.child(
             icon_btn("msg-sound-play", "play", "Play the message sound", None)
+                .bg(rgb(pal().secondary)) // today's .btn-secondary
                 .on_click(cx.listener(|s, _, _, _| s.message_sound())),
         );
         div()

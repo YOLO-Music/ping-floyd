@@ -21,7 +21,7 @@ impl Shell {
             Theme::System,
         ];
         // today's `repeat(auto-fill, minmax(124px, 1fr))`: the cards grow, and the margin (not a row gap) spaces the rows
-        let mut gallery = div().flex().flex_wrap().gap_x(t::S_3).pt(t::S_2);
+        let mut gallery = div().flex().flex_wrap().gap_x(t::S_3).mb(-t::S_3); // the cards' margin is the gap
         let themes_len = themes.len();
         for (i, theme) in themes.into_iter().enumerate() {
             let on = self.prefs.theme() == theme;
@@ -78,7 +78,7 @@ impl Shell {
             });
         }
         // empty places, so a part-filled last row keeps the columns' width
-        gallery = gallery.children((1..themes_len).map(|_| div().flex_1().min_w(t::u(124.))));
+        gallery = gallery.children((1..themes_len).map(|_| div().flex_1().min_w(t::u(124.)).px(t::u(6.))));
         // the theme's own accent first, then the presets
         let own = Palette::of(self.prefs.theme().resolve(true)).accent;
         let picked = self.prefs.accent_rgb();
@@ -102,7 +102,7 @@ impl Shell {
                 s
             }
         };
-        let mut swatches = div().flex().flex_wrap().gap(t::S_2).py(t::S_2).px(t::u(4.)).child(
+        let mut swatches = div().flex().flex_wrap().gap(t::S_2).child(
             swatch("accent-default".into(), "Theme default", picked.is_none(), own)
                 .on_click(click(this, |s, cx| s.set_prefs(|p| p.accent = None, cx))),
         );
@@ -145,7 +145,7 @@ impl Shell {
             .gap_3()
             .child(
                 card("Appearance")
-                    .child(super::spot("Theme", div().flex().flex_col().gap_2()
+                    .child(super::spot("Theme", div().flex().flex_col().gap(t::u(6.)).py(t::S_2)
                         .child(named_info(
                         "Theme",
                         "Applies at once, on every device you sign in on",
@@ -154,7 +154,7 @@ impl Shell {
                     ))
                         .child(gallery)
                     ))
-                    .child(super::spot("Accent colour", div().flex().flex_col().gap_2()
+                    .child(super::spot("Accent colour", div().flex().flex_col().gap(t::u(6.)).py(t::S_2)
                         .child(named_info(
                         "Accent colour",
                         "Buttons, links and focus rings",
@@ -273,7 +273,19 @@ impl Shell {
             .items_center()
             .gap_2()
             .py(t::S_2)
-            .child(div().flex_1().text_size(t::FS_MD).child(self.version_text()))
+            .child(
+                // today's "Ping Floyd" and its small `.version`
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_baseline()
+                    .gap(t::S_1)
+                    .child("Ping Floyd")
+                    .child(div().text_size(t::FS_XS).text_color(rgb(pal().muted)).child(format!(
+                        "v{}",
+                        self.updater.version().as_deref().unwrap_or(env!("CARGO_PKG_VERSION"))
+                    ))),
+            )
             .child(updates)
             .child(whats_new);
         c.insert(0, super::spot("Version", version).into_any_element());
@@ -449,14 +461,31 @@ impl Shell {
             .into_any_element(),
             super::spot(
                 "Status",
-                row(
-                    "Status",
-                    "Online, Idle, Do Not Disturb or Invisible, and a custom status",
-                    quiet("us-status", "Set status").on_click(click_in(this, |s, w, cx| {
-                        s.leave_settings(w, cx);
-                        s.status_menu_at_me(w, cx);
-                    })),
-                ),
+                // today's #us-status takes half the row
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_x(t::S_3)
+                    .py(t::S_2)
+                    .child(
+                        plain(
+                            "Status",
+                            "Online, Idle, Do Not Disturb or Invisible, and a custom status",
+                        )
+                        .min_w(px(0.)),
+                    )
+                    .child(
+                        quiet("us-status", "Set status")
+                            .flex_1()
+                            .flex_basis(px(0.))
+                            .py(t::u(6.))
+                            .px(t::S_2)
+                            .justify_center()
+                            .on_click(click_in(this, |s, w, cx| {
+                                s.leave_settings(w, cx);
+                                s.status_menu_at_me(w, cx);
+                            })),
+                    ),
             )
             .into_any_element(),
             super::spot(

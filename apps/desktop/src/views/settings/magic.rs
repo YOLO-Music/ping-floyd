@@ -1,9 +1,11 @@
 //! A room's own magic word, added or edited (today's `#magic-dialog`, admin.ts `editMagic`): the word, a style from
 //! live tiles, one to three emoji and a sound.
+use std::time::Duration;
+
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Toggled, Window, div,
-    prelude::FluentBuilder as _, rgb, rgba,
+    Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _,
+    Styled as _, Toggled, Window, div, prelude::FluentBuilder as _, px, rgb, rgba,
 };
 use pf_proto::{AdminReq, MagicChange, MagicOp, MagicWord};
 use pf_relay::rules::text::{MAGIC_SOUNDS, MAGIC_STYLES};
@@ -13,6 +15,7 @@ use super::super::effects::RoomFx;
 use super::super::{Shell, button, pal, quiet};
 use super::{beside, beside_picker, named};
 use crate::widgets::a11y::focus_ring;
+use crate::widgets::motion::{held_loop, mix};
 use crate::widgets::picker::{Choice, Content, Face, Picked, Picker, Section};
 use crate::widgets::tokens as t;
 use crate::widgets::{TextInput, icon};
@@ -112,6 +115,27 @@ impl MagicEditor {
     }
 }
 
+/// Today's `.mw-mini-shake`: the Shake tile's picture jiggles (`mw-jiggle`, .45 s, eased between its stops).
+fn jiggling(d: gpui::Div) -> AnyElement {
+    const LOOP: Duration = Duration::from_millis(450);
+    d.with_animation("magic-jiggle", Animation::new(LOOP).repeat(), |d, x| {
+        let (x, y) = jiggle(held_loop(x, LOOP));
+        d.left(px(x)).top(px(y))
+    })
+    .into_any_element()
+}
+
+/// Where the jiggle has it at `t` of its loop.
+fn jiggle(t: f32) -> (f32, f32) {
+    const AT: [(f32, f32); 5] = [(0., 0.), (-2., 1.), (2., -1.), (-1., -1.), (0., 0.)];
+    let s = t.clamp(0., 1.) * 4.;
+    let i = (s as usize).min(3);
+    let f = s - i as f32;
+    let f = f * f * (3. - 2. * f);
+    let ((ax, ay), (bx, by)) = (AT[i], AT[i + 1]);
+    (ax + (bx - ax) * f, ay + (by - ay) * f)
+}
+
 /// What a custom word says under it (`magicSays`).
 pub(super) fn magic_says_custom(c: &MagicWord) -> String {
     let style = MAGIC_STYLES
@@ -179,9 +203,12 @@ impl Shell {
                     .h(t::u(32.))
                     .py_0()
                     .px(t::S_2)
+                    // today's `.ui-chip`: a pill, its colour a fifth over the dialog's
+                    .rounded_full()
+                    .bg(mix(rgb(pal().panel).into(), rgb(pal().text_2).into(), 0.2))
                     .text_size(t::FS_LG)
                     .child(div().mr(t::S_1).child(emoji.clone()))
-                    .child(icon("x", 12., rgb(pal().on_accent)))
+                    .child(icon("x", 12., rgb(pal().muted)))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if let Some(e) = &mut s.magic_editor
                             && i < e.emoji.len()
@@ -310,8 +337,14 @@ impl Shell {
                             .rounded(t::R_SM)
                             .bg(rgb(p.deep))
                             .map(|d| match live {
-                                Some(fx) => d.child(fx),
-                                None => d.flex().items_center().justify_center().child(emoji.concat()),
+                                Some(fx) if id == "shake" => jiggling(d.child(fx)),
+                                Some(fx) => d.child(fx).into_any_element(),
+                                None => d
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(emoji.concat())
+                                    .into_any_element(),
                             }),
                     )
                     .child(
@@ -427,6 +460,8 @@ mod tests {
         };
         assert_eq!(super::magic_says_custom(&word), "Float · Pop sound");
         assert_eq!(super::spelled("  Blue   Cow "), "blue cow");
+        assert_eq!(super::jiggle(0.25), (-2., 1.));
+        assert_eq!(super::jiggle(1.), (0., 0.));
         assert_eq!(super::arrowed(0, "left", 8), Some(7));
         assert_eq!(super::arrowed(7, "down", 8), Some(0));
         assert_eq!(super::arrowed(3, "tab", 8), None);

@@ -645,7 +645,7 @@ impl Shell {
                         div()
                             .text_size(t::FS_XL)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Keyboard shortcuts"),
+                            .child(crate::widgets::lettering::spaced("Keyboard shortcuts", -0.01)),
                     )
                     .child(close),
             );

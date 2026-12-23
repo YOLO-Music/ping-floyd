@@ -660,7 +660,8 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), rgb(crate::palette::current().muted).into())
+            // Chrome's own placeholder grey: today's fields set none
+            (input.placeholder.clone(), rgb(0x75_75_75).into())
         } else {
             (
                 if input.secret {
