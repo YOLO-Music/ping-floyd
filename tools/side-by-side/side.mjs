@@ -10,6 +10,7 @@
 // A case may give the server more vars: `vars: ['KLIPY_API_KEY:test', 'KLIPY_API:http://127.0.0.1:…/v2']` (a fake it starts itself).
 // Every today-<name>.png has a today-<name>.json: where each text, icon and picture is, for measure.py.
 // Motion: page.frames(name, [0, 80], act) and, after the step that starts it, {"do":"frames","path":"SHOT/<name>","at":[0,80]}.
+// before: { today(page, sleep), next: [steps] } looks at the join screen first, before anyone types in it.
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -175,6 +176,7 @@ await page.run(`localStorage.signinHinted = '1'; localStorage.name = 'Alex'; ${t
 await cdp('Page.reload');
 await sleep(500);
 await page.until(`return document.readyState === 'complete' && !!$('#connect-form')`);
+if (scene.before?.today) await scene.before.today(page, sleep);
 await page.run(`$('#name').value = 'Alex'; $('#address').value = '${room}'; $('#password').value = 'pw-side'; $('#connect-form').requestSubmit();`);
 await page.until(`return $$('#messages li[data-id]').length > 0`);
 await sleep(700);
@@ -191,7 +193,9 @@ fs.mkdirSync(data, { recursive: true });
 fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ theme, zoom, signin_hint_off: true }));
 if (scene.saved) fs.writeFileSync(path.join(data, 'rooms.json'), JSON.stringify(scene.saved));
 const steps = JSON.stringify([
-  { do: 'tap', label: 'Your name', for: 15000 }, { do: 'type', text: 'Alex' },
+  { do: 'wait', label: 'Your name', for: 15000 },
+  ...(scene.before?.next ?? []),
+  { do: 'tap', label: 'Your name' }, { do: 'type', text: 'Alex' },
   { do: 'tap', label: 'Room' }, { do: 'key', key: win ? 'ctrl-a' : 'cmd-a' }, { do: 'type', text: room },
   { do: 'tap', label: 'Room password' }, { do: 'key', key: win ? 'ctrl-a' : 'cmd-a' }, { do: 'type', text: 'pw-side' }, { do: 'key', key: 'enter' },
   { do: 'wait', label: 'Messages', for: 15000 }, { do: 'wait', label: 'Messages', at: 4500 },

@@ -1,6 +1,6 @@
 //! What the chat's own effects look like at a time: the party's confetti and banner, baby talk's banner, rain and
 //! pacifier, and chocolate milk's glass and splats (style.css `.beth`, `.baby`, `.choco`).
-use super::{Art, Draw, EASE, EASE_IN, EASE_IN_OUT, EASE_OUT, Ease, Kind, Layer, View};
+use super::{Art, Draw, EASE, EASE_IN, EASE_IN_OUT, EASE_OUT, Ease, Kind, Layer, View, WIDE};
 use super::{alternate, art, hsl, kf, rgba_of, solid, turn};
 
 /// An 8 by 14 confetti piece (corners rounded by 2) centred at `c`, turned.
@@ -32,8 +32,9 @@ pub(super) fn fall(layer: &Layer, t: f32, v: &View, out: &mut Vec<Draw>) {
         let (x, rot) = (b.x * v.w + b.dx * k, b.r * k);
         match layer.kind {
             Kind::Baby(_) => {
-                let y = -40.0 + 14.0 + (v.h + 32.0) * k;
-                out.push(art(Art::Emoji(b.p.clone()), x + 14.0, y, 28.0, rot, 1.0));
+                // in the middle of a line 1.4 em high
+                let y = -40.0 + 19.6 + (v.h + 32.0) * k;
+                out.push(art(Art::Emoji(b.p.clone()), x + WIDE * 14.0, y, 28.0, rot, 1.0));
             }
             Kind::Party => {
                 let colors = [0xe4_0303, 0xff_8c00, 0xff_ed00, 0x00_8026, 0x00_4dff, 0x75_0787];

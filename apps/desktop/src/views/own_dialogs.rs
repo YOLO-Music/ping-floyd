@@ -10,7 +10,7 @@ use pf_proto::{Ms, Presence};
 use super::Shell;
 use super::people::{NAME_COLORS_LIGHT, avatar, next_midnight, now_ms, styled_name};
 use super::profile::{ST_DND, ST_IDLE, ST_INVISIBLE, ST_ONLINE};
-use super::settings::{beside_picker, card, named, ruled};
+use super::settings::{beside_picker, dialog_card, named, ruled};
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::{face_btn, link};
@@ -516,7 +516,7 @@ impl Shell {
             .min_h(t::u(76.))
             .text_size(t::FS_SM)
             .child(self.people_ui.about.clone());
-        let everyone = card("Everyone sees")
+        let everyone = dialog_card("Everyone sees")
             .child(head)
             .child(div().child(field_name("Name color")).child(swatches))
             .child(
@@ -532,7 +532,8 @@ impl Shell {
                     .text_color(rgb(pal().muted))
                     .child("Everyone in the room sees these."),
             );
-        let you = card("Only for you").child(div().child(field_name("Chat font")).child(self.font_field(true, cx)));
+        let you =
+            dialog_card("Only for you").child(div().child(field_name("Chat font")).child(self.font_field(true, cx)));
         div()
             .flex()
             .flex_col()

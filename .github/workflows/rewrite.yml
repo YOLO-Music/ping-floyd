@@ -301,6 +301,17 @@ jobs:
         run: |
           node tools/side-by-side/side.mjs --out pictures/room
           node tools/side-by-side/side.mjs tools/side-by-side/baby.mjs --out pictures/baby
+      - name: magic words sent in the room, chat, settings
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          APP: ${{ github.workspace }}/target/release/pf-desktop.exe
+        run: |
+          bad=0
+          for c in magic chat-text chat-cards chat-people settings-user settings-magic; do
+            node tools/side-by-side/side.mjs tools/side-by-side/$c.mjs --out pictures/$c || bad=1
+          done
+          exit $bad
       - name: selected text, the box, a ring and a field, dark and light
         if: ${{ !cancelled() }}
         shell: bash

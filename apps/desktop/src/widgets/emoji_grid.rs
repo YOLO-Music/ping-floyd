@@ -4,8 +4,8 @@ use super::tokens as t;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Entity, FocusHandle, InteractiveElement as _, IntoElement as _, ListAlignment, ListState,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, list,
+    AnyElement, App, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement as _, ListAlignment,
+    ListState, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, list,
     prelude::FluentBuilder as _, px, rgb,
 };
 use pf_core::chat::emoji::{self, Emoji};
@@ -13,8 +13,9 @@ use pf_core::chat::emoji::{self, Emoji};
 use super::a11y::focus_ring;
 use crate::palette::current as pal;
 
-/// Cells in a row: what today's `auto-fill minmax(40px, 1fr)` makes of its 420 px dialog.
-const COLS: usize = 9;
+/// Today's `.emoji-grid` in its 420 px dialog, less the padding: `auto-fill minmax(40px, 1fr)` over this less the
+/// scrollbar, so 8 cells a row beside a classic Mac one and 9 otherwise.
+const WIDE: f32 = 372.;
 /// A row of cells and a group's heading, CSS px.
 const ROW: f32 = 40.;
 const HEAD: f32 = 28.;
@@ -38,12 +39,12 @@ pub struct EmojiGrid<'a> {
 #[derive(Debug)]
 enum Line {
     Head(String),
-    /// The first one's place in the list, then up to [`COLS`].
+    /// The first one's place in the list, then up to a row's worth.
     Cells(usize, Vec<Emoji>),
 }
 
 /// Every emoji under its group's heading, or a search's finds with none.
-fn lines(search: &str, room: &[Emoji]) -> Vec<Line> {
+fn lines(search: &str, room: &[Emoji], cols: usize) -> Vec<Line> {
     let q = emoji::query_of(search);
     let found: Vec<&Emoji> = if q.is_empty() {
         room.iter().chain(emoji::all()).collect()
@@ -56,7 +57,7 @@ fn lines(search: &str, room: &[Emoji]) -> Vec<Line> {
         if q.is_empty() {
             out.push(Line::Head(group[0].group.clone()));
         }
-        for row in group.chunks(COLS) {
+        for row in group.chunks(cols) {
             out.push(Line::Cells(at, row.iter().map(|e| (*e).clone()).collect()));
             at += row.len();
         }
@@ -78,7 +79,7 @@ fn step(lines: &[Line], i: usize, key: &str) -> Option<(usize, usize)> {
     let col = i - rows[r].1;
     let (r, col) = match key {
         "left" if col > 0 => (r, col - 1),
-        "left" => (r.checked_sub(1)?, COLS),
+        "left" => (r.checked_sub(1)?, usize::MAX),
         "right" if col + 1 < rows[r].2 => (r, col + 1),
         "right" => (r + 1, 0),
         "up" => (r.checked_sub(1)?, col),
@@ -91,7 +92,7 @@ fn step(lines: &[Line], i: usize, key: &str) -> Option<(usize, usize)> {
 
 /// The list as last built, and what it was built from.
 struct Built {
-    from: Option<(String, Vec<Emoji>)>,
+    from: Option<(String, Vec<Emoji>, usize)>,
     lines: Rc<Vec<Line>>,
     /// One handle a line, never focused itself: the list goes on drawing a line that holds the focus after it is
     /// scrolled away, so the focused cell stays and Escape and the arrows still reach it.
@@ -167,10 +168,12 @@ pub fn emoji_grid(at: &EmojiGrid<'_>, face: Face, window: &mut Window, cx: &mut 
         holds: Rc::default(),
         list: ListState::new(0, ListAlignment::Top, px(200.)),
     });
-    let from = (emoji::query_of(at.search), at.room.to_vec());
+    let gutter = super::gutter(cx);
+    let cols = ((WIDE - gutter) / ROW) as usize;
+    let from = (emoji::query_of(at.search), at.room.to_vec(), cols);
     let (lines, holds, state) = built.update(cx, |b, cx| {
         if b.from.as_ref() != Some(&from) {
-            b.lines = Rc::new(lines(at.search, at.room));
+            b.lines = Rc::new(lines(at.search, at.room, cols));
             b.holds = Rc::new(b.lines.iter().map(|_| cx.focus_handle()).collect());
             b.list.reset(b.lines.len());
             b.list
@@ -202,6 +205,7 @@ pub fn emoji_grid(at: &EmojiGrid<'_>, face: Face, window: &mut Window, cx: &mut 
             .h(t::u(HEAD))
             .pt(t::S_2)
             .text_size(t::FS_SM)
+            .font_weight(FontWeight::BOLD)
             .text_color(rgb(pal().muted))
             .child(name.clone())
             .into_any_element(),
@@ -209,7 +213,8 @@ pub fn emoji_grid(at: &EmojiGrid<'_>, face: Face, window: &mut Window, cx: &mut 
             .track_focus(&holds[i])
             .w_full()
             .grid()
-            .grid_cols(COLS as u16)
+            .pr(px(gutter))
+            .grid_cols(cols as u16)
             .children(
                 (row.iter().enumerate()).map(|(j, e)| cell(first + j, e, e.e == picked, pick.clone(), &face, &nav, cx)),
             )
@@ -226,19 +231,19 @@ mod tests {
     #[test]
     fn one_list_under_group_headings_and_a_search_without_them() {
         let room = emoji::room_emoji(&[("riff".into(), "data:".into())]);
-        let all = lines("", &room);
+        let all = lines("", &room, 9);
         assert!(matches!(&all[0], Line::Head(g) if g == "This room"));
         assert!(matches!(&all[1], Line::Cells(0, row) if row.len() == 1));
         assert!(matches!(&all[2], Line::Head(g) if g == "Smileys & Emotion"));
-        assert!(matches!(&all[3], Line::Cells(1, row) if row.len() == COLS));
-        let found = lines("guitar", &room);
+        assert!(matches!(&all[3], Line::Cells(1, row) if row.len() == 9));
+        let found = lines("guitar", &room, 9);
         assert!(matches!(&found[0], Line::Cells(0, row) if row.iter().any(|e| e.e == "🎸")));
     }
 
     #[test]
     fn arrows_walk_the_cells_over_headings_and_stop_at_the_ends() {
         let room = emoji::room_emoji(&[("riff".into(), "data:".into())]);
-        let all = lines("", &room);
+        let all = lines("", &room, 9);
         // the room's one emoji, then a heading, then the first full row (1..=9)
         assert_eq!(step(&all, 0, "down"), Some((1, 3)));
         assert_eq!(step(&all, 4, "up"), Some((0, 1)), "a short row takes its last");

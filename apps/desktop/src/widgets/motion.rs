@@ -170,7 +170,8 @@ impl Enter {
 
     fn ease(self) -> Ease {
         match self {
-            Self::Slide(0.0) | Self::Settle => EASE,
+            // a popover's `transition` is on --ease, a dialog's on --ease-emph
+            Self::Slide(0.0 | -4.0) | Self::Settle => EASE,
             _ => EASE_EMPH,
         }
     }

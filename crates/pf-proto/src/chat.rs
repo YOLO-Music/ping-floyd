@@ -87,8 +87,10 @@ pub struct StoredMessage {
     pub reply: Option<Reply>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll: Option<Poll>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reactions: Option<BTreeMap<String, Vec<String>>>,
+    // emoji and who reacted with it, in the order the room has them: the order they are drawn in
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "in_order")]
+    #[ts(as = "Option<BTreeMap<String, Vec<String>>>")]
+    pub reactions: Option<Vec<(String, Vec<String>)>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -244,4 +246,54 @@ pub struct MagicWord {
     pub emoji: Vec<String>,
     pub sound: String,
     pub on: bool,
+}
+
+/// A JSON object read and written as its entries, in the order they are in it.
+mod in_order {
+    use serde::de::{Deserializer, MapAccess, Visitor};
+    use serde::ser::{SerializeMap as _, Serializer};
+
+    type Entries = Option<Vec<(String, Vec<String>)>>;
+
+    #[allow(clippy::ref_option)] // serde's signature
+    pub fn serialize<S: Serializer>(v: &Entries, s: S) -> Result<S::Ok, S::Error> {
+        let Some(v) = v else { return s.serialize_none() };
+        let mut map = s.serialize_map(Some(v.len()))?;
+        for (k, who) in v {
+            map.serialize_entry(k, who)?;
+        }
+        map.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Entries, D::Error> {
+        struct Map;
+        impl<'de> Visitor<'de> for Map {
+            type Value = Entries;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map or null")
+            }
+
+            fn visit_unit<E>(self) -> Result<Entries, E> {
+                Ok(None)
+            }
+
+            fn visit_none<E>(self) -> Result<Entries, E> {
+                Ok(None)
+            }
+
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Entries, D::Error> {
+                d.deserialize_map(Map)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Entries, A::Error> {
+                let mut out = vec![];
+                while let Some(e) = map.next_entry()? {
+                    out.push(e);
+                }
+                Ok(Some(out))
+            }
+        }
+        d.deserialize_option(Map)
+    }
 }

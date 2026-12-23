@@ -213,7 +213,7 @@ fn a_fenced_block_is_its_own_block_with_its_language() {
                 lang: "rust".into(),
                 code: "fn main() {}\n# not a heading".into()
             },
-            Block::Para(vec![t("after")]),
+            Block::Para(vec![t("\nafter")]),
         ]
     );
     assert_eq!(

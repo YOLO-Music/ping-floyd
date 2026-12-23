@@ -20,12 +20,14 @@ pub enum Look {
     Set,
     /// Red while on.
     Stop,
+    /// A card's own switch in a `.us-row` (Who can join): its words aren't bold.
+    Plain,
 }
 
 /// The track's colour, off and on; the knob is `--knob` on both.
 fn track_colors(p: &Palette, look: Look) -> (u32, u32) {
     let on = match look {
-        Look::Card => p.accent,
+        Look::Card | Look::Plain => p.accent,
         Look::Set => p.green,
         Look::Stop => p.red,
     };
@@ -36,7 +38,8 @@ fn track_colors(p: &Palette, look: Look) -> (u32, u32) {
 fn track(v: f32, look: Look) -> gpui::Div {
     let p = pal();
     let (off, on) = track_colors(&p, look);
-    let (w, h, knob, travel) = if look == Look::Card {
+    let card = matches!(look, Look::Card | Look::Plain);
+    let (w, h, knob, travel) = if card {
         (34., 20., 16., 14.)
     } else {
         (40., 24., 18., 16.)
@@ -49,11 +52,7 @@ fn track(v: f32, look: Look) -> gpui::Div {
         .bg(mix(rgb(off).into(), rgb(on).into(), v))
         // `input.ui-switch` rings its off track; User settings' own switches don't
         .border_1()
-        .border_color(mix(
-            rgb(if look == Look::Card { p.muted } else { off }).into(),
-            rgb(on).into(),
-            v,
-        ))
+        .border_color(mix(rgb(if card { p.muted } else { off }).into(), rgb(on).into(), v))
         .relative()
         .child(
             div()

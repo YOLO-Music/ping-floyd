@@ -28,6 +28,9 @@ pub const LH: f32 = 1.4;
 pub const LH_READ: f32 = 1.45;
 /// The caps headings' letter-spacing, in em.
 pub const LS_CAPS: f32 = 0.04;
+/// CSS 500. GPUI's own 500 matches the Mac's Regular face: its Medium sits just above. Segoe UI has no 500, and Chrome
+/// takes its Regular.
+pub const MEDIUM: gpui::FontWeight = gpui::FontWeight(if cfg!(windows) { 400. } else { 510. });
 // --r-* (--r-pill is `.rounded_full()`)
 pub const R_2XS: Rems = u(2.);
 pub const R_XS: Rems = u(4.);
@@ -49,11 +52,12 @@ pub const CTL_LG: Rems = u(40.);
 /// --disabled
 pub const DISABLED: f32 = 0.45;
 
+/// A `box-shadow` as CSS writes it: GPUI's blur is the sigma, which is half of CSS's.
 fn shadow(y: f32, blur: f32, spread: f32, color: u32) -> BoxShadow {
     BoxShadow {
         color: rgba(color).into(),
         offset: point(px(0.), px(y)),
-        blur_radius: px(blur),
+        blur_radius: px(blur / 2.),
         spread_radius: px(spread),
         inset: false,
     }
