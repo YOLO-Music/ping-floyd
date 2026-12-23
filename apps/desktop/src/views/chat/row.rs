@@ -414,7 +414,7 @@ pub(super) fn message_row(
 /// A jumped-to message's blue, fading over 2 s (`.messages li.flash`; still with reduced motion).
 fn flash(ctx: &RowCtx, key: &str, window: &mut Window, cx: &App) -> Option<gpui::Div> {
     let (at_key, at) = ctx.flash.as_ref()?;
-    let x = at.elapsed().as_secs_f32() / FLASH.as_secs_f32();
+    let x = crate::widgets::motion::now(cx).duration_since(*at).as_secs_f32() / FLASH.as_secs_f32();
     if at_key != key || x >= 1. {
         return None;
     }
@@ -475,7 +475,7 @@ fn reactions(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> gpui::Div {
             .child(count.clone())
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                t.update(cx, |s, _| s.react(&k, &e)).ok();
+                t.update(cx, |s, cx| s.react(&k, &e, cx)).ok();
             });
         if pop {
             // pf-pop needs a set width: padding, emoji, gap and tabular digits
@@ -649,7 +649,7 @@ fn tools_bar(ctx: &Rc<RowCtx>, m: &MessageVm, low: bool) -> impl IntoElement {
                 cx.stop_propagation();
                 let at = e.position();
                 t.update(cx, |s, cx| match (&emoji, a) {
-                    (Some(em), _) => s.react(&k, em),
+                    (Some(em), _) => s.react(&k, em, cx),
                     (None, Some(a)) => s.act(a, &k, at, w, cx),
                     (None, None) => s.message_menu(&k, at, w, cx),
                 })

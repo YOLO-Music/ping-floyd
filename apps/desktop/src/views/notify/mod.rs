@@ -351,7 +351,7 @@ impl Shell {
                 channel: c.name.clone(),
             });
             self.new_since = None;
-            self.relayout(true);
+            self.relayout(true, cx);
         }
         cx.notify();
     }

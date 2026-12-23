@@ -528,7 +528,7 @@ impl Shell {
                 into
             }
             PickFor::React(key) => {
-                self.react(&key, e);
+                self.react(&key, e, cx);
                 Which::Message
             }
         };

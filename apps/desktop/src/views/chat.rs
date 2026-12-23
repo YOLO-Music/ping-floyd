@@ -6,16 +6,17 @@ use row::render_row;
 pub(super) use row::{message_head, poll_card, rainbow};
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use crate::widgets::motion::{T_2, T_3};
+use crate::widgets::motion::{self, T_2, T_3};
 use crate::widgets::tokens::{self as t, u};
 use crate::widgets::{Enter, Motion as _};
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, ClipboardItem, Context, Entity, Focusable, InteractiveElement,
-    IntoElement, ListAlignment, ListState, MouseButton, ParentElement, Pixels, Point, Role, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, list, prelude::FluentBuilder as _, px, rgb, rgba,
+    Animation, AnimationExt as _, AnyElement, App, ClipboardItem, Context, Entity, Focusable, Instant,
+    InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, ParentElement, Pixels, Point, Role,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, list, prelude::FluentBuilder as _, px,
+    rgb, rgba,
 };
 use pf_core::chat::look::{self, Row};
 use pf_core::chat::tools::{self, Action};
@@ -146,13 +147,13 @@ impl Shell {
     }
 
     /// Lays the open channel's rows out again; appended messages keep the scroll, anything else starts over.
-    pub(super) fn relayout(&mut self, same_channel: bool) {
+    pub(super) fn relayout(&mut self, same_channel: bool, cx: &gpui::App) {
         let rows = look::rows(self.open_messages(), self.new_since.as_ref(), self.offset_ms);
         let old = self.rows.len();
         if same_channel && rows.len() >= old && rows[..old] == self.rows[..] {
             if rows.len() > old {
-                let now = now_ms();
-                self.chat_fx.arrived.retain(|(_, at)| at.elapsed() < T_3);
+                let (now, clock) = (now_ms(), motion::now(cx));
+                self.chat_fx.arrived.retain(|(_, at)| clock.duration_since(*at) < T_3);
                 let fresh: Vec<_> = rows[old..]
                     .iter()
                     .filter_map(|r| match r {
@@ -160,7 +161,7 @@ impl Shell {
                         _ => None,
                     })
                     .filter(|m| just_said(m.ts.0, now))
-                    .map(|m| (m.key.clone(), Instant::now()))
+                    .map(|m| (m.key.clone(), clock))
                     .collect();
                 self.chat_fx.arrived.extend(fresh);
                 let added = rows[old..].iter().filter(|r| matches!(r, Row::Message { .. })).count();
@@ -193,7 +194,7 @@ impl Shell {
             .get(i)
             .filter(|c| c.unread > 0)
             .map(|c| c.read.clone());
-        self.relayout(false);
+        self.relayout(false, cx);
         self.load_draft(cx);
         if let Some(Row::New) = self.rows.iter().find(|r| **r == Row::New) {
             let at = self.rows.iter().position(|r| *r == Row::New).unwrap_or(0);
@@ -225,13 +226,13 @@ impl Shell {
         self.send_command(Command::MarkUnread { channel, id });
     }
 
-    pub(super) fn react(&mut self, key: &str, emoji: &str) {
+    pub(super) fn react(&mut self, key: &str, emoji: &str, cx: &gpui::App) {
         let Some((channel, m)) = self.open_name().zip(self.message(key).cloned()) else {
             return;
         };
         let Some(id) = m.id else { return };
         if !m.reactions.iter().any(|r| r.emoji == emoji && r.mine) {
-            self.chat_fx.popped = Some((key.to_owned(), emoji.to_owned(), Instant::now()));
+            self.chat_fx.popped = Some((key.to_owned(), emoji.to_owned(), motion::now(cx)));
             *self.react_use.entry(emoji.to_owned()).or_default() += 1;
             self.save_react_use();
         }
@@ -277,7 +278,7 @@ impl Shell {
                     .map(|e| {
                         let (t, k, e) = (cx.weak_entity(), key.to_owned(), (*e).to_owned());
                         MenuItem::new(e.clone(), move |_, cx| {
-                            t.update(cx, |s, _| s.react(&k, &e)).ok();
+                            t.update(cx, |s, cx| s.react(&k, &e, cx)).ok();
                         })
                     })
                     .chain(std::iter::once({
@@ -450,7 +451,7 @@ impl Shell {
     pub(super) fn jump_to(&mut self, id: &MsgId, cx: &mut Context<Self>) {
         self.reveal(id, cx);
         let Some(key) = self.selected_key.clone() else { return };
-        self.chat_fx.flash = Some((key, Instant::now()));
+        self.chat_fx.flash = Some((key, motion::now(cx)));
         // with reduced motion nothing else draws again when its time is up
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FLASH).await;
@@ -515,12 +516,12 @@ impl Shell {
             rainbows: self.notify_ui.fx.rainbows(self.current.as_deref()),
             recalled: self.compose.recalled(),
             arrived: (self.chat_fx.arrived.iter())
-                .filter(|(_, at)| at.elapsed() < T_3)
+                .filter(|(_, at)| motion::now(cx).duration_since(*at) < T_3)
                 .map(|(k, _)| k.clone())
                 .collect(),
             flash: self.chat_fx.flash.clone(),
             popped: (self.chat_fx.popped.as_ref())
-                .filter(|(.., at)| at.elapsed() < FLASH)
+                .filter(|(.., at)| motion::now(cx).duration_since(*at) < FLASH)
                 .map(|(k, e, _)| (k.clone(), e.clone())),
         });
         let messages = list(self.list.clone(), move |i, w, cx| render_row(&ctx, i, w, cx))
@@ -695,7 +696,7 @@ impl Shell {
                                 s.send_command(Command::MarkRead { channel: c });
                             }
                             s.new_since = None;
-                            s.relayout(true);
+                            s.relayout(true, cx);
                             cx.notify();
                         })),
                 )

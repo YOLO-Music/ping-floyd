@@ -5,6 +5,7 @@
 // Dependencies: node_modules here or in the main checkout (NODE_MODULES=<dir with node_modules and server/node_modules>).
 // A case: export default { room?(bots, sleep), today?: async (page, sleep) => {}, next?: [smoke steps], shots?: ['a', 'b'] }.
 // page.run(js) evaluates in today's page, page.shot(name) saves today-<name>.png; Next's steps use {"do":"shot","path":"SHOT/<name>.png"}.
+// Motion: page.frames(name, [0, 80], act) and, after the step that starts it, {"do":"frames","path":"SHOT/<name>","at":[0,80]}.
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -124,6 +125,20 @@ const page = {
   },
   async shot(name) {
     fs.writeFileSync(path.join(out, `today-${name}.png`), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  },
+  // Next's `frames` step: `act` starts the motion with every animation held, then one picture per ms (today-<name>-<ms>.png).
+  // What script timers drive isn't held.
+  async frames(name, at, act) {
+    await cdp('Animation.enable');
+    await cdp('Animation.setPlaybackRate', { playbackRate: 0 });
+    if (act) await act();
+    await sleep(100);
+    for (const t of at) {
+      await page.run(`for (const a of document.getAnimations()) { a.pause(); a.currentTime = ${t}; }`);
+      await page.shot(`${name}-${t}`);
+    }
+    await cdp('Animation.setPlaybackRate', { playbackRate: 1 });
+    await page.run(`for (const a of document.getAnimations()) a.play()`);
   },
   // a real pointer: hover states and presses (CSS px)
   move: (x, y) => cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }),
