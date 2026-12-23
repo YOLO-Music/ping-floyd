@@ -541,6 +541,7 @@ impl Rich {
                     cx.notify();
                 })
                 .ok();
+                cx.stop_propagation(); // the message's row would take the keys back from the viewer
             });
         }
         el.into_any_element()

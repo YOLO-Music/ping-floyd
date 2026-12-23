@@ -455,6 +455,7 @@ impl Shell {
         let search = cx.new(|cx| {
             let (t1, t2, react) = (this.clone(), this.clone(), react.clone());
             TextInput::new("Search emoji", "Search emoji", cx)
+                .search()
                 .on_change(move |_, _, cx| {
                     t1.update(cx, |_, cx| cx.notify()).ok();
                 })
@@ -858,4 +859,53 @@ fn tool(id: &'static str, label: &'static str, icon: &'static str, on: bool) -> 
         .when(on, |d| d.bg(tint(0x38)))
         .text_color(rgb(if on { p.text } else { p.text_2 }))
         .child(crate::widgets::icon(icon, 18., rgb(if on { p.text } else { p.text_2 })))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod picker_tests {
+    use super::*;
+
+    fn press(v: &mut gpui::VisualTestContext, key: &'static str) {
+        v.simulate_keystrokes(key);
+        // a button presses on the key's release
+        v.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
+        v.run_until_parked();
+    }
+
+    /// The list draws only the rows that show: arrows from a tabbed-to cell reach the rest, Enter picks, Escape closes.
+    #[gpui::test]
+    fn arrows_reach_past_what_shows_and_enter_picks(cx: &mut gpui::TestAppContext) {
+        let h = super::super::harness::shell("picker", false, cx);
+        cx.update(crate::widgets::bind_text_field_keys);
+        cx.update(super::super::bind_keys);
+        cx.run_until_parked();
+        h.window.update(cx, |s, w, cx| s.open_picker(None, w, cx)).unwrap();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        v.run_until_parked();
+        // the search box, then the first emoji
+        press(&mut v, "tab");
+        for _ in 0..15 {
+            press(&mut v, "down");
+        }
+        press(&mut v, "right");
+        press(&mut v, "enter");
+        let want = pf_core::chat::emoji::all()
+            .iter()
+            .filter(|e| e.group == "Smileys & Emotion")
+            .nth(15 * 9 + 1)
+            .unwrap();
+        let got = h
+            .window
+            .update(cx, |s, _, cx| s.editor(Which::Message).read(cx).text().to_owned())
+            .unwrap();
+        assert_eq!(got, want.e, "far past the first screen");
+        h.window.update(cx, |s, w, cx| s.open_picker(None, w, cx)).unwrap();
+        v.run_until_parked();
+        v.simulate_keystrokes("tab down escape");
+        v.run_until_parked();
+        h.window.update(cx, |s, _, _| assert!(s.modal.is_none())).unwrap();
+    }
 }

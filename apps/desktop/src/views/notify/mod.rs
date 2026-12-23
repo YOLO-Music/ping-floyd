@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 
 use super::effects::RoomFx;
 use super::people::now_ms;
-use super::settings::switch;
+use super::settings::{Look, Pick, switch_as};
 use super::{Shell, pal};
 use crate::mixer::FileStorage;
 use crate::platform;
@@ -557,10 +557,11 @@ impl Shell {
         let mut col = Vec::new();
         if !sounds {
             col.push(
-                switch(
+                switch_as(
+                    Look::Stop,
                     "dnd-btn",
                     "Do Not Disturb",
-                    "No notifications, sounds or flashes; the badge stays.",
+                    "No sounds or notifications on this device; the unread badge stays",
                     dnd,
                     Box::new(cx.listener(move |s, _, _, cx| {
                         s.set_presence((!dnd).then_some(pf_proto::Presence::Dnd), None);
@@ -570,7 +571,8 @@ impl Shell {
                 .into_any_element(),
             );
             col.push(
-                switch(
+                switch_as(
+                    Look::Set,
                     "dms-on",
                     "Direct messages",
                     "Off: nothing anyone sends you is shown or kept, in any room, and nothing of yours is sent.",
@@ -605,8 +607,6 @@ impl Shell {
                 );
             }
         }
-        // shortcut: the join switch is stored (today's key, synced) but nothing reads it until the voice cues' rules
-        // take it
         for (i, &sw) in Switch::ALL.iter().enumerate() {
             // today's words under each (index.html)
             let (sound, help) = match sw {
@@ -618,6 +618,10 @@ impl Shell {
                 Switch::Flash => (false, "Flash or bounce the app's icon for a mention or a DM"),
                 Switch::MessageSound => (true, "A soft ping for a new message"),
                 Switch::JoinSound => (true, "A knock and a door"),
+                Switch::MuteSound => (
+                    true,
+                    "A soft blip when you mute, deafen or leave voice (not for push-to-talk)",
+                ),
                 Switch::BoardSound => (true, "Off: you don't hear the sounds friends play (yours still play)"),
                 Switch::JamVoice => (
                     false,
@@ -630,7 +634,8 @@ impl Shell {
                 continue;
             }
             col.push(
-                switch(
+                switch_as(
+                    Look::Set,
                     ("notify-switch", i),
                     sw.label(),
                     help,
@@ -645,11 +650,17 @@ impl Shell {
                 .into_any_element(),
             );
             if sw == Switch::MessageSound {
+                col.push(self.msg_sound_row(cx));
+            }
+            if sw == Switch::JamTakes {
+                let songs = div().children(self.pick_of(Pick::Songs));
                 col.push(
-                    div()
-                        .py(crate::widgets::tokens::S_2)
-                        .child(self.msg_sound_row(cx))
-                        .into_any_element(),
+                    super::settings::row(
+                        "Song chats",
+                        "Notifications for a song's chat (a bell there can set one song)",
+                        songs,
+                    )
+                    .into_any_element(),
                 );
             }
             if sw == Switch::Toast {
@@ -703,47 +714,26 @@ impl Shell {
         self.notify_ui.os_blocked.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// The message sound's choice as segments (Uh-oh, Classic, Custom file), Choose file… and ▶, and why a file was
-    /// refused.
+    /// Today's "Message sound choice" row: the picker, Choose file… and ▶, and why a file was refused.
     fn msg_sound_row(&self, cx: &mut Context<Self>) -> AnyElement {
         use super::sounds::Kind;
-        let kind = self.msg_kind();
-        let file = self.msg_file_name();
-        let mut row = div().flex().flex_wrap().items_center().gap_1();
-        let mut kinds = crate::widgets::segmented::seg_track();
-        for (i, k) in Kind::ALL.into_iter().enumerate() {
-            let has = file.is_some();
-            kinds = kinds.child(segment(("msg-sound", i), k.label(), k == kind).on_click(cx.listener(
-                move |s, _, _, cx| {
-                    s.notify_ui.sound_error = None;
-                    if k == Kind::Custom && !has {
-                        return Shell::pick_msg_file(cx);
-                    }
-                    s.set_msg_kind(k);
-                    cx.notify();
-                },
-            )));
-        }
-        row = row.child(kinds);
-        if kind == Kind::Custom {
-            row = row.child(
+        let custom = self.msg_kind() == Kind::Custom;
+        let note = match self.msg_file_name() {
+            Some(n) if custom => format!("Using {n}. It stays on this device only."),
+            _ => "Your own file stays on this device only (up to 200 KB, 3 seconds)".into(),
+        };
+        let mut controls = div().flex().items_center().gap_2().children(self.pick_of(Pick::Sound));
+        if custom {
+            controls = controls.child(
                 quiet("msg-sound-pick", "Choose file…").on_click(cx.listener(|_, _, _, cx| Shell::pick_msg_file(cx))),
             );
         }
-        row = row.child(
+        controls = controls.child(
             icon_btn("msg-sound-play", "play", "Play the message sound", None)
                 .on_click(cx.listener(|s, _, _, _| s.message_sound())),
         );
-        let note = match (&file, kind) {
-            (Some(n), Kind::Custom) => format!("Using {n}. It stays on this device only."),
-            _ => "Your own file stays on this device only (up to 200 KB, 3 seconds).".into(),
-        };
         div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(row)
-            .child(div().text_color(rgb(pal().muted)).child(note))
+            .child(super::settings::row("Message sound choice", &note, controls))
             .when_some(self.notify_ui.sound_error.clone(), |d, e| {
                 d.child(
                     div()
