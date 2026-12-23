@@ -1,13 +1,13 @@
 <script>
   import Switch from './ui/Switch.svelte';
-  import { baby } from './effects.svelte.js';
+  import Avatar from './Avatar.svelte';
   import Segments from './ui/Segments.svelte';
   import { version } from './whats-new.js';
   // Settings, the parts that apply to a browser: profile, appearance, audio devices, notifications. Choices are chips,
   // segments and swatches (no dropdowns). Check for updates, Host and zoom are the desktop app's.
   import { core, signin, maxAll, setMaxAll, send, me, setInputDevice, setOutputDevice } from './core.svelte.js';
-  import { THEMES, ACCENTS, theme, accent, setTheme, setAccent } from './appearance.js';
-  import { PRESENCE, COLORS, FONTS, presence, statusText, profile, setPresence, setStatusText, setProfile, avatar, avatarFrom, setAvatar } from './me.js';
+  import { themes, accents, theme, accent, setTheme, setAccent } from './appearance.js';
+  import { PRESENCE, COLORS, FONTS, nameOf, presence, statusText, profile, setPresence, setStatusText, setProfile, avatar, avatarFrom, setAvatar } from './me.js';
   import AudioQuality from './AudioQuality.svelte';
   import { ui } from './page.svelte.js';
   import Sheet from './ui/Sheet.svelte';
@@ -95,7 +95,7 @@
 
   <h3>Profile</h3>
   <div class="pic-row">
-    <span class="avatar big" {@attach baby(name.trim() || '?')}>{#if pic}<img src={pic} alt="You" />{:else}{(name.trim() || '?').slice(0, 1).toUpperCase()}{/if}</span>
+    <Avatar class="big" name={name.trim() || '?'} {pic} />
     <button class="chip" onclick={() => picker.click()}><Icon name="image" /> {pic ? 'Change picture' : 'Choose a picture'}</button>
     {#if pic}<button class="chip" onclick={() => setAvatar((pic = null))}>Remove</button>{/if}
     <input type="file" accept="image/*" hidden bind:this={picker} onchange={pickPic} />
@@ -113,13 +113,13 @@
   <div class="chips-row swatches" role="group" aria-label="Name colour">
     <button class="chip" aria-pressed={!color} onclick={() => setProfile({ color: (color = null) })}>Default</button>
     {#each COLORS as c (c)}
-      <button class="swatch" style:background={c} aria-label={`Name colour ${c}`} aria-pressed={color === c} onclick={() => setProfile({ color: (color = c) })}></button>
+      <button class="swatch" data-name-color={c} aria-label={`Name colour ${c}`} aria-pressed={color === c} onclick={() => setProfile({ color: (color = c) })}></button>
     {/each}
   </div>
   <div class="chips-row" role="group" aria-label="Name font">
     <button class="chip" aria-pressed={!font} onclick={() => setProfile({ font: (font = null) })}>Default</button>
-    {#each FONTS as [k, words, family] (k)}
-      <button class="chip" style:font-family={family} aria-pressed={font === k} onclick={() => setProfile({ font: (font = k) })}>{words}</button>
+    {#each FONTS as [k, words] (k)}
+      <button class="chip" data-font={k} aria-pressed={font === k} onclick={() => setProfile({ font: (font = k) })}>{words}</button>
     {/each}
   </div>
   <form class="search" onsubmit={(e) => (e.preventDefault(), setProfile({ about: about.trim().slice(0, 190) }))}>
@@ -128,18 +128,31 @@
   </form>
 
   <h3>Appearance</h3>
-  <div class="chips-row" role="group" aria-label="Theme">
-    {#each Object.entries(THEMES) as [k, t] (k)}
-      <button class="chip theme-chip" aria-pressed={themeKey === k} onclick={() => setTheme((themeKey = k))}>
-        {#if t[1]}<i class="dot" style:background={t[1]} style:border-color={t[4]}></i>{/if}{t[0]}
+  <!-- today's gallery (me.ts): each card a mini app drawn in that theme's tokens; Follow system's split Dark and Light -->
+  <div class="theme-gallery" role="group" aria-label="Theme">
+    {#each themes() as [k, words] (k)}
+      <button class="theme-card theme-chip" aria-pressed={themeKey === k} onclick={() => setTheme((themeKey = k))}>
+        <span class="theme-minis" aria-hidden="true">
+          {#each k === 'system' ? ['dark', 'light'] : [k] as t (t)}
+            <span class="theme-mini" data-theme={t} data-scheme={t === 'light' || t === 'aubergine' ? 'light' : 'dark'}>
+              <span class="theme-side"><i></i><i></i><i></i></span>
+              <span class="theme-chat"><i class="theme-av"></i><i class="theme-bubble"></i><i class="theme-btn"></i></span>
+            </span>
+          {/each}
+        </span>
+        {words}
       </button>
     {/each}
   </div>
   <div class="chips-row swatches" role="group" aria-label="Accent colour">
     <button class="chip" aria-pressed={!acc} onclick={() => setAccent((acc = null))}>Theme's own</button>
-    {#each ACCENTS as [words, c] (c)}
-      <button class="swatch" style:background={c} aria-label={`Accent ${words}`} aria-pressed={acc === c} onclick={() => setAccent((acc = c))}></button>
+    {#each accents() as [k, c] (k)}
+      {@const words = k[0].toUpperCase() + k.slice(1)}
+      <button class="swatch" style:background={c} aria-label={`Accent ${words}`} title={words} aria-pressed={acc === c} onclick={() => setAccent((acc = c))}></button>
     {/each}
+    <label class={['swatch accent-custom', acc && !accents().some(([, c]) => c === acc) && 'on']} style:--swatch={acc} title="Any color">
+      <input type="color" aria-label="Any accent color" value={acc ?? '#5865f2'} onchange={(e) => setAccent((acc = e.target.value))} />
+    </label>
   </div>
 
   <h3>Audio</h3>
