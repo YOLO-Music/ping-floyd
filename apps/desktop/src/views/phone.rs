@@ -37,6 +37,11 @@ pub(super) struct Phone {
 }
 
 impl Phone {
+    /// Our own channel picked again (or a LIVE pill): the Voice tab.
+    pub(super) fn show_call(&mut self) {
+        (self.tab, self.drawer) = (Tab::Voice, false);
+    }
+
     pub(super) fn drawer_open(&self) -> bool {
         self.drawer
     }
@@ -299,7 +304,7 @@ impl Shell {
     fn voice_bar(&mut self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let channel = self.me_in_voice()?;
         let screen = crate::views::call_model::call_screen(&self.people, &self.voice_ui.feed)?;
-        let dock = crate::views::call_view::call_dock(&screen, &Self::on_action(cx));
+        let dock = crate::views::call_view::call_dock(&screen, true, &Self::on_action(cx));
         Some(
             div()
                 .flex()

@@ -70,21 +70,8 @@ impl Render for Shell {
         } else {
             page
         };
-        let pill = self.switching.as_ref().map(|to| {
-            div()
-                .id("switching")
-                .role(Role::Status)
-                .absolute()
-                .top(gpui::rems(40. / 16.))
-                .left(gpui::rems(72. / 16.))
-                .px_3()
-                .py_1()
-                .rounded_full()
-                .bg(rgb(pal().accent))
-                .text_color(rgb(pal().on_accent))
-                .aria_label(format!("Connecting to {to}…"))
-                .child(format!("Connecting to {to}…"))
-        });
+        let pill = (self.switching.as_ref())
+            .map(|to| super::room::top_pill("switching", format!("Connecting to {to}…").into()));
         let before = window.focused(cx);
         match &mut self.settings_ui {
             Some(ui) => {
@@ -123,8 +110,8 @@ impl Render for Shell {
             .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.zoom(Some(true), cx)))
             .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.zoom(Some(false), cx)))
             .on_action(cx.listener(|s, _: &ZoomReset, _, cx| s.zoom(None, cx)))
-            .on_action(cx.listener(|_, _: &FocusNext, w, cx| crate::widgets::a11y::tab(false, w, cx)))
-            .on_action(cx.listener(|_, _: &FocusPrev, w, cx| crate::widgets::a11y::tab(true, w, cx)))
+            .on_action(cx.listener(|s, _: &FocusNext, w, cx| s.tab(false, w, cx)))
+            .on_action(cx.listener(|s, _: &FocusPrev, w, cx| s.tab(true, w, cx)))
             // any input ends auto idle
             .capture_key_down(cx.listener(|s, e, w, cx| {
                 s.people_input();

@@ -43,6 +43,7 @@ mod toast;
 mod voice;
 mod voice_room;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
+mod board;
 mod composer;
 mod effects;
 mod events;
@@ -51,6 +52,7 @@ mod find;
 mod ingame;
 mod news;
 mod notify;
+mod own_dialogs;
 pub(crate) mod people;
 mod player;
 mod profile;
@@ -69,7 +71,7 @@ use std::time::Instant;
 
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, ListState,
-    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb,
+    ParentElement, Render, Styled, Window, div, prelude::*, px, rgb,
 };
 use pf_core::chat::look::Row;
 use pf_core::jam::state::{JamCmd, JamEvent};
@@ -316,6 +318,8 @@ pub struct Shell {
     chat_note: Option<gpui::SharedString>,
     /// The open dialog is one today closes on a click outside.
     modal_light: bool,
+    /// The open dialog's line under its title; its body says so as it draws.
+    modal_sub: Option<&'static str>,
     /// The dialog up asks for more than the usual width.
     modal_wide: Option<f32>,
     /// Who we rang last and until when their card says so.
@@ -665,7 +669,8 @@ impl Shell {
             Event::Jam(e) => {
                 // the dock's Click is lit while the shared metronome runs
                 if let JamEvent::Together(pf_core::jam::together::TogetherEvent::Click(g)) = &e {
-                    self.voice_ui.feed.click = g.is_some();
+                    // today's chip shows the number: 20 to 300
+                    self.voice_ui.feed.click = g.map(|g| g.bpm.round() as u32);
                 }
                 self.jam.update(cx, |j, cx| j.event(e, cx));
             }

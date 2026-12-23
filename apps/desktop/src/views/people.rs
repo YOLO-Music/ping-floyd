@@ -1,18 +1,21 @@
 //! People (#998): avatars and styled names (chat bylines too), the member list with its folding groups, your own row
 //! (picture, name, status line, rename) and the status ticks (auto idle, the DAW, Clear after). Today's people.ts and
 //! me.ts.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable, Image, ImageFormat, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Transformation, Window, div,
-    img, prelude::*, px, radians, rgb,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, Image, ImageFormat,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Role, SharedString,
+    StatefulInteractiveElement, Styled, Transformation, Window, canvas, div, img, prelude::*, px, radians, rgb,
 };
-use pf_core::people::{self, Idle, MyStatus, Shown, color_of, ink_on, letter_of, name_color, name_font, presence_of};
+use pf_core::people::{
+    self, ABOUT_MAX, Idle, MyStatus, Shown, color_of, ink_on, letter_of, name_color, name_font, presence_of,
+};
 use pf_core::{Command, PersonVm, Phase};
 use pf_proto::{MemberId, Profile};
 
@@ -20,7 +23,9 @@ use super::Shell;
 use crate::me::MeFile;
 use crate::palette::pal;
 use crate::widgets::a11y::{FocusRule, disclosure, focus_ring};
+use crate::widgets::editor::Editor;
 use crate::widgets::motion::{Presence, T_1};
+use crate::widgets::picker::{Picked, Picker};
 use crate::widgets::tokens as t;
 use crate::widgets::{Motion as _, TextInput};
 
@@ -45,8 +50,22 @@ pub(crate) struct PeopleUi {
     renaming: Option<gpui::Subscription>,
     pub rename: Entity<TextInput>,
     pub dm_box: Entity<crate::widgets::Editor>,
-    pub about: Entity<TextInput>,
+    pub about: Entity<Editor>,
     pub status_text: Entity<TextInput>,
+    pub status_pick: Entity<Picker>,
+    pub presence_clear: Entity<Picker>,
+    pub custom_clear: Entity<Picker>,
+    /// The status dialog's emoji button, and the picker over it while open.
+    pub emoji_button: FocusHandle,
+    pub emoji_focus: FocusHandle,
+    pub emoji_open: bool,
+    pub emoji_left: Presence<()>,
+    /// The profile's picture button, and whether the pointer is on it.
+    pub pic_button: FocusHandle,
+    pub pic_hover: bool,
+    /// Where your picture by your name was drawn: the status menu hangs there.
+    pub me_at: Rc<Cell<Bounds<Pixels>>>,
+    pub me_focus: FocusHandle,
     /// The status dialog's emoji search, and the emoji picked there (empty: none).
     pub emoji_search: Entity<TextInput>,
     pub emoji_pick: String,
@@ -210,6 +229,8 @@ fn initial_size(size: f32) -> gpui::Rems {
         s if s <= 28. => t::FS_SM,
         s if s <= 34. => t::FS_UI,
         s if s <= 44. => t::FS_BASE,
+        // the profile's own picture button
+        s if (s - 56.).abs() < 0.5 => t::FS_2XL,
         s if s <= 60. => t::FS_XL,
         _ => t::FS_2XL,
     }
@@ -343,7 +364,7 @@ pub(crate) fn font_family(key: &str) -> &'static str {
 
 /// The light themes' darker inks for the same keys (profiles.ts `NAME_COLORS_LIGHT`).
 #[allow(clippy::unreadable_literal)] // colours as 0xRRGGBB
-const NAME_COLORS_LIGHT: [(&str, u32); 12] = [
+pub(super) const NAME_COLORS_LIGHT: [(&str, u32); 12] = [
     ("red", 0xc62828),
     ("orange", 0xa84b00),
     ("gold", 0x806400),
@@ -431,6 +452,44 @@ pub(crate) fn byline(
 
 pub(crate) use crate::widgets::tooltip::tip;
 
+/// A picker of the status dialog's, telling the shell the key picked.
+fn picker(picked: fn(&mut Shell, &str, &mut Context<Shell>), cx: &mut Context<Shell>) -> Entity<Picker> {
+    let to = cx.weak_entity();
+    cx.new(|cx| {
+        Picker::new(
+            move |p, _, cx| {
+                if let Picked::Row(key) = p {
+                    to.update(cx, |s, cx| picked(s, &key, cx)).ok();
+                }
+            },
+            cx,
+        )
+    })
+}
+
+/// About me, today's `<textarea maxlength="190">`: Enter is a new line.
+fn about_box(cx: &mut Context<Shell>) -> Entity<Editor> {
+    cx.new(|cx| {
+        let (on_enter, on_type) = (cx.weak_entity(), cx.weak_entity());
+        Editor::new("About me", "", cx)
+            .on_submit(move |_, _, w, cx| {
+                // deferred: the box is mid-update while its key action runs
+                let ed = on_enter.clone();
+                w.defer(cx, move |w, cx| {
+                    ed.update(cx, |e, cx| e.insert("\n", w, cx)).ok();
+                });
+            })
+            .on_change(move |text, _, _, cx| {
+                if text.chars().count() > ABOUT_MAX {
+                    let (ed, cut) = (on_type.clone(), text.chars().take(ABOUT_MAX).collect::<String>());
+                    cx.defer(move |cx| {
+                        ed.update(cx, |e, cx| e.set_text(&cut, cx)).ok();
+                    });
+                }
+            })
+    })
+}
+
 impl PeopleUi {
     pub fn new(settings: &std::path::Path, cx: &mut Context<Shell>) -> Self {
         let field = |label: &str, hint: &str, f: fn(&mut Shell, &str, &mut Context<Shell>), cx: &mut Context<Shell>| {
@@ -448,8 +507,11 @@ impl PeopleUi {
         };
         let rename = field("Your name", "your name", |s, _, cx| s.end_rename(true, cx), cx);
         let dm_box = super::composer::dm_box(&cx.weak_entity(), cx);
-        let about = field("About me", "a line or two about you", Shell::about_typed, cx);
-        let status_text = field("Custom status", "What's up?", |s, _, cx| s.save_custom(cx), cx);
+        let about = about_box(cx);
+        let status_text = field("Custom status", "What are you up to?", |s, _, cx| s.save_custom(cx), cx);
+        let status_pick = picker(Shell::status_picked, cx);
+        let presence_clear = picker(Shell::presence_clear_picked, cx);
+        let custom_clear = picker(Shell::custom_clear_picked, cx);
         let (t1, t2) = (cx.weak_entity(), cx.weak_entity());
         let emoji_search = cx.new(|cx| {
             TextInput::new("Search emoji", "Search emoji", cx)
@@ -457,13 +519,12 @@ impl PeopleUi {
                 .on_change(move |_, _, cx| {
                     t1.update(cx, |_, cx| cx.notify()).ok();
                 })
-                .on_submit(move |q, _, cx| {
+                .on_submit(move |q, w, cx| {
                     let (t, q) = (t2.clone(), q.to_string());
-                    cx.defer(move |cx| {
+                    w.defer(cx, move |w, cx| {
                         t.update(cx, |s, cx| {
                             if let Some(e) = status_emoji_found(&q).first() {
-                                s.people_ui.emoji_pick.clone_from(&e.e);
-                                cx.notify();
+                                s.status_emoji_chosen(&e.e, w, cx);
                             }
                         })
                         .ok();
@@ -491,6 +552,17 @@ impl PeopleUi {
             dm_box,
             about,
             status_text,
+            status_pick,
+            presence_clear,
+            custom_clear,
+            emoji_button: cx.focus_handle().tab_stop(true),
+            emoji_focus: cx.focus_handle(),
+            emoji_open: false,
+            emoji_left: Presence::default(),
+            pic_button: cx.focus_handle().tab_stop(true),
+            pic_hover: false,
+            me_at: Rc::default(),
+            me_focus: cx.focus_handle().tab_stop(true),
             emoji_search,
             emoji_pick: String::new(),
             presence_after: None,
@@ -755,20 +827,19 @@ impl Shell {
             Some(&my.status.text),
             self.people_ui.daw.filter(|_| my.status.show_daw),
         );
-        let line = if line.is_empty()
-            && shown == Shown::Online
-            && let Some(c) = &self.room.call.voice
-        {
-            format!("In {}", people::voice_title(c)) // today's #me-status
-        } else if line.is_empty() && shown != Shown::Online {
-            shown.label().to_string()
-        } else {
-            line
-        };
+        // today's paintMe: your status line, then the voice channel you're in
+        let voice = (self.room.call.voice.as_deref()).map(|c| format!("In {}", people::voice_title(c)));
+        let line: Vec<String> = [Some(line).filter(|l| !l.is_empty()), voice]
+            .into_iter()
+            .flatten()
+            .collect();
+        let line = line.join(" · ");
         let t = cx.weak_entity();
+        let at = self.people_ui.me_at.clone();
         let pic = focus_ring(
             div()
                 .id("me-pic")
+                .track_focus(&self.people_ui.me_focus)
                 .rounded_full()
                 .role(Role::Button)
                 .aria_label("Your status")
@@ -777,11 +848,17 @@ impl Shell {
                 .tab_stop(true),
         )
         .rounded_full()
-        .on_click(move |e, w, cx| {
-            let pos = e.position();
-            t.update(cx, |s, cx| s.open_status_menu(pos, w, cx)).ok();
+        .relative()
+        .on_click(move |_, w, cx| {
+            t.update(cx, |s, cx| s.status_menu_at_me(w, cx)).ok();
         })
-        .child(avatar_on(pal().panel_2, &name, my.pic.as_deref(), Some(shown), 26.));
+        .child(avatar_on(pal().panel_2, &name, my.pic.as_deref(), Some(shown), 26.))
+        .child(
+            canvas(move |b, _, _| at.set(b), |_, (), _, _| {})
+                .absolute()
+                .inset_0()
+                .size_full(),
+        );
         let t = cx.weak_entity();
         let name_el: AnyElement = if self.people_ui.renaming.is_some() {
             div()
@@ -798,6 +875,14 @@ impl Shell {
             focus_ring(
                 div()
                     .id("me-name")
+                    // today's `.me-name`: padded, washed under the pointer
+                    .self_start()
+                    .max_w_full()
+                    .px(t::S_1)
+                    .py(t::u(2.))
+                    .rounded(t::R_SM)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(gpui::rgba(pal().wash_1)))
                     .role(Role::Button)
                     .aria_label(format!("{name}: change your name"))
                     .focusable()

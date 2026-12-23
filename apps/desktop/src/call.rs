@@ -476,6 +476,11 @@ impl Cues {
         }
     }
 
+    /// The soundboard's volume (a gain), for what plays now and next.
+    pub fn set_board_gain(&self, gain: f32) {
+        self.voices.set_board_gain(gain);
+    }
+
     /// Plays mono or stereo samples at 48 kHz once, opening the device for it out of a call until a while after it
     /// ends. `None` when no voice is free for it.
     pub fn play(&self, kind: Kind, channels: &[impl AsRef<[f32]>]) -> Option<Sound> {

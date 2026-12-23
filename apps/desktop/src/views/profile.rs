@@ -7,21 +7,17 @@ use gpui::{
     AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels,
     Point, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, rgb,
 };
-use pf_core::people::{
-    self, ABOUT_MAX, CHAT_FONTS, ClearAfter, DND_FOR, NAME_COLORS, NAME_FONTS, Shown, band_of, chips, last_seen,
-};
+use pf_core::people::{self, ABOUT_MAX, ClearAfter, DND_FOR, Shown, band_of, chips, last_seen};
 use pf_core::{Command, OfflineVm, PersonVm};
 use pf_proto::{AdminReq, MemberId, Ms, Presence, Profile};
 
 use super::Shell;
-use super::people::{avatar, avatar_on, days_ago, font_family, next_midnight, now_ms, styled_name};
+use super::people::{avatar_on, days_ago, font_family, next_midnight, now_ms, styled_name};
 use crate::me::avatar_from;
 use crate::palette::pal;
-use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::face_btn;
 use crate::widgets::button::pick;
 use crate::widgets::motion::T_3;
-use crate::widgets::{EmojiGrid, emoji_grid};
 use crate::widgets::{Enter, MenuItem, Motion as _, icon, tokens as t};
 
 /// A dialog of ours that saves when it closes.
@@ -31,13 +27,13 @@ pub(crate) enum Pending {
     Status,
 }
 
-/// A menu row that runs `f` on the shell.
 /// Today's status dots (index.html's `i-st-*`).
-const ST_ONLINE: u32 = 0x0023_a559;
-const ST_IDLE: u32 = 0x00f0_b232;
-const ST_DND: u32 = 0x00da_373c;
-const ST_INVISIBLE: u32 = 0x0080_848e;
+pub(super) const ST_ONLINE: u32 = 0x0023_a559;
+pub(super) const ST_IDLE: u32 = 0x00f0_b232;
+pub(super) const ST_DND: u32 = 0x00da_373c;
+pub(super) const ST_INVISIBLE: u32 = 0x0080_848e;
 
+/// A menu row that runs `f` on the shell.
 fn act(
     cx: &mut Context<Shell>,
     label: impl Into<SharedString>,
@@ -103,41 +99,6 @@ fn message_btn() -> crate::widgets::motion::Eased {
         .child(icon("message-circle", 16., rgb(pal().on_accent)))
 }
 
-/// One segment of a row of choices: lit when picked.
-fn segment(id: String, label: impl Into<SharedString>, on: bool) -> crate::widgets::motion::Eased {
-    crate::widgets::segmented::face(gpui::ElementId::Name(id.into()), label.into(), on).role(Role::RadioButton)
-}
-
-fn section(title: impl Into<SharedString>) -> gpui::Div {
-    div()
-        .pt_2()
-        .text_color(rgb(pal().muted))
-        .text_size(gpui::rems(12. / 16.))
-        .child(title.into())
-}
-
-/// The Clear after segments: `Until <time>` while one is set (keeps it: `None`), then each choice.
-fn clear_row(
-    id: &'static str,
-    until: Option<u64>,
-    picked: Option<ClearAfter>,
-    pick: impl Fn(&mut Shell, Option<ClearAfter>) + 'static,
-    cx: &mut Context<Shell>,
-) -> gpui::Div {
-    let pick = Rc::new(pick);
-    let keep = until.map(|t| (None, format!("Until {}", super::time::clock(&Ms(t)))));
-    let all = keep
-        .into_iter()
-        .chain(ClearAfter::ALL.iter().map(|a| (Some(*a), a.label().to_string())));
-    crate::widgets::segmented::seg_track().children(all.map(|(a, label)| {
-        let p = pick.clone();
-        segment(format!("{id}-{label}"), label, picked == a).on_click(cx.listener(move |s, _, _, cx| {
-            p(s, a);
-            cx.notify();
-        }))
-    }))
-}
-
 impl Shell {
     /// Your picture: Online, Idle, Do Not Disturb (for a while), Invisible, then your custom status and Edit profile.
     pub(super) fn open_status_menu(&mut self, at: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
@@ -196,6 +157,16 @@ impl Shell {
             act(cx, "Edit profile", Shell::open_profile).icon("user"),
         ];
         self.open_menu("Your status", at, items, w, cx);
+    }
+
+    /// The status menu, over your picture as today's (`openStatus` anchors it there, wherever it was asked for).
+    pub(super) fn status_menu_at_me(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let pic = self.people_ui.me_at.get();
+        w.focus(&self.people_ui.me_focus, cx);
+        self.open_status_menu(gpui::point(pic.left(), pic.top() - gpui::px(4.)), w, cx);
+        if let Some(m) = &mut self.menu {
+            m.above = true;
+        }
     }
 
     pub(super) fn set_presence(&mut self, p: Option<Presence>, until: Option<u64>) {
@@ -388,7 +359,7 @@ impl Shell {
         self.people_ui.about.update(cx, |t, cx| t.set_text(&about, cx));
         self.close_card(cx);
         self.people_ui.pending = Some(Pending::Profile);
-        self.open_modal("Your profile", |s, _, cx| s.profile_body(cx), w, cx);
+        self.open_modal("Your profile", Self::profile_body, w, cx);
     }
 
     pub(super) fn open_status_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -396,6 +367,7 @@ impl Shell {
         self.people_ui.status_text.update(cx, |t, cx| t.set_text(&st.text, cx));
         self.people_ui.emoji_search.update(cx, |t, cx| t.set_text("", cx));
         self.people_ui.emoji_pick.clone_from(&st.emoji);
+        self.people_ui.emoji_open = false;
         // a time it has is kept unless another is picked
         self.people_ui.presence_after = st.presence_until.is_none().then_some(ClearAfter::Never);
         self.people_ui.custom_after = st.status_until.is_none().then_some(ClearAfter::Never);
@@ -413,8 +385,13 @@ impl Shell {
                 let about = self.people_ui.about.read(cx).text().to_string();
                 self.about_typed(&about, cx);
             }
-            Some(Pending::Status) => self.save_custom(cx),
-            None => {}
+            // the rest is saved as picked; a line typed and not sent is saved now (today's `statusTyped`)
+            Some(Pending::Status)
+                if self.people_ui.status_text.read(cx).text().trim() != self.people_ui.me.me.status.text =>
+            {
+                self.save_custom(cx);
+            }
+            Some(Pending::Status) | None => {}
         }
     }
 
@@ -434,7 +411,7 @@ impl Shell {
     }
 
     /// Keeps the profile and sends it (the core sends at most once per 2.1 s).
-    fn edit_profile(&mut self, f: impl FnOnce(&mut Profile), cx: &mut Context<Self>) {
+    pub(super) fn edit_profile(&mut self, f: impl FnOnce(&mut Profile), cx: &mut Context<Self>) {
         let p = self.people_ui.me.me.profile.get_or_insert(Profile {
             color: None,
             font: None,
@@ -456,7 +433,7 @@ impl Shell {
         self.edit_profile(|p| p.about = (!about.is_empty()).then_some(about), cx);
     }
 
-    fn pick_picture(cx: &mut Context<Self>) {
+    pub(super) fn pick_picture(cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -481,7 +458,7 @@ impl Shell {
         .detach();
     }
 
-    fn apply_picture(&mut self, pic: Option<String>) {
+    pub(super) fn apply_picture(&mut self, pic: Option<String>) {
         self.people_ui.me.me.pic.clone_from(&pic);
         self.save_me();
         self.send_command(Command::SetAvatar(pic));
@@ -676,165 +653,6 @@ impl Shell {
             .into_any_element()
     }
 
-    fn status_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.modal_light = true; // today's `closedby="any"`
-        let st = self.people_ui.me.me.status.clone();
-        let presences = [
-            (None, "Online"),
-            (Some(Presence::Idle), "Idle"),
-            (Some(Presence::Dnd), "Do Not Disturb"),
-            (Some(Presence::Invisible), "Invisible"),
-        ];
-        let status = crate::widgets::segmented::seg_track().children(presences.into_iter().map(|(p, label)| {
-            let on = st.presence == p;
-            segment(format!("presence-{label}"), label, on).on_click(cx.listener(move |s, _, _, cx| {
-                let after = s.people_ui.presence_after.unwrap_or(ClearAfter::Never);
-                s.people_ui.presence_after = Some(after);
-                s.set_presence(p.clone(), after.at(now_ms(), next_midnight()));
-                cx.notify();
-            }))
-        }));
-        let presence_clear = clear_row(
-            "presence-after",
-            st.presence_until,
-            self.people_ui.presence_after,
-            |s, a| {
-                if let Some(a) = a {
-                    s.people_ui.presence_after = Some(a);
-                    let p = s.people_ui.me.me.status.presence.clone();
-                    s.set_presence(p, a.at(now_ms(), next_midnight()));
-                }
-            },
-            cx,
-        );
-        let custom_clear = clear_row(
-            "custom-after",
-            st.status_until,
-            self.people_ui.custom_after,
-            |s, a| s.people_ui.custom_after = a,
-            cx,
-        );
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(section("Status"))
-            .child(status)
-            .when(st.presence.is_some(), |d| {
-                d.child(section("Clear after")).child(presence_clear)
-            })
-            .child(section(format!(
-                "Custom status (up to {} characters)",
-                people::STATUS_MAX
-            )))
-            .child(self.people_ui.status_text.clone())
-            .child(self.status_emoji_picker(window, cx))
-            .child(section("Clear after"))
-            .child(custom_clear)
-            .child(
-                btn("status-clear", "Clear the custom status", false).on_click(cx.listener(|s, _, w, cx| {
-                    s.people_ui.status_text.update(cx, |t, cx| t.set_text("", cx));
-                    s.people_ui.emoji_pick.clear();
-                    s.close_modal(w, cx);
-                })),
-            )
-            .into_any_element()
-    }
-
-    /// The custom status's emoji: None or one picked from a searchable grid (never typed text).
-    fn status_emoji_picker(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let pick = self.people_ui.emoji_pick.clone();
-        let none =
-            segment("status-emoji-none".into(), "No emoji", pick.is_empty()).on_click(cx.listener(|s, _, _, cx| {
-                s.people_ui.emoji_pick.clear();
-                cx.notify();
-            }));
-        let chosen = cx.weak_entity();
-        // a status's emoji is one of Unicode's, so no room ones
-        let typed = self.people_ui.emoji_search.read(cx).text().to_owned();
-        let grid = EmojiGrid {
-            search: &typed,
-            room: &[],
-            picked: &pick,
-            on_pick: Rc::new(move |e, _, cx| {
-                chosen
-                    .update(cx, |s, cx| {
-                        s.people_ui.emoji_pick = e.to_string();
-                        cx.notify();
-                    })
-                    .ok();
-            }),
-        };
-        let grid = emoji_grid(&grid, Rc::new(|_, _| None), window, cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .children((!pick.is_empty()).then(|| div().text_size(gpui::rems(24. / 16.)).child(pick)))
-                    .child(none),
-            )
-            .child(self.people_ui.emoji_search.clone())
-            .child(grid)
-    }
-
-    fn swatch(&self, key: Option<&'static str>, color: u32, cx: &mut Context<Self>) -> AnyElement {
-        let on = self.people_ui.me.me.profile.as_ref().and_then(|p| p.color.as_deref()) == key;
-        focus_ring(
-            div()
-                .id(SharedString::from(format!("color-{}", key.unwrap_or("none"))))
-                .rounded_full()
-                .role(Role::RadioButton)
-                .aria_label(key.unwrap_or("Default colour").to_string())
-                .aria_selected(on)
-                .focusable()
-                .tab_stop(true),
-        )
-        .size(gpui::rems(24. / 16.))
-        .rounded_full()
-        .bg(rgb(color))
-        .when(on, |d| d.border_2().border_color(rgb(pal().text)))
-        .on_click(cx.listener(move |s, _, _, cx| s.edit_profile(|p| p.color = key.map(String::from), cx)))
-        .into_any_element()
-    }
-
-    /// A row of font chips, each drawn in its own font; `chat`: the chat font (this device only), else the name font.
-    fn font_row(&self, chat: bool, cx: &mut Context<Self>) -> AnyElement {
-        let me = &self.people_ui.me.me;
-        let now = if chat {
-            me.chat_font.clone()
-        } else {
-            me.profile.as_ref().and_then(|p| p.font.clone())
-        };
-        let keys: &[&'static str] = if chat { &CHAT_FONTS } else { &NAME_FONTS };
-        let all = std::iter::once(None).chain(keys.iter().map(|k| Some(*k)));
-        let chips: Vec<AnyElement> = all
-            .map(|key| {
-                let label = key.unwrap_or("Default");
-                let id = format!("{}-font-{label}", if chat { "chat" } else { "name" });
-                segment(id, label, now.as_deref() == key)
-                    .when_some(key, |d, k| d.font_family(font_family(k)))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if chat {
-                            s.people_ui.me.me.chat_font = key.map(String::from);
-                            s.save_me();
-                            cx.notify();
-                        } else {
-                            s.edit_profile(|p| p.font = key.map(String::from), cx);
-                        }
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-        crate::widgets::segmented::seg_track()
-            .children(chips)
-            .into_any_element()
-    }
-
     /// Show the DAW you're in (opt-in).
     pub(super) fn toggle_daw(&mut self, cx: &mut Context<Self>) {
         let st = self.my_status();
@@ -842,70 +660,6 @@ impl Shell {
         self.save_me();
         self.send_status(false);
         cx.notify();
-    }
-
-    fn profile_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let me = self.people_ui.me.me.clone();
-        let name = self
-            .me_person()
-            .map_or_else(|| self.saved.name.clone(), |p| p.name.clone());
-        let mut colors = vec![self.swatch(None, pal().text, cx)];
-        for (k, c) in NAME_COLORS {
-            colors.push(self.swatch(Some(k), c, cx));
-        }
-        let choose =
-            btn("pic-pick", "Choose picture…", true).on_click(cx.listener(|_, _, _, cx| Self::pick_picture(cx)));
-        let picture = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(styled_name(&name, me.profile.as_ref()).text_size(gpui::rems(18. / 16.)))
-            .child(choose)
-            .when(me.pic.is_some(), |d| {
-                d.child(
-                    btn("pic-remove", "Remove picture", false).on_click(cx.listener(|s, _, _, cx| {
-                        s.apply_picture(None);
-                        cx.notify();
-                    })),
-                )
-            });
-        let daw = super::settings::switch(
-            "show-daw",
-            "Show the DAW you're in",
-            "",
-            me.status.show_daw,
-            Box::new(cx.listener(|s, _, _, cx| s.toggle_daw(cx))),
-        );
-        div()
-            .id("profile-body")
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(avatar(&name, me.pic.as_deref(), Some(self.my_shown()), 80.))
-                    .child(picture),
-            )
-            .child(section("Name colour"))
-            .child(div().flex().flex_wrap().gap_1().children(colors))
-            .child(section("Name font"))
-            .child(self.font_row(false, cx))
-            .child(section(format!("About me (up to {ABOUT_MAX} characters)")))
-            .child(self.people_ui.about.clone())
-            .child(section("Chat font (only you see it)"))
-            .child(self.font_row(true, cx))
-            .child(section("Status"))
-            .child(daw)
-            .child(
-                div()
-                    .text_size(gpui::rems(12. / 16.))
-                    .text_color(rgb(pal().muted))
-                    .child("Friends see \"In Reaper\" (or whichever known DAW is open) under your name."),
-            )
-            .into_any_element()
     }
 }
 

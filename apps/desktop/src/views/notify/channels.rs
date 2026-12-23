@@ -45,14 +45,17 @@ impl Shell {
                 .aria_size_of_set(count)
                 .aria_selected(picked == Some(i))
                 .relative()
-                .text_color(rgb(if unread || picked == Some(i) {
+                // today's `.channel.unread`: the scheme's brightest text
+                .text_color(rgb(if unread {
+                    pal().hi_line
+                } else if picked == Some(i) {
                     pal().text
                 } else {
                     pal().channel_name()
                 }))
-                .when(muted, |d| d.opacity(0.6))
+                .when(muted, |d| d.opacity(0.45))
                 .when(unread, |d| {
-                    d.font_weight(gpui::FontWeight::BOLD).child(
+                    d.font_weight(gpui::FontWeight::SEMIBOLD).child(
                         div()
                             .absolute()
                             .left(gpui::rems(-8. / 16.))
@@ -61,7 +64,7 @@ impl Shell {
                             .w(gpui::rems(4. / 16.))
                             .h(gpui::rems(8. / 16.))
                             .rounded_r(gpui::rems(4. / 16.))
-                            .bg(rgb(pal().text)),
+                            .bg(rgb(pal().hi_line)),
                     )
                 })
                 .child(icon("hash", 18., rgb(pal().muted)))

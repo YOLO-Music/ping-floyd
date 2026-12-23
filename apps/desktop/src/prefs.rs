@@ -11,7 +11,7 @@ use crate::palette::{Theme, parse_hex};
 pub const ZOOMS: [u32; 8] = [75, 90, 100, 110, 125, 150, 175, 200];
 
 /// User settings, with today's defaults for anything missing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 #[allow(clippy::struct_excessive_bools)] // one switch per setting
 pub struct Prefs {
@@ -45,6 +45,8 @@ pub struct Prefs {
     pub audio_quality: pf_core::AudioQuality,
     /// Max everything: speech at the music rate too (off by default).
     pub max_all: bool,
+    /// The soundboard's volume, only for you: a gain, 0 to 1 (today's `soundVolume`).
+    pub sound_volume: f32,
     /// The voice buffer: Lowest latency by default.
     pub voice_buffer: pf_core::VoiceBuffer,
 }
@@ -67,6 +69,7 @@ impl Default for Prefs {
             jam_own_window: true,
             audio_quality: pf_core::AudioQuality::Max,
             max_all: false,
+            sound_volume: 0.5,
             voice_buffer: pf_core::VoiceBuffer::Lowest,
         }
     }

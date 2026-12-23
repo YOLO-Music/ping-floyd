@@ -654,6 +654,7 @@ fn a_play_for_everyone_of_another_song_waits_while_you_record(cx: &mut TestAppCo
     let mut vm = open(&json!([track(1, "")]));
     vm.songs = vec![SongRowVm {
         id: "s2".into(),
+        bpm: 120,
         name: "Red".into(),
         by: "Bob".into(),
         changed: 0.,
@@ -677,6 +678,7 @@ fn a_play_for_everyone_of_another_song_waits_while_you_record(cx: &mut TestAppCo
     // the song already open, and the offer's Join pressed mid-take: neither moves your playhead
     let mut vm = open(&json!([track(1, "")]));
     vm.songs = vec![SongRowVm {
+        bpm: 120,
         id: "s1".into(),
         name: "Blue".into(),
         by: "Bob".into(),
@@ -1261,6 +1263,7 @@ fn hidden_notes_show_no_pin_or_flag_until_named_or_linked(cx: &mut TestAppContex
     // the note at bar 4
     jam(&h, &mut v, |j, _, cx| {
         j.vm.songs = vec![SongRowVm {
+            bpm: 120,
             id: "s1".into(),
             name: "Blue".into(),
             by: "Bo".into(),

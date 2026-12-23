@@ -272,6 +272,7 @@ impl Shell {
             modal_typed: false,
             chat_note: None,
             modal_light: false,
+            modal_sub: None,
             modal_wide: None,
             rang: None,
             update: UpdateState::default(),
