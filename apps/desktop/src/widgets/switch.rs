@@ -34,8 +34,8 @@ fn track_colors(p: &Palette, look: Look) -> (u32, u32) {
     (p.secondary, on)
 }
 
-/// today's track, 34 x 20 (in User settings 40 x 24); `v` is the knob's way from 0 (off) to 1 (on), `c` the colour's.
-fn track(v: f32, c: f32, look: Look) -> gpui::Div {
+/// today's track, 34 x 20 (in User settings 40 x 24); `v` is the knob's way from 0 (off) to 1 (on), `tint` the colour's.
+fn track(v: f32, tint: f32, look: Look) -> gpui::Div {
     let p = pal();
     let (off, on) = track_colors(&p, look);
     let card = matches!(look, Look::Card | Look::Plain);
@@ -49,10 +49,10 @@ fn track(v: f32, c: f32, look: Look) -> gpui::Div {
         .w(t::u(w))
         .h(t::u(h))
         .rounded_full()
-        .bg(mix(rgb(off).into(), rgb(on).into(), c))
+        .bg(mix(rgb(off).into(), rgb(on).into(), tint))
         // `input.ui-switch` rings its off track; User settings' own switches don't
         .border_1()
-        .border_color(mix(rgb(if card { p.muted } else { off }).into(), rgb(on).into(), c))
+        .border_color(mix(rgb(if card { p.muted } else { off }).into(), rgb(on).into(), tint))
         .relative()
         .child(
             div()

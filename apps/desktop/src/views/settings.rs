@@ -1038,7 +1038,7 @@ mod column_tests {
         v.simulate_keystrokes("tab");
         h.window
             .update(&mut v, |_, window, cx| {
-                assert!(window.focused(cx) != at, "Tab moves on")
+                assert!(window.focused(cx) != at, "Tab moves on");
             })
             .unwrap();
     }
