@@ -163,6 +163,35 @@ pub(super) enum Draw {
     },
 }
 
+impl Draw {
+    /// The same drawing with every length `z` times as long: today's app zooms the whole page, its effects included.
+    pub fn zoom(&mut self, z: f32) {
+        let all = |v: &mut [&mut f32]| v.iter_mut().for_each(|v| **v *= z);
+        match self {
+            Self::Art { x, y, w, h, .. } => all(&mut [x, y, w, h]),
+            Self::Rect { x, y, w, h, radius, .. } => all(&mut [x, y, w, h, radius]),
+            Self::Poly { pts, clip, .. } => {
+                for (x, y) in pts.iter_mut() {
+                    all(&mut [x, y]);
+                }
+                if let Some((x, y, w, h)) = clip {
+                    all(&mut [x, y, w, h]);
+                }
+            }
+            Self::Line { pts, width, dash, .. } => {
+                for (x, y) in pts.iter_mut() {
+                    all(&mut [x, y]);
+                }
+                *width *= z;
+                if let Some((on, off)) = dash {
+                    all(&mut [on, off]);
+                }
+            }
+            Self::Banner { y, .. } => *y *= z,
+        }
+    }
+}
+
 /// CSS timing functions.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Ease(pub f32, pub f32, pub f32, pub f32);
