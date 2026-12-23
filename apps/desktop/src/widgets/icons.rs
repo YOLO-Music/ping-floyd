@@ -103,6 +103,8 @@ icons!(
     "user-plus",
     "phone",
     "message-circle",
+    "menu",
+    "music",
     "calendar",
     "caret-down",
     "volume-2",

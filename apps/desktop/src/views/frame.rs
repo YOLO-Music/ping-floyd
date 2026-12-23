@@ -147,6 +147,45 @@ impl Shell {
 
         let channel_list = self.render_channels(cx);
         let voice_list = self.render_voice_list(cx);
+        let jams = self.render_jams(window, cx);
+        let scroll = div()
+            .id("sidebar-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .px_2()
+            .child(heading("Text channels"))
+            .child(channel_list)
+            .child(voice_list)
+            .child(jams);
+        let t2 = this.clone();
+        let update_wanted = matches!(
+            self.update,
+            crate::update::UpdateState::Ready { .. } | crate::update::UpdateState::Downloading { .. }
+        );
+        let update = crate::update::update_box(&self.update, move |_, cx| {
+            t2.update(cx, Self::press_update).ok();
+        });
+
+        let update = update.items_center();
+        let me_panel = self.render_me_panel(cx);
+        div()
+            .w(gpui::rems(260. / 16.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(p.panel))
+            .text_color(rgb(p.text))
+            .child(header)
+            .child(crate::widgets::scroll("sidebar-bar", scroll))
+            .children(update_wanted.then(|| div().px_2().child(update)))
+            .child(me_panel)
+    }
+
+    /// The sidebar's Jams section (the phone's Jams tab): the jam room's row and the songs.
+    pub(super) fn render_jams(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal();
         let jam_on = self.pane == super::Pane::Jam && self.jam_window.is_none(); // popped out: the row brings that window up
         // today's Jams list's song look, on the one row (a muted song chat never: paint_unread tells the jam room)
         let (songs_new, song_mentions) = self.jam.read(cx).songs_look();
@@ -206,15 +245,9 @@ impl Shell {
                 }
                 cx.notify();
             }));
-        let scroll = div()
-            .id("sidebar-scroll")
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            .px_2()
-            .child(heading("Text channels"))
-            .child(channel_list)
-            .child(voice_list)
+        div()
+            .flex()
+            .flex_col()
             .child(heading("Jams").child(icon("flask-conical", 14., rgb(AMBER))))
             .child(jam_row)
             .children(no_songs.then(|| {
@@ -225,17 +258,12 @@ impl Shell {
                     .text_color(rgb(p.muted))
                     .child("No songs yet.")
             }))
-            .children(songs);
-        let t2 = this.clone();
-        let update_wanted = matches!(
-            self.update,
-            crate::update::UpdateState::Ready { .. } | crate::update::UpdateState::Downloading { .. }
-        );
-        let update = crate::update::update_box(&self.update, move |_, cx| {
-            t2.update(cx, Self::press_update).ok();
-        });
+            .children(songs)
+    }
 
-        let update = update.items_center();
+    /// Under the sidebar (above the phone's tabs): the voice panel while in voice, and your row.
+    pub(super) fn render_me_panel(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal();
         let mut me_panel = div().flex().flex_col().p_2().bg(rgb(p.panel_2));
         // the dock has every call control: while it shows, this keeps the status only
         let dock = self.call_shown();
@@ -328,18 +356,7 @@ impl Shell {
                 .on_click(cx.listener(|s, _, _, cx| s.open_settings(Section::Profile, cx))),
         );
         me_panel = me_panel.child(row);
-        div()
-            .w(gpui::rems(260. / 16.))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(p.panel))
-            .text_color(rgb(p.text))
-            .child(header)
-            .child(crate::widgets::scroll("sidebar-bar", scroll))
-            .children(update_wanted.then(|| div().px_2().child(update)))
-            .child(me_panel)
+        me_panel
     }
 
     /// The member list (the right column): theirs groups Online, Guests and Offline (people.rs).

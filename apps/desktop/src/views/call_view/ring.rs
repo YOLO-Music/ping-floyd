@@ -2,15 +2,13 @@
 //! so it can sit in the middle of the window and take focus (a11y.rs `FocusRule`).
 use gpui::{
     App, Context, InteractiveElement, IntoElement, ParentElement, Render, Role, StatefulInteractiveElement, Styled,
-    Window, anchored, deferred, div, point, px, rgb,
+    Window, anchored, deferred, div, point, px,
 };
 
 use super::OnAction;
-use crate::palette::pal;
 use crate::views::call_model::{CallAction, RingVm};
 use crate::widgets::a11y::FocusRule;
-
-const W: f32 = 320.0;
+use crate::widgets::modal::scrim;
 
 /// The ring dialog's view; the shell sets `vm` and `on` each frame (`vm: None` hides it).
 #[derive(Default)]
@@ -41,9 +39,10 @@ impl Render for RingPop {
         let (Some(vm), Some(on)) = (&self.vm, &self.on) else {
             return div().into_any_element();
         };
+        // today's `showModal`: a backdrop over the window, the card in its middle
         let size = window.viewport_size();
-        let at = point((size.width - px(W)) / 2.0, size.height / 3.0);
-        deferred(anchored().position(at).child(dialog(vm, on, &first)))
+        let layer = scrim().w(size.width).h(size.height).child(dialog(vm, on, &first));
+        deferred(anchored().position(point(px(0.), px(0.))).child(layer))
             .with_priority(2)
             .into_any_element()
     }
@@ -54,12 +53,8 @@ fn dialog(vm: &RingVm, on: &OnAction, first: &gpui::FocusHandle) -> gpui::Statef
     let channel = vm.channel.clone();
     let button =
         |id: &'static str, label: &'static str, primary: bool| crate::widgets::button::pick(id, label, primary);
-    crate::widgets::modal::card(W)
+    crate::widgets::modal::card(360.0)
         .id("ring-dialog")
-        // no scrim under it: an edge and a shadow set it off from what it floats over
-        .border_1()
-        .border_color(rgb(pal().row))
-        .shadow_lg()
         .role(Role::AlertDialog)
         .aria_label(vm.title.clone())
         .occlude()
@@ -69,14 +64,7 @@ fn dialog(vm: &RingVm, on: &OnAction, first: &gpui::FocusHandle) -> gpui::Statef
                 cx.stop_propagation();
             }
         })
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(crate::widgets::icon("volume-2", 16., rgb(pal().muted)))
-                .child(vm.title.clone()),
-        )
+        .child(vm.title.clone())
         .child(
             div()
                 .flex()

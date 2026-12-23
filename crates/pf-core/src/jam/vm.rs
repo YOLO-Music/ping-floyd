@@ -65,8 +65,10 @@ pub struct SongRowVm {
     pub by: String,
     pub changed: f64,
     pub tracks: u32,
-    /// Changed since you last closed it here.
+    /// Changed since you last closed it here (a song never opened counts, as today).
     pub news: bool,
+    /// Who holds a record lock in it: their names, ours as "You".
+    pub recording: Vec<String>,
     /// Kept on this device: it opens offline.
     pub kept: bool,
 }

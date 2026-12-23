@@ -15,6 +15,8 @@ pub struct SongNode {
     pub name: String,
     /// Changed since you last closed it here.
     pub news: bool,
+    /// Who is recording in it.
+    pub recording: Vec<String>,
     pub expanded: bool,
     /// Its chat has messages you haven't read, and isn't muted.
     pub unread: bool,
@@ -53,6 +55,7 @@ pub fn song_tree<'a>(
                 id: s.id.clone(),
                 name: s.name.clone(),
                 news: s.news,
+                recording: s.recording.clone(),
                 expanded: fold.get(&s.id).copied().unwrap_or(busy),
                 unread: chat.is_some_and(|c| c.unread > 0),
                 mentions: chat.map_or(0, |c| c.mentions),
@@ -142,6 +145,7 @@ mod tests {
             changed: 0.0,
             tracks: 0,
             news: false,
+            recording: Vec::new(),
             kept: false,
         }
     }

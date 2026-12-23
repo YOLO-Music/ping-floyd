@@ -408,11 +408,19 @@ impl Shell {
         self.voice_ui.feed.instruments_off = call.instruments_off;
     }
 
-    /// The sidebar's voice channels and who is in each, the quick popover when one is open, and in the chat view our
-    /// dock (Mute, Deafen, Leave), as today keeps them by your name there.
+    /// The sidebar's voice channels and who is in each, and in the chat view our dock (Mute, Deafen, Leave), as today
+    /// keeps them by your name there.
     pub(in crate::views) fn render_voice_list(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let on = Self::on_action(cx);
         let list = crate::views::call_model::voice_list(&self.room.voice_channels, &self.people, self.view_feed());
+        let can_add = can_add_voice(self.am_admin(), list.len());
+        let renaming = (list.iter()).find_map(|c| Some((c.name.clone(), self.renaming(true, &c.name)?.element())));
+        voice_list(&list, can_add, self.call_shown(), &on, renaming)
+    }
+
+    /// The quick popover and the ring dialog: of the window, whichever layout draws the list.
+    pub(in crate::views) fn voice_pops(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let on = Self::on_action(cx);
         let feed = self.view_feed();
         let open = self.voice_ui.ears_open.clone();
         // a friend who left voice takes their popover with them
@@ -432,26 +440,32 @@ impl Shell {
             p.on = Some(on.clone());
             cx.notify();
         });
-        let can_add = can_add_voice(self.am_admin(), list.len());
         let ring = (self.voice_ui.ringing.as_ref()).and_then(|r| ring_vm(r, &self.people, self.view_feed(), now_ms()));
         if ring.is_none() {
             self.voice_ui.ringing = None;
         }
-        let renaming = (list.iter()).find_map(|c| Some((c.name.clone(), self.renaming(true, &c.name)?.element())));
-        voice_list(&list, can_add, self.call_shown(), &on, renaming)
-            .child(pop)
-            .child(self.ring_pop(ring, on, cx))
+        div().child(pop).child(self.ring_pop(ring, on, cx))
     }
 
     /// The middle column is the call, with its dock.
     pub(in crate::views) fn call_shown(&self) -> bool {
-        !(self.voice_ui.show_chat || self.pane == crate::views::Pane::Jam && self.jam_window.is_none())
-            && call_screen(&self.people, &self.voice_ui.feed).is_some()
+        let picked = if self.phone.narrow {
+            self.phone.tab == crate::views::phone::Tab::Voice
+        } else {
+            !(self.voice_ui.show_chat || self.pane == crate::views::Pane::Jam && self.jam_window.is_none())
+        };
+        picked && call_screen(&self.people, &self.voice_ui.feed).is_some()
     }
 
     /// The call view, while we are in voice and haven't picked a text channel.
     pub(in crate::views) fn render_call(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        if self.voice_ui.show_chat {
+        // the phone's tabs choose: the call is the Voice tab's
+        let hidden = if self.phone.narrow {
+            !self.call_shown()
+        } else {
+            self.voice_ui.show_chat
+        };
+        if hidden {
             return None;
         }
         let mut s = call_screen(&self.people, &self.voice_ui.feed)?;

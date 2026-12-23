@@ -25,16 +25,16 @@ impl Render for Tip {
         }
         div()
             .id("tip")
-            .px(t::S_3)
-            .py(t::u(10.))
+            .px(t::S_2)
+            .py(t::S_1)
             .max_w(t::u(280.))
-            .rounded(t::R_MD)
-            .bg(rgb(pal().float))
+            .rounded(t::R_SM)
+            .bg(rgb(pal().panel))
             .shadow(t::elev_2())
-            .text_color(rgb(pal().text_2))
+            .text_color(rgb(pal().text))
             .text_size(t::FS_SM)
             .child(self.0.clone())
-            .enter(Enter::FADE, T_2)
+            .enter(Enter::RISE, T_2)
             .into_any_element()
     }
 }

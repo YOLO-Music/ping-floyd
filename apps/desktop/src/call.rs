@@ -27,8 +27,8 @@ const _: () = {
     assert!(pf_engine::FRIEND_RING >= pf_rtc::RING);
 };
 
-/// A peak over this (about −34 dBFS) lights someone's speaking ring.
-const SPEAKING: f32 = 0.02;
+/// A peak over this (8 of 128, about −24 dBFS, as today) lights someone's speaking ring.
+const SPEAKING: f32 = 8.0 / 128.0;
 /// How long the ring stays lit after the last loud peak.
 const HOLD: Duration = Duration::from_millis(300);
 /// How often the peaks are read: the meters' 30 Hz (ADR-026).

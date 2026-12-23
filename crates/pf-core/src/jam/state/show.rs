@@ -199,6 +199,7 @@ impl JamState {
 
     #[allow(clippy::cast_precision_loss)] // ms since 1970 fit an f64 exactly
     pub(super) fn paint(&mut self) {
+        let me = self.me.as_ref().and_then(|m| serde_json::to_value(m).ok());
         let songs = self
             .list
             .iter()
@@ -208,16 +209,20 @@ impl JamState {
                 by: j.by.clone(),
                 changed: j.changed.0 as f64,
                 tracks: j.track_count,
-                news: self
-                    .kept
-                    .get(&j.id.0)
-                    .copied()
-                    .flatten()
-                    .is_some_and(|seen| seen < j.changed.0 as f64),
+                // shortcut: the web keeps no seen marks past a reload, so there a never-opened song isn't news
+                news: self.open.as_ref().is_none_or(|o| o.id != j.id.0)
+                    && (self.kept.get(&j.id.0).copied().flatten())
+                        .map_or(cfg!(not(target_arch = "wasm32")), |seen| seen < j.changed.0 as f64),
+                recording: (self.locks.iter())
+                    .filter(|l| l.song.as_str() == Some(j.id.0.as_str()))
+                    .map(|l| {
+                        let mine = same(Some(&l.id), me.as_ref());
+                        if mine { "You".to_owned() } else { l.name.clone() }
+                    })
+                    .collect(),
                 kept: self.kept.contains_key(&j.id.0),
             })
             .collect();
-        let me = self.me.as_ref().and_then(|m| serde_json::to_value(m).ok());
         let open = self.open.as_ref().map(|o| {
             let locks = self
                 .locks

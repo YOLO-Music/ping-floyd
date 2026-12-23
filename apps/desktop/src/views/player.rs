@@ -450,10 +450,12 @@ impl Shell {
         if self.player.query.is_none() {
             let this = cx.weak_entity();
             self.player.query = Some(cx.new(|cx| {
-                TextInput::new("Search sounds", "Search MyInstants", cx).on_submit(move |q, _, cx| {
-                    let q = q.to_owned();
-                    this.update(cx, |s, _| s.send_command(Command::Sounds { q })).ok();
-                })
+                TextInput::new("Search sounds", "Search MyInstants", cx)
+                    .search()
+                    .on_submit(move |q, _, cx| {
+                        let q = q.to_owned();
+                        this.update(cx, |s, _| s.send_command(Command::Sounds { q })).ok();
+                    })
             }));
         }
         if self.room.sounds.is_none() {
@@ -731,8 +733,6 @@ fn tiles(s: &Shell, this: &WeakEntity<Shell>, in_voice: bool) -> AnyElement {
                 .tab_stop(true)
                 .cursor_pointer()
                 .flex_1()
-                .min_w(t::u(116.))
-                .max_w(t::u(170.))
                 .h(t::u(64.))
                 .px(t::u(10.))
                 .py(t::u(6.))
@@ -787,15 +787,30 @@ fn tiles(s: &Shell, this: &WeakEntity<Shell>, in_voice: bool) -> AnyElement {
                     }),
             );
         }
-        // a playing tile pulses (its ring stays lit with reduced motion)
-        grid = if lit && !reduced_motion() {
-            let pulse = Animation::new(Duration::from_millis(900))
+        // today's `sb-pulse`: the ring around a playing tile breathes (still with reduced motion, as there)
+        let ring = (lit && !reduced_motion()).then(|| {
+            let breathe = Animation::new(Duration::from_secs(1))
                 .repeat()
-                .with_easing(pulsating_between(0.6, 1.));
-            grid.child(tile.with_animation(("sound-pulse", i), pulse, Styled::opacity))
-        } else {
-            grid.child(tile)
-        };
+                .with_easing(pulsating_between(0., 1.));
+            let halo = div()
+                .absolute()
+                .inset(t::u(-6.))
+                .rounded(t::R_LG)
+                .border_4()
+                .border_color(c.opacity(0.4));
+            halo.with_animation(("sound-pulse", i), breathe, Styled::opacity)
+        });
+        let tile = if lit { tile } else { tile.lift(-1.) };
+        grid = grid.child(
+            div()
+                .relative()
+                .flex()
+                .flex_1()
+                .min_w(t::u(116.))
+                .max_w(t::u(170.))
+                .child(tile)
+                .children(ring),
+        );
     }
     grid.into_any_element()
 }

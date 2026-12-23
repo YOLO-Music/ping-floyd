@@ -77,14 +77,16 @@ impl Shell {
     ) -> gpui::Entity<TextInput> {
         let this = cx.weak_entity();
         cx.new(|cx| {
-            TextInput::new(label, placeholder, cx).on_submit(move |q, _, cx| {
-                let q = q.to_string();
-                this.update(cx, |s, cx| {
-                    ask(s, q);
-                    cx.notify();
+            TextInput::new(label, placeholder, cx)
+                .search()
+                .on_submit(move |q, _, cx| {
+                    let q = q.to_string();
+                    this.update(cx, |s, cx| {
+                        ask(s, q);
+                        cx.notify();
+                    })
+                    .ok();
                 })
-                .ok();
-            })
         })
     }
 
@@ -198,19 +200,22 @@ impl Shell {
                     return col.into_any_element();
                 };
                 // "GIF search isn't set up" says nothing about the room's own stickers
-                if let Some(e) = g.error.filter(|_| !stickers) {
-                    return col
-                        .child(
-                            div()
-                                .id("find-error")
-                                .role(Role::Alert)
-                                .aria_label(e.clone())
-                                .text_color(rgb(pal().error))
-                                .child(e),
-                        )
-                        .into_any_element();
+                let failed = g.error.clone().filter(|_| !stickers);
+                if let Some(e) = &failed {
+                    col = col.child(
+                        div()
+                            .id("find-error")
+                            .role(Role::Alert)
+                            .aria_label(e.clone())
+                            .text_color(rgb(pal().error))
+                            .child(e.clone()),
+                    );
                 }
                 if g.results.is_empty() {
+                    // a failed More GIFs keeps what was shown; a failed search has nothing else to say
+                    if failed.is_some() {
+                        return col.into_any_element();
+                    }
                     if own && !g.loading {
                         return col.into_any_element();
                     }
@@ -255,6 +260,28 @@ impl Shell {
                         .lift(-1.),
                     );
                 }
+                // a button, not endless scrolling: each page is a KLIPY search, and those are rationed (`.gif-more`)
+                let more = (g.loading || g.next.is_some()).then(|| {
+                    let label = match (g.loading, stickers) {
+                        (true, _) => "Loading…",
+                        (false, true) => "More stickers",
+                        (false, false) => "More GIFs",
+                    };
+                    let (q, pos) = (g.q.clone(), g.next.clone());
+                    crate::widgets::button::quiet("gif-more", label)
+                        .py(t::u(10.))
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if pos.is_some() {
+                                s.focus_modal(w, cx);
+                                s.send_command(Command::Gifs {
+                                    q: q.clone(),
+                                    pos: pos.clone(),
+                                    stickers,
+                                });
+                                cx.notify();
+                            }
+                        }))
+                });
                 // KLIPY's terms: its name under its results (`.powered`)
                 let by = div()
                     .flex()
@@ -262,7 +289,7 @@ impl Shell {
                     .text_size(t::FS_SM)
                     .text_color(rgb(pal().muted))
                     .child("Powered by KLIPY");
-                col.child(grid).child(by).into_any_element()
+                col.child(grid).children(more).child(by).into_any_element()
             },
             window,
             cx,
