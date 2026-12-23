@@ -7,7 +7,7 @@
 // A case: export default { room?(bots, sleep), today?: async (page, sleep) => {}, next?: [smoke steps], shots?: ['a', 'b'] }.
 // page.run(js) evaluates in today's page, page.shot(name) saves today-<name>.png; Next's steps use {"do":"shot","path":"SHOT/<name>.png"}.
 // A case may give the server more vars: `vars: ['KLIPY_API_KEY:test', 'KLIPY_API:http://127.0.0.1:…/v2']` (a fake it starts itself).
-// A case may give the server more vars: `vars: ['KLIPY_API_KEY:test', 'KLIPY_API:http://127.0.0.1:…/v2']` (a fake it starts itself).
+// Every today-<name>.png has a today-<name>.json: where each text, icon and picture is, for measure.py.
 // Motion: page.frames(name, [0, 80], act) and, after the step that starts it, {"do":"frames","path":"SHOT/<name>","at":[0,80]}.
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -50,7 +50,7 @@ for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(130));
 // the room server with today's page on it
 const site = `http://127.0.0.1:${port}`;
 run(process.execPath, [path.join(deps, 'server/node_modules/wrangler/bin/wrangler.js'), 'dev', '--local', '--ip', '127.0.0.1', '--port', `${port}`, '--inspector-port', `${port + 1}`,
-  '--persist-to', path.join(tmp, 'state'), '--assets', process.env.TODAY ?? path.join(deps, 'out/renderer'), '--var', 'JOIN_LIMIT:60', ...(scene.vars ?? []).flatMap((v) => ['--var', v]), ...(scene.vars ?? []).flatMap((v) => ['--var', v])], { cwd: path.join(deps, 'server') }); // where its packages are
+  '--persist-to', path.join(tmp, 'state'), '--assets', process.env.TODAY ?? path.join(deps, 'out/renderer'), '--var', 'JOIN_LIMIT:60', ...(scene.vars ?? []).flatMap((v) => ['--var', v])], { cwd: path.join(deps, 'server') }); // where its packages are
 const up = async (url) => {
   for (let i = 0; i < 200; i++, await sleep(200)) if (await fetch(url, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false)) return;
   throw new Error(`${url} did not start`);
@@ -111,6 +111,21 @@ const cdp = (method, params = {}) => new Promise((r, j) => {
   ws.addEventListener('message', on);
   ws.send(JSON.stringify({ id: k, method, params }));
 });
+// Next draws at the screen's own density: 1 on a Windows runner, 2 on a Mac
+const density = Number(process.env.SCALE ?? (win ? 1 : 2));
+const scale = (density * zoom) / 100;
+// what shows, and where: each line of text, icon, picture and emoji
+const ITEMS = `const out = [], seen = (e, r) => { const x = r.x + r.width / 2, y = r.y + r.height / 2;
+    if (r.width < 2 || r.height < 2 || x < 0 || y < 0 || x > innerWidth || y > innerHeight || !e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const top = document.elementFromPoint(x, y); return !top || top.contains(e) || e.contains(top) || top.parentElement?.contains(e); };
+  const path = (e) => { const p = []; for (; e && e !== document.body && p.length < 3; e = e.parentElement) p.unshift(e.id ? '#' + e.id : e.localName + [...e.classList].slice(0, 2).map((c) => '.' + c).join('')); return p.join(' '); };
+  const add = (kind, e, r, text) => { if (!seen(e, r)) return; const c = getComputedStyle(e);
+    out.push({ kind, text, at: path(e), x: r.x, y: r.y, w: r.width, h: r.height, size: c.fontSize, weight: c.fontWeight, spacing: c.letterSpacing, color: c.color, family: c.fontFamily.slice(0, 40) }); };
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n; (n = walk.nextNode()); ) { if (!n.data.trim() || /^(SCRIPT|STYLE|TEMPLATE)$/.test(n.parentElement.tagName)) continue;
+    const g = document.createRange(); g.selectNodeContents(n); for (const r of g.getClientRects()) add('text', n.parentElement, r, n.data.trim().slice(0, 40)); }
+  for (const e of $$('svg, img, .avatar, video')) add(e.localName === 'svg' ? 'icon' : 'picture', e, e.getBoundingClientRect(), e.getAttribute('alt') ?? '');
+  return out;`;
 const page = {
   cdp,
   async run(js) {
@@ -124,6 +139,7 @@ const page = {
   },
   async shot(name) {
     fs.writeFileSync(path.join(out, `today-${name}.png`), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+    fs.writeFileSync(path.join(out, `today-${name}.json`), JSON.stringify({ scale, items: await page.run(ITEMS) }));
   },
   // Next's `frames` step: `act` starts the motion with every animation held, then one picture per ms (today-<name>-<ms>.png).
   // What script timers drive isn't held.
@@ -151,7 +167,7 @@ await robin.send({ t: 'avatar', pic: await page.run(`const c = Object.assign(doc
   g.beginPath(); g.arc(64, 52, 26, 0, 7); g.fill(); g.beginPath(); g.ellipse(64, 122, 44, 36, 0, 0, 7); g.fill();
   return c.toDataURL('image/jpeg');`) });
 // zoom is the page zoom: fewer CSS px at a higher density
-await cdp('Emulation.setDeviceMetricsOverride', { width: Math.round((w * 100) / zoom), height: Math.round((h * 100) / zoom), deviceScaleFactor: (2 * zoom) / 100, mobile: false });
+await cdp('Emulation.setDeviceMetricsOverride', { width: Math.round((w * 100) / zoom), height: Math.round((h * 100) / zoom), deviceScaleFactor: scale, mobile: false });
 await cdp('Page.navigate', { url: site });
 await page.until(`return document.readyState === 'complete' && !!$('#connect-form')`);
 await page.run(`localStorage.signinHinted = '1'; localStorage.name = 'Alex'; ${theme === 'dark' ? '' : `localStorage.theme = '${theme}';`}`);

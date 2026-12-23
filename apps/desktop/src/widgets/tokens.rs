@@ -26,6 +26,8 @@ pub const FS_3XL: Rems = u(28.);
 pub const LH_TIGHT: f32 = 1.25;
 pub const LH: f32 = 1.4;
 pub const LH_READ: f32 = 1.45;
+/// The caps headings' letter-spacing, in em.
+pub const LS_CAPS: f32 = 0.04;
 // --r-* (--r-pill is `.rounded_full()`)
 pub const R_2XS: Rems = u(2.);
 pub const R_XS: Rems = u(4.);

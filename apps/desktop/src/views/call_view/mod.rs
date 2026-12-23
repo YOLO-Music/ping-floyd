@@ -794,7 +794,7 @@ pub fn voice_list(
                 .child(crate::widgets::icon("plus", 16., rgb(pal().muted))),
         );
     }
-    let mut out = div().flex().flex_col().gap(u(1.)).child(head);
+    let mut out = div().flex().flex_col().gap(u(1.)).pb(u(1.)).child(head);
     for c in list {
         if renaming.as_ref().is_some_and(|r| r.0 == c.name)
             && let Some((_, field)) = renaming.take()

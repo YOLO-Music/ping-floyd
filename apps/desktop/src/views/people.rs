@@ -360,7 +360,6 @@ pub(crate) fn font_family(key: &str) -> &'static str {
         "rounded" => "Arial Rounded MT Bold",
         "hand" if mac => "Bradley Hand",
         "hand" => "Segoe Print",
-        "narrow" if mac => "Avenir Next Condensed",
         "narrow" => "Arial Narrow",
         _ => "Verdana", // readable
     }
@@ -385,7 +384,11 @@ pub(super) const NAME_COLORS_LIGHT: [(&str, u32); 12] = [
 
 /// A name in its owner's colour and font, as plain text. Chat bylines use it too.
 pub(crate) fn styled_name(name: &str, profile: Option<&Profile>) -> gpui::Div {
-    let mut d = div().child(name.to_string());
+    let font = name_font(profile);
+    let mut d = match font {
+        Some(_) => div().child(crate::widgets::lettering::evened(name.to_string())),
+        None => div().child(name.to_string()),
+    };
     let light = pal().light().then(|| profile?.color.as_deref()).flatten();
     let light = light
         .and_then(|k| NAME_COLORS_LIGHT.iter().find(|c| c.0 == k))
@@ -393,7 +396,7 @@ pub(crate) fn styled_name(name: &str, profile: Option<&Profile>) -> gpui::Div {
     if let Some(c) = light.or_else(|| name_color(profile)) {
         d = d.text_color(rgb(c));
     }
-    if let Some(f) = name_font(profile) {
+    if let Some(f) = font {
         d = d.font_family(font_family(f));
     }
     d
@@ -770,7 +773,7 @@ impl Shell {
         .mt_4()
         .mb_1()
         .child(div().ml(t::u(2.)).mr_2().flex_none().child(turn))
-        .child(title.to_uppercase())
+        .child(crate::widgets::lettering::spaced(title.to_uppercase(), t::LS_CAPS))
         .into_any_element()
     }
 
@@ -864,7 +867,7 @@ impl Shell {
             &name,
             my.pic.as_deref(),
             Some(shown),
-            if self.phone.narrow { 44. } else { 26. },
+            if self.phone.narrow { 44. } else { 22. }, // `.avatar.mini` wins over `.me-pic`'s 26
         ))
         .child(
             canvas(move |b, _, _| at.set(b), |_, (), _, _| {})

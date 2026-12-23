@@ -23,7 +23,7 @@ fn divider(id: impl Into<gpui::ElementId>, text: String, new: bool) -> AnyElemen
             .text_color(rgb(p.on_accent))
             .text_size(t::FS_XS)
             .font_weight(gpui::FontWeight::BOLD)
-            .child(text.to_uppercase())
+            .child(crate::widgets::lettering::spaced(text.to_uppercase(), 0.02))
     } else {
         div().child(text.clone())
     };
@@ -58,6 +58,7 @@ pub(in crate::views) fn channel_start(disc: impl IntoElement, title: String, lin
             div()
                 .mb(t::S_1)
                 .text_size(t::FS_2XL)
+                .line_height(gpui::relative(t::LH_TIGHT))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(rgb(p.header()))
                 .child(title),

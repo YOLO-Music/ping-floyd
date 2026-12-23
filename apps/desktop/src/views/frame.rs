@@ -34,21 +34,21 @@ pub(super) fn touch() -> bool {
     TOUCH.get()
 }
 
-/// A sidebar section's caps heading (today's `h2`: 12 px bold muted, margin 16 8 4).
+/// A sidebar section's caps heading (today's `h2`: 12 px bold muted, margin 16 8 4; the sidebar pads the 8, and the
+/// rows' own 1 px margins come after it).
 pub(super) fn heading(text: &'static str) -> gpui::Div {
     div()
         .flex()
         .items_center()
         .gap_1()
-        .px(t::S_2)
         .pt(t::S_4)
-        .pb(t::S_1)
+        .pb(t::u(5.))
         .text_size(t::FS_SM)
         .line_height(gpui::relative(t::LH_TIGHT))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(pal().muted))
         .when(touch(), |d| d.min_h(t::u(44.)))
-        .child(text.to_uppercase())
+        .child(crate::widgets::lettering::spaced(text.to_uppercase(), t::LS_CAPS))
 }
 
 /// Today's `.head-add`: a section heading's +, at its right edge.
@@ -201,7 +201,7 @@ impl Shell {
             .overflow_y_scroll()
             .px_2()
             .child(heading("Text channels").children(add))
-            .child(channel_list)
+            .child(div().pb(t::u(1.)).child(channel_list))
             .child(voice_list)
             .child(jams);
         let me_panel = self.render_me_panel(cx);

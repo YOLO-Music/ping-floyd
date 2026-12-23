@@ -16,6 +16,7 @@ pub mod icons;
 pub mod keybind;
 pub mod knob;
 pub mod lamp;
+pub mod lettering;
 mod list;
 mod menu;
 pub mod meter;

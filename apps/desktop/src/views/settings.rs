@@ -162,7 +162,7 @@ pub(super) fn heading(title: &str) -> gpui::Div {
         .line_height(gpui::relative(t::LH_TIGHT))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(pal().muted))
-        .child(title.to_uppercase())
+        .child(crate::widgets::lettering::spaced(title.to_uppercase(), t::LS_CAPS))
 }
 
 /// Today's `.set-section`: a card with its heading.

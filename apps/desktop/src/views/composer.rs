@@ -609,11 +609,11 @@ impl Shell {
             .font_weight(gpui::FontWeight::BOLD)
             .text_size(t::FS_SM)
             .text_color(rgb(if p.light() { p.muted } else { p.muted_2 }))
-            .child("GIF")
+            .child(crate::widgets::lettering::spaced("GIF", 0.5 / 12.))
             .on_click(cx.listener(|s, _, w, cx| s.gif_dialog(false, w, cx)));
         let aa = box_btn("aa", "Formatting", self.compose.bar)
-            .font_weight(gpui::FontWeight::BOLD)
-            .child("Aa")
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(crate::widgets::lettering::spaced("Aa", -0.02))
             .on_click(cx.listener(move |s, _, w, cx| {
                 s.compose.bar = !s.compose.bar;
                 w.focus(&s.editor(which).focus_handle(cx), cx);
