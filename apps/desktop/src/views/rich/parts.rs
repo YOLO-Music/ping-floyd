@@ -99,8 +99,8 @@ impl gpui::Element for Chips {
             // one box a line it covers
             let mut y = a.y;
             while y <= b.y + px(0.5) {
-                let left = if y <= a.y { a.x } else { bounds.left() } - rem * 2.;
-                let right = if y + px(0.5) >= b.y { b.x } else { bounds.right() } + rem * 2.;
+                let left = if y <= a.y { a.x } else { bounds.left() };
+                let right = if y + px(0.5) >= b.y { b.x } else { bounds.right() };
                 if right > left {
                     let at = gpui::Bounds::from_corners(gpui::point(left, y + rem), gpui::point(right, y + line - rem));
                     window.paint_quad(gpui::fill(at, *color).corner_radii(rem * 4.));

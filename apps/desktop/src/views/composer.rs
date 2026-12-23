@@ -578,7 +578,7 @@ impl Shell {
         if let Some(cmds) = cmds {
             buttons.insert(1, cmds.into_any_element());
         }
-        buttons.push(mic.into_any_element());
+        buttons.insert(0, mic.into_any_element()); // before today's four, which keep their places
         col.extend(self.boxed(Which::Message, boxed, buttons, window, cx));
         col
     }

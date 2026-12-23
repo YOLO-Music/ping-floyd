@@ -4,6 +4,8 @@ use gpui::{
     ShapedLine, SharedString, Style, TextRun, TextStyleRefinement, Window, point, px, relative, size,
 };
 
+use super::tokens::u;
+
 /// `text` on one line with `em` of the type size after each letter (CSS `letter-spacing`).
 pub fn spaced(text: impl Into<SharedString>, em: f32) -> Spaced {
     Spaced { text: text.into(), em }
@@ -94,6 +96,17 @@ impl Element for Spaced {
     }
 }
 
+/// An emoji on its own, as big as Chrome draws it at `size` CSS px: under 24 px a Mac's own text makes it a quarter
+/// bigger, which Chrome doesn't.
+pub fn emoji(text: impl Into<SharedString>, size: f32) -> gpui::Div {
+    use gpui::{ParentElement as _, Styled as _};
+    let small = cfg!(target_os = "macos") && size <= 16.;
+    let mac = gpui::div().w(u((size * 1.25).round()));
+    if small { mac } else { gpui::div() }
+        .text_size(u(if small { size * 0.8 } else { size }))
+        .child(text.into())
+}
+
 /// `child` in the font around it, sized so its small letters are as tall as the app's own font's (today's
 /// `font-size-adjust: 0.5`, profiles.ts `paintName`): no name font looks bigger or smaller. Lines keep their height.
 pub fn evened(child: impl IntoElement) -> Evened {
@@ -125,7 +138,12 @@ impl Element for Evened {
         let look = window.text_style();
         let em = look.font_size.to_pixels(window.rem_size());
         let font = window.text_system().resolve_font(&look.font());
-        let x = window.text_system().x_height(font, em);
+        // Chrome's x: the top of the glyph on a Mac, the font's own number on Windows
+        let text = window.text_system();
+        let x = match text.typographic_bounds(font, em, 'x') {
+            Ok(b) if cfg!(target_os = "macos") => b.origin.y + b.size.height,
+            _ => text.x_height(font, em),
+        };
         // a font that doesn't say how tall its x is stays as it is
         let sized = if x > px(0.) { em * (0.5 * (em / x)) } else { em };
         let more = TextStyleRefinement {

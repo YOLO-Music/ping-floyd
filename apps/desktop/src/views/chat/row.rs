@@ -197,8 +197,8 @@ fn reply_quote(key: &str, r: &pf_proto::Reply, at: At, this: WeakEntity<Shell>) 
                 .absolute()
                 .left(u(3.))
                 .top(u(10.))
-                .w(u(9.))
-                .h(u(7.))
+                .w(u(11.)) // 9 x 7 and its borders: a ::before has no border-box
+                .h(u(9.))
                 .border_t_2()
                 .border_l_2()
                 .rounded_tl(t::R_XS)
@@ -561,7 +561,9 @@ fn reactions(ctx: &RowCtx, m: &MessageVm, at: &At, cx: &mut App) -> gpui::Div {
                             .gap(t::S_1)
                             .child(
                                 crate::views::rich::emoji_picture(&ctx.rich, &r.emoji, &ctx.chat.emoji, 16., cx)
-                                    .unwrap_or_else(|| div().child(r.emoji.clone()).into_any_element()),
+                                    .unwrap_or_else(|| {
+                                        crate::widgets::lettering::emoji(r.emoji.clone(), 13.).into_any_element()
+                                    }),
                             )
                             .child(count.clone()),
                     ),
