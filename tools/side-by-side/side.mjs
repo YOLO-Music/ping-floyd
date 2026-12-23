@@ -24,7 +24,9 @@ const deps = process.env.NODE_MODULES ?? ROOT;
 const { client } = createRequire(path.join(deps, 'server/x.js'))('./test-client.js');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let stage = 'the room server';
-setTimeout(() => (console.error(`gave up after 80 s, at: ${stage}`), process.exit(1)), 80000).unref();
+// a case with `frames` steps takes many pictures: it gets longer
+const slow = scene.next?.some((s) => s.do === 'frames') ? 4 : 1;
+setTimeout(() => (console.error(`gave up after ${80 * slow} s, at: ${stage}`), process.exit(1)), 80000 * slow).unref();
 fs.mkdirSync(out, { recursive: true });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-side-run-'));
 const kids = [];
@@ -179,7 +181,7 @@ fs.writeFileSync(path.join(tmp, 'steps.json'), steps);
 const app = path.join(process.env.CARGO_TARGET_DIR ?? path.join(ROOT, 'target'), 'debug/pf-desktop');
 const log = fs.openSync(path.join(out, 'next.log'), 'w');
 const next = run(app, ['--mute-audio', '--server', `ws://127.0.0.1:${port}`, '--smoke', path.join(tmp, 'steps.json')], { env: { ...process.env, HOME: home }, stdio: ['ignore', log, log] });
-const code = await Promise.race([new Promise((r) => next.once('exit', r)), sleep(45000).then(() => 'timeout')]);
+const code = await Promise.race([new Promise((r) => next.once('exit', r)), sleep(45000 * slow).then(() => 'timeout')]);
 console.log(fs.readFileSync(path.join(out, 'next.log'), 'utf8').split('\n').filter((l) => l.startsWith('smoke:')).join('\n') || `Next: exit ${code}, see ${out}/next.log`);
 
 // the sheet: each name's two pictures, today's on the left
