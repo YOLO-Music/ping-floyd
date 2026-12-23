@@ -5,6 +5,7 @@
 // Dependencies: node_modules here or in the main checkout (NODE_MODULES=<dir with node_modules and server/node_modules>).
 // A case: export default { room?(bots, sleep), today?: async (page, sleep) => {}, next?: [smoke steps], shots?: ['a', 'b'] }.
 // page.run(js) evaluates in today's page, page.shot(name) saves today-<name>.png; Next's steps use {"do":"shot","path":"SHOT/<name>.png"}.
+// A case may give the server more vars: `vars: ['KLIPY_API_KEY:test', 'KLIPY_API:http://127.0.0.1:…/v2']` (a fake it starts itself).
 // Motion: page.frames(name, [0, 80], act) and, after the step that starts it, {"do":"frames","path":"SHOT/<name>","at":[0,80]}.
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -45,7 +46,7 @@ for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(130));
 // the room server with today's page on it
 const site = `http://127.0.0.1:${port}`;
 run(process.execPath, [path.join(deps, 'server/node_modules/wrangler/bin/wrangler.js'), 'dev', '--local', '--ip', '127.0.0.1', '--port', `${port}`, '--inspector-port', `${port + 1}`,
-  '--persist-to', path.join(tmp, 'state'), '--assets', process.env.TODAY ?? path.join(deps, 'out/renderer'), '--var', 'JOIN_LIMIT:60'], { cwd: path.join(deps, 'server') }); // where its packages are
+  '--persist-to', path.join(tmp, 'state'), '--assets', process.env.TODAY ?? path.join(deps, 'out/renderer'), '--var', 'JOIN_LIMIT:60', ...(scene.vars ?? []).flatMap((v) => ['--var', v])], { cwd: path.join(deps, 'server') }); // where its packages are
 const up = async (url) => {
   for (let i = 0; i < 200; i++, await sleep(200)) if (await fetch(url, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false)) return;
   throw new Error(`${url} did not start`);

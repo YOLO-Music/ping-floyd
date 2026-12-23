@@ -430,7 +430,19 @@ impl Shell {
                     let text = tools::quote_text(&p.text);
                     col = col.child(
                         card_row(("pin", i), format!("{}: {text}", p.name))
-                            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(p.name.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap(t::S_2)
+                                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(p.name.clone()))
+                                    .child(
+                                        div()
+                                            .text_size(t::FS_SM)
+                                            .text_color(rgb(pal().muted))
+                                            .child(super::time::dated(&p.ts, true)),
+                                    ),
+                            )
                             .child(div().mt(u(2.)).child(text))
                             .on_click(cx.listener(move |s, _, w, cx| {
                                 s.close_modal(w, cx);

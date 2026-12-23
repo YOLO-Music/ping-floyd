@@ -234,11 +234,7 @@ pub(crate) fn overlay(r: &Rich, this: &WeakEntity<Rich>, window: &mut Window) ->
     if let Some((image, _)) = picture {
         root = root.child(shown(image, at, size, link.clone()));
     }
-    Some(
-        root.child(bar(&link, scale))
-            .child(close_x(this))
-            .into_any_element(),
-    )
+    Some(root.child(bar(&link, scale)).child(close_x(this)).into_any_element())
 }
 
 /// The picture at its place and size; a right-click opens its link (a sent picture, data:, has none).

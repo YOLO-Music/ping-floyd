@@ -20,11 +20,10 @@ use super::people::now_ms;
 use super::rich::Rich;
 use super::{Shell, pal};
 use crate::widgets::button::face_btn;
-use crate::widgets::motion::{Presence, T_2};
+use crate::widgets::emoji_grid::Face;
 use crate::widgets::tokens::{self as t, u};
 use crate::widgets::{Editor, MenuItem, TextInput};
 use crate::widgets::{EmojiGrid, emoji_grid};
-use crate::widgets::{Enter, Motion as _};
 
 mod pop;
 
@@ -45,23 +44,6 @@ impl TypingNote {
     }
 }
 
-/// What a pick in the emoji picker does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum PickFor {
-    /// Into a message box at the caret: the channel's or the direct message's.
-    Insert(Which),
-    /// A reaction to the message with this key.
-    React(String),
-}
-
-/// The open emoji picker.
-struct Picker {
-    to: PickFor,
-    search: Entity<TextInput>,
-    /// The open group.
-    tab: usize,
-}
-
 /// The message box's state on the shell.
 pub(super) struct Compose {
     /// The Aa bar is open.
@@ -74,7 +56,6 @@ pub(super) struct Compose {
     file: PathBuf,
     /// ↑ recall, while the box shows one of your messages.
     recall: Option<Recall>,
-    picker: Presence<Picker>,
     link: Option<LinkAsk>,
     /// The last text sent and when: a "Slow down" refusal puts it back.
     last_sent: Option<(String, Instant)>,
@@ -100,7 +81,6 @@ impl Compose {
             drafts,
             file,
             recall: None,
-            picker: Presence::default(),
             link: None,
             last_sent: None,
             rich,
@@ -469,16 +449,11 @@ impl Shell {
         window.focus(&ed.focus_handle(cx), cx);
     }
 
-    /// The emoji picker: into the box, or a reaction to `key`.
+    /// The emoji picker, today's dialog: into the box, or a reaction to `key`.
     pub(super) fn open_picker(&mut self, react: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let into = if self.dm_open().is_some() {
-            Which::Dm
-        } else {
-            Which::Message
-        };
         let this = cx.weak_entity();
         let search = cx.new(|cx| {
-            let (t1, t2) = (this.clone(), this.clone());
+            let (t1, t2, react) = (this.clone(), this.clone(), react.clone());
             TextInput::new("Search emoji", "Search emoji", cx)
                 .on_change(move |_, _, cx| {
                     t1.update(cx, |_, cx| cx.notify()).ok();
@@ -489,48 +464,39 @@ impl Shell {
                         let room = s.room_emoji();
                         if let Some(e) = suggest::emoji_pick(&q, &room) {
                             let e = e.e.clone();
-                            s.pick_emoji(&e, w, cx);
+                            s.pick_emoji(&e, react.as_deref(), w, cx);
                         }
                     })
                     .ok();
                 })
         });
+        let field = search.clone();
+        self.open_modal(
+            "Emoji",
+            move |s, w, cx| {
+                s.modal_wide = Some(420.);
+                s.emoji_body(&field, react.as_deref(), w, cx)
+            },
+            window,
+            cx,
+        );
         window.focus(&search.focus_handle(cx), cx);
-        let picker = Picker {
-            to: react.map_or(PickFor::Insert(into), PickFor::React),
-            search,
-            tab: 0,
-        };
-        self.compose.picker.set(Some(picker), cx);
-        cx.notify();
     }
 
-    fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(p) = self.compose.picker.open() {
-            let into = match p.to {
-                PickFor::Insert(into) => into,
-                PickFor::React(_) => Which::Message,
-            };
-            self.compose.picker.set(None, cx);
-            window.focus(&self.editor(into).focus_handle(cx), cx);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn pick_emoji(&mut self, e: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(to) = self.compose.picker.open().map(|p| p.to.clone()) else {
-            return;
-        };
-        self.compose.picker.set(None, cx);
-        let into = match to {
-            PickFor::Insert(into) => {
-                self.editor(into).update(cx, |ed, cx| ed.insert(e, window, cx));
-                into
-            }
-            PickFor::React(key) => {
-                self.react(&key, e, cx);
+    /// Into the open conversation's box at the caret, or a reaction to the message keyed `react`.
+    pub(super) fn pick_emoji(&mut self, e: &str, react: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_modal(window, cx);
+        let into = if let Some(key) = react {
+            self.react(key, e, cx);
+            Which::Message
+        } else {
+            let into = if self.dm_open().is_some() {
+                Which::Dm
+            } else {
                 Which::Message
-            }
+            };
+            self.editor(into).update(cx, |ed, cx| ed.insert(e, window, cx));
+            into
         };
         window.focus(&self.editor(into).focus_handle(cx), cx);
         cx.notify();
@@ -547,76 +513,37 @@ impl Shell {
         emoji::room_emoji(&pairs)
     }
 
-    fn render_emoji_picker(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let (p, closing) = self.compose.picker.get(cx)?;
+    fn emoji_body(
+        &self,
+        search: &Entity<TextInput>,
+        react: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let room = self.room_emoji();
-        let rich = self.compose.rich.clone();
-        let (tabbed, chosen) = (cx.weak_entity(), cx.weak_entity());
-        let typed = p.search.read(cx).text().to_owned();
+        let (rich, pictures) = (self.compose.rich.clone(), self.chat.emoji.clone());
+        let (chosen, react) = (cx.weak_entity(), react.map(str::to_owned));
+        let typed = search.read(cx).text().to_owned();
         let grid = EmojiGrid {
             search: &typed,
             room: &room,
-            tab: p.tab,
             picked: "",
-            on_tab: Rc::new(move |i, _, cx| {
-                tabbed
-                    .update(cx, |s, cx| {
-                        if let Some(p) = s.compose.picker.open_mut() {
-                            p.tab = i;
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-            }),
             on_pick: Rc::new(move |e, w, cx| {
-                chosen.update(cx, |s, cx| s.pick_emoji(e, w, cx)).ok();
+                chosen.update(cx, |s, cx| s.pick_emoji(e, react.as_deref(), w, cx)).ok();
             }),
         };
-        let chat_emoji = &self.chat.emoji;
-        let grid = emoji_grid(&grid, |e| {
+        let face: Face = Rc::new(move |e, cx| {
             e.pic
                 .as_ref()
-                .and_then(|_| super::rich::emoji_picture(&rich, &e.e, chat_emoji, 22., cx))
+                .and_then(|_| super::rich::emoji_picture(&rich, &e.e, &pictures, 28., cx))
         });
-        let search = p.search.clone();
-        Some(
-            div()
-                .id("emoji-picker")
-                .role(Role::Dialog)
-                .aria_label("Emoji")
-                .absolute()
-                .bottom_full()
-                .right_0()
-                .mb(t::S_2)
-                .w(u(420.))
-                .max_w_full()
-                .p(t::S_3)
-                .flex()
-                .flex_col()
-                .gap(t::S_2)
-                .rounded(t::R_LG)
-                .bg(rgb(pal().bg))
-                .shadow(t::elev_2())
-                .when(!closing, |d| {
-                    d.occlude()
-                        // stopped here, so a click on the button that opened it closes it rather than opening it again
-                        .on_mouse_down_out(cx.listener(|s, _, w, cx| {
-                            s.close_picker(w, cx);
-                            cx.stop_propagation();
-                        }))
-                        .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| {
-                            if e.keystroke.key == "escape" {
-                                s.close_picker(w, cx);
-                                cx.stop_propagation();
-                            }
-                        }))
-                })
-                .child(search)
-                .child(grid)
-                .enter(Enter::RISE, T_2)
-                .leaving(closing)
-                .into_any_element(),
-        )
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(search.clone())
+            .child(emoji_grid(&grid, face, window, cx))
+            .into_any_element()
     }
 
     /// The message box with its buttons and, while open, the formatting bar over it.
@@ -688,15 +615,9 @@ impl Shell {
                 w.focus(&s.editor(which).focus_handle(cx), cx);
                 cx.notify();
             }));
-        let smiley = box_btn("emoji-btn", "Emoji", self.compose.picker.open().is_some())
+        let smiley = box_btn("emoji-btn", "Emoji", false)
             .child(box_icon("smile", p.muted))
-            .on_click(cx.listener(|s, _, w, cx| {
-                if s.compose.picker.open().is_some() {
-                    s.close_picker(w, cx);
-                } else {
-                    s.open_picker(None, w, cx);
-                }
-            }));
+            .on_click(cx.listener(|s, _, w, cx| s.open_picker(None, w, cx)));
         vec![
             aa.into_any_element(),
             smiley.into_any_element(),
@@ -720,7 +641,6 @@ impl Shell {
             let active = ed.read(cx).active();
             format_bar("format-bar", &ed, active, false).into_any_element()
         });
-        let picker = self.render_emoji_picker(cx);
         let pop = (which == Which::Message).then(|| self.render_pop(cx)).flatten();
         // a quiet edge when the pointer put you there (it nearly always has the focus); the keyboard gets the ring
         let edge = if !ed.focus_handle(cx).contains_focused(window, cx) {
@@ -755,8 +675,7 @@ impl Shell {
                     .border_1()
                     .border_color(edge),
             )
-            .children(pop)
-            .children(picker);
+            .children(pop);
         bar.into_iter().chain([field.into_any_element()]).collect()
     }
 }

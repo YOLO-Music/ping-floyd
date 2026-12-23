@@ -442,41 +442,42 @@ fn reactions(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> gpui::Div {
                 .as_ref()
                 .is_some_and(|(key, emoji)| *key == m.key && *emoji == r.emoji);
         let count = r.who.len().to_string();
-        let mut chip = crate::widgets::a11y::focus_ring(div().id(SharedString::from(format!("react-{}-{}", m.key, r.emoji))))
-            .role(Role::Button)
-            .aria_label(SharedString::from(format!("{} {}", r.emoji, r.who.join(", "))))
-            .aria_toggled(r.mine.into())
-            .focusable()
-            .cursor_pointer()
-            .h(u(24.))
-            .px(t::S_2)
-            .rounded(t::R_MD)
-            .border_1()
-            .border_color(if r.mine {
-                rgb(p.accent).into()
-            } else {
-                gpui::transparent_black()
-            })
-            .bg(if r.mine {
-                rgba(p.accent << 8 | 0x26)
-            } else {
-                rgb(p.raised)
-            })
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(t::S_1)
-            .text_size(t::FS_MD)
-            .font_features(crate::views::rich::tabular())
-            .child(
-                crate::views::rich::emoji_picture(&ctx.rich, &r.emoji, &ctx.chat.emoji, 16., cx)
-                    .unwrap_or_else(|| div().child(r.emoji.clone()).into_any_element()),
-            )
-            .child(count.clone())
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                t.update(cx, |s, cx| s.react(&k, &e, cx)).ok();
-            });
+        let mut chip =
+            crate::widgets::a11y::focus_ring(div().id(SharedString::from(format!("react-{}-{}", m.key, r.emoji))))
+                .role(Role::Button)
+                .aria_label(SharedString::from(format!("{} {}", r.emoji, r.who.join(", "))))
+                .aria_toggled(r.mine.into())
+                .focusable()
+                .cursor_pointer()
+                .h(u(24.))
+                .px(t::S_2)
+                .rounded(t::R_MD)
+                .border_1()
+                .border_color(if r.mine {
+                    rgb(p.accent).into()
+                } else {
+                    gpui::transparent_black()
+                })
+                .bg(if r.mine {
+                    rgba(p.accent << 8 | 0x26)
+                } else {
+                    rgb(p.raised)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(t::S_1)
+                .text_size(t::FS_MD)
+                .font_features(crate::views::rich::tabular())
+                .child(
+                    crate::views::rich::emoji_picture(&ctx.rich, &r.emoji, &ctx.chat.emoji, 16., cx)
+                        .unwrap_or_else(|| div().child(r.emoji.clone()).into_any_element()),
+                )
+                .child(count.clone())
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    t.update(cx, |s, cx| s.react(&k, &e, cx)).ok();
+                });
         if pop {
             // pf-pop needs a set width: padding, emoji, gap and tabular digits
             chip = chip.w(u(38. + 8. * count.len() as f32));

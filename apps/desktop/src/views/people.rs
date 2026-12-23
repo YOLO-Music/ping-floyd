@@ -51,7 +51,6 @@ pub(crate) struct PeopleUi {
     pub emoji_search: Entity<TextInput>,
     pub emoji_pick: String,
     /// The status picker's open group.
-    pub emoji_tab: usize,
     /// The status dialog's Clear after picks: `None` keeps the time it has.
     pub presence_after: Option<people::ClearAfter>,
     pub custom_after: Option<people::ClearAfter>,
@@ -480,7 +479,6 @@ impl PeopleUi {
             status_text,
             emoji_search,
             emoji_pick: String::new(),
-            emoji_tab: 0,
             presence_after: None,
             custom_after: None,
             pending: None,

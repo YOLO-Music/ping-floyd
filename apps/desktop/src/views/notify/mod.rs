@@ -758,28 +758,13 @@ impl Shell {
                 let list = rows.into_iter().enumerate().map(|(i, r)| {
                     let label = format!("{} in #{}: {}", r.hit.name, r.hit.channel, r.hit.text);
                     let channel = r.hit.channel.clone();
-                    focus_ring(
-                        div()
-                            .id(("inbox", i))
-                            .role(Role::Button)
-                            .aria_label(SharedString::from(if r.new {
-                                format!("New: {label}")
-                            } else {
-                                label.clone()
-                            }))
-                            .focusable()
-                            .tab_stop(true),
-                    )
-                    .p_1()
-                    .rounded(gpui::rems(6. / 16.))
-                    .when(r.new, |d| d.bg(rgb(pal().row)).font_weight(gpui::FontWeight::BOLD))
-                    .child(label)
-                    .on_click(cx.listener(move |s, _, w, cx| {
+                    let said = if r.new { format!("New: {label}") } else { label };
+                    super::find::hit_row(("inbox", i), said, &r.hit, r.new).on_click(cx.listener(move |s, _, w, cx| {
                         s.close_modal(w, cx);
                         s.notify_clicked(&Target::Channel(channel.clone()), cx);
                     }))
                 });
-                div().flex().flex_col().gap_1().children(list).into_any_element()
+                div().flex().flex_col().gap_2().children(list).into_any_element()
             },
             window,
             cx,
