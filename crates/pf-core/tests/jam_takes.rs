@@ -317,9 +317,9 @@ fn a_kept_song_opens_offline_read_only_and_says_whats_new_since_you_closed_it() 
 fn a_song_never_opened_is_news_until_you_close_it() {
     let d = dir("never-opened");
     let (mut jam, _) = launch(&d, 1_000);
-    let list = json!({ "t": "jams", "jams": [{ "id": "s1", "name": "Tune", "bpm": 120, "beats": 4, "by": "bob",
-        "ts": 1, "changed": 2, "trackCount": 0 }] });
-    jam.frame(&list.to_string(), 1_000);
+    let list = json!([{ "id": "s1", "name": "Tune", "bpm": 120, "beats": 4, "by": "bob",
+        "ts": 1, "changed": 2, "trackCount": 0 }]);
+    jam.list(serde_json::from_value(list.clone()).unwrap());
     assert!(jam.vm().songs[0].news);
     jam.command(JamCmd::Open("s1".into()), 1_000);
     let mut s = song();
@@ -327,7 +327,7 @@ fn a_song_never_opened_is_news_until_you_close_it() {
     jam.frame(&json!({ "t": "jamSong", "song": s }).to_string(), 1_000);
     assert!(!jam.vm().songs[0].news, "the open one");
     jam.command(JamCmd::Close, 2_000);
-    jam.frame(&list.to_string(), 2_100);
+    jam.list(serde_json::from_value(list).unwrap());
     assert!(!jam.vm().songs[0].news);
     let _ = std::fs::remove_dir_all(&d);
 }
