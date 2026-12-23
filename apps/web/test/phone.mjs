@@ -1887,7 +1887,7 @@ async function inboxAcross() {
   await enter(ivy, 'depot', 'ivy');
   await click(ivy, '.room-icon.add');
   await enter(ivy, 'annex', 'ivy');
-  const say = (p, text) => p.evaluate(`const i = $('.composer textarea'); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  const say = (p, text) => p.evaluate(`${there(`$(".composer textarea")`)} const i = el; i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
   const lines = (p) => p.evaluate(`return $$('.inbox .msg .text').map((t) => t.textContent.trim()).join('|')`);
   const has = (p, words) => p.until(`return $$('.inbox .msg .text').some((t) => t.textContent.includes(${JSON.stringify(words)}))`, 20000);
   const badge = `$('.room-icon.dms .badge')?.textContent`;
