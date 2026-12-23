@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 
 use super::TrackKind;
 use crate::Error;
-use crate::sdp::{ice_ufrag, munge_opus, sending};
+use crate::sdp::{ice_ufrag, munge_opus, sending, turned};
 
 /// About 10 s.
 const RESEND_POLLS: u32 = 5;
@@ -292,7 +292,36 @@ impl Peer {
             .create_answer(AnswerOptions::default())
             .await
             .map_err(|e| Error::WebRtc(e.to_string()))?;
-        self.set_local(answer, SdpType::Answer).await.map(Some)
+        let answer = self.set_local(answer, SdpType::Answer).await?;
+        if self.polite {
+            self.offered.clear(); // nothing of ours is out; `lost` tells a turned offer left half done by it
+            if let Err(e) = self.settle(&answer, &munge_opus(sdp)).await {
+                if self.pc.signaling_state() != SignalingState::Stable {
+                    return Err(e);
+                }
+                tracing::warn!("a crossed offer may cost the voice: {e}"); // refused, the call as it was
+            }
+        }
+        Ok(Some(answer))
+    }
+
+    /// Goes over the exchange just answered once more, the other way round, at this end alone: nothing is sent.
+    /// libwebrtc's rollback closes every track that an answer of ours was the first to negotiate: the note it takes of a
+    /// sender's first encodings outlives the answer, and `Rollback` (`sdp_offer_answer.cc`, M144 and today's main) takes
+    /// any note for a new track's. Both voices were gone for good once two offers crossed (#1622). An answer taken clears
+    /// the notes. Only the polite side ever rolls back.
+    async fn settle(&self, answer: &str, offer: &str) -> Result<(), Error> {
+        let (ours, theirs) = turned(answer, offer);
+        let parse = |sdp: &str, kind| SessionDescription::parse(sdp, kind).map_err(|e| Error::BadSdp(e.to_string()));
+        let (ours, theirs) = (parse(&ours, SdpType::Offer)?, parse(&theirs, SdpType::Answer)?);
+        self.pc
+            .set_local_description(ours)
+            .await
+            .map_err(|e| Error::WebRtc(e.to_string()))?;
+        self.pc
+            .set_remote_description(theirs)
+            .await
+            .map_err(|e| Error::WebRtc(e.to_string()))
     }
 
     /// Every video slot, ours and the friend's, lists VP8 alone in each description of ours. A list that changes between
@@ -312,8 +341,10 @@ impl Peer {
 
     /// libwebrtc refuses every description after one it failed to apply, a rollback too: the call can only be rebuilt.
     /// It says so when asked for an offer (one refused for its state or its text leaves the call as it was).
+    /// So can one left with half of `settle` done.
     pub(crate) async fn lost(&self) -> bool {
-        self.pc.create_offer(OfferOptions::default()).await.is_err()
+        let half_turned = self.pc.signaling_state() == SignalingState::HaveLocalOffer && self.offered.is_empty();
+        half_turned || self.pc.create_offer(OfferOptions::default()).await.is_err()
     }
 
     /// Our own description goes munged too: a Chromium listener decodes stereo only when it says stereo=1.

@@ -2,7 +2,7 @@
 
 use pf_core::{Clock, Command, UpLoss};
 use pf_proto::{MemberId, SessionDescription, Signal, StreamKind};
-use pf_rtc::{ice_ufrag, munge_opus};
+use pf_rtc::{ice_ufrag, munge_opus, turned};
 
 use super::{Calls, FOLLOW_UP, Handler, In, Peer, RESEND_POLLS, WATCHDOG, warn};
 use crate::browser::WebClock;
@@ -12,13 +12,38 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     MediaStreamTrack, RtcConfiguration, RtcIceCandidateInit, RtcOfferOptions, RtcPeerConnection,
-    RtcPeerConnectionIceEvent, RtcPeerConnectionState, RtcRtpTransceiver, RtcSdpType, RtcSessionDescriptionInit,
-    RtcSignalingState,
+    RtcPeerConnectionIceEvent, RtcPeerConnectionState, RtcRtpTransceiver, RtcRtpTransceiverDirection, RtcSdpType,
+    RtcSessionDescriptionInit, RtcSignalingState,
 };
 
 async fn answer(pc: &RtcPeerConnection) -> Result<String, JsValue> {
     let answer = JsFuture::from(pc.create_answer()).await?;
     set_local(pc, RtcSdpType::Answer, &answer).await
+}
+
+/// pf-rtc's `Peer::settle`, for the browser's own rollback: without it, two offers that cross end our voice at the friend
+/// (#1622). The browser takes only an offer it just made, so nothing may be waiting to be offered.
+/// shortcut: one who joins with a camera on, or has just stopped a slot, isn't covered until the next offer is answered.
+async fn settle(pc: &RtcPeerConnection, answer: &str, offer: &str) -> Result<(), JsValue> {
+    let ours = JsFuture::from(pc.create_offer()).await?;
+    set_local(pc, RtcSdpType::Offer, &ours).await?;
+    let theirs = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
+    theirs.set_sdp(&turned(answer, offer).1);
+    JsFuture::from(pc.set_remote_description(&theirs)).await?;
+    Ok(())
+}
+
+/// A slot was stopped, and no offer has said so yet.
+fn stopping(pc: &RtcPeerConnection) -> bool {
+    let all = pc.get_transceivers();
+    all.iter()
+        .any(|t| t.unchecked_into::<RtcRtpTransceiver>().direction() == RtcRtpTransceiverDirection::Stopped)
+}
+
+fn negotiated(pc: &RtcPeerConnection) -> bool {
+    let all = pc.get_transceivers();
+    all.iter()
+        .all(|t| t.unchecked_into::<RtcRtpTransceiver>().mid().is_some())
 }
 
 /// Our own description goes munged too: a Chromium listener decodes stereo only when it says stereo=1.
@@ -318,7 +343,17 @@ impl Calls {
         }
         if kind == RtcSdpType::Offer {
             match answer(&pc).await {
-                Ok(sdp) => self.send(&from, described("answer", sdp)),
+                Ok(sdp) => {
+                    self.send(&from, described("answer", sdp.clone()));
+                    let polite = self.peers.get(&from).is_some_and(|p| p.polite);
+                    if polite
+                        && negotiated(&pc)
+                        && !stopping(&pc)
+                        && let Err(e) = settle(&pc, &sdp, &munge_opus(&description.sdp)).await
+                    {
+                        warn(&format!("settling {}", from.0), &e);
+                    }
+                }
                 Err(e) => warn(&format!("answer to {}", from.0), &e),
             }
         }
@@ -340,11 +375,7 @@ impl Calls {
     pub(super) async fn negotiate(&mut self, id: &MemberId, restart: bool) {
         let Some(peer) = self.peers.get(id) else { return };
         let pc = peer.pc.clone();
-        let negotiated = pc
-            .get_transceivers()
-            .iter()
-            .all(|t| t.unchecked_into::<RtcRtpTransceiver>().mid().is_some());
-        if !restart && negotiated {
+        if !restart && negotiated(&pc) {
             return;
         }
         self.offer(id, restart).await;

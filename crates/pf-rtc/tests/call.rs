@@ -481,6 +481,80 @@ fn an_offer_collision_rolls_back_the_polite_side() {
     hang_up(&runtime, &stop, relays, vec![a, b]);
 }
 
+/// Both sides turn something on at once, whatever it is: the voices go on both ways (they went silent for the rest of
+/// the call, #1622).
+#[test]
+fn the_voices_outlast_an_offer_collision() {
+    let _one = one_at_a_time();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    // (instrument, camera) of a, then of b
+    for (a_adds, b_adds) in [
+        ((true, false), (true, false)),
+        ((false, true), (false, true)),
+        ((true, true), (false, true)),
+        ((false, true), (true, true)),
+        ((true, false), (false, true)),
+        ((false, true), (true, false)),
+    ] {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tracks_tx, tracks) = mpsc::channel();
+        let (a, a_out) = side(1, 440.0, &stop, tracks_tx.clone());
+        let (b, b_out) = side(2, 880.0, &stop, tracks_tx);
+        let (a, b) = (Arc::new(a), Arc::new(b));
+        let (a_seen_tx, a_seen) = mpsc::channel();
+        let (b_seen_tx, b_seen) = mpsc::channel();
+        let open = Arc::new(AtomicBool::new(true));
+        let (to_a, to_b) = (Some(Arc::clone(&a)), Some(Arc::clone(&b)));
+        let relays = vec![
+            relay(&runtime, a_out, 1, to_b, (&open, &stop), Some(a_seen_tx)),
+            relay(&runtime, b_out, 2, to_a, (&open, &stop), Some(b_seen_tx)),
+        ];
+        a.send(Input::Members(vec![MemberId(2)])).unwrap();
+        b.send(Input::Members(vec![MemberId(1)])).unwrap();
+        let mut voices: Vec<_> = (0..2)
+            .map(|_| tracks.recv_timeout(Duration::from_secs(20)).expect("a voice"))
+            .collect();
+        next(&a_seen, 20, "a connected", |s| matches!(s, Seen::Connected));
+        next(&b_seen, 20, "b connected", |s| matches!(s, Seen::Connected));
+
+        open.store(false, Ordering::Relaxed); // hold both offers so each lands while the other's is out
+        for (side, (instrument, camera)) in [(&a, a_adds), (&b, b_adds)] {
+            if camera {
+                let feed = VideoFeed::default();
+                frames(feed.clone(), false, Arc::clone(&stop));
+                side.send(our_camera(&feed, true)).unwrap();
+            }
+            if instrument {
+                let (bus, ring) = RingBuffer::new(FRAME * CHANNELS * 10);
+                tone(bus, 660.0, Arc::clone(&stop));
+                side.send(Input::Instrument(Box::new(ring))).unwrap();
+            }
+        }
+        next(&a_seen, 5, "a's offer", offer);
+        next(&b_seen, 5, "b's offer", offer);
+        open.store(true, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_secs(3));
+        for (at, _, kind, incoming) in &mut voices {
+            assert_eq!(*kind, TrackKind::Voice);
+            let old = incoming.frames();
+            incoming.read(&mut vec![0.0; old * CHANNELS]);
+            let hz = if *at == 1 { 880.0 } else { 440.0 };
+            let heard = listen(incoming);
+            let level = if heard.is_empty() {
+                0.0
+            } else {
+                median_level(&heard, hz)
+            };
+            assert!(
+                level > 0.15,
+                "a adds {a_adds:?}, b adds {b_adds:?}: {at} hears {level:.3}"
+            );
+        }
+        hang_up(&runtime, &stop, relays, vec![a, b]);
+    }
+}
+
 /// Pushes a 640×360 frame of one colour at 30 fps until stopped: NV12 grey (a shade lighter every other frame: a
 /// screencast sends nothing while the screen stays still), or BGRA blue.
 fn frames(feed: VideoFeed, nv12: bool, stop: Arc<AtomicBool>) {
