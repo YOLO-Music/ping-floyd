@@ -440,10 +440,20 @@ pub(crate) fn mix(a: u32, b: u32, k: f64) -> u32 {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Lets a test take the Windows highlight's path (its text colour) anywhere.
+    pub(crate) static WINDOWS_INK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The page's highlight of selected text, and the colour it writes that text in. Measured on today's page in Chrome:
 /// Windows paints one blue at 80 % with white text in both themes; macOS tints and leaves the text its colour.
 pub fn selection() -> (gpui::Rgba, Option<gpui::Hsla>) {
-    if cfg!(windows) {
+    #[cfg(test)]
+    let forced = WINDOWS_INK.get();
+    #[cfg(not(test))]
+    let forced = false;
+    if cfg!(windows) || forced {
         (gpui::rgba(0x0041_c5cc), Some(gpui::white()))
     } else {
         (

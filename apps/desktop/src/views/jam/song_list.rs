@@ -76,18 +76,17 @@ impl JamView {
                         .on_click(cx.listener(move |s, _, _, _| s.song_read(&c))),
                 );
             }
-            bar = bar
-                .child(
-                    btn("jam-dup", "Duplicate", "Duplicate song").on_click(cx.listener(move |s, _, _, cx| {
-                        s.show(None, cx);
-                        s.send(JamCmd::Dup(a.clone()));
-                    })),
-                )
-                .child(
-                    btn("jam-del-song", "Delete…", "Delete song").on_click(cx.listener(move |s, _, _, cx| {
-                        s.ask(Ask::Song(b.clone()), cx);
-                    })),
-                );
+            bar = bar.child(
+                btn("jam-dup", "Duplicate", "Duplicate song").on_click(cx.listener(move |s, _, _, cx| {
+                    s.show(None, cx);
+                    s.send(JamCmd::Dup(a.clone()));
+                })),
+            );
+            bar = bar.children(self.may_delete(&b).then(|| {
+                btn("jam-del-song", "Delete…", "Delete song").on_click(cx.listener(move |s, _, _, cx| {
+                    s.ask(Ask::Song(b.clone()), cx);
+                }))
+            }));
         }
         div()
             .flex()

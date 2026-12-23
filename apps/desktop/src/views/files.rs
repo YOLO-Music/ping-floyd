@@ -78,6 +78,8 @@ pub(super) struct Cards {
     playing: Option<(String, usize, usize, bool)>,
     /// Each audio file's waveform and length in seconds, from the first time it was decoded.
     waves: HashMap<String, (Vec<f64>, f64)>,
+    /// Where an audio file that isn't playing was moved to (0 to 1): its card shows it, and Play starts there.
+    cued: Option<(String, f32)>,
     /// The room is a room server: its files are stored (a chip says "In the room" or "Direct").
     room_files: bool,
     /// The room's Google Drive is linked: our own files may be kept there.
@@ -101,8 +103,6 @@ pub(super) struct FilesUi {
     last: Option<(String, Vec<u8>)>,
     /// The playing file's sound on the engine's voices.
     sound: Option<(String, Sound)>,
-    /// Where an audio file that isn't playing was moved to (0 to 1): Play starts there.
-    cued: Option<(String, f32)>,
     /// The video file playing in its card.
     clip: Option<clip::Clip>,
     /// Counts clip starts: a load a later one overtook is dropped.
@@ -765,9 +765,10 @@ impl Shell {
                         return s.note(&id, "Other sounds are playing: try again", cx);
                     };
                     s.stop_players(Some(Kind::File), cx); // one started while this decoded
-                    if let (Some((_, to)), Some(out)) =
-                        (s.files_ui.cued.take_if(|(c, _)| *c == id), &s.voice_ui.cue_out)
-                    {
+                    if let (Some((_, to)), Some(out)) = (
+                        Rc::make_mut(&mut s.files_ui.cards).cued.take_if(|(c, _)| *c == id),
+                        &s.voice_ui.cue_out,
+                    ) {
                         out.seek(sound, super::player::seek_frame(to, frames));
                     }
                     s.start_playing(id, frames, sound, cx);
@@ -864,7 +865,7 @@ impl Shell {
             out.seek(*sound, super::player::seek_frame(frac, *frames));
             return self.player_tick(cx);
         }
-        self.files_ui.cued = Some((id.to_owned(), frac.clamp(0., 1.)));
+        Rc::make_mut(&mut self.files_ui.cards).cued = Some((id.to_owned(), frac.clamp(0., 1.)));
         cx.notify();
     }
 
@@ -1068,6 +1069,18 @@ mod shell_tests {
     type Step<'a> = &'a dyn Fn(&mut Shell, &mut Context<Shell>);
 
     /// A file asked for in one place never lands in another: each case asks, moves, then the file arrives.
+    #[gpui::test]
+    fn a_click_on_a_stopped_files_wave_shows_on_its_card(cx: &mut TestAppContext) {
+        let h = shell("file-cued", false, cx);
+        h.window
+            .update(cx, |s, _, cx| {
+                s.player_seek_to("f1", 0.5, cx);
+                assert_eq!(card::place(&s.files_ui.cards, "f1", 42.), (21., 0.5));
+                assert_eq!(card::place(&s.files_ui.cards, "f2", 42.), (0., 0.), "another file's");
+            })
+            .unwrap();
+    }
+
     #[gpui::test]
     fn a_file_goes_where_it_was_asked_for_or_nowhere(cx: &mut TestAppContext) {
         let mut h = shell("file-to", false, cx);

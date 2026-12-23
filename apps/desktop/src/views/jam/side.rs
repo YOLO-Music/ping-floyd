@@ -273,7 +273,7 @@ impl JamView {
             })
             .icon("link"),
         );
-        if !self.read_only() {
+        if !self.read_only() && self.may_delete(id) {
             let (me, song) = (cx.weak_entity(), id.to_owned());
             items.push(MenuItem::separator());
             items.push(
@@ -445,7 +445,7 @@ impl JamView {
                 div()
                     .text_size(u(13.))
                     .font_weight(gpui::FontWeight::BOLD)
-                    .when_some(at.ink(seg::NAME, m.name.len()), gpui::Styled::text_color)
+                    .when_some(at.ink(seg::NAME, &m.name), gpui::Styled::text_color)
                     .child(m.name.clone()),
                 m,
                 Some(&at),
@@ -506,7 +506,7 @@ impl JamView {
                     .when(r.mine, |d| d.bg(rgb(pal().accent)).text_color(rgb(pal().on_accent)))
                     .child({
                         let n = seg::REACT + u32::try_from(k).unwrap_or(0);
-                        let ink = at.ink(n, label.len());
+                        let ink = at.ink(n, &label);
                         at.boxed(
                             n,
                             label.len(),

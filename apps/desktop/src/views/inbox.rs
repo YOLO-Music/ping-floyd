@@ -712,7 +712,7 @@ impl Shell {
                             name.len(),
                             styled_name(name, who.and_then(|p| p.profile.as_ref()))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .when_some(at.ink(seg::NAME, name.len()), Styled::text_color),
+                                .when_some(at.ink(seg::NAME, name), Styled::text_color),
                         ),
                     )
                     .child(div().text_size(t::FS_SM).text_color(rgb(pal().muted)).child(words(

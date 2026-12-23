@@ -357,7 +357,7 @@ impl Rich {
                 chips.push((r.start - pad..r.end + pad, color));
             }
         }
-        if let Some(sel) = select.and_then(|(at, seg)| at.selected(seg, f.text.len())) {
+        if let Some(sel) = select.and_then(|(at, seg)| at.selected(seg, &f.text)) {
             runs = match crate::palette::selection().1 {
                 Some(color) => recolor(runs, &sel, color),
                 // a selected piece of a hidden spoiler still shows its letters, as the browser paints them on the bar
@@ -430,7 +430,7 @@ impl Rich {
                 runs.push((r, style));
             }
         }
-        if let Some(sel) = at.and_then(|at| at.selected(code_seg, text.len()))
+        if let Some(sel) = at.and_then(|at| at.selected(code_seg, &text))
             && let Some(color) = crate::palette::selection().1
         {
             runs = recolor(runs, &sel, color);

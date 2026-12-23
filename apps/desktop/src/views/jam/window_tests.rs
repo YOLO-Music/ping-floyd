@@ -944,6 +944,39 @@ fn song_settings_holds_the_songs_and_your_own(cx: &mut TestAppContext) {
     assert!(jam(&h, &mut v, |j, _, _| j.bars.is_none() && j.ask.is_some()));
 }
 
+/// The room lets only a song's maker or an admin delete it; a list offers it to nobody else.
+#[gpui::test]
+fn delete_song_is_offered_to_its_maker_or_an_admin(cx: &mut TestAppContext) {
+    let (h, mut v) = jam_window("jam-may-delete", &json!([]), cx);
+    let row = |id: &str, by: &str| SongRowVm {
+        id: id.into(),
+        name: "Blue".into(),
+        by: by.into(),
+        changed: 0.,
+        tracks: 0,
+        bpm: 120,
+        news: false,
+        recording: Vec::new(),
+        kept: false,
+    };
+    let mut vm = open(&json!([]));
+    vm.me = "Alex".into();
+    vm.songs = vec![row("s1", "Alex"), row("s2", "Alex"), row("s3", "Robin")];
+    let may =
+        |h: &Harness, v: &mut VisualTestContext| jam(h, v, |j, _, _| ["s1", "s2", "s3"].map(|id| j.may_delete(id)));
+    // the open song (s1) says who made it, whatever name it is listed under
+    set(&h, vm.clone(), &mut v);
+    assert_eq!(may(&h, &mut v), [false, true, false]);
+    if let Some(open) = &mut vm.open {
+        open.song = Some(Arc::new(json!({ "id": 7, "mine": [7], "tracks": [] })));
+    }
+    set(&h, vm.clone(), &mut v);
+    assert_eq!(may(&h, &mut v), [true, true, false]);
+    vm.admin = true;
+    set(&h, vm, &mut v);
+    assert_eq!(may(&h, &mut v), [true, true, true]);
+}
+
 /// The name in Song settings saves when you leave it, only if you changed it; a friend's rename doesn't wipe typing.
 #[gpui::test]
 fn the_menus_song_name_saves_on_leaving_and_keeps_what_you_type(cx: &mut TestAppContext) {

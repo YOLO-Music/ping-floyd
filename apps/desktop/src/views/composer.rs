@@ -933,4 +933,34 @@ mod picker_tests {
         v.run_until_parked();
         h.window.update(cx, |s, _, _| assert!(s.modal.is_none())).unwrap();
     }
+
+    /// The list draws only what shows, so a focused cell scrolled away is gone, and its keys with it.
+    #[gpui::test]
+    fn escape_still_closes_after_the_focused_cell_scrolls_away(cx: &mut gpui::TestAppContext) {
+        let h = super::super::harness::shell("picker-scroll", false, cx);
+        cx.update(crate::widgets::bind_text_field_keys);
+        cx.update(super::super::bind_keys);
+        cx.run_until_parked();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        // a cell Tab reached, and one the arrows did
+        for keys in [&["tab"][..], &["tab", "down"]] {
+            h.window.update(&mut v, |s, w, cx| s.open_picker(None, w, cx)).unwrap();
+            v.run_until_parked();
+            for key in keys {
+                press(&mut v, key);
+            }
+            let size = h.window.update(&mut v, |_, w, _| w.viewport_size()).unwrap();
+            for _ in 0..3 {
+                v.simulate_event(gpui::ScrollEvent {
+                    position: gpui::point(size.width / 2., size.height / 2.),
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-2000.))),
+                    ..Default::default()
+                });
+                v.run_until_parked();
+            }
+            press(&mut v, "escape");
+            let open = h.window.update(&mut v, |s, _, _| s.modal.is_some()).unwrap();
+            assert!(!open, "after {keys:?}");
+        }
+    }
 }
