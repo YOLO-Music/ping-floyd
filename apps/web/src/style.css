@@ -331,6 +331,7 @@ button.who:active:not(:disabled) { scale: none; }
 .tile-body > .who .you { color: var(--text-2); }
 .tile-name { overflow: hidden; text-overflow: ellipsis; color: var(--name, inherit); }
 .tile-body > .who .state { color: var(--text-2); font-size: inherit; font-weight: 400; }
+[data-scheme='light'] .tile-body > .who { background: rgba(255, 255, 255, .92); color: var(--text); } /* today's light chip */
 .tile-body:has(video) { align-content: end; padding-bottom: var(--s-6); text-shadow: 0 0 4px #000; color: var(--on-accent); }
 .tile-body video.cam-video { position: absolute; inset: 0; height: 100%; aspect-ratio: auto; border-radius: var(--r-md); }
 .tile-body > :not(video, .who) { position: relative; }
@@ -727,3 +728,10 @@ button.live-tag { position: relative; padding: 0 6px; min-height: 0; min-width: 
 .rows.targets { margin-top: var(--s-3); }
 .rows.targets button { background: var(--surface); }
 .rows.targets button:hover { background: var(--accent); }
+
+/* today's phone drawer (renderer/style.css): full-height section headers and finger-sized rows */
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  .drawer .sidebar h3 { min-height: 40px; align-items: center; margin: 16px 8px 4px; }
+  .drawer .sidebar .chan { padding-block: 10px; }
+  .drawer .sidebar .in-voice-list li { min-height: 40px; }
+}

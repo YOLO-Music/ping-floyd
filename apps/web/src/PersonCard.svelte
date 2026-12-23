@@ -96,7 +96,6 @@
       {#if inVoice}
         <div class="chips-row"><Delay id={live.callId} /></div>
         <DelayGraph id={live.callId} />
-        {#if ui.phone}<Faders friend={live} />{/if}
       {/if}
       {#if hasCamera}
         <video class="cam-video" autoplay muted playsinline aria-label={`${card.name}'s camera`} bind:this={video} {@attach (v) => { camera.rev; v.srcObject = cameraOf(live.callId) ?? null; }}></video>
@@ -110,6 +109,8 @@
         {#if isBlocked(live.who)}<button onclick={() => setBlocked(live.who, live.name, false)}>Unblock</button>{/if}
         <button class="more" title="More" aria-label="More" aria-haspopup="menu" aria-expanded={menu?.id === live.id} onclick={(e) => (menu = { id: live.id, at: e.currentTarget.getBoundingClientRect() })}><Icon name="ellipsis" /></button>
       </div>
+      <!-- today's phone card: the volume under the buttons -->
+      {#if inVoice && ui.phone}<div class="card-vol"><Faders friend={live} /></div>{/if}
       {#if inviteRooms.length}
         <div class="chips-row invite-to" role="group" aria-label="Invite to">
           <span class="hint">Invite to</span>
@@ -161,6 +162,7 @@
   .card-vol :global(:is(.ear > span, .ear-meter, .ears-hint)) { display: none; }
   .card-vol :global(.ear button) { order: -1; min-height: 0; min-width: 0; padding: 2px; }
   .card-vol :global(.ear input) { width: 120px; }
+  @media (pointer: coarse) { .card-vol :global(.ear button) { min-width: 44px; min-height: 44px; } }
   .card-vol :global(.ear output) { order: 1; font-size: var(--fs-xs); color: var(--text-2); min-width: 40px; text-align: right; }
   .tags { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s-1); }
   .tags:empty { display: none; }
