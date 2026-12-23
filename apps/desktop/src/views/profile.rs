@@ -589,8 +589,9 @@ impl Shell {
         // today's delay chip sits after the voice channel's
         let mut chip_vms = chips(&p);
         if let Some(text) = voice_vm.as_ref().and_then(|v| v.delay.clone()) {
-            let after =
-                |c: &people::Chip| !matches!(c.tone, people::Tone::Amber | people::Tone::Red | people::Tone::Green);
+            let after = |c: &people::Chip| {
+                matches!(c.tone, people::Tone::Low | people::Tone::Plain) || c.text == "Muted for you"
+            };
             let at = chip_vms.iter().position(after).unwrap_or(chip_vms.len());
             let tone = people::Tone::Plain;
             chip_vms.insert(at, people::Chip { text, tone });
