@@ -582,20 +582,34 @@ impl Rich {
             .flex_col()
             .gap(u(2.))
             .max_w(u(432.))
-            .px(t::S_3)
+            .relative()
+            .pl(u(16.))
+            .pr(t::S_3)
             .pt(t::S_2)
             .pb(u(10.))
             .rounded(t::R_XS)
             .bg(rgb(p_.panel))
+            // today's 1 px `--line` box with the site's colour down its left (one colour per box here)
             .border_1()
-            .border_l_4()
-            .border_color(rgb(color))
+            .border_color(rgba(p_.line))
+            .child(
+                div()
+                    .absolute()
+                    .left(u(-1.))
+                    .top(u(-1.))
+                    .bottom(u(-1.))
+                    .w(u(4.))
+                    .rounded_l(t::R_XS)
+                    .bg(rgb(color)),
+            )
             .child(site_line);
         if let Some(a) = &p.author {
             card = card.child(
                 div()
                     .text_size(t::FS_SM)
                     .font_weight(FontWeight::SEMIBOLD)
+                    // `.messages a` wins over `.embed`'s own colour today
+                    .text_color(rgb(p_.link))
                     .child(a.clone()),
             );
         }
@@ -608,7 +622,8 @@ impl Rich {
         );
         if let Some(Load::Ready(image)) = thumb.and_then(|t| self.images.get(t)) {
             let s = size_of(image);
-            let (w, h) = fit_box((s.width, s.height), false);
+            // `.embed img`: 320 px wide, as tall as that makes it
+            let (w, h) = (320., 320. * s.height / s.width.max(1.));
             card = card.child(
                 img(gpui::ImageSource::Render(image.clone()))
                     .mt(u(6.))
@@ -617,7 +632,9 @@ impl Rich {
                     .rounded(t::R_XS),
             );
         }
-        Some(card.on_click(move |_, _, cx| open_link(&link, cx)).into_any_element())
+        // `width: fit-content`
+        let card = card.on_click(move |_, _, cx| open_link(&link, cx));
+        Some(div().flex().child(card).into_any_element())
     }
 }
 
