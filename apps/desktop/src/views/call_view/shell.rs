@@ -216,11 +216,8 @@ impl Shell {
             notes.push(vm.devices_text.unwrap_or_else(|| "No output device".into()).into());
         }
         notes.extend(vm.output_problem.map(Into::into));
-        // above the dock: the click was inside a button, so clear its height too
-        let at = gpui::point(at.x, at.y - window.rem_size() * 1.75);
         self.open_menu("Output device", at, items, window, cx);
         if let Some(m) = &mut self.menu {
-            m.above = true;
             m.menu.update(cx, |m, _| m.notes = notes);
         }
     }
@@ -255,7 +252,7 @@ impl Shell {
 
     /// Admins: Delete asks first (as today), since it takes everyone in it out of voice.
     pub(super) fn ask_delete_voice(&mut self, name: String, cx: &mut Context<Self>) {
-        let text = format!("Delete {name}? Its people leave voice.");
+        let text = format!("Delete the voice channel {name}?");
         let then = move |s: &mut Self, _: &mut Context<Self>| {
             if let Some(c) = CallAction::DeleteVoice(name).command() {
                 s.send_command(c);

@@ -151,7 +151,11 @@ impl Shell {
         } else {
             "Sign in to Ping Floyd"
         };
-        self.open_modal(title, |s, _, cx| s.account_section(&cx.weak_entity()), window, cx);
+        let body = |s: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            s.modal_light = true; // today's `closedby="any"`
+            s.account_section(&cx.weak_entity())
+        };
+        self.open_modal(title, body, window, cx);
     }
 
     /// The signed-out form: Sign in, Create an account, or Reset your password.

@@ -10,11 +10,12 @@
   // pf-core keeps it); Friends adds the Output picker. The graph is mic-chain.js.
   // Signed in, the scenes follow the account.
   // shortcut: a scene only ever mutes, never un-mutes; add it if someone asks.
-  import { core, send, me, iphone, speaker, micPeak, mixer, setTrim, setAuto, setMix, meterWake, outputDevices, setOutputDevice, scenes, saveScene, renameScene, deleteScene, loadScene, mixUnsaved, put } from './core.svelte.js';
+  import { core, send, me, iphone, speaker, micPeak, mixer, setTrim, setAuto, setMix, meterWake, outputDevices, setOutputDevice, scenes, saveScene, renameScene, deleteScene, loadScene, mixUnsaved, put, pickMic } from './core.svelte.js';
   import { onDestroy, onMount } from 'svelte';
   import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
   import { FLOOR, toDb, toVol, dbText as text } from './db.js';
+  import { ui } from './page.svelte.js';
 
   let { onclose } = $props();
   let view = $state(['friends', 'scenes', 'call'].includes(localStorage.mixerTab) ? localStorage.mixerTab : 'inputs');
@@ -33,7 +34,7 @@
   let now = $state(Date.now());
   const clipping = $derived(now - clipAt < 3000);
   $effect(() => {
-    if (view !== 'inputs' && view !== 'call') return;
+    if (view !== 'inputs' && view !== 'call') return; // a computer's Inputs has To call beside it
     let frame;
     let last = 0;
     const tick = (t) => {
@@ -51,6 +52,15 @@
   // the mic's meter sleeps with the mixer, unless the auto level is reading it
   onMount(() => meterWake(true));
   onDestroy(() => meterWake(false));
+  // today's device picker on the Voice card (the names show once the mic was allowed: it is, in a call)
+  let inputs = $state([]);
+  let micId = $state(localStorage.micId ?? '');
+  $effect(() => {
+    const list = async () => (inputs = ((await navigator.mediaDevices?.enumerateDevices().catch(() => [])) ?? []).filter((d) => d.kind === 'audioinput' && d.deviceId !== 'default'));
+    list();
+    navigator.mediaDevices?.addEventListener('devicechange', list);
+    return () => navigator.mediaDevices?.removeEventListener('devicechange', list);
+  });
   let adjust = $state(false); // the card's Adjust: its settings open under Trim
   let more = $state(false); // the ⋯ menu
   const go = (v) => ((view = v), (more = false));
@@ -83,16 +93,32 @@
   const pickOut = (id) => ((outId = id), id ? put('outId', id) : localStorage.removeItem('outId'), setOutputDevice(id));
 </script>
 
-<Sheet label="Mixer" {onclose}>
+{#snippet toCall()}
+      <section class="card" aria-label="To call">
+        <h3>To call</h3>
+        <div class="meter" class:clip={clipping} role="meter" aria-label="To call level" aria-valuemin="-60" aria-valuemax="0" aria-valuenow={Math.round(toDb(level))}><i style:--l="{meterPct}%"></i></div>
+        <button class="peak" class:hot={toDb(peak) > -6} title="Highest peak: tap to reset" onclick={() => (peak = 0)}>Peak {text(peak)}</button>
+        <button class="toggle mute" aria-pressed={self?.muted} onclick={() => send('setMic', { muted: !self.muted, deafened: self.deafened })}><Icon name={self?.muted ? 'mic-off' : 'mic'} /> Mute</button>
+        <button class="toggle" aria-pressed={mixer.protect && !mixer.protectError} disabled={!!mixer.protectError} title={mixer.protectError} onclick={() => setMix({ protect: !mixer.protect })}><Icon name="shield-check" /> Protect</button>
+        <div class="gr" role="meter" aria-label="Protect gain reduction" aria-valuemin="0" aria-valuemax="20" aria-valuenow={Math.round(-mixer.reduction)}><i style:width="{Math.min(100, -mixer.reduction * 5)}%"></i></div>
+        <p class="hint">{mixer.protectError ? `Protect is off: ${mixer.protectError.toLowerCase()}` : mixer.protect ? 'Peaks past full scale are turned down before friends hear them (while Trim, Pan or the Gate have your voice in the mixer)' : 'Off: a hot mix only soft-clips'}</p>
+      </section>
+{/snippet}
+
+<Sheet label="Mixer" kind="w-mixer" {onclose}>
   <div class="mixer">
     <div class="mixer-head">
       <h2 class="sheet-title">Mixer</h2>
-      <button class="icon" aria-label="Close" onclick={onclose}><Icon name="x" /></button>
-    </div>
-    <div class="seg" role="group" aria-label="View">
-      <button aria-pressed={view === 'inputs'} onclick={() => go('inputs')}>Inputs</button>
-      <button aria-pressed={view === 'friends'} onclick={() => go('friends')}>Friends</button>
-      <button class="more" aria-label="Mixer options" aria-haspopup="menu" aria-expanded={more} aria-pressed={view === 'scenes' || view === 'call'} onclick={() => (more = !more)}><Icon name="ellipsis" /></button>
+      <div class="seg" role="group" aria-label="View">
+        <button aria-pressed={view === 'inputs' || (!ui.phone && view === 'call')} onclick={() => go('inputs')}>Inputs</button>
+        <button aria-pressed={view === 'friends'} onclick={() => go('friends')}>Friends</button>
+      </div>
+      {#if ui.phone}
+        <button class="icon more" aria-label="Mixer options" aria-haspopup="menu" aria-expanded={more} aria-pressed={view === 'scenes' || view === 'call'} onclick={() => (more = !more)}><Icon name="ellipsis" /></button>
+      {:else}
+        <button class="scenes" aria-pressed={view === 'scenes'} onclick={() => go('scenes')}>Scenes</button>
+      {/if}
+      <button class="icon close" aria-label="Close" onclick={onclose}><Icon name="x" /></button>
     </div>
     {#if more}
       <div class="menu" role="menu" aria-label="Mixer options">
@@ -101,18 +127,25 @@
       </div>
     {/if}
 
-    {#if view === 'inputs'}
+    {#if view === 'inputs' || (!ui.phone && view === 'call')}
+      <div class="strips">
       <section class="card" aria-label="Voice">
         <h3>Voice</h3>
+        <select class="device" aria-label="Voice input" value={micId} onchange={async (e) => (micId = await pickMic(e.currentTarget.value))}>
+          <option value="">Default microphone</option>
+          {#each inputs as d, i (d.deviceId)}<option value={d.deviceId}>{d.label || `Microphone ${i + 1}`}</option>{/each}
+        </select>
+        <div class="fader">
         <div class="meter" class:clip={clipping} role="meter" aria-label="Mic level" aria-valuemin="-60" aria-valuemax="0" aria-valuenow={Math.round(toDb(level))}>
-          <i style:width="{meterPct}%"></i>{#if mixer.gate}<b class="tick" style:left="{thresholdPct}%"></b>{/if}
+          <i style:--l="{meterPct}%"></i>{#if mixer.gate}<b class="tick" style:--t="{thresholdPct}%"></b>{/if}
         </div>
         {#if clipping}<p class="clip-warning" role="alert"><Icon name="triangle-alert" /> Clipping: turn your interface's gain or Trim down.</p>{/if}
-        <div class="row" class:hot={toDb(level) > -6}>
+        <div class="row trim" class:hot={toDb(level) > -6}>
           <label for="trim">Trim</label>
           <Slider def={0} id="trim" min="-24" max="24" step="0.5" aria-label="Trim" disabled={mixer.auto} value={trimDb} oninput={(e) => setTrim(+e.currentTarget.value)} />
           <output>{trimDb > 0 ? '+' : ''}{trimDb.toFixed(1)} dB</output>
           <button class="icon" aria-label="Reset trim" disabled={mixer.auto || mixer.trim === 0} onclick={() => setTrim(0)}><Icon name="x" /></button>
+        </div>
         </div>
         {#if adjust}
           <div class="adjust" id="adjust" role="group" aria-label="Adjust">
@@ -147,16 +180,10 @@
         {#if !mixer.send}<p class="hint">Send is off: friends don't hear this input. Hear still plays it.</p>
         {:else if mixer.listen || mixer.solo}<p class="hint">{mixer.solo ? 'Solo plays your mic before Trim' : 'Hear plays your mic'} on your output: use headphones. Never kept.</p>{/if}
       </section>
+      {#if !ui.phone}{@render toCall()}{/if}
+      </div>
     {:else if view === 'call'}
-      <section class="card" aria-label="To call">
-        <h3>To call</h3>
-        <div class="meter" class:clip={clipping} role="meter" aria-label="To call level" aria-valuemin="-60" aria-valuemax="0" aria-valuenow={Math.round(toDb(level))}><i style:width="{meterPct}%"></i></div>
-        <button class="peak" class:hot={toDb(peak) > -6} title="Highest peak: tap to reset" onclick={() => (peak = 0)}>Peak {text(peak)}</button>
-        <button class="toggle mute" aria-pressed={self?.muted} onclick={() => send('setMic', { muted: !self.muted, deafened: self.deafened })}><Icon name={self?.muted ? 'mic-off' : 'mic'} /> Mute</button>
-        <button class="toggle" aria-pressed={mixer.protect && !mixer.protectError} disabled={!!mixer.protectError} title={mixer.protectError} onclick={() => setMix({ protect: !mixer.protect })}><Icon name="shield-check" /> Protect</button>
-        <div class="gr" role="meter" aria-label="Protect gain reduction" aria-valuemin="0" aria-valuemax="20" aria-valuenow={Math.round(-mixer.reduction)}><i style:width="{Math.min(100, -mixer.reduction * 5)}%"></i></div>
-        <p class="hint">{mixer.protectError ? `Protect is off: ${mixer.protectError.toLowerCase()}` : mixer.protect ? 'Peaks past full scale are turned down before friends hear them (while Trim, Pan or the Gate have your voice in the mixer)' : 'Off: a hot mix only soft-clips'}</p>
-      </section>
+      {@render toCall()}
     {:else if view === 'scenes'}
       <h3>Scenes</h3>
       <form class="row" onsubmit={(e) => (e.preventDefault(), save())}>

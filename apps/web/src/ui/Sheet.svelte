@@ -55,7 +55,8 @@
       removeEventListener('popstate', onPop);
       stack.splice(stack.indexOf(me), 1);
       // later: a sheet that replaces this one mounts first and keeps the entry
-      queueMicrotask(() => !stack.length && !popped && history.state?.sheet && history.back());
+      // the entry's mark comes off first: two sheets gone at once must not go back twice (off the page)
+      queueMicrotask(() => !stack.length && !popped && history.state?.sheet && (history.replaceState(null, ''), history.back()));
       // only if nothing took it meanwhile (Reply focuses the message box)
       const now = document.activeElement;
       if (back?.isConnected && (!now || now === document.body || dialog?.contains(now))) back.focus({ preventScroll: true });

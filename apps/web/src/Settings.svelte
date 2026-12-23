@@ -3,20 +3,22 @@
   import Avatar from './Avatar.svelte';
   import Segments from './ui/Segments.svelte';
   import { version } from './whats-new.js';
-  // Settings, the parts that apply to a browser: profile, appearance, audio devices, notifications. Choices are chips,
+  // Settings, the parts that apply to a browser: profile, account, notifications, sounds, voice and audio, appearance, app. Choices are chips,
   // segments and swatches (no dropdowns). Check for updates, Host and zoom are the desktop app's.
-  import { core, signin, maxAll, setMaxAll, send, me, setInputDevice, setOutputDevice } from './core.svelte.js';
+  import { core, signin, maxAll, setMaxAll, send, me, pickMic, setOutputDevice } from './core.svelte.js';
   import { themes, accents, theme, accent, setTheme, setAccent } from './appearance.js';
   import { PRESENCE, COLORS, FONTS, nameOf, presence, statusText, profile, setPresence, setStatusText, setProfile, avatar, avatarFrom, setAvatar } from './me.js';
   import AudioQuality from './AudioQuality.svelte';
   import { ui } from './page.svelte.js';
   import Sheet from './ui/Sheet.svelte';
   import NotifySheet from './NotifySheet.svelte';
+  import SoundSettings from './SoundSettings.svelte';
+  import Info from './ui/Info.svelte';
   import RoomSettings from './RoomSettings.svelte';
   import { GROUPS, ROOM, labelOf, search } from './settings-nav.js';
   import Icon from './Icon.svelte';
 
-  let { onclose, onleave, start = 'account' } = $props();
+  let { onclose, onleave, start = 'profile' } = $props();
   const self = $derived(me());
 
   // a computer: the list beside the section; narrower, the list, then a section as a page with Back
@@ -33,6 +35,12 @@
   let pres = $state(presence());
   let themeKey = $state(theme());
   let acc = $state(accent());
+  // the first swatch is the theme's own accent: it carries the theme's tokens (me.ts paintAppearance)
+  const ownAccent = (el) => {
+    themeKey;
+    const { theme, scheme } = document.documentElement.dataset;
+    Object.assign(el.dataset, { theme: theme ?? 'dark', scheme: scheme ?? 'dark' });
+  };
   let color = $state(profile().color ?? null);
   let name = $state(self?.name ?? localStorage.name ?? '');
   let status = $state(statusText());
@@ -85,15 +93,6 @@
     } catch {} // refused: they stay unnamed
     list();
   }
-  async function pickMic(id) {
-    const was = micId;
-    micId = id;
-    id ? (localStorage.micId = id) : delete localStorage.micId;
-    if (!(await setInputDevice(id))) {
-      micId = was; // refused: the old mic is still the one in use
-      was ? (localStorage.micId = was) : delete localStorage.micId;
-    }
-  }
   const pickOut = (id) => ((outId = id), id ? (localStorage.outId = id) : delete localStorage.outId, setOutputDevice(id));
   const label = (d, i, what) => d.label || `${what} ${i + 1}`;
 </script>
@@ -127,12 +126,7 @@
     </header>
     <section class="set-section" aria-labelledby="set-at">
       <h3 id="set-at">{labelOf(at)}</h3>
-      {#if at === 'account'}
-    <div class="rows">
-      <button data-account onclick={() => (signin.dialog = core.account.signedIn ? 'manage' : 'in')}><Icon name="user" /> {core.account.signedIn ? `Signed in as ${core.account.signedIn.user}. Manage` : 'Sign in to keep your settings on every device'} <Icon name="chevron-right" /></button>
-    </div>
-
-    <h3>Profile</h3>
+      {#if at === 'profile'}
     <div class="pic-row">
       <Avatar class="big" name={name.trim() || '?'} {pic} />
       <button class="chip" onclick={() => picker.click()}><Icon name="image" /> {pic ? 'Change picture' : 'Choose a picture'}</button>
@@ -149,12 +143,14 @@
       <input bind:value={status} aria-label="What are you up to?" placeholder="What are you up to?" maxlength="60" />
       <button type="submit">Set</button>
     </form>
+    <p class="field-name" aria-hidden="true">Name color</p>
     <div class="chips-row swatches" role="group" aria-label="Name colour">
       <button class="chip" aria-pressed={!color} onclick={() => setProfile({ color: (color = null) })}>Default</button>
       {#each COLORS as c (c)}
         <button class="swatch" data-name-color={c} aria-label={`Name colour ${c}`} aria-pressed={color === c} onclick={() => setProfile({ color: (color = c) })}></button>
       {/each}
     </div>
+    <p class="field-name" aria-hidden="true">Name font</p>
     <div class="chips-row" role="group" aria-label="Name font">
       <button class="chip" aria-pressed={!font} onclick={() => setProfile({ font: (font = null) })}>Default</button>
       {#each FONTS as [k, words] (k)}
@@ -165,10 +161,18 @@
       <input bind:value={about} aria-label="About me" placeholder="About me" maxlength="190" />
       <button type="submit">Set</button>
     </form>
+    <p class="hint">Everyone in the room sees these.</p>
+
+      {:else if at === 'account'}
+    <div class="rows">
+      <button data-account onclick={() => (signin.dialog = core.account.signedIn ? 'manage' : 'in')}><Icon name="user" /> {core.account.signedIn ? `Signed in as ${core.account.signedIn.user}. Manage` : 'Sign in to keep your settings on every device'} <Icon name="chevron-right" /></button>
+    </div>
 
       {:else if at === 'appearance'}
+    <div class="row-head"><span id="set-theme">Theme</span><Info about="Theme" text="Follow system switches between Dark and Light with your computer." /></div>
+    <p class="hint">Applies at once, on every device you sign in on</p>
     <!-- today's gallery (me.ts): each card a mini app drawn in that theme's tokens; Follow system's split Dark and Light -->
-    <div class="theme-gallery" role="group" aria-label="Theme">
+    <div class="theme-gallery" role="group" aria-labelledby="set-theme">
       {#each themes() as [k, words] (k)}
         <button class="theme-card theme-chip" aria-pressed={themeKey === k} onclick={() => setTheme((themeKey = k))}>
           <span class="theme-minis" aria-hidden="true">
@@ -183,8 +187,10 @@
         </button>
       {/each}
     </div>
+    <div class="row-head"><span>Accent colour</span><Info about="Accent colour" text="A colour too light or too dark for the theme is adjusted, so text on it and links stay readable." /></div>
+    <p class="hint">Buttons, links and focus rings</p>
     <div class="chips-row swatches" role="group" aria-label="Accent colour">
-      <button class="chip" aria-pressed={!acc} onclick={() => setAccent((acc = null))}>Theme's own</button>
+      <button class="swatch" style:background="var(--accent)" aria-label="Accent Theme default" title="Theme default" aria-pressed={!acc} onclick={() => setAccent((acc = null))} {@attach ownAccent}></button>
       {#each accents() as [k, c] (k)}
         {@const words = k[0].toUpperCase() + k.slice(1)}
         <button class="swatch" style:background={c} aria-label={`Accent ${words}`} title={words} aria-pressed={acc === c} onclick={() => setAccent((acc = c))}></button>
@@ -196,12 +202,14 @@
 
       {:else if at === 'notifications'}
         <NotifySheet embedded />
-      {:else if at === 'app'}
+      {:else if at === 'sounds'}
+        <SoundSettings />
+      {:else if at === 'voice'}
     <p class="hint">Microphone</p>
     <div class="chips-row" role="group" aria-label="Microphone">
-      <button class="chip" aria-pressed={!micId} onclick={() => pickMic('')}>Default</button>
+      <button class="chip" aria-pressed={!micId} onclick={async () => (micId = await pickMic(''))}>Default</button>
       {#each inputs.filter((d) => d.deviceId !== 'default') as d, i (d.deviceId)}
-        <button class="chip" aria-pressed={micId === d.deviceId} onclick={() => pickMic(d.deviceId)}>{label(d, i, 'Microphone')}</button>
+        <button class="chip" aria-pressed={micId === d.deviceId} onclick={async () => (micId = await pickMic(d.deviceId))}>{label(d, i, 'Microphone')}</button>
       {/each}
     </div>
     {#if canSink}
@@ -222,6 +230,7 @@
 
     <AudioQuality />
 
+      {:else if at === 'app'}
     {#if version()}<p class="hint">Version {version()}</p>{/if}
     {#if __LICENSES__}<p class="hint"><a href="/licenses.txt" target="_blank" rel="noreferrer">Licenses</a></p>{/if}
       {:else}
@@ -232,5 +241,7 @@
 </Sheet>
 
 <style>
+  .row-head { display: flex; align-items: center; gap: var(--s-1); padding: var(--s-2) var(--s-2) 0; font-weight: 600; }
+  .field-name { margin: var(--s-2) var(--s-2) 0; font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
   .pic-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 </style>

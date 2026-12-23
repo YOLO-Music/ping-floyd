@@ -234,6 +234,8 @@ struct Mark {
 /// A popup menu open over the jam room, where it was opened.
 struct OpenMenu {
     at: Point<Pixels>,
+    /// It grows upwards from `at`: no room under its button.
+    above: bool,
     menu: Entity<Menu>,
     back: Option<FocusHandle>,
 }

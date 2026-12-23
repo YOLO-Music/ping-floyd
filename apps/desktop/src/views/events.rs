@@ -225,7 +225,7 @@ impl Shell {
         let p = pal();
         let id = e.id.clone();
         let going = if e.going.is_empty() {
-            "Nobody yet".to_owned()
+            "Nobody going yet".to_owned()
         } else {
             format!("Going: {}", e.going.join(", "))
         };
@@ -297,10 +297,10 @@ impl Shell {
             .child(small(format!(
                 "{}{}",
                 when_text(e.when.0),
-                e.voice.as_ref().map_or_else(String::new, |v| format!(" in {v}"))
+                e.voice.as_ref().map_or_else(String::new, |v| format!(" · {v}"))
             )))
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(e.title.clone()))
-            .child(small(format!("By {} · {going}", e.by)))
+            .child(small(going))
             .child(
                 div()
                     .id(("rsvp-row", i))

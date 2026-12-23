@@ -283,8 +283,8 @@ impl JamView {
         )
     }
 
-    /// A track's R (#1102, today's menu): "Record <strip> here" for each of the mixer's strips, ticked on the one
-    /// armed here, and Don't record here. Not on an instrument track.
+    /// A track's R (#1102, today's `inputItems`): each of the mixer's strips, ticked on the one armed here, and
+    /// No input. Not on an instrument track.
     #[allow(clippy::too_many_lines)] // one R: its menu, its warnings
     pub(in crate::views::jam) fn track_arm(
         &self,
@@ -361,7 +361,10 @@ impl JamView {
                 .into_iter()
                 .map(|(k, n)| {
                     let on = s.rec.arms.iter().any(|a| a.0 == k && a.1.as_ref() == Some(&id));
-                    MenuItem::new(format!("Record {n} here"), arm(Some(k))).checked(on)
+                    let low = s.player.strip_vm(&k).is_some_and(|(_, v)| v.low_latency);
+                    let mut item = MenuItem::new(n, arm(Some(k))).checked(on);
+                    item.hint = low.then(|| "⚡ LL".into());
+                    item
                 })
                 .collect();
             if items.is_empty() {
@@ -379,7 +382,7 @@ impl JamView {
                     .checked(on),
                 );
             }
-            items.push(MenuItem::new("Don't record here", arm(None)));
+            items.push(MenuItem::new("No input", arm(None)).icon("mic-off"));
             s.open_menu(format!("Record on {track}"), e.position(), items, w, cx);
         }));
         let bang = late.map(|(why, s)| late_bang(&t.name, i, why, &s, cx));

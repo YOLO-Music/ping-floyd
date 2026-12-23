@@ -126,6 +126,12 @@ icons!(
     "bell-ring",
     "chevrons-up-down",
     "volume-x",
+    "camera",
+    "st-online",
+    "st-idle",
+    "st-dnd",
+    "st-invisible",
+    "swatch-none",
     "x",
 );
 

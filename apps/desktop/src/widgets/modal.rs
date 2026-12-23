@@ -1,4 +1,5 @@
-//! A dialog over a scrim: a title, a close button and a scrolling body. Escape or a click outside closes it.
+//! A dialog over a scrim: a title, a close button and a scrolling body. Escape closes it, and a click outside when its
+//! owner says so.
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -66,7 +67,8 @@ pub fn card(width: f32) -> gpui::Div {
 /// The scrim and the dialog card on it; `close` runs for the close button, Escape and, with `outside`, a click outside
 /// (not over something typed, which it would lose).
 pub fn modal(
-    title: SharedString,
+    // the title and, under it, today's `.dialog-sub`
+    (title, sub): (SharedString, Option<&'static str>),
     body: AnyElement,
     focus: &FocusHandle,
     width: f32,
@@ -93,7 +95,13 @@ pub fn modal(
             // today's .dialog-head: the × sits out in the card's padding
             div()
                 .flex()
-                .items_center()
+                .map(|d| {
+                    if sub.is_some() {
+                        d.items_start()
+                    } else {
+                        d.items_center()
+                    }
+                })
                 .gap(t::S_3)
                 .mt(t::u(-6.))
                 .mr(t::u(-8.))
@@ -101,10 +109,21 @@ pub fn modal(
                 .child(
                     div()
                         .flex_1()
-                        .text_size(t::FS_XL)
-                        .line_height(gpui::relative(t::LH_TIGHT))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(title),
+                        .child(
+                            div()
+                                .text_size(t::FS_XL)
+                                .line_height(gpui::relative(t::LH_TIGHT))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        // today's `.dialog-sub`
+                        .children(sub.map(|s| {
+                            div()
+                                .mt(t::u(2.))
+                                .text_size(t::FS_MD)
+                                .text_color(rgb(pal().muted))
+                                .child(s)
+                        })),
                 )
                 .child(
                     icon_btn("dialog-x", "x", "Close", None)
@@ -164,7 +183,7 @@ pub fn question(
             }
         })
         .child(
-            card(420.)
+            card(400.)
                 .id("confirm-card")
                 .enter(Enter::RISE, T_3)
                 .leaving(closing)
@@ -175,6 +194,8 @@ pub fn question(
                         .flex()
                         .justify_end()
                         .gap_2()
+                        // today's 20 px over the buttons (the card's gap is 12)
+                        .mt(t::S_2)
                         .child(
                             quiet("confirm-no", no)
                                 .debug_selector(|| "confirm-no".into())

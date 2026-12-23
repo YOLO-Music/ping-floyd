@@ -119,7 +119,6 @@ impl Shell {
             text: text.into(),
             yes,
             no: "Cancel",
-            calm: false,
             then: Box::new(then),
             focus: cx.focus_handle(),
             focused: false,
@@ -522,7 +521,7 @@ impl Shell {
             focus: c.focus.clone(),
             yes: allowed.then_some(c.yes),
             no: c.no,
-            red: !c.calm,
+            red: true, // today's `#confirm-yes` is always `.danger`
         };
         let shown = asked.clone();
         let answer = cx.listener(move |s, ok: &bool, w, cx| {

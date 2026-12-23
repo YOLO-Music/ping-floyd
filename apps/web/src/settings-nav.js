@@ -1,8 +1,8 @@
 // The settings window's list (today's renderer/settings-nav.ts, with the desktop's names and order,
 // apps/desktop/src/settings_nav.rs): User and Room settings in one window, and a search that names the section.
 export const GROUPS = [
-  { name: 'User settings', items: [['account', 'Account'], ['appearance', 'Appearance'], ['notifications', 'Notifications']] },
-  { name: 'App settings', items: [['app', 'App']] },
+  { name: 'User settings', items: [['profile', 'Profile'], ['account', 'Account']] },
+  { name: 'App settings', items: [['notifications', 'Notifications'], ['sounds', 'Sounds'], ['voice', 'Voice and audio'], ['appearance', 'Appearance'], ['app', 'App']] },
   { name: 'Room settings', admin: true, items: [['room', 'Name and picture'], ['channels', 'Channels'], ['emoji', 'Emoji and stickers'], ['effects', 'Magic words'], ['drive', 'Jam storage'], ['people', 'Admins and bans'], ['access', 'Access'], ['danger', 'Danger zone']] }
 ];
 export const ROOM = new Set(GROUPS[2].items.map(([k]) => k));
@@ -10,11 +10,13 @@ export const labelOf = (key) => GROUPS.flatMap((g) => g.items).find(([k]) => k =
 
 // [section, control, other words for it]
 const ENTRIES = [
-  ['account', 'Sign in', 'account sign out discord guest'], ['account', 'Profile picture', 'avatar photo'], ['account', 'Name', 'rename'], ['account', 'Status', 'online idle do not disturb invisible custom'],
-  ['account', 'Name colour', 'color'], ['account', 'Name font', 'serif mono rounded hand narrow'], ['account', 'About me', 'profile bio'],
+  ['profile', 'Profile picture', 'avatar photo'], ['profile', 'Name', 'rename'], ['profile', 'Status', 'online idle do not disturb invisible custom'],
+  ['profile', 'Name colour', 'color'], ['profile', 'Name font', 'serif mono rounded hand narrow'], ['profile', 'About me', 'profile bio'],
+  ['account', 'Sign in', 'account sign out discord guest'],
   ['appearance', 'Theme', 'dark light slate midnight aubergine blurple high contrast follow system colour'], ['appearance', 'Accent colour', 'color swatch buttons links focus'],
-  ['notifications', 'Notification settings', 'bell sound mute alerts do not disturb direct messages blips'],
-  ['app', 'Microphone', 'input device audio voice'], ['app', 'Speakers', 'output device audio'], ['app', 'Audio quality', 'bitrate data saver max'], ['app', 'Version', "update release what's new licenses"],
+  ['notifications', 'Notification settings', 'bell mute alerts do not disturb direct messages'],
+  ['sounds', 'Sounds', 'message ping join leave knock door mute deafen blips soundboard friends'],
+  ['voice', 'Microphone', 'input device audio'], ['voice', 'Speakers', 'output device audio'], ['voice', 'Audio quality', 'bitrate data saver max everything'], ['app', 'Version', "update release what's new licenses"],
   ['room', 'Room name', 'rename display title address'], ['room', 'Room picture', 'icon image logo avatar rail'],
   ['channels', 'Text channels', 'add delete topic'], ['channels', 'Voice channels', 'add delete'], ['channels', 'Babytalk', 'baby talk'],
   ['emoji', 'Add room emoji', 'picture png gif custom name'], ['effects', 'Magic words', 'animation sound word phrase custom built in'],

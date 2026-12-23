@@ -200,6 +200,15 @@ pub fn nav_item(id: impl Into<gpui::ElementId>, label: &'static str, on: bool) -
     }
 }
 
+/// Today's `.set-del`: a list row's trash, 28 px with an 18 px icon that turns red under the pointer.
+pub fn del_btn(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> Eased {
+    let p = pal();
+    face_btn(id, label, false)
+        .size(t::u(28.))
+        .group("del")
+        .child(icon("trash-2", 18., rgb(p.muted)).group_hover("del", move |s| s.text_color(rgb(p.error))))
+}
+
 /// The icon buttons' face: bare until hovered, filled while `on`. Add what it shows as a child.
 pub fn face_btn(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, on: bool) -> Eased {
     let p = pal();
