@@ -33,6 +33,8 @@ pub(in crate::views) struct MagicEditor {
     taken: Option<String>,
     /// One per style, looping in its tile.
     minis: Vec<RoomFx>,
+    /// The style tiles': only the picked one is a Tab stop.
+    tiles: Vec<FocusHandle>,
 }
 
 impl MagicEditor {
@@ -73,6 +75,7 @@ impl MagicEditor {
             error: None,
             taken: None,
             minis: Vec::new(),
+            tiles: MAGIC_STYLES.iter().map(|_| cx.focus_handle()).collect(),
         }
     }
 
@@ -117,6 +120,15 @@ pub(super) fn magic_says_custom(c: &MagicWord) -> String {
         .map_or(c.style.as_str(), |s| s.1);
     let sound = MAGIC_SOUNDS.iter().find(|s| s.0 == c.sound).map_or("None", |s| s.1);
     format!("{style} · {sound} sound")
+}
+
+/// Where an arrow key takes a radio group of `len` from `i`: it goes round.
+fn arrowed(i: usize, key: &str, len: usize) -> Option<usize> {
+    match key {
+        "left" | "up" => Some((i + len - 1) % len),
+        "right" | "down" => Some((i + 1) % len),
+        _ => None,
+    }
 }
 
 /// The word as the room keeps it.
@@ -263,13 +275,23 @@ impl Shell {
                 .then(|| mini.mini(&marker, (112., 56.), window, cx))
                 .flatten();
             grid = grid.child(
+                // a radio group: one Tab stop, the arrows pick (and go round)
                 focus_ring(div().id(("magic-style", i)).rounded(t::R_MD))
                     .debug_selector(move || format!("magic-style-{i}"))
                     .role(Role::RadioButton)
                     .aria_label(format!("{name}: {says}"))
                     .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                    .focusable()
-                    .tab_stop(true)
+                    .track_focus(&e.tiles[i].clone().tab_stop(on))
+                    .on_key_down(cx.listener(move |s, k: &gpui::KeyDownEvent, window, cx| {
+                        let Some(e) = &mut s.magic_editor else { return };
+                        let Some(next) = arrowed(i, &k.keystroke.key, MAGIC_STYLES.len()) else {
+                            return;
+                        };
+                        e.style = next;
+                        window.focus(&e.tiles[next], cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
                     .cursor_pointer()
                     .w(t::u(122.))
                     .p(t::u(4.))
@@ -345,7 +367,8 @@ impl Shell {
         let word = spelled(e.word.read(cx).text());
         e.error = None;
         e.taken = None;
-        if word.chars().count() < 2 {
+        // counted here, as the field has no `maxlength`: the room refuses a longer one after the dialog has gone
+        if !(2..=40).contains(&word.chars().count()) {
             e.error = Some("A magic word is 2–40 letters, numbers and spaces.");
         } else if e.emoji.is_empty() {
             e.error = Some("Pick an emoji.");
@@ -379,6 +402,21 @@ mod tests {
     use crate::settings_nav::Section;
 
     #[gpui::test]
+    fn a_word_too_long_stays_to_be_shortened(cx: &mut gpui::TestAppContext) {
+        let h = shell("magic-long", false, cx);
+        h.window
+            .update(cx, |s, window, cx| {
+                s.edit_magic(None, window, cx);
+                let e = s.magic_editor.as_mut().unwrap();
+                e.emoji = vec!["🐒".into()];
+                e.word.clone().update(cx, |t, cx| t.set_text(&"a".repeat(41), cx));
+                s.save_magic(window, cx);
+                assert!(s.magic_editor.as_ref().unwrap().error.is_some() && s.modal.is_some());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn the_dialog_checks_what_it_saves_and_renames(cx: &mut gpui::TestAppContext) {
         let word = MagicWord {
             word: "purple monkey".into(),
@@ -389,6 +427,9 @@ mod tests {
         };
         assert_eq!(super::magic_says_custom(&word), "Float · Pop sound");
         assert_eq!(super::spelled("  Blue   Cow "), "blue cow");
+        assert_eq!(super::arrowed(0, "left", 8), Some(7));
+        assert_eq!(super::arrowed(7, "down", 8), Some(0));
+        assert_eq!(super::arrowed(3, "tab", 8), None);
         let mut h = shell("magic-editor", false, cx);
         let custom = vec![word.clone()];
         h.room.send_modify(move |r| {

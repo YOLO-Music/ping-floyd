@@ -182,6 +182,7 @@ impl Shell {
             AccountEvent::NotListed(name) => {
                 self.acct.rejoin = false;
                 self.acct.not_listed = Some(name);
+                self.account_done(); // the join card says it
             }
             AccountEvent::OpenDiscord { url, .. } => open_discord(&url, cx),
             // the account waits for the answers (accounts.md: a first sign-in asks before this device's rooms go up)
@@ -286,6 +287,7 @@ impl Shell {
                 }
                 // signed in (or linked again) from the join card with a room typed: that room (accounts.md, #692)
                 if std::mem::take(&mut self.acct.rejoin) {
+                    self.account_done();
                     self.join_typed(cx);
                 }
             }
@@ -504,6 +506,68 @@ mod shell_tests {
             })
             .collect();
         assert_eq!(joins, ["Cara"]);
+    }
+
+    /// What the sign-in did shows behind the dialog, so it closes; a recovery code keeps it. And the code field is
+    /// the dialog's alone while it is up.
+    #[gpui::test]
+    fn the_account_dialog_makes_way_for_what_signing_in_did(cx: &mut TestAppContext) {
+        let h = shell("acct-way", false, cx);
+        cx.run_until_parked();
+        let mut window = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        let open =
+            |s: &mut super::Shell, w: &mut gpui::Window, cx: &mut gpui::Context<super::Shell>| s.account_dialog(w, cx);
+        h.window
+            .update(&mut window, |s, _, cx| {
+                s.acct.vm.discord_waiting = true;
+                cx.notify();
+            })
+            .unwrap();
+        window.run_until_parked();
+        assert!(window.debug_bounds("join-code").is_some(), "the join card's");
+        h.window.update(&mut window, open).unwrap();
+        window.run_until_parked();
+        assert!(window.debug_bounds("join-code").is_none(), "one field at a time");
+        let up = |s: &mut super::Shell, _: &mut gpui::Window, _: &mut gpui::Context<super::Shell>| s.modal.is_some();
+
+        // refused: the join card says why
+        h.window
+            .update(&mut window, |s, _, cx| {
+                s.acct.vm.discord_waiting = false;
+                s.account_event(AccountEvent::NotListed("cara".into()), cx);
+            })
+            .unwrap();
+        window.run_until_parked();
+        assert!(!h.window.update(&mut window, up).unwrap());
+
+        // signed in with a room typed: that room, not under the dialog
+        h.window.update(&mut window, open).unwrap();
+        h.window
+            .update(&mut window, |s, _, cx| {
+                s.address.update(cx, |t, cx| t.set_text("garage", cx));
+                s.acct.rejoin = true;
+                s.account_event(AccountEvent::Toast("Signed in.".into()), cx);
+            })
+            .unwrap();
+        window.run_until_parked();
+        assert!(!h.window.update(&mut window, up).unwrap());
+
+        // a new account's recovery code stays
+        h.window.update(&mut window, open).unwrap();
+        h.window
+            .update(&mut window, |s, _, cx| {
+                s.account_event(
+                    AccountEvent::Recovery {
+                        code: "AAAA-BBBB".into(),
+                    },
+                    cx,
+                );
+                s.acct.rejoin = true;
+                s.account_event(AccountEvent::Toast("Account made.".into()), cx);
+            })
+            .unwrap();
+        window.run_until_parked();
+        assert!(h.window.update(&mut window, up).unwrap());
     }
 
     /// Two computers, one account: the room's password was changed on the other one while this one was off.
