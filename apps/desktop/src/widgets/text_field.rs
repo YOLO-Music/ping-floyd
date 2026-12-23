@@ -159,6 +159,11 @@ impl TextInput {
         self
     }
 
+    /// [`Self::labelled`] on or off: a field two forms share (the join screen's, and the dialog over the room).
+    pub fn set_labelled(&mut self, on: bool) {
+        self.labelled = on;
+    }
+
     /// Today's `.search-field`: the magnifier inside a taller, rounder box.
     #[must_use]
     pub fn search(mut self) -> Self {
@@ -921,7 +926,7 @@ impl Render for TextInput {
                                     41.
                                 } / 16.,
                             ))
-                            .rounded(gpui::rems(if self.tall { 8. } else { 4. } / 16.))
+                            .rounded(gpui::rems(if self.tall && !self.labelled { 8. } else { 4. } / 16.))
                             .w_full()
                             .px(gpui::rems(if self.tall { 10. } else { 8. } / 16.))
                             .flex()
@@ -953,7 +958,11 @@ impl Render for TextInput {
                     // `:focus-visible` (a text field has it however it was focused): 2 px, 2 px off the box
                     .children(self.focus_handle.is_focused(window).then(|| {
                         let off = if self.flush { 2. } else { 4. };
-                        let radius = if self.search || self.tall { 8. } else { 4. };
+                        let radius = if self.search || (self.tall && !self.labelled) {
+                            8.
+                        } else {
+                            4.
+                        };
                         let out = gpui::rems(-off / 16.);
                         div()
                             .debug_selector(|| "field-ring".into())

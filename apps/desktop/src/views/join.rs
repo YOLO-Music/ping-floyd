@@ -71,7 +71,11 @@ impl Shell {
         let this = cx.weak_entity();
         self.password_hint(cx);
         // the rail's dialog says it shorter
-        self.address.update(cx, |t, _| t.set_placeholder(ROOM_HINT));
+        self.address.update(cx, |t, _| {
+            t.set_placeholder(ROOM_HINT);
+            t.set_labelled(false);
+        });
+        self.password.update(cx, |t, _| t.set_labelled(false));
         let p = pal();
         let typed = self.address.read(cx).text().trim().to_string();
         let waiting =
