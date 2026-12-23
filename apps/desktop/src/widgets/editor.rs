@@ -789,6 +789,17 @@ impl EntityInputHandler for Editor {
 }
 
 impl Editor {
+    fn placeholder_run(&self, font: gpui::Font) -> TextRun {
+        TextRun {
+            len: self.placeholder.len(),
+            font,
+            color: rgb(pal().muted).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }
+    }
+
     /// Paints the selection, the text (or the placeholder) and the caret, and keeps the caret in view.
     fn paint_into(&mut self, bounds: Bounds<Pixels>, focused: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(l) = self.laid.as_ref() else { return };
@@ -815,14 +826,7 @@ impl Editor {
         }
         if self.content.is_empty() {
             let style = window.text_style();
-            let run = TextRun {
-                len: self.placeholder.len(),
-                font: style.font(),
-                color: rgb(pal().muted).into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
+            let run = self.placeholder_run(style.font());
             let font = window.text_style().font_size.to_pixels(window.rem_size());
             for p in shape(&self.placeholder, &[run], Some(bounds.size.width), font, window) {
                 p.paint(bounds.origin, lh, gpui::TextAlign::Left, Some(bounds), window, cx)
