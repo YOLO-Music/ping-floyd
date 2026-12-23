@@ -618,6 +618,7 @@ impl Shell {
             self.voice_rosters(&was, &v);
         }
         self.people = Rc::new(v);
+        self.tell_mic_problem(cx);
         self.inbox_flush(cx);
         self.space_sync(cx);
         cx.notify();

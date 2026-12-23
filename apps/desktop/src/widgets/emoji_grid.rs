@@ -93,6 +93,9 @@ fn step(lines: &[Line], i: usize, key: &str) -> Option<(usize, usize)> {
 struct Built {
     from: Option<(String, Vec<Emoji>)>,
     lines: Rc<Vec<Line>>,
+    /// One handle a line, never focused itself: the list goes on drawing a line that holds the focus after it is
+    /// scrolled away, so the focused cell stays and Escape and the arrows still reach it.
+    holds: Rc<Vec<FocusHandle>>,
     list: ListState,
     /// The emoji the arrows are on, and the focus they carry there (the list only draws what shows, so Tab alone
     /// stops at its edge).
@@ -161,17 +164,21 @@ pub fn emoji_grid(at: &EmojiGrid<'_>, face: Face, window: &mut Window, cx: &mut 
         focus: cx.focus_handle().tab_stop(true),
         from: None,
         lines: Rc::default(),
+        holds: Rc::default(),
         list: ListState::new(0, ListAlignment::Top, px(200.)),
     });
     let from = (emoji::query_of(at.search), at.room.to_vec());
-    let (lines, state) = built.update(cx, |b, _| {
+    let (lines, holds, state) = built.update(cx, |b, cx| {
         if b.from.as_ref() != Some(&from) {
             b.lines = Rc::new(lines(at.search, at.room));
+            b.holds = Rc::new(b.lines.iter().map(|_| cx.focus_handle()).collect());
             b.list.reset(b.lines.len());
+            b.list
+                .splice_focusable(0..b.lines.len(), b.holds.iter().cloned().map(Some));
             b.from = Some(from);
             b.at = None;
         }
-        (b.lines.clone(), b.list.clone())
+        (b.lines.clone(), b.holds.clone(), b.list.clone())
     });
     if lines.is_empty() {
         return div()
@@ -199,6 +206,7 @@ pub fn emoji_grid(at: &EmojiGrid<'_>, face: Face, window: &mut Window, cx: &mut 
             .child(name.clone())
             .into_any_element(),
         Line::Cells(first, row) => div()
+            .track_focus(&holds[i])
             .w_full()
             .grid()
             .grid_cols(COLS as u16)

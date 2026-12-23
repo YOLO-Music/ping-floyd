@@ -125,7 +125,10 @@ impl Shell {
     pub(super) fn tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         // the emoji dialog lies over the status one, so it comes first
         let emoji = self.people_ui.emoji_open.then(|| self.people_ui.emoji_focus.clone());
+        // then a question, which lies over the dialog it was asked from
+        let confirm = self.confirm.as_ref().map(|c| c.focus.clone());
         let inside = (emoji.into_iter())
+            .chain(confirm)
             .chain(self.modal.as_ref().map(|m| m.focus.clone()))
             .find(|f| f.contains_focused(window, cx));
         crate::widgets::a11y::tab(back, window, cx);
@@ -300,6 +303,33 @@ mod tests {
                     .window
                     .update(&mut v, |s, w, cx| {
                         s.modal.as_ref().unwrap().focus.contains_focused(w, cx)
+                    })
+                    .unwrap();
+                assert!(inside, "back {back}, step {n}");
+            }
+        }
+    }
+
+    /// a question asked from a dialog keeps Tab in itself, not in the dialog under it
+    #[gpui::test]
+    fn tab_stays_in_a_question_over_a_dialog(cx: &mut gpui::TestAppContext) {
+        let h = shell("tab-confirm", false, cx);
+        cx.run_until_parked();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        h.window.update(&mut v, crate::views::Shell::open_board).unwrap();
+        v.run_until_parked();
+        h.window
+            .update(&mut v, |s, _, cx| s.ask("Sure?", "Yes", |_, _| {}, cx))
+            .unwrap();
+        v.run_until_parked();
+        for back in [false, true] {
+            for n in 0..5 {
+                h.window.update(&mut v, |s, w, cx| s.tab(back, w, cx)).unwrap();
+                v.run_until_parked();
+                let inside = h
+                    .window
+                    .update(&mut v, |s, w, cx| {
+                        s.confirm.as_ref().unwrap().focus.contains_focused(w, cx)
                     })
                     .unwrap();
                 assert!(inside, "back {back}, step {n}");

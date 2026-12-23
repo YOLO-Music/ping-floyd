@@ -514,7 +514,7 @@ pub fn call_screen(people: &PeopleVm, feed: &CallFeed) -> Option<CallScreen> {
     let mic = me(people).map_or((false, false), |p| mic_of(p, feed));
     Some(CallScreen {
         channel: channel.to_string(),
-        status: if tiles.iter().any(|t| t.connecting) {
+        status: if joining || tiles.iter().any(|t| t.connecting) {
             Status::Connecting
         } else {
             Status::Connected
@@ -701,6 +701,7 @@ pub(super) mod tests {
         };
         let s = call_screen(&r, &feed).unwrap();
         assert!(s.channel == "Studio" && s.tiles.is_empty() && !s.alone);
+        assert_eq!(s.status.text(), "Connecting…", "the room hasn't answered yet");
         assert!(voice_list(&["Studio".into()], &r, &feed)[0].here);
         feed.asked = Some(None);
         assert_eq!(call_screen(&roster(), &feed), None);

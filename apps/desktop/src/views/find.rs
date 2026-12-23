@@ -140,8 +140,8 @@ impl Shell {
                         .child(div().text_color(rgb(pal().muted)).child("Nothing found."))
                         .into_any_element();
                 }
-                let said: Vec<_> = (found.hits.iter().enumerate())
-                    .map(|(i, h)| s.formatted(&h.text, &format!("hit-{i}"), cx))
+                let said: Vec<_> = (found.hits.iter())
+                    .map(|h| s.formatted(&h.text, &hit_key("hit", h), cx))
                     .collect();
                 let rows = found.hits.iter().zip(said).enumerate().map(|(i, (h, text))| {
                     let label = format!("{} in #{}: {}", h.name, h.channel, h.text);
@@ -317,6 +317,13 @@ impl Shell {
     }
 }
 
+/// What a hit's words keep their uncovered spoilers under: the message, not its place in the list, or the next
+/// search's hit there would show uncovered.
+pub(super) fn hit_key(list: &str, h: &SearchHit) -> String {
+    // a hit carries no id; who said what when, and where, is the message
+    format!("{list}-{}-{}-{}", h.channel, h.ts.0, h.name)
+}
+
 /// Today's `.search-results li`, for search and the mentions inbox; a mention you hadn't seen is tinted.
 pub(super) fn hit_row(
     id: impl Into<gpui::ElementId>,
@@ -340,7 +347,21 @@ pub(super) fn hit_row(
 
 #[cfg(test)]
 mod tests {
-    use super::gif_text;
+    use super::{SearchHit, gif_text, hit_key};
+    use pf_proto::Ms;
+
+    #[test]
+    fn a_hit_keeps_its_own_key_in_any_search() {
+        let hit = |channel: &str, ts| SearchHit {
+            channel: channel.into(),
+            name: "Jo".into(),
+            text: "||x||".into(),
+            ts: Ms(ts),
+        };
+        assert_eq!(hit_key("hit", &hit("general", 1)), hit_key("hit", &hit("general", 1)));
+        assert_ne!(hit_key("hit", &hit("general", 1)), hit_key("hit", &hit("general", 2)));
+        assert_ne!(hit_key("hit", &hit("general", 1)), hit_key("hit", &hit("random", 1)));
+    }
 
     #[test]
     fn a_gif_link_carries_its_size_and_search() {

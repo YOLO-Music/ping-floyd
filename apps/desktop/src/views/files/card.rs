@@ -347,6 +347,17 @@ pub(in crate::views) fn file_card(
     card.into_any_element()
 }
 
+/// Where the player of `id`, `secs` long, stands (seconds, and 0 to 1 along it): where it plays, else where a click
+/// on its waveform cued it.
+pub(super) fn place(cards: &Cards, id: &str, secs: f64) -> (f64, f32) {
+    if let Some((_, at, ..)) = cards.playing.as_ref().filter(|(p, ..)| p == id) {
+        let at = *at as f64 / 48_000.;
+        return (at, if secs > 0. { (at / secs) as f32 } else { 0. });
+    }
+    let cued = cards.cued.as_ref().filter(|(c, _)| c == id).map_or(0., |(_, f)| *f);
+    (f64::from(cued) * secs, cued)
+}
+
 /// Play, the waveform and the time, under an audio file's name (files.ts `audioFile`).
 fn audio_player(m: &MessageVm, f: &FileVm, cards: &Cards, this: &WeakEntity<Shell>) -> gpui::Div {
     let playing = cards.playing.as_ref().filter(|(id, ..)| *id == f.id);
@@ -354,8 +365,7 @@ fn audio_player(m: &MessageVm, f: &FileVm, cards: &Cards, this: &WeakEntity<Shel
         .waves
         .get(&f.id)
         .map_or((&[][..], 0.), |(p, s)| (p.as_slice(), *s));
-    let at = playing.map_or(0., |(_, at, ..)| *at as f64 / 48_000.);
-    let frac = if secs > 0. { (at / secs) as f32 } else { 0. };
+    let (at, frac) = place(cards, &f.id, secs);
     let on = playing.is_some_and(|(.., paused)| !paused);
     let (t, id) = (this.clone(), f.id.clone());
     div()

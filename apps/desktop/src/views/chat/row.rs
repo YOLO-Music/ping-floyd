@@ -326,7 +326,7 @@ pub(super) fn message_row(
     if !cont {
         // the picture stays at the row's top, over the reply's line too
         let top = if m.reply.is_some() { 2. - 13. * t::LH - 2. } else { 2. };
-        let ink = at.ink(seg::NAME, m.name.len());
+        let ink = at.ink(seg::NAME, &m.name);
         let who = (m.from.as_ref(), m.name.as_str(), ink);
         let by = crate::views::people::byline(&ctx.people.members, who, &key, this.clone(), top);
         row = row.child(message_head(by, m, Some(&at)));
@@ -367,7 +367,7 @@ pub(super) fn message_row(
                 .child(crate::widgets::icon("forward", 14., rgb(p.muted)))
                 .child({
                     let mut runs = vec![(from..from + f.name.len(), name)];
-                    if let Some(sel) = at.selected(seg::FWD, said.len())
+                    if let Some(sel) = at.selected(seg::FWD, &said)
                         && let Some(color) = crate::palette::selection().1
                     {
                         runs = recolor(runs, &sel, color);
@@ -554,7 +554,7 @@ fn reactions(ctx: &RowCtx, m: &MessageVm, at: &At, cx: &mut App) -> gpui::Div {
                         seg::REACT + i,
                         reaction_text(r).len(),
                         div()
-                            .when_some(at.ink(seg::REACT + i, reaction_text(r).len()), Styled::text_color)
+                            .when_some(at.ink(seg::REACT + i, &reaction_text(r)), Styled::text_color)
                             .flex()
                             .items_center()
                             .gap(t::S_1)

@@ -49,6 +49,30 @@ pub(super) fn in_voice(p: &PeopleVm) -> bool {
     p.my_voice().is_some()
 }
 
+impl super::Shell {
+    /// In voice, the microphone or interface that can't open is said at once, wherever the mixer is (today's "Could
+    /// not use your microphone"); you stay in the call and listen. Once a problem: its retries clear it for a moment,
+    /// so it's forgotten only when the device runs again, or you leave.
+    pub(super) fn tell_mic_problem(&mut self, cx: &mut gpui::Context<Self>) {
+        if !in_voice(&self.people) {
+            self.voice_ui.mic_said = None;
+            return;
+        }
+        let vm = self.mixer.vm.borrow();
+        let device = vm.strips.iter().find_map(|s| s.device.as_ref());
+        let problem = (vm.engine_problem.as_ref()).or_else(|| device?.problem.as_ref());
+        match problem {
+            Some(p) if self.voice_ui.mic_said.as_ref() != Some(p) => {
+                self.notice = Some(format!("Could not use your microphone: {p}"));
+                self.voice_ui.mic_said = Some(p.clone());
+                cx.notify();
+            }
+            None if device.is_some_and(|d| d.text.starts_with("Running")) => self.voice_ui.mic_said = None,
+            _ => {}
+        }
+    }
+}
+
 /// The join request for what was typed (or saved): a launch join retries, and a room we are admin of gets its key.
 pub(super) fn join_request(
     server: &str,

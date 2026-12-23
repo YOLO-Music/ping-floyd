@@ -74,16 +74,28 @@ impl Shell {
             pw: cx.new(|cx| TextInput::new("New password", "New password", cx).secret()),
             pw2: cx.new(|cx| TextInput::new("Confirm new password", "Type it again", cx).secret()),
         };
-        // User settings shows the mixer's Output setting
+        // User settings shows the mixer's Output setting; a call hears of a microphone that won't open
         let mut outputs = w.mixer.vm.clone();
         cx.spawn(async move |s, cx| {
-            let of = |v: &pf_core::MixerVm| (v.output_devices.clone(), v.output_problem.clone(), v.taking);
+            let of = |v: &pf_core::MixerVm| {
+                let device = v.strips.iter().find_map(|s| s.device.as_ref());
+                let mic = (
+                    v.engine_problem.clone(),
+                    device.map(|d| (d.problem.clone(), d.text.clone())),
+                );
+                (v.output_devices.clone(), v.output_problem.clone(), v.taking, mic)
+            };
             let mut seen = of(&outputs.borrow());
             while outputs.changed().await.is_ok() {
                 let now = of(&outputs.borrow_and_update());
                 if now != seen {
                     seen = now;
-                    if s.update(cx, |_, cx| cx.notify()).is_err() {
+                    if s.update(cx, |s, cx| {
+                        s.tell_mic_problem(cx);
+                        cx.notify();
+                    })
+                    .is_err()
+                    {
                         break;
                     }
                 }

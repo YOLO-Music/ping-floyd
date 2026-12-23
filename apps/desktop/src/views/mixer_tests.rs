@@ -893,3 +893,66 @@ fn a_strips_settings_fade_out_before_they_go(cx: &mut TestAppContext) {
     v.run_until_parked();
     assert!(v.debug_bounds("settings-0").is_none());
 }
+
+/// Today's alert when the microphone can't be used: said in a call, mixer open or not, once for each problem.
+#[gpui::test]
+fn a_call_is_told_once_that_the_microphone_cant_open(cx: &mut TestAppContext) {
+    use pf_core::{PeopleVm, PersonVm};
+    use pf_proto::{MemberId, Voice};
+
+    let h = shell("mic-said", false, cx);
+    cx.run_until_parked();
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let (tx, rx) = watch::channel(m.vm());
+    h.window.update(cx, |s, _, _| s.mixer.vm = rx).unwrap();
+    let roster = |in_call: bool| PeopleVm {
+        members: vec![PersonVm {
+            id: MemberId(1),
+            name: "Alex".into(),
+            is_me: true,
+            admin: false,
+            voice: if in_call {
+                Voice::In("lounge".into())
+            } else {
+                Voice::Out
+            },
+            muted: false,
+            deafened: false,
+            status: None,
+            emoji: None,
+            presence: None,
+            activity: None,
+            ghost: false,
+            pic: None,
+            profile: None,
+            guest: false,
+            ears: pf_core::Ears::default(),
+            devices: Vec::new(),
+            who: None,
+            lite: false,
+        }],
+        ..PeopleVm::default()
+    };
+    let mut told = |cx: &mut TestAppContext, c: Option<C>, in_call: bool| {
+        if let Some(c) = c {
+            m.apply(c, &st);
+            tx.send_replace(m.vm());
+        }
+        h.window
+            .update(cx, |s, _, cx| {
+                s.people = std::rc::Rc::new(roster(in_call));
+                s.notice = None;
+                s.tell_mic_problem(cx);
+                s.notice.clone()
+            })
+            .unwrap()
+    };
+    let busy = || Some(C::DeviceProblem("It was unplugged".into()));
+    assert_eq!(told(cx, busy(), false), None, "not in a call");
+    let said = Some("Could not use your microphone: It was unplugged".to_owned());
+    assert_eq!(told(cx, None, true), said, "joining with it already broken");
+    assert_eq!(told(cx, busy(), true), None, "a retry of the same");
+    assert_eq!(told(cx, None, false), None);
+    assert_eq!(told(cx, None, true), said, "another call is told again");
+}

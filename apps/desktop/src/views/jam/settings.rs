@@ -175,6 +175,15 @@ impl JamView {
         self.vm.admin || made() == Some(true)
     }
 
+    /// Whether a list offers Delete for the song `id`: to its maker or an admin, the only ones the room lets. The open
+    /// song says whether you made it; of another the list knows only the name it was made under (today's `owns`).
+    pub(super) fn may_delete(&self, id: &str) -> bool {
+        if self.src.is_some() && self.song_id.as_deref() == Some(id) {
+            return self.song_maker();
+        }
+        self.vm.admin || self.vm.songs.iter().any(|r| r.id == id && r.by == self.vm.me)
+    }
+
     /// Why you can't change the song's own settings now.
     pub(super) fn song_off(&self) -> Option<String> {
         if self.song_setting("editors").and_then(Value::as_str) == Some("creator") && !self.song_maker() {

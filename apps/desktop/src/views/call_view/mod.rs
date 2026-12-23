@@ -843,6 +843,8 @@ pub(super) struct VoiceUi {
     pub(super) feed: CallFeed,
     /// In voice, a text channel picked: the chat instead of the call (like Discord).
     pub(super) show_chat: bool,
+    /// Why the microphone can't be used, once said in this call.
+    pub(super) mic_said: Option<String>,
     measured: Measured,
     /// The tiles of the last draw, so one that leaves can fade.
     left: std::cell::RefCell<Left>,

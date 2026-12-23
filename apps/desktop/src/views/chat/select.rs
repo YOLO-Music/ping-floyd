@@ -368,21 +368,23 @@ impl At {
         self.sel.dragged()
     }
 
-    /// The bytes of segment `seg`, `len` long, that are selected.
-    pub(in crate::views) fn selected(&self, seg: u32, len: usize) -> Option<Range<usize>> {
+    /// The bytes of segment `seg`, which now reads `text`, that are selected. The ends were taken when it was
+    /// selected: after an edit (or a room emoji arriving) they can fall inside a letter, and gpui slices there.
+    pub(in crate::views) fn selected(&self, seg: u32, text: &str) -> Option<Range<usize>> {
         let (from, to) = self.sel.0.borrow().range()?;
+        let len = text.len();
         let (start, end) = ((self.ix, seg, 0), (self.ix, seg, len));
         (from < end && to > start).then(|| {
             let a = if from > start { from.2 } else { 0 };
-            a..if to < end { to.2 } else { len }
+            text.floor_char_boundary(a)..text.floor_char_boundary(if to < end { to.2 } else { len })
         })
     }
 
     /// What a selected piece that isn't text runs (a name, a chip) writes itself in, if the highlight says so.
-    pub(in crate::views) fn ink(&self, seg: u32, len: usize) -> Option<gpui::Hsla> {
+    pub(in crate::views) fn ink(&self, seg: u32, text: &str) -> Option<gpui::Hsla> {
         crate::palette::selection()
             .1
-            .filter(|_| self.selected(seg, len).is_some())
+            .filter(|_| self.selected(seg, text).is_some())
     }
 
     /// `child` draws `layout`'s text, which is segment `seg` from byte `base` on.
@@ -446,9 +448,9 @@ pub(in crate::views) fn words(at: Option<&At>, seg: u32, text: impl Into<SharedS
     let Some(at) = at else {
         return text.into_any_element();
     };
-    let len = text.len();
+    let sel = at.selected(seg, &text);
     let mut styled = StyledText::new(text);
-    if let (Some(sel), Some(color)) = (at.selected(seg, len), crate::palette::selection().1) {
+    if let (Some(sel), Some(color)) = (sel, crate::palette::selection().1) {
         styled = styled.with_highlights(recolor(Vec::new(), &sel, color));
     }
     let layout = styled.layout().clone();
@@ -527,6 +529,8 @@ impl Element for Mark {
                 match &self.layout {
                     None => window.paint_quad(fill(bounds, color)),
                     Some(l) => {
+                        let text = l.text();
+                        let (a, b) = (text.floor_char_boundary(a), text.floor_char_boundary(b));
                         let (origin, lh) = (l.bounds().origin, l.line_height());
                         for r in rows(l) {
                             if r.bytes.end < a || r.bytes.start > b || (r.bytes.start == b && a < b) {
@@ -729,6 +733,70 @@ mod tests {
             mentions_me: false,
             system: false,
         }
+    }
+
+    /// the ends are byte offsets taken before the edit: both land inside an é afterwards, where gpui would slice
+    #[gpui::test]
+    fn a_selected_message_edited_under_the_highlight_stays_whole(cx: &mut TestAppContext) {
+        crate::palette::WINDOWS_INK.set(true);
+        let h = shell("select-edit", false, cx);
+        cx.run_until_parked();
+        let mut chat = ChatVm {
+            channels: vec![ChannelVm {
+                name: "general".into(),
+                messages: vec![message(1, "Robin", "hello there"), message(2, "Jo", "abcdef")],
+                unread: 0,
+                was: None,
+                topic: String::new(),
+                read: Ms(0),
+                mentions: 0,
+                typing: Vec::new(),
+                pins: Vec::new(),
+            }],
+            ..ChatVm::default()
+        };
+        h.room.send_modify(|r| r.phase = pf_core::Phase::Joined);
+        cx.run_until_parked();
+        let mut v = VisualTestContext::from_window(h.window.into(), cx);
+        let show = |v: &mut VisualTestContext, chat: &ChatVm| {
+            h.window
+                .update(v, |s, _, cx| {
+                    s.entered = true;
+                    s.set_chat(chat, cx);
+                    cx.notify();
+                })
+                .unwrap();
+            v.run_until_parked();
+        };
+        show(&mut v, &chat);
+        let end = |key: &'static str, at| {
+            let pos = || Pos {
+                key: key.into(),
+                seg: seg::BODY,
+                at,
+            };
+            (pos(), pos())
+        };
+        h.window
+            .update(&mut v, |s, _, cx| {
+                s.chat_fx.select.0.borrow_mut().drag = Some(Drag {
+                    anchor: end("k1", 2),
+                    head: end("k2", 3),
+                    clicks: 1,
+                });
+                cx.notify();
+            })
+            .unwrap();
+        v.run_until_parked();
+        chat.channels[0].messages = vec![message(1, "Robin", "h\u{e9} there"), message(2, "Jo", "ab\u{e9}")];
+        show(&mut v, &chat);
+        let got = h
+            .window
+            .update(&mut v, |s, _, cx| s.selection(cx))
+            .unwrap()
+            .unwrap_or_default();
+        assert!(got.starts_with("\u{e9} there\n") && got.ends_with("\nab"), "{got:?}");
+        crate::palette::WINDOWS_INK.set(false);
     }
 
     #[gpui::test]

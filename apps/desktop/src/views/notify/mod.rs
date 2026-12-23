@@ -675,8 +675,8 @@ impl Shell {
                         .child("Nobody has mentioned you here yet.")
                         .into_any_element();
                 }
-                let words: Vec<_> = (rows.iter().enumerate())
-                    .map(|(i, r)| s.formatted(&r.hit.text, &format!("inbox-{i}"), cx))
+                let words: Vec<_> = (rows.iter())
+                    .map(|r| s.formatted(&r.hit.text, &super::find::hit_key("inbox", &r.hit), cx))
                     .collect();
                 let list = rows.into_iter().zip(words).enumerate().map(|(i, (r, text))| {
                     let label = format!("{} in #{}: {}", r.hit.name, r.hit.channel, r.hit.text);
