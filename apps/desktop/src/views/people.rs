@@ -187,6 +187,23 @@ thread_local! {
     static PICS: RefCell<HashMap<String, Arc<Image>>> = RefCell::new(HashMap::new());
 }
 
+/// The square from the middle of a picture that isn't one, as PNG.
+fn cropped(bytes: &[u8]) -> Option<Vec<u8>> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let (w, h) = reader.into_dimensions().ok()?;
+    if w == h {
+        return None; // every picture the apps make
+    }
+    let side = w.min(h);
+    let all = image::load_from_memory(bytes).ok()?;
+    let square = all.crop_imm((w - side) / 2, (h - side) / 2, side, side);
+    let mut out = std::io::Cursor::new(Vec::new());
+    square.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
 /// A `data:image/…;base64,` picture as an image, decoded once per picture.
 pub(crate) fn pic_image(url: &str) -> Option<Arc<Image>> {
     if let Some(i) = PICS.with(|p| p.borrow().get(url).cloned()) {
@@ -204,7 +221,11 @@ pub(crate) fn pic_image(url: &str) -> Option<Arc<Image>> {
     if !crate::images::fits(&bytes) {
         return None;
     }
-    let image = Arc::new(Image::from_bytes(format, bytes));
+    // today's `.avatar img { object-fit: cover }`: a picture that isn't square is cut to its middle
+    let image = Arc::new(match cropped(&bytes) {
+        Some(png) => Image::from_bytes(ImageFormat::PNG, png),
+        None => Image::from_bytes(format, bytes),
+    });
     PICS.with(|p| {
         let mut p = p.borrow_mut();
         if p.len() > 256 {
@@ -242,21 +263,15 @@ fn initial_size(size: f32) -> gpui::Rems {
 
 /// The status badge on a picture's corner (today's `.avatar[data-presence]`), ringed in the surface's colour.
 pub(crate) fn status_dot(shown: Shown, size: f32, ring: u32) -> gpui::Div {
+    dot_of(shown, dot_color(shown), size, ring)
+}
+
+fn dot_of(shown: Shown, fill: u32, size: f32, ring: u32) -> gpui::Div {
     let d = (size * 0.34).clamp(8., 16.);
-    let fill = dot_color(shown);
     let dot = div().relative().size(t::u(d)).rounded_full();
     let dot = match shown {
         Shown::Online => dot.bg(rgb(fill)),
-        // a moon: a bite of the ring's colour from its top left
-        Shown::Idle => dot.bg(rgb(fill)).child(
-            div()
-                .absolute()
-                .left(t::u(-0.13 * d))
-                .top(t::u(-0.13 * d))
-                .size(t::u(0.76 * d))
-                .rounded_full()
-                .bg(rgb(ring)),
-        ),
+        Shown::Idle => dot.child(crate::widgets::icon("badge-idle", d, rgb(fill))),
         Shown::Dnd => dot.bg(rgb(fill)).child(
             div()
                 .absolute()
@@ -292,9 +307,15 @@ pub(crate) fn avatar_on(ring: u32, name: &str, pic: Option<&str>, shown: Option<
 
 /// Someone who is away from the room: greyed (`.members li.offline .avatar`).
 pub(crate) fn offline_avatar(name: &str, pic: Option<&str>, size: f32) -> gpui::Div {
-    face(name, pic, size, true)
-        .opacity(0.5)
-        .child(status_dot(Shown::Offline, size, pal().panel))
+    let panel = pal().panel;
+    let fill = faded(panel, dot_color(Shown::Offline));
+    face(name, pic, size, true).child(dot_of(Shown::Offline, fill, size, panel))
+}
+
+/// CSS `opacity: .5; filter: grayscale(1)` on a colour over `under`. Mixed by hand: GPUI's opacity fades each layer by
+/// itself, so a letter at half opacity over its own half-faded circle stays too light.
+fn faded(under: u32, c: u32) -> u32 {
+    crate::palette::mix(under, grey(c), 0.5)
 }
 
 /// `c` without its hue (CSS `grayscale(1)`).
@@ -315,16 +336,23 @@ fn face(name: &str, pic: Option<&str>, size: f32, off: bool) -> gpui::Div {
             .rounded_full()
             .bg(rgb(pal().baby_bg))
             .child(img(i).size_full().rounded_full().grayscale(off))
+            .when(off, |d| d.opacity(0.5))
             .into_any_element()
     } else if let Some(i) = pic.and_then(pic_image) {
-        img(i).size_full().rounded_full().grayscale(off).into_any_element()
+        let pic = img(i).size_full().rounded_full().grayscale(off);
+        pic.when(off, |d| d.opacity(0.5)).into_any_element()
     } else {
-        let color = if off { grey(color_of(name)) } else { color_of(name) };
+        let (mut color, mut ink) = (color_of(name), ink_on(color_of(name)));
+        if off {
+            (color, ink) = (faded(pal().panel, color), faded(pal().panel, ink));
+        }
         div()
             .size_full()
             .rounded_full()
             .bg(rgb(color))
-            .text_color(rgb(ink_on(color)))
+            // your own row's picture is a button: today's `button:hover { filter: brightness(1.1) }`
+            .group_hover("me-pic", |s| s.bg(rgb(crate::palette::brightness(color, 1.1))))
+            .text_color(rgb(ink))
             .text_size(initial_size(size))
             .font_weight(gpui::FontWeight::BOLD)
             .line_height(gpui::relative(1.))
@@ -859,6 +887,7 @@ impl Shell {
         )
         .rounded_full()
         .relative()
+        .group("me-pic")
         .on_click(move |_, w, cx| {
             t.update(cx, |s, cx| s.status_menu_at_me(w, cx)).ok();
         })
@@ -891,14 +920,15 @@ impl Shell {
             focus_ring(
                 div()
                     .id("me-name")
-                    // today's `.me-name`: padded, washed under the pointer
-                    .self_start()
-                    .max_w_full()
+                    // today's `.me-name`: padded, washed under the pointer, the column's whole width
                     .px(t::S_1)
                     .py(t::u(2.))
                     .rounded(t::R_SM)
                     .cursor_pointer()
-                    .hover(|s| s.bg(gpui::rgba(pal().wash_1)))
+                    .hover(|s| {
+                        let text = crate::palette::brightness(pal().text, 1.1);
+                        s.bg(gpui::rgba(pal().wash_1)).text_color(rgb(text))
+                    })
                     .role(Role::Button)
                     .aria_label(format!("{name}: change your name"))
                     .focusable()
@@ -1110,6 +1140,9 @@ mod pic_tests {
             )
         };
         assert!(super::pic_image(&data(64, 64)).is_some());
+        let square = super::pic_image(&data(64, 32)).unwrap();
+        let cut = image::load_from_memory(square.bytes()).unwrap();
+        assert_eq!((cut.width(), cut.height()), (32, 32));
         assert!(super::pic_image(&data(5_000, 4_000)).is_none());
     }
 }

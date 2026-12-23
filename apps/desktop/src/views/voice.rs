@@ -15,6 +15,15 @@ impl Shell {
         cx.notify();
     }
 
+    /// Smoke only: these people speak, for pictures of the ring with no media peer.
+    #[cfg(feature = "smoke")]
+    pub(super) fn test_speak(&mut self, who: &[&str], cx: &mut Context<Self>) {
+        let people = self.voice_people();
+        let found = people.members.iter().filter(|m| who.contains(&m.name.as_str()));
+        let ids = found.map(|m| people.call_id(&m.id).clone()).collect();
+        self.set_speaking(ids, cx);
+    }
+
     /// 30 times a second: only the open popover redraws; the rest of the window only when someone starts or stops
     /// sending an instrument.
     pub(super) fn set_levels(&mut self, v: crate::call::FriendLevels, cx: &mut Context<Self>) {

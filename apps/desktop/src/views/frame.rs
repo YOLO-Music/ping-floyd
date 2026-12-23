@@ -7,7 +7,7 @@ use gpui::{
 use pf_core::Command;
 
 use super::{Shell, pal};
-use crate::palette::{AMBER, RED};
+use crate::palette::{AMBER, RED, brightness};
 use crate::settings_nav::Section;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::face_btn;
@@ -84,7 +84,19 @@ pub(super) fn channel_row(id: impl Into<gpui::ElementId>, on: bool) -> Eased {
         .cursor_pointer()
         .when(touch(), |d| d.min_h(t::u(44.)))
         .when(on, |d| d.bg(rgb(p.row)))
-        .hover_ease(move |s| s.bg(rgb(if on { p.row } else { p.raised })).text_color(rgb(p.text)))
+        // today's `button:hover { filter: brightness(1.1) }` on top of `.channel:hover`
+        .hover_ease(move |s| {
+            let bg = brightness(if on { p.row } else { p.raised }, 1.1);
+            s.bg(rgb(bg)).text_color(rgb(brightness(p.text, 1.1)))
+        })
+}
+
+/// A pill `h` tall on a panel's left edge, its right corners `r` round (today's 4 px wide ones: GPUI caps a corner at
+/// half the width, so it is the right half of one 8 px wide).
+pub(super) fn edge_pill(h: f32, r: f32) -> gpui::Div {
+    let body = div().absolute().right_0().top_0().w(t::u(8.)).h(t::u(h));
+    let body = body.rounded(t::u(r)).bg(rgb(pal().hi_line));
+    div().absolute().w(t::u(4.)).h(t::u(h)).overflow_hidden().child(body)
 }
 
 /// A red count pill (unread mentions), as today's `.badge`.
@@ -246,14 +258,9 @@ impl Shell {
             .when(songs_new && !jam_on, |d| {
                 // today's song rows: bold and bright with the pill at the sidebar's edge
                 d.relative().font_weight(gpui::FontWeight::BOLD).child(
-                    div()
-                        .absolute()
+                    edge_pill(8., 4.)
                         .left(gpui::rems(-8. / 16.))
-                        .top(gpui::rems(12. / 16.))
-                        .w(gpui::rems(4. / 16.))
-                        .h(gpui::rems(8. / 16.))
-                        .rounded_r(gpui::rems(4. / 16.))
-                        .bg(rgb(p.text)),
+                        .top(gpui::rems(12. / 16.)),
                 )
             })
             .child(icon(if jam_on { "arrow-left" } else { "guitar" }, 18., rgb(p.muted)))

@@ -137,6 +137,15 @@ pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
                 s.test_share(st["who"].as_str(), st["watch"].as_bool().unwrap_or(true), cx)
             })
             .map_err(|e| e.to_string())??,
+        // speaking lights with no media: {"who":["Jo"]} ([] puts them out)
+        "speak" => window(st, cx)?
+            .downcast::<Shell>()
+            .ok_or("the call shows in the main window")?
+            .update(cx, |s, _, cx| {
+                let who = st["who"].as_array().into_iter().flatten();
+                s.test_speak(&who.filter_map(Value::as_str).collect::<Vec<_>>(), cx);
+            })
+            .map_err(|e| e.to_string())?,
         other => return Err(format!("unknown step {other}")),
     }
     pause(cx, 100).await; // let what it set off land before the next step

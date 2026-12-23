@@ -11,6 +11,10 @@ use pf_core::people::color_of;
 use pf_core::people::{Shown, name_color, presence_of};
 
 mod view;
+thread_local! {
+    /// Where the tile or row last clicked is: its popover opens beside it.
+    pub(super) static ANCHOR: std::cell::Cell<gpui::Bounds<gpui::Pixels>> = std::cell::Cell::default();
+}
 pub use view::{EarsPop, card_voice as draw_card_voice, fader_row};
 
 /// The fader's bottom: −∞, silence (today's fader.ts `FLOOR`).

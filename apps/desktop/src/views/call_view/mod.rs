@@ -212,8 +212,12 @@ fn opens_ears(el: gpui::Stateful<gpui::Div>, t: &TileVm, on: &OnAction) -> gpui:
     }
     let (id, a) = (t.id.clone(), on.clone());
     let (m, k, mid, kid) = (on.clone(), on.clone(), t.id.clone(), t.id.clone());
+    // where it is, for the popover that opens beside it
+    let at = Rc::new(Cell::new(gpui::Bounds::default()));
+    let seen = at.clone();
+    let measure = gpui::canvas(move |b, _, _| seen.set(b), |_, (), _, _| {});
     // GPUI clicks a focused element on Enter and Space itself
-    focus_ring(el)
+    focus_ring(el.child(measure.absolute().inset_0()))
         .on_mouse_down(MouseButton::Right, move |_, w, cx| {
             m(CallAction::PersonMenu(mid.clone()), w, cx);
         })
@@ -228,7 +232,10 @@ fn opens_ears(el: gpui::Stateful<gpui::Div>, t: &TileVm, on: &OnAction) -> gpui:
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
-        .on_click(move |_, w, cx| a(CallAction::OpenEars(id.clone()), w, cx))
+        .on_click(move |_, w, cx| {
+            crate::views::ears::ANCHOR.set(at.get());
+            a(CallAction::OpenEars(id.clone()), w, cx);
+        })
 }
 
 /// The speaking ring over a tile: in over 80 ms, out over 200.
@@ -530,7 +537,7 @@ pub(in crate::views) fn call_dock(s: &CallScreen, small: bool, on: &OnAction) ->
         dock.w_full().justify_between().gap(u(4.))
     } else {
         (dock.gap(u(6.)).p(u(6.)).mb_2().rounded(R_LG))
-            .bg(rgb(pal().panel))
+            .bg(rgb(pal().deep))
             .shadow(crate::widgets::tokens::elev_2())
     };
     dock.children(s.dock.iter().flat_map(|b| {
@@ -696,7 +703,9 @@ pub(super) fn voice_people(c: &VoiceChannelVm, live: &BTreeSet<MemberId>, on: &O
             let row = div()
                 .id(("voice-row", p.id.0))
                 .flex_none()
-                .pl(u(18.))
+                // today's `li` is the sidebar's whole width: the list's 8 px margin is taken back for its wash
+                .mx(u(-8.))
+                .pl(u(26.))
                 .pr_2()
                 .py(u(3.))
                 .when(crate::views::frame::touch(), |d| d.min_h(u(44.)))
@@ -717,6 +726,8 @@ pub(super) fn voice_people(c: &VoiceChannelVm, live: &BTreeSet<MemberId>, on: &O
                         div().child(p.name.clone())
                     }
                     .min_w(px(0.))
+                    // today's `.row-btn` (friends only) takes the row, so their marks sit at its end
+                    .when(c.here && !p.you, gpui::Styled::flex_1)
                     .truncate(),
                 )
                 .children(c.here.then(|| marks(p, "row")).into_iter().flatten())
@@ -725,7 +736,7 @@ pub(super) fn voice_people(c: &VoiceChannelVm, live: &BTreeSet<MemberId>, on: &O
             if !c.here {
                 return row.eased();
             }
-            let row = opens_ears(row, p, on).eased();
+            let row = opens_ears(row.relative(), p, on).eased();
             if p.you {
                 row
             } else {
@@ -844,7 +855,7 @@ pub fn voice_list(
                 .child(crate::widgets::icon(
                     "volume-2",
                     18.,
-                    rgb(if c.here { pal().positive } else { pal().muted }),
+                    rgb(if c.here { pal().green } else { pal().muted }),
                 ))
                 .child(
                     div()

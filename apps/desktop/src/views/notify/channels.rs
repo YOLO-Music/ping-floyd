@@ -57,15 +57,10 @@ impl Shell {
                 .when(muted, |d| d.opacity(0.45))
                 .when(unread, |d| {
                     d.font_weight(gpui::FontWeight::SEMIBOLD).child(
-                        div()
-                            .absolute()
+                        crate::views::frame::edge_pill(8., 4.)
                             .left(gpui::rems(-8. / 16.))
                             .top(gpui::relative(0.5))
-                            .mt(gpui::rems(-4. / 16.))
-                            .w(gpui::rems(4. / 16.))
-                            .h(gpui::rems(8. / 16.))
-                            .rounded_r(gpui::rems(4. / 16.))
-                            .bg(rgb(pal().hi_line)),
+                            .mt(gpui::rems(-4. / 16.)),
                     )
                 })
                 .child(icon("hash", 18., rgb(pal().muted)))

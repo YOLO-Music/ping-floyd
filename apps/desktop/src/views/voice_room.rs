@@ -409,9 +409,9 @@ impl Shell {
         // today's: "Connecting…" until every call in the channel is up
         let calls = call_screen(self.voice_people(), &self.voice_ui.feed).map(|s| s.status);
         let (state, color) = match (up, calls) {
-            (false, _) => ("Reconnecting…", p.caution),
-            (true, Some(s @ Status::Connecting)) => (s.text(), p.caution),
-            _ => (Status::Connected.text(), p.positive),
+            (false, _) => ("Reconnecting…", p.voice_wait()),
+            (true, Some(s @ Status::Connecting)) => (s.text(), p.voice_wait()),
+            _ => (Status::Connected.text(), p.voice_ok()),
         };
         let room = (self.current.as_deref()).map_or_else(String::new, |r| self.saved.title(r));
         let at = format!("{} / {}", self.voice_name(channel), title.clone().unwrap_or(room));
@@ -424,7 +424,7 @@ impl Shell {
                     .flex_none()
                     .ml(t::u(2.))
                     .mr(t::u(4.))
-                    .child(icon("signal", 18., rgb(p.positive))),
+                    .child(icon("signal", 18., rgb(p.voice_ok()))),
             )
             .child(
                 div()

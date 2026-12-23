@@ -6,6 +6,7 @@
 // Dependencies: node_modules here or in the main checkout (NODE_MODULES=<dir with node_modules and server/node_modules>).
 // A case: export default { room?(bots, sleep), today?: async (page, sleep) => {}, next?: [smoke steps], shots?: ['a', 'b'] }.
 // page.run(js) evaluates in today's page, page.shot(name) saves today-<name>.png; Next's steps use {"do":"shot","path":"SHOT/<name>.png"}.
+// `saved: [{address, password, t}]`: rooms both apps already have (the rail). bots.join(name, msgs, room) joins another room.
 // A case may give the server more vars: `vars: ['KLIPY_API_KEY:test', 'KLIPY_API:http://127.0.0.1:…/v2']` (a fake it starts itself).
 // Every today-<name>.png has a today-<name>.json: where each text, icon and picture is, for measure.py.
 // Motion: page.frames(name, [0, 80], act) and, after the step that starts it, {"do":"frames","path":"SHOT/<name>","at":[0,80]}.
@@ -59,8 +60,8 @@ await up(site);
 
 // three friends: a picture, a colour and font, a status; Robin was first, so is the admin
 const room = 'demo';
-const join = async (name, more = []) => {
-  const c = client(room, { port });
+const join = async (name, more = [], at = room, ip) => { // ip: its own per-address limits
+  const c = client(at, { port, ip });
   await c.join(name, 'pw-side');
   c.welcome = await c.next('welcome', 8000);
   if (!c.welcome) throw new Error(`${name} could not join`);
@@ -170,7 +171,7 @@ await robin.send({ t: 'avatar', pic: await page.run(`const c = Object.assign(doc
 await cdp('Emulation.setDeviceMetricsOverride', { width: Math.round((w * 100) / zoom), height: Math.round((h * 100) / zoom), deviceScaleFactor: scale, mobile: false });
 await cdp('Page.navigate', { url: site });
 await page.until(`return document.readyState === 'complete' && !!$('#connect-form')`);
-await page.run(`localStorage.signinHinted = '1'; localStorage.name = 'Alex'; ${theme === 'dark' ? '' : `localStorage.theme = '${theme}';`}`);
+await page.run(`localStorage.signinHinted = '1'; localStorage.name = 'Alex'; ${theme === 'dark' ? '' : `localStorage.theme = '${theme}';`} ${scene.saved ? `localStorage.rooms = ${JSON.stringify(JSON.stringify(scene.saved))};` : ''}`);
 await cdp('Page.reload');
 await sleep(500);
 await page.until(`return document.readyState === 'complete' && !!$('#connect-form')`);
@@ -188,10 +189,11 @@ const home = path.join(tmp, 'home');
 const data = path.join(home, win ? 'Ping Floyd Next' : 'Library/Application Support/Ping Floyd Next');
 fs.mkdirSync(data, { recursive: true });
 fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ theme, zoom, signin_hint_off: true }));
+if (scene.saved) fs.writeFileSync(path.join(data, 'rooms.json'), JSON.stringify(scene.saved));
 const steps = JSON.stringify([
   { do: 'tap', label: 'Your name', for: 15000 }, { do: 'type', text: 'Alex' },
   { do: 'tap', label: 'Room' }, { do: 'key', key: win ? 'ctrl-a' : 'cmd-a' }, { do: 'type', text: room },
-  { do: 'tap', label: 'Room password' }, { do: 'type', text: 'pw-side' }, { do: 'key', key: 'enter' },
+  { do: 'tap', label: 'Room password' }, { do: 'key', key: win ? 'ctrl-a' : 'cmd-a' }, { do: 'type', text: 'pw-side' }, { do: 'key', key: 'enter' },
   { do: 'wait', label: 'Messages', for: 15000 }, { do: 'wait', label: 'Messages', at: 4500 },
   ...(scene.next ?? [{ do: 'shot', path: 'SHOT/room.png' }]), { do: 'quit' }
 ]).replaceAll('SHOT/', `${out.replaceAll('\\', '/')}/next-`);
