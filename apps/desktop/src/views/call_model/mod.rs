@@ -579,11 +579,7 @@ pub fn channel_menu(c: &VoiceChannelVm, admin: bool, count: usize) -> Vec<MenuRo
         ));
     }
     if admin && count > 1 {
-        rows.push(row(
-            "Delete voice channel",
-            true,
-            CallAction::DeleteVoice(c.name.clone()),
-        ));
+        rows.push(row("Delete channel", true, CallAction::DeleteVoice(c.name.clone())));
     }
     rows
 }
@@ -966,7 +962,7 @@ pub(super) mod tests {
                 ("Join voice", false),
                 ("Copy link", false),
                 ("Rename voice channel", false),
-                ("Delete voice channel", true)
+                ("Delete channel", true)
             ]
         );
         assert_eq!(

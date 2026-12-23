@@ -406,7 +406,7 @@ fn dock_button(b: &DockButton, on: &OnAction) -> Eased {
         _ => (p.raised, p.raised_hover, p.text),
     };
     let (action, a) = (b.action.clone(), on.clone());
-    let mut el = focus_ring(div().id(b.id))
+    let mut el = focus_ring(div().id(b.id).rounded_full())
         .role(Role::Button)
         .aria_label(b.label)
         .tooltip(tip(b.label))

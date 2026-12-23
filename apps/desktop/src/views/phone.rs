@@ -321,14 +321,14 @@ impl Shell {
 
     /// The header's ⋯: the tools a computer shows in a row, as today's sheet from the bottom.
     fn tools_sheet(&mut self, focus: &gpui::FocusHandle, cx: &mut Context<Self>) -> AnyElement {
-        type Open = fn(&mut Shell, &mut Window, &mut Context<Shell>);
+        type Open = fn(&mut Shell, &gpui::ClickEvent, &mut Window, &mut Context<Shell>);
         let p = pal();
         let level = self.level_name();
         let tools: [(&'static str, &'static str, Open); 4] = [
-            ("pin", "Pinned messages", Self::pins_dialog),
-            ("at-sign", "Mentions", Self::inbox_dialog),
-            ("bookmark", "Saved messages", Self::saved_dialog),
-            ("bell", "Notifications", Self::bell_dialog),
+            ("pin", "Pinned messages", |s, _, w, cx| s.pins_dialog(w, cx)),
+            ("at-sign", "Mentions", |s, _, w, cx| s.inbox_dialog(w, cx)),
+            ("bookmark", "Saved messages", |s, _, w, cx| s.saved_dialog(w, cx)),
+            ("bell", "Notifications", Self::bell_menu),
         ];
         let rows = tools.into_iter().map(|(glyph, label, open)| {
             focus_ring(div().id(label))
@@ -347,9 +347,9 @@ impl Shell {
                 .child(icon(glyph, 18., rgb(p.muted)))
                 .child(div().flex_1().child(label))
                 .children((glyph == "bell").then(|| div().text_size(t::FS_SM).text_color(rgb(p.muted)).child(level)))
-                .on_click(cx.listener(move |s, _, w, cx| {
+                .on_click(cx.listener(move |s, e, w, cx| {
                     s.phone.sheet = None;
-                    open(s, w, cx);
+                    open(s, e, w, cx);
                     cx.notify();
                 }))
         });

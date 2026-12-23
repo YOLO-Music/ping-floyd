@@ -179,21 +179,66 @@ impl JamView {
         let mut items = Vec::new();
         if self.song_chat_unread(id) {
             let (me, id) = (cx.weak_entity(), id.to_owned());
-            items.push(MenuItem::new("Mark as read", move |_, cx| {
+            items.push(
+                MenuItem::new("Mark as read", move |_, cx| {
+                    me.update(cx, |s, cx| {
+                        s.song_read(&id);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .icon("check-check"),
+            );
+        }
+        let (me, opened) = (cx.weak_entity(), id.to_owned());
+        items.push(
+            MenuItem::new("Open", move |_, cx| {
                 me.update(cx, |s, cx| {
-                    s.song_read(&id);
+                    s.open_asked(&opened, cx);
+                })
+                .ok();
+            })
+            .icon("music"),
+        );
+        let mine = self.vm.voice.as_deref() == Some(id);
+        let (me, song) = (cx.weak_entity(), id.to_owned());
+        let (label, icon) = if mine {
+            ("Leave jam voice", "phone-off")
+        } else {
+            ("Join jam voice", "volume-2")
+        };
+        items.push(
+            MenuItem::new(label, move |_, cx| {
+                me.update(cx, |s, cx| {
+                    s.chat_cmd(if mine {
+                        Command::LeaveJamVoice
+                    } else {
+                        Command::SetVoice(Some(format!("jam:{song}")))
+                    });
                     cx.notify();
                 })
                 .ok();
-            }));
-        }
-        let (me, id) = (cx.weak_entity(), id.to_owned());
-        items.push(MenuItem::new("Open", move |_, cx| {
-            me.update(cx, |s, cx| {
-                s.open_asked(&id, cx);
             })
-            .ok();
-        }));
+            .icon(icon),
+        );
+        let link = format!("jam:{id}@1");
+        items.push(
+            MenuItem::new("Copy link", move |_, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(link.clone()));
+            })
+            .icon("link"),
+        );
+        if !self.read_only() {
+            let (me, song) = (cx.weak_entity(), id.to_owned());
+            items.push(MenuItem::separator());
+            items.push(
+                MenuItem::new("Delete song", move |_, cx| {
+                    me.update(cx, |s, cx| s.ask(super::Ask::Song(song.clone()), cx)).ok();
+                })
+                .icon("trash-2")
+                .danger(),
+            );
+        }
         self.open_menu(format!("♫ {name}"), at, items, w, cx);
     }
 
@@ -356,6 +401,7 @@ impl JamView {
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(m.name.clone()),
                 m,
+                None,
             ));
         if let Some(r) = &m.reply {
             row = row.child(
@@ -377,7 +423,7 @@ impl JamView {
                 let send = move |c, _: &mut gpui::App| {
                     let _ = commands.send(c);
                 };
-                row = row.child(div().text_size(u(13.)).child(poll_card(send, &channel, m, p)));
+                row = row.child(div().text_size(u(13.)).child(poll_card(send, &channel, m, p, None)));
             }
             None => row = row.child(div().text_size(u(13.)).child(text)),
         }
@@ -743,7 +789,7 @@ fn split_spots(text: &str) -> (String, Vec<(String, u32)>) {
 }
 
 /// Song settings' Notifications was pressed: the shell opens the song's notification settings (#1194).
-pub struct SongBell;
+pub struct SongBell(pub gpui::Point<gpui::Pixels>);
 
 impl gpui::EventEmitter<SongBell> for JamView {}
 

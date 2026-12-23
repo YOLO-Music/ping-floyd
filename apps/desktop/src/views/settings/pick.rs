@@ -133,6 +133,7 @@ impl Shell {
                         name,
                         note,
                         picked,
+                        icon: Some(icon),
                         ..Choice::default()
                     })
                     .collect(),

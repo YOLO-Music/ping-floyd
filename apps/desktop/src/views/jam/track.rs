@@ -192,11 +192,16 @@ impl JamView {
     }
 
     /// The track menu past its moves: Rename, Height and Delete.
-    pub(super) fn track_items(&self, t: &Track, cx: &mut Context<Self>) -> Vec<MenuItem> {
+    pub(super) fn track_items(
+        &self,
+        t: &Track,
+        at: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuItem> {
         let me = cx.weak_entity();
         let rename = {
             let (me, id, name) = (me.clone(), t.id.clone(), t.name.clone());
-            MenuItem::new("Rename…", move |w, cx| {
+            MenuItem::new("Rename", move |w, cx| {
                 me.update(cx, |s, cx| s.rename(Naming::Track(id.clone()), &name, w, cx))
                     .ok();
             })
@@ -237,7 +242,7 @@ impl JamView {
         // not while anyone records on it, you included (today's `held`)
         let delete = (!self.track_recording(t)).then(|| {
             let id = t.id.clone();
-            MenuItem::new("Delete track…", move |_, cx| {
+            MenuItem::new("Delete track", move |_, cx| {
                 me.update(cx, |s, cx| {
                     let op = s.asked(json!({ "do": "deltrack", "track": id }));
                     let mut seen = std::collections::BTreeSet::new();
@@ -250,10 +255,27 @@ impl JamView {
             })
             .danger()
         });
-        [Some(rename), duplicate, Some(MenuItem::sub("Height", heights)), delete]
-            .into_iter()
-            .flatten()
-            .collect()
+        let color = {
+            let (me, t) = (cx.weak_entity(), t.clone());
+            MenuItem::new("Color…", move |w, cx| {
+                me.update(cx, |s, cx| s.color_menu(&t, at, w, cx)).ok();
+            })
+            .icon("palette")
+        };
+        let height = MenuItem::sub("Height", heights).icon("chevrons-up-down");
+        let line = delete.is_some().then(MenuItem::separator);
+        [
+            Some(rename.icon("pencil")),
+            Some(color),
+            duplicate.map(|d| d.icon("copy")),
+            line,
+            delete.map(|d| d.icon("trash-2")),
+            Some(MenuItem::separator()),
+            Some(height),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     pub(super) fn add_armed_track(&mut self, key: &str, cx: &mut Context<Self>) {

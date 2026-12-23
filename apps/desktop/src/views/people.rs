@@ -419,7 +419,13 @@ pub(crate) fn byline(
     )
     .cursor_pointer()
     .on_click(move |_, w, cx| {
-        this.update(cx, |s, cx| s.open_person(&id, w, cx)).ok();
+        this.update(cx, |s, cx| {
+            // a drag that started on the name selects it
+            if !s.chat_fx.select.dragged() {
+                s.open_person(&id, w, cx);
+            }
+        })
+        .ok();
     })
 }
 
@@ -631,7 +637,7 @@ impl Shell {
             .on_click(open)
             .on_mouse_down(MouseButton::Right, move |e, w, cx| {
                 let (id, pos) = (id2.clone(), e.position);
-                t2.update(cx, |s, cx| s.person_menu(&id, pos, w, cx)).ok();
+                t2.update(cx, |s, cx| s.person_menu(&id, false, pos, w, cx)).ok();
             })
             .on_key_down({
                 let (id, t) = (p.id.clone(), cx.weak_entity());
@@ -640,7 +646,7 @@ impl Shell {
                         let pos = w.mouse_position();
                         t.update(cx, |s, cx| {
                             s.menu_by_key = true;
-                            s.person_menu(&id, pos, w, cx);
+                            s.person_menu(&id, false, pos, w, cx);
                         })
                         .ok();
                     }
@@ -760,6 +766,7 @@ impl Shell {
         let pic = focus_ring(
             div()
                 .id("me-pic")
+                .rounded_full()
                 .role(Role::Button)
                 .aria_label("Your status")
                 .aria_description(shown.label())

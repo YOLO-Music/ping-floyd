@@ -129,10 +129,13 @@ impl Shell {
         let mut items = Vec::new();
         let c = channel.to_owned();
         let t = cx.weak_entity();
-        items.push(MenuItem::new("Mark as read", move |_, cx| {
-            t.update(cx, |s, _| s.send_command(Command::MarkRead { channel: c.clone() }))
-                .ok();
-        }));
+        items.push(
+            MenuItem::new("Mark as read", move |_, cx| {
+                t.update(cx, |s, _| s.send_command(Command::MarkRead { channel: c.clone() }))
+                    .ok();
+            })
+            .icon("check-check"),
+        );
         let levels = Level::ALL
             .iter()
             .map(|&l| {
@@ -147,60 +150,108 @@ impl Shell {
                 .checked(l == level)
             })
             .collect();
-        items.push(MenuItem::sub("Notifications", levels).hint(level.name()));
+        items.push(level_row(level, levels));
         items.push(self.mute_item(&url, Some(channel), cx));
+        items.push(MenuItem::separator());
+        let link = format!("pf:{channel}");
+        items.push(
+            MenuItem::new("Copy link", move |_, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(link.clone()));
+            })
+            .icon("link"),
+        );
         if self.am_admin() {
+            items.push(MenuItem::separator());
             let (t, c) = (cx.weak_entity(), channel.to_owned());
-            items.push(MenuItem::new("Rename channel", move |w, cx| {
-                t.update(cx, |s, cx| s.start_channel_rename(false, c.clone(), w, cx))
+            items.push(
+                MenuItem::new("Rename channel", move |w, cx| {
+                    t.update(cx, |s, cx| s.start_channel_rename(false, c.clone(), w, cx))
+                        .ok();
+                })
+                .icon("pencil"),
+            );
+            let (t, c) = (cx.weak_entity(), channel.to_owned());
+            items.push(
+                MenuItem::new("Delete channel", move |_, cx| {
+                    let name = c.clone();
+                    let text = format!("Delete #{name}? Its messages are deleted too.");
+                    t.update(cx, |s, cx| {
+                        s.ask(
+                            text,
+                            "Delete",
+                            move |s, _| s.admin(pf_proto::AdminReq::DeleteChannel { name }),
+                            cx,
+                        );
+                    })
                     .ok();
-            }));
+                })
+                .icon("trash-2")
+                .danger(),
+            );
         }
         self.open_menu(format!("#{channel}"), at, items, w, cx);
     }
 
-    /// A conversation's right-click menu: Mark as read.
+    /// A conversation's right-click menu: Mark as read while it has news, and Close conversation.
     pub(in crate::views) fn dm_menu(
         &mut self,
-        with: &MemberId,
+        (key, who): (&str, &str),
+        unread: Option<&MemberId>,
         at: gpui::Point<gpui::Pixels>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (t, with) = (cx.weak_entity(), with.clone());
-        let item = MenuItem::new("Mark as read", move |_, cx| {
-            t.update(cx, |s, _| s.send_command(Command::ReadDm { with: with.clone() }))
+        let mut items = Vec::new();
+        if let Some(with) = unread {
+            let (t, with) = (cx.weak_entity(), with.clone());
+            items.push(
+                MenuItem::new("Mark as read", move |_, cx| {
+                    t.update(cx, |s, _| s.send_command(Command::ReadDm { with: with.clone() }))
+                        .ok();
+                })
+                .icon("check-check"),
+            );
+        }
+        let (t, key, who) = (cx.weak_entity(), key.to_owned(), who.to_owned());
+        items.push(
+            MenuItem::new("Close conversation", move |_, cx| {
+                t.update(cx, |s, cx| s.ask_close(key.clone(), &who, cx)).ok();
+            })
+            .icon("x"),
+        );
+        self.open_menu("Conversation", at, items, w, cx);
+    }
+
+    /// The room's default level as radio rows.
+    pub(super) fn level_items(url: &str, level: Level, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let levels = Level::ALL.iter().map(|&l| {
+            let (t, url) = (cx.weak_entity(), url.to_owned());
+            MenuItem::new(l.name(), move |_, cx| {
+                t.update(cx, |s, cx| {
+                    s.notify_ui.core.set_room_level(&url, l);
+                    cx.notify();
+                })
                 .ok();
+            })
+            .checked(l == level)
         });
-        self.open_menu("Conversation", at, vec![item], w, cx);
+        levels.collect()
     }
 
     /// A room's own Notifications ▸ (its level for channels with none of their own) and Mute room ▸, for the rail's menu.
     pub(in crate::views) fn room_notify_items(&self, url: &str, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let level = self.notify_ui.core.room_level(url);
-        let levels = Level::ALL
-            .iter()
-            .map(|&l| {
-                let (t, url) = (cx.weak_entity(), url.to_owned());
-                MenuItem::new(l.name(), move |_, cx| {
-                    t.update(cx, |s, cx| {
-                        s.notify_ui.core.set_room_level(&url, l);
-                        cx.notify();
-                    })
-                    .ok();
-                })
-                .checked(l == level)
-            })
-            .collect();
-        vec![
-            MenuItem::sub("Notifications", levels).hint(level.name()),
-            self.mute_item(url, None, cx),
-        ]
+        let levels = Self::level_items(url, level, cx);
+        vec![level_row(level, levels), self.mute_item(url, None, cx)]
     }
 
     /// Mute channel ▸ (or room) with today's durations, or Unmute with when it ends.
     pub(super) fn mute_item(&self, url: &str, channel: Option<&str>, cx: &mut Context<Self>) -> MenuItem {
-        let what = if channel.is_some() { "channel" } else { "room" };
+        let what = match channel {
+            Some(c) if c.starts_with("jam:") => "song chat",
+            Some(_) => "channel",
+            None => "room",
+        };
         let (url, c) = (url.to_owned(), channel.map(str::to_owned));
         let mute = |ms: Option<u64>, cx: &mut Context<Self>| {
             let (t, url, c) = (cx.weak_entity(), url.clone(), c.clone());
@@ -222,14 +273,17 @@ impl Shell {
             self.notify_ui.core.muted(&url, None, now_ms())
         };
         match own {
-            Some(end) => MenuItem::new(format!("Unmute {what}"), mute(None, cx)).hint(until(end)),
+            Some(end) => MenuItem::new(format!("Unmute {what}"), mute(None, cx))
+                .icon("bell-ring")
+                .hint(until(end)),
             None => MenuItem::sub(
                 format!("Mute {what}"),
                 MUTES
                     .iter()
                     .map(|&(label, ms)| MenuItem::new(label, mute(Some(ms), cx)))
                     .collect(),
-            ),
+            )
+            .icon("bell-off"),
         }
     }
 
@@ -327,7 +381,7 @@ impl Shell {
                                 .bg(rgb(pal().red)),
                         )
                     })
-                    .on_click(cx.listener(|s, _, w, cx| s.bell_dialog(w, cx))),
+                    .on_click(cx.listener(Self::bell_menu)),
             )
             .child(
                 icon_btn("search-btn", "search", "Search", None)
@@ -342,4 +396,23 @@ impl Shell {
         let channel = self.chat.channels.get(self.channel).map_or("", |c| c.name.as_str());
         self.notify_ui.core.level_of(&url, channel).name()
     }
+}
+
+/// Today's short name for a level.
+pub(super) fn short(level: Level) -> &'static str {
+    match level {
+        Level::All => "All",
+        Level::Mentions => "@mentions",
+        Level::Nothing => "Nothing",
+    }
+}
+
+/// Notifications ▸, as today's row: the level's bell, and its short name.
+fn level_row(level: Level, levels: Vec<MenuItem>) -> MenuItem {
+    let icon = match level {
+        Level::All => "bell-ring",
+        Level::Mentions => "bell",
+        Level::Nothing => "bell-off",
+    };
+    MenuItem::sub("Notifications", levels).icon(icon).hint(short(level))
 }

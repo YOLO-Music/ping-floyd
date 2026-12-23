@@ -284,10 +284,10 @@ impl Shell {
         let current = self.current.as_deref().is_some_and(|c| room_id(c) == room_id(room));
         let mut items = Vec::new();
         if self.lite_live(room) {
-            items.push(MenuItem::new("Mark as read", act(Self::lite_mark_read)));
+            items.push(MenuItem::new("Mark as read", act(Self::lite_mark_read)).icon("check-check"));
         }
         if current {
-            items.push(MenuItem::new(
+            let read = MenuItem::new(
                 "Mark as read",
                 act(|s, _, cx| {
                     // today's markRoomRead: the channels, the song chats and the conversations
@@ -296,19 +296,29 @@ impl Shell {
                     }
                     cx.notify();
                 }),
-            ));
+            );
+            items.push(read.icon("check-check"));
         }
         let url = crate::rooms::room_url(&self.server, room).0;
         items.extend(self.room_notify_items(&url, cx));
+        items.push(MenuItem::separator());
+        if current && self.am_admin() {
+            let open = act(|s, _, cx| s.open_settings(Section::Channels, cx));
+            items.push(MenuItem::new("Room settings", open).icon("settings"));
+        }
         if is_room(room) {
-            items.push(MenuItem::new("Copy invite link", act(Self::copy_invite)));
+            items.push(MenuItem::new("Copy invite", act(Self::copy_invite)).icon("user-plus"));
         }
+        items.push(MenuItem::separator());
         if current {
-            items.push(MenuItem::new("Leave room", act(|s, _, cx| s.leave_room(cx))));
+            let leave = MenuItem::new("Leave room", act(|s, _, cx| s.leave_room(cx)));
+            items.push(leave.icon("log-out").danger());
         }
-        let mut forget = MenuItem::new("Forget room", act(Self::forget_room));
-        forget.danger = true;
-        items.push(forget);
+        items.push(
+            MenuItem::new("Forget room", act(Self::forget_room))
+                .icon("trash-2")
+                .danger(),
+        );
         self.open_menu(room.to_string(), at, items, window, cx);
     }
 
