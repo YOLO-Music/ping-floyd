@@ -53,7 +53,7 @@ const RED: u32 = crate::palette::RED;
 const ASPECT: f32 = 16.0 / 9.0;
 const GAP: f32 = 8.0;
 
-pub(super) use crate::widgets::tooltip::tip;
+pub(super) use crate::widgets::tooltip::{DOCK_DELAY, tip, tip_above};
 
 /// The space the tiles have, as last laid out (the grid fits itself to it).
 pub type Measured = Rc<Cell<(f32, f32)>>;
@@ -410,7 +410,8 @@ fn dock_button(b: &DockButton, on: &OnAction) -> Eased {
     let mut el = focus_ring(div().id(b.id).rounded_full())
         .role(Role::Button)
         .aria_label(b.label)
-        .tooltip(tip(b.label))
+        .tooltip(tip_above(b.label))
+        .tooltip_show_delay(DOCK_DELAY)
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
@@ -462,7 +463,8 @@ pub(in crate::views) fn click_chip(bpm: u32, small: bool, on: &OnAction) -> gpui
     let el = focus_ring(div().id("dock-click"))
         .role(Role::Button)
         .aria_label(label)
-        .tooltip(tip("Click for everyone is on: stop it for everyone"))
+        .tooltip(tip_above("Click for everyone is on: stop it for everyone"))
+        .tooltip_show_delay(DOCK_DELAY)
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
