@@ -48,6 +48,11 @@ pub(crate) fn full(ts: &Ms) -> String {
     zoned(ts).map_or_else(String::new, |z| z.strftime("%A, %B %-d, %Y at %-I:%M %p").to_string())
 }
 
+/// Where a forwarded message was first said, to the second (`toLocaleString()`).
+pub(crate) fn exact(ts: &Ms) -> String {
+    zoned(ts).map_or_else(String::new, |z| z.strftime("%-m/%-d/%Y, %-I:%M:%S %p").to_string())
+}
+
 /// A short date and time (a poll's closing).
 pub(crate) fn short(ts: &Ms) -> String {
     zoned(ts).map_or_else(String::new, |z| z.strftime("%-m/%-d/%y, %-I:%M %p").to_string())

@@ -3,6 +3,7 @@
 mod access;
 mod account;
 mod also_in;
+mod anim;
 pub mod call_model;
 pub mod call_view;
 mod chat;

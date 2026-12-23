@@ -113,8 +113,9 @@ impl Shell {
         let field = input.clone();
         self.asked = None;
         self.open_modal(
-            "Search",
+            "Search messages",
             move |s, _, cx| {
+                s.modal_wide = Some(600.); // `.search-dialog`
                 let col = div().flex().flex_col().gap_2().child(field.clone());
                 let Some(found) = s.chat.search.clone().filter(|f| Some(&f.q) == s.asked.as_ref()) else {
                     return col.into_any_element();
@@ -139,10 +140,13 @@ impl Shell {
                         .child(div().text_color(rgb(pal().muted)).child("Nothing found."))
                         .into_any_element();
                 }
-                let rows = found.hits.iter().enumerate().map(|(i, h)| {
+                let said: Vec<_> = (found.hits.iter().enumerate())
+                    .map(|(i, h)| s.formatted(&h.text, &format!("hit-{i}"), cx))
+                    .collect();
+                let rows = found.hits.iter().zip(said).enumerate().map(|(i, (h, text))| {
                     let label = format!("{} in #{}: {}", h.name, h.channel, h.text);
                     let channel = h.channel.clone();
-                    hit_row(("hit", i), label, h, false).on_click(cx.listener(move |s, _, w, cx| {
+                    hit_row(("hit", i), label, h, text, false).on_click(cx.listener(move |s, _, w, cx| {
                         s.close_modal(w, cx);
                         if let Some(c) = s.chat.channels.iter().position(|c| c.name == channel) {
                             s.show_channel(c, cx);
@@ -257,6 +261,7 @@ impl Shell {
                             s.post(&to, &text, cx);
                             s.close_modal(w, cx);
                         }))
+                        .hover_ease(|s| s.shadow(t::elev_2()))
                         .lift(-1.),
                     );
                 }
@@ -298,11 +303,25 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// A found message's words as the chat draws them (chat.ts `formatText`): markdown, spoilers hidden, no file tag.
+    pub(super) fn formatted(&self, text: &str, key: &str, cx: &mut gpui::App) -> gpui::AnyElement {
+        let names: Vec<&str> = self.people.members.iter().map(|p| p.name.as_str()).collect();
+        let me = (self.people.members.iter().find(|p| p.is_me)).map_or("", |p| p.name.as_str());
+        let bc = super::rich::BodyCtx {
+            chat: &self.chat,
+            names: pf_core::chat::Names { me, members: &names },
+        };
+        super::rich::words(pf_core::chat::tools::untagged(text), key, &bc, &self.compose.rich, cx)
+    }
+}
+
 /// Today's `.search-results li`, for search and the mentions inbox; a mention you hadn't seen is tinted.
 pub(super) fn hit_row(
     id: impl Into<gpui::ElementId>,
     label: String,
     h: &SearchHit,
+    text: gpui::AnyElement,
     new: bool,
 ) -> gpui::Stateful<gpui::Div> {
     focus_ring(super::chat::card_row(id, label))
@@ -315,7 +334,7 @@ pub(super) fn hit_row(
             h.name,
             super::time::dated(&h.ts, false)
         )))
-        .child(div().mt(t::S_1).child(h.text.clone()))
+        .child(div().mt(t::S_1).min_w_0().child(text))
 }
 
 #[cfg(test)]

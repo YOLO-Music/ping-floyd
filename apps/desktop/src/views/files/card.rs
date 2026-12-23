@@ -161,7 +161,9 @@ pub(in crate::views) fn file_card(
     let plays = clip::plays_here(&f.name);
     let shown = cards.clip.as_ref().filter(|c| c.id == f.id);
     let playing = cards.playing.as_ref().filter(|(id, ..)| *id == f.id);
+    // an audio file's own player shows its time; a video's is on its status line
     let status = playing
+        .filter(|_| !audio)
         .map(|(_, at, frames, paused)| player_text(*at, *frames, *paused))
         .or_else(|| shown.filter(|c| c.paused).map(|_| "Paused".to_string()))
         .or_else(|| cards.notes.get(&f.id).cloned())
@@ -287,7 +289,7 @@ pub(in crate::views) fn file_card(
             }
         })
         .child(meta);
-    if audio || plays {
+    if plays && !audio {
         let on = playing.is_some_and(|(.., paused)| !paused) || shown.is_some_and(|c| !c.paused);
         card = card.child(play_button(m, f, on, this));
     }
@@ -332,16 +334,49 @@ pub(in crate::views) fn file_card(
             }),
         );
     }
-    match shown {
-        Some(c) => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(clip::clip_view(c, &f.name, this, window, cx))
-            .child(card)
-            .into_any_element(),
-        None => card.into_any_element(),
+    // `.file-card > .riff` and `> video`: the player is the card's second row
+    if audio {
+        card = card.flex_wrap().child(audio_player(m, f, cards, this));
     }
+    if let Some(c) = shown {
+        let clip = clip::clip_view(c, &f.name, this, window, cx);
+        card = card.flex_wrap().child(div().w_full().child(clip));
+    }
+    card.into_any_element()
+}
+
+/// Play, the waveform and the time, under an audio file's name (files.ts `audioFile`).
+fn audio_player(m: &MessageVm, f: &FileVm, cards: &Cards, this: &WeakEntity<Shell>) -> gpui::Div {
+    let playing = cards.playing.as_ref().filter(|(id, ..)| *id == f.id);
+    let (peaks, secs) = cards
+        .waves
+        .get(&f.id)
+        .map_or((&[][..], 0.), |(p, s)| (p.as_slice(), *s));
+    let at = playing.map_or(0., |(_, at, ..)| *at as f64 / 48_000.);
+    let frac = if secs > 0. { (at / secs) as f32 } else { 0. };
+    let on = playing.is_some_and(|(.., paused)| !paused);
+    let (t, id) = (this.clone(), f.id.clone());
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(t::S_2)
+        .child(play_button(m, f, on, this))
+        .child(
+            super::super::player::wave(&f.id, "Position", peaks, frac, move |to, cx| {
+                t.update(cx, |s, cx| s.player_seek_to(&id, to, cx)).ok();
+            })
+            .flex_1(),
+        )
+        .child(
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .text_size(t::FS_SM)
+                .text_color(rgb(pal().muted))
+                .font_features(crate::views::rich::tabular())
+                .child(super::super::player::times(at, secs)),
+        )
 }
 
 /// The player's Play (Pause while it plays); ← and → seek 5 s.
@@ -354,12 +389,13 @@ pub(super) fn play_button(
     let (t, from, file) = (this.clone(), m.from.clone(), f.clone());
     let (icon, label) = if on { ("pause", "Pause") } else { ("play", "Play") };
     let (keys, id) = (this.clone(), f.id.clone());
-    icon_btn(
-        SharedString::from(format!("file-play-{}", f.id)),
-        icon,
-        format!("{label} {}", f.name),
-        None,
-    )
+    let (name, label) = (format!("file-play-{}", f.id), format!("{label} {}", f.name));
+    // an audio player's is the riff's round one; a video's is a quiet icon beside Download
+    if rules::is_audio(&f.name) {
+        super::super::player::round_play(name, label.into(), icon)
+    } else {
+        icon_btn(SharedString::from(name), icon, label, None)
+    }
     .aria_keyshortcuts("ArrowLeft ArrowRight")
     .on_click(move |_, _, cx| {
         t.update(cx, |s, cx| s.play(from.clone(), &file, cx)).ok();

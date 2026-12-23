@@ -13,6 +13,8 @@ use pf_engine::Kind;
 use super::player::riff_card;
 use super::{Shell, button, pal};
 use crate::call::Recording;
+use crate::widgets::button::quiet;
+use crate::widgets::motion::Eased;
 use crate::widgets::tokens::{self as t, u};
 
 const RATE: usize = 48_000;
@@ -57,8 +59,13 @@ struct Take {
     failed: bool,
 }
 
+/// `.riff-bar button`: 4 by 10 at 13 px.
+fn bar_btn(b: Eased) -> Eased {
+    b.px(u(10.)).py(t::S_1).text_size(t::FS_MD)
+}
+
 /// `n` peaks (0 to 1, two decimals): each slice's largest sample of either channel.
-fn peaks(channels: &[Vec<f32>], n: usize) -> Vec<f64> {
+pub(super) fn peaks(channels: &[Vec<f32>], n: usize) -> Vec<f64> {
     let len = channels.first().map_or(0, Vec::len);
     (0..n)
         .map(|i| {
@@ -409,7 +416,7 @@ impl Shell {
                 .rounded_full()
                 .bg(rgb(p.row))
                 .child(div().h_full().w(gpui::relative(level)).rounded_full().bg(rgb(p.accent)));
-            let stop = button("riff-stop", "Stop").on_click(cx.listener(|s, _, _, cx| s.riff_stop(cx)));
+            let stop = bar_btn(button("riff-stop", "Stop")).on_click(cx.listener(|s, _, _, cx| s.riff_stop(cx)));
             let bar = bar.child(status(text)).child(meter).child(acts().child(stop));
             return Some(bar);
         }
@@ -428,12 +435,10 @@ impl Shell {
                 .child(
                     acts()
                         .child(
-                            button("riff-discard", "Discard")
-                                .bg(rgb(p.row))
-                                .text_color(rgb(p.text))
+                            bar_btn(quiet("riff-discard", "Discard"))
                                 .on_click(cx.listener(|s, _, _, cx| s.riff_discard(cx))),
                         )
-                        .child(button("riff-send", send).on_click(cx.listener(|s, _, _, cx| s.riff_send(cx)))),
+                        .child(bar_btn(button("riff-send", send)).on_click(cx.listener(|s, _, _, cx| s.riff_send(cx)))),
                 );
         }
         Some(bar)

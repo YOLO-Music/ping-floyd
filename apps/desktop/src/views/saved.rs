@@ -2,8 +2,9 @@
 //! (`localStorage.saved`: refs plus a short snippet, never the whole text, so an account sync can carry it), each with
 //! an optional reminder (in 1 hour, 3 hours, tomorrow morning) that notifies once.
 //! shortcut: the list stays on this device until the desktop runs the account's sync (which already carries `saved`).
+use crate::widgets::tooltip::tip;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div, rgb,
+    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, rgb,
 };
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan as _};
@@ -15,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use super::people::now_ms;
 use super::{Shell, pal};
 use crate::widgets::MenuItem;
-use crate::widgets::a11y::focus_ring;
 use crate::widgets::tokens as t;
 
 /// The Saved list's length (as today: it keeps the synced settings under their cap).
@@ -206,8 +206,9 @@ impl Shell {
     /// The bookmark button's dialog: every saved message with its reminder and ×.
     pub(super) fn saved_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_modal(
-            "Saved",
+            "Saved for later",
             |s, _, cx| {
+                s.modal_wide = Some(480.);
                 if s.saved_msgs.is_empty() {
                     return div()
                         .text_color(rgb(pal().muted))
@@ -225,45 +226,62 @@ impl Shell {
         );
     }
 
+    /// Today's `.saved-row`: the message as a pin's card, then its reminder, when it is due and ×.
     fn saved_row(&self, i: usize, m: &SavedMsg, cx: &mut Context<Self>) -> impl IntoElement {
         let here = self.saved_here(m) && self.chat.channels.iter().any(|c| c.name == m.channel);
         let label = format!("{} in #{}: {}", m.name, m.channel, m.snippet);
-        let button = |id: (&'static str, usize), label: String| {
-            focus_ring(
-                div()
-                    .id(id)
-                    .debug_selector(move || id.0.into())
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .focusable()
-                    .tab_stop(true),
-            )
-            .px_2()
+        let p = pal();
+        let place = if m.channel.starts_with("jam:") {
+            "in a song".to_owned()
+        } else {
+            format!("#{}", m.channel)
         };
-        let mut jump = button(("saved", i), label.clone())
-            .flex_1()
-            .min_w_0()
-            .py_1()
-            .rounded(gpui::rems(4. / 16.))
-            .hover(|s| s.bg(rgb(pal().row)))
-            .child(label.clone());
-        jump = if here {
+        let jump = super::chat::card_row(("saved", i), label.clone())
+            .debug_selector(|| "saved".into())
+            .tooltip(tip(if here {
+                "Show it in the chat"
+            } else {
+                "Saved in another room"
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(t::S_2)
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(m.name.clone()))
+                    .child(div().text_size(t::FS_SM).text_color(rgb(p.muted)).child(place)),
+            )
+            .child(div().mt(t::u(2.)).child(m.snippet.clone()));
+        let jump = if here {
             jump.on_click(cx.listener(move |s, _, w, cx| s.open_saved(i, w, cx)))
         } else {
-            jump.text_color(rgb(pal().muted))
+            jump.opacity(0.55)
+                .cursor_default()
                 .aria_label(format!("{label}, saved in another room"))
         };
         let when = if m.done.is_some() {
             "Reminder sent".to_owned()
         } else {
-            m.remind_at
-                .map_or_else(String::new, |t| format!("Reminder {}", super::time::full(&Ms(t))))
+            m.remind_at.map_or_else(String::new, |t| {
+                format!("Reminder {}", super::time::dated(&Ms(t), true))
+            })
         };
-        let remind = button(
+        // today's select: it reads "No reminder" whatever was picked, and the line beside it says when
+        let remind = crate::widgets::button::face_btn(
             ("saved-remind", i),
             format!("Remind me about the message from {}", m.name),
+            false,
         )
-        .child("⏰")
+        .debug_selector(|| "saved-remind".into())
+        .w_full()
+        .h(t::u(40.))
+        .px(t::u(12.))
+        .justify_between()
+        .rounded(t::R_MD)
+        .bg(rgb(p.deep))
+        .text_color(rgb(p.text))
+        .child("No reminder")
+        .child(crate::widgets::icon("chevron-down", 14., rgb(p.text)))
         .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
             let items = REMIND
                 .iter()
@@ -276,8 +294,8 @@ impl Shell {
                 .collect();
             s.open_menu("Remind me", e.position(), items, w, cx);
         }));
-        let remove = button(("saved-x", i), "Remove from Saved".into())
-            .child(crate::widgets::icon("x", 14., gpui::rgb(super::pal().muted)))
+        let remove = crate::widgets::button::icon_btn(("saved-x", i), "x", "Remove from Saved", None)
+            .debug_selector(|| "saved-x".into())
             .on_click(cx.listener(move |s, _, _, cx| {
                 if i < s.saved_msgs.len() {
                     s.saved_msgs.remove(i);
@@ -285,33 +303,21 @@ impl Shell {
                 }
                 cx.notify();
             }));
-        // the date on its own line, as today's app has it: beside the message it pushed both buttons out of the dialog
         div()
             .debug_selector(|| "saved-row".into())
             .flex()
             .flex_col()
             .gap(t::S_1)
-            .px(t::u(10.))
-            .py(t::S_2)
-            .rounded(t::R_MD)
-            .bg(rgb(pal().panel))
-            .shadow(t::elev_1())
-            .hover(|s| s.bg(rgb(pal().raised_hover)))
+            .child(jump)
+            .child(remind)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .child(jump)
-                    .child(remind)
+                    .gap(t::S_2)
+                    .pr(t::u(6.))
+                    .child(div().flex_1().text_size(t::FS_SM).text_color(rgb(p.muted)).child(when))
                     .child(remove),
-            )
-            .child(
-                div()
-                    .px_2()
-                    .text_size(t::FS_SM)
-                    .text_color(rgb(pal().muted))
-                    .child(when),
             )
     }
 }
