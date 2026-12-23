@@ -340,8 +340,21 @@ impl Shell {
         let song_row = fold.is_some();
         el.when(mentions > 0, |d| d.child(badge(mentions)))
             .children(fold)
+            // today's phone rows (`.jams-tab .channel`): 44 px, and the count in words (`.jam-count-long`)
+            .when(crate::views::frame::touch(), |d| {
+                d.min_h(gpui::rems(44. / 16.))
+                    .when(song_row, |d| d.text_size(gpui::rems(1.)))
+            })
             // today's `.jam-count`: how many tracks it has
-            .when(song_row, |d| {
+            .when(song_row && crate::views::frame::touch(), |d| {
+                let many = if tracks == 1 { "" } else { "s" };
+                let words = div()
+                    .flex_none()
+                    .text_size(gpui::rems(11. / 16.))
+                    .text_color(rgb(p.muted));
+                d.child(words.child(format!("{tracks} track{many}")))
+            })
+            .when(song_row && !crate::views::frame::touch(), |d| {
                 d.child(
                     div()
                         .flex_none()

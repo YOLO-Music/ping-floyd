@@ -443,6 +443,7 @@ impl Shell {
             })
             .ok();
         } else {
+            self.phone.went();
             self.pane = Pane::Jam;
             self.jam.update(cx, |j, cx| j.open_keys(window, cx));
         }

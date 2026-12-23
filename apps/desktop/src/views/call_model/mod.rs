@@ -119,6 +119,9 @@ impl Link {
 #[derive(Debug, Clone, Default, PartialEq)]
 #[allow(clippy::struct_excessive_bools)] // what is live right now: mute state, share, camera, click
 pub struct CallFeed {
+    /// The voice this device asked for, ahead of the roster, so a click shows at once (today's `state.voice`):
+    /// `Some(None)` is out. `None`: the roster's (the call's room isn't the one on screen).
+    pub asked: Option<Option<String>>,
     /// Who is talking now (the green ring).
     pub speaking: BTreeSet<MemberId>,
     /// Each friend's connection; a friend in our channel without one is still connecting.
@@ -264,6 +267,8 @@ pub enum CallAction {
         deafened: bool,
     },
     JoinVoice(String),
+    /// A voice channel tapped in the sidebar or a chat link: a phone out of a call only previews it (voice.ts `voiceTap`).
+    TapVoice(String),
     LeaveVoice,
     /// A friend's quick popover (their Voice and Instrument faders).
     OpenEars(MemberId),
@@ -344,7 +349,8 @@ impl CallAction {
             | CallAction::OutputMenu(_)
             | CallAction::More(_)
             | CallAction::Click(_)
-            | CallAction::Soundboard => None,
+            | CallAction::Soundboard
+            | CallAction::TapVoice(_) => None,
         }
     }
 }
@@ -485,14 +491,24 @@ fn tile(people: &PeopleVm, p: &PersonVm, feed: &CallFeed, with_me: bool) -> Tile
     }
 }
 
+/// Our voice channel as the views show it: as asked, else the roster's.
+fn shown_channel<'a>(people: &'a PeopleVm, feed: &'a CallFeed) -> Option<&'a str> {
+    match &feed.asked {
+        Some(asked) => asked.as_deref(),
+        None => my_channel(people),
+    }
+}
+
 /// The call view for our voice channel, or `None` out of voice.
 #[must_use]
 pub fn call_screen(people: &PeopleVm, feed: &CallFeed) -> Option<CallScreen> {
-    let channel = my_channel(people)?;
+    let channel = shown_channel(people, feed)?;
+    // no tiles until the roster has us there: today's "Joining…"
+    let joining = my_channel(people) != Some(channel);
     let tiles: Vec<TileVm> = people
         .members
         .iter()
-        .filter(|p| p.voice == Voice::In(channel.to_string()))
+        .filter(|p| !joining && p.voice == Voice::In(channel.to_string()))
         .map(|p| tile(people, p, feed, true))
         .collect();
     let mic = me(people).map_or((false, false), |p| mic_of(p, feed));
@@ -503,7 +519,7 @@ pub fn call_screen(people: &PeopleVm, feed: &CallFeed) -> Option<CallScreen> {
         } else {
             Status::Connected
         },
-        alone: tiles.iter().all(|t| t.you),
+        alone: !joining && tiles.iter().all(|t| t.you),
         tiles,
         dock: dock(mic, (feed.sharing, feed.camera)),
         click: feed.click,
@@ -513,7 +529,7 @@ pub fn call_screen(people: &PeopleVm, feed: &CallFeed) -> Option<CallScreen> {
 /// The sidebar's voice channels, each with who is in it (a song's `jam:` voice is the jam room's, not listed here).
 #[must_use]
 pub fn voice_list(channels: &[String], people: &PeopleVm, feed: &CallFeed) -> Vec<VoiceChannelVm> {
-    let mine = my_channel(people);
+    let mine = shown_channel(people, feed);
     channels
         .iter()
         .map(|name| {
@@ -673,6 +689,21 @@ pub(super) mod tests {
         let mut r = roster();
         r.members[0].voice = Voice::Out;
         assert_eq!(call_screen(&r, &CallFeed::default()), None);
+    }
+
+    #[test]
+    fn a_click_shows_the_call_before_the_roster_has_us_and_leaving_hides_it() {
+        let mut r = roster();
+        r.members[0].voice = Voice::Out;
+        let mut feed = CallFeed {
+            asked: Some(Some("Studio".into())),
+            ..CallFeed::default()
+        };
+        let s = call_screen(&r, &feed).unwrap();
+        assert!(s.channel == "Studio" && s.tiles.is_empty() && !s.alone);
+        assert!(voice_list(&["Studio".into()], &r, &feed)[0].here);
+        feed.asked = Some(None);
+        assert_eq!(call_screen(&roster(), &feed), None);
     }
 
     #[test]

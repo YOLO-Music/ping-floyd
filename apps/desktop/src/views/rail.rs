@@ -218,8 +218,14 @@ impl Shell {
     }
 
     /// A rail click: switch to a saved room with its password.
+    /// The room the rail lights and the sidebar names: the one we are switching to, at once (today's `roomShell`).
+    pub(super) fn shown_room(&self) -> Option<&str> {
+        self.switching.as_deref().or(self.current.as_deref())
+    }
+
     pub(super) fn switch_to(&mut self, address: &str, cx: &mut Context<Self>) {
-        if self.current.as_deref().is_some_and(|c| room_id(c) == room_id(address)) {
+        self.phone.went();
+        if self.shown_room().is_some_and(|c| room_id(c) == room_id(address)) {
             // back to the room from whatever covers it (a conversation, the jam room, the call), in the channel you were in
             if !self.channel_shown() {
                 self.show_channel(self.channel, cx);
@@ -400,7 +406,7 @@ impl Shell {
         rooms.sort_by_key(|r| r.to_lowercase());
         let icons = rail_icons(&rooms);
         let titles: Vec<String> = rooms.iter().map(|r| self.saved.title_at(r)).collect();
-        let here = self.current.as_deref().map(room_id);
+        let here = self.shown_room().map(room_id);
         // Aubergine's rail is dark in a light theme
         let _side = crate::palette::side_scope();
         let p = pal();

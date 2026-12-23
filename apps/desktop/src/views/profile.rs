@@ -213,6 +213,12 @@ impl Shell {
         self.open_menu(p.name.clone(), at, items, w, cx);
     }
 
+    /// What we hear of `name` now; `was` once they have left.
+    fn ears_now(&self, name: &str, was: pf_core::Ears) -> pf_core::Ears {
+        let mut members = self.voice_people().members.iter();
+        members.find(|m| m.name == name).map_or(was, |m| m.ears)
+    }
+
     /// What the card's ⋯ and the right-click menu share. `right`: a right-click (whether on someone in voice), which
     /// has their volume here; None is the card's ⋯, whose card has its own.
     fn shared_items(&self, p: &PersonVm, right: Option<bool>, cx: &mut Context<Self>) -> Vec<MenuItem> {
@@ -221,6 +227,8 @@ impl Shell {
         let mute = (!p.is_me).then(|| {
             let (name, ears) = (p.name.clone(), p.ears);
             act(cx, "Mute for me", move |s, _, _| {
+                // as it is now: the menu's own fader may have moved it since the menu was built
+                let ears = s.ears_now(&name, ears);
                 let ears = pf_core::Ears {
                     muted: !ears.muted,
                     ..ears
@@ -255,6 +263,7 @@ impl Shell {
                     );
                 });
                 s.close_card(cx);
+                s.phone.went();
                 s.inbox.shown = false;
                 s.focus = Some(super::Focus::Message);
             })
@@ -273,13 +282,15 @@ impl Shell {
             let (t, at) = (cx.weak_entity(), f64::from((ears.volume * 100.).round()));
             items.push(MenuItem::separator());
             items.push(MenuItem::fader(format!("Volume of {name}"), at, move |v, _, cx| {
-                let ears = pf_core::Ears {
-                    volume: v as f32 / 100.,
-                    ..ears
-                };
                 let name = name.clone();
-                t.update(cx, |s, _| s.send_command(Command::SetEars { name, ears }))
-                    .ok();
+                t.update(cx, |s, _| {
+                    let ears = pf_core::Ears {
+                        volume: v as f32 / 100.,
+                        ..s.ears_now(&name, ears)
+                    };
+                    s.send_command(Command::SetEars { name, ears });
+                })
+                .ok();
             }));
             items.extend(mute);
         }
@@ -702,5 +713,42 @@ pub(super) fn remove_question(name: &str, ban: bool) -> String {
         format!("Ban {name}? Nobody on their internet connection can join until you let everyone banned back in.")
     } else {
         format!("Kick {name}? They can rejoin with the password.")
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
+    use pf_core::{Command, PeopleVm};
+
+    use crate::views::call_model::tests::roster;
+    use crate::views::harness::shell;
+
+    #[gpui::test]
+    fn mute_for_me_keeps_a_volume_changed_since_the_menu_opened(cx: &mut TestAppContext) {
+        let mut h = shell("menu-ears", false, cx);
+        cx.run_until_parked();
+        let people = roster();
+        let bob = people.members[1].id.clone();
+        h.window
+            .update(cx, |s, window, cx| {
+                s.entered = true;
+                s.people = std::rc::Rc::new(people.clone());
+                s.person_menu(&bob, true, point(px(100.), px(100.)), window, cx);
+                let mut later: PeopleVm = people.clone();
+                later.members[1].ears.volume = 0.2;
+                s.people = std::rc::Rc::new(later);
+            })
+            .unwrap();
+        let mut v = VisualTestContext::from_window(h.window.into(), cx);
+        v.run_until_parked();
+        let row = v.debug_bounds("menu-row-Mute for me").expect("the menu");
+        v.simulate_click(row.center(), Modifiers::none());
+        v.run_until_parked();
+        let ears = std::iter::from_fn(|| h.commands.try_recv().ok()).find_map(|c| match c {
+            Command::SetEars { ears, .. } => Some(ears),
+            _ => None,
+        });
+        assert_eq!(ears.map(|e| (e.volume, e.muted)), Some((0.2, true)));
     }
 }

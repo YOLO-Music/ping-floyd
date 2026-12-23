@@ -454,6 +454,8 @@ fn the_button_by_your_name_and_the_one_in_a_call_open_it_and_leaving_keeps_it(cx
     cx.run_until_parked();
     h.room.send_modify(|r| r.phase = pf_core::Phase::Joined);
     cx.run_until_parked();
+    // in a call but looking at the chat: the sidebar's voice panel has the Mixer button
+    h.window.update(cx, |s, _, _| s.voice_ui.show_chat = true).unwrap();
     let mut main = VisualTestContext::from_window(h.window.into(), cx);
     for voice in [None, Some("general".to_owned())] {
         h.room.send_modify(|r| r.call.voice.clone_from(&voice));

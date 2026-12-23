@@ -144,7 +144,7 @@ impl Shell {
         let phone = self.phone.narrow;
         let _touch = touch_scope(phone);
         let p = pal();
-        let room = self.current.clone().unwrap_or_default();
+        let room = self.shown_room().unwrap_or_default().to_owned();
         let title = self.saved.title(&room);
         let pic = self.saved.pic(&room).and_then(super::people::pic_image);
         // one row, as today's `.server-name`: the name gets the ellipsis, never the buttons a second line
@@ -264,6 +264,7 @@ impl Shell {
                 if s.front_jam_window(cx) {
                     return;
                 }
+                s.phone.went();
                 s.pane = if s.pane == super::Pane::Jam {
                     super::Pane::Chat
                 } else {

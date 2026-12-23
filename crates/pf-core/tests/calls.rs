@@ -737,3 +737,15 @@ async fn watch_pressed_while_a_connection_is_away_goes_out_when_everyone_is_back
     roster(&s, &both);
     assert_eq!(next_signal(&mut s).await, wanted, "and again once they're back");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_channel_deleted_while_we_ask_into_it_puts_us_back_out() {
+    let (mut core, mut net) = start();
+    let mut s = joined(&core, &mut net).await;
+    set_voice(&core, &mut s, "stage").await;
+    s.to_client
+        .send(json!({"t":"voiceChannels","voiceChannels":["lounge"]}).to_string())
+        .unwrap();
+    assert_eq!(next_voice(&mut s).await, Value::Null);
+    assert_eq!(next_notice(&mut core).await, "That voice channel was deleted.");
+}

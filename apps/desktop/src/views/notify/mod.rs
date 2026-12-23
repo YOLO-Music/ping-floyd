@@ -150,6 +150,7 @@ impl Shell {
 
     /// Shows channel `i`: out of a conversation, the jam room or the call.
     pub(super) fn show_channel(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.phone.went();
         self.inbox.shown = false;
         self.voice_ui.show_chat = true;
         self.pane = super::Pane::Chat;
