@@ -347,7 +347,6 @@ impl Shell {
             return;
         };
         self.switching = None;
-        self.adding = false;
         self.current = Some(address.to_string());
         (self.confirm, self.menu, self.modal, self.renaming) = (None, None, None, None);
         (self.reply, self.editing) = (None, None);

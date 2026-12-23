@@ -225,9 +225,14 @@ impl Shell {
         let updates = update_box(&self.update, move |_, cx| {
             t.update(cx, Self::press_update).ok();
         });
-        let whats_new = quiet("us-whats-new", "What's new").on_click(click(this, |_, cx| {
-            crate::platform::open_url("https://github.com/YOLO-Music/ping-floyd/releases/latest", cx);
-        }));
+        let to = this.clone();
+        let whats_new = quiet("us-whats-new", "What's new").on_click(move |_, w, cx| {
+            to.update(cx, |s, cx| {
+                s.close_settings(cx);
+                s.open_whats_new(w, cx);
+            })
+            .ok();
+        });
         // today's first row: the version, Check for updates, What's new
         c.insert(
             0,

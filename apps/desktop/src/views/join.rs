@@ -414,16 +414,6 @@ impl Shell {
             );
         }
         let mut row = (div().flex().flex_wrap().justify_center().gap_1()).text_size(t::FS_MD);
-        if self.adding {
-            let t = this.clone();
-            row = row.child(ghost("back", "Back to the room").on_click(move |_, _, cx| {
-                t.update(cx, |s, cx| {
-                    s.adding = false;
-                    cx.notify();
-                })
-                .ok();
-            }));
-        }
         let t = this.clone();
         row = row.child(
             ghost(

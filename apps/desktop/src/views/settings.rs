@@ -442,13 +442,16 @@ impl Shell {
                 .text_size(t::FS_XS)
                 .text_color(rgb(p.muted))
                 .child(div().id("version").child(self.version_text()))
-                .child(link("whats-new-open", "What's new").on_click(click(&this, |s, cx| {
-                    crate::platform::open_url("https://github.com/YOLO-Music/ping-floyd/releases/latest", cx);
-                    if s.whats_new.take().is_some() {
-                        s.updater.mark_seen(&s.settings);
+                .child(link("whats-new-open", "What's new").on_click({
+                    let this = this.clone();
+                    move |_, w, cx| {
+                        this.update(cx, |s, cx| {
+                            s.close_settings(cx);
+                            s.open_whats_new(w, cx);
+                        })
+                        .ok();
                     }
-                    cx.notify();
-                })))
+                }))
                 .children(crate::platform::notices_file().map(|file| {
                     link("licenses-open", "Licenses").on_click(move |_, _, cx| crate::platform::open_file(&file, cx))
                 })),

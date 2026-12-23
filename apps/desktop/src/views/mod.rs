@@ -409,7 +409,6 @@ pub struct Shell {
     invite: Option<pf_core::invite::Invite>,
     inviting: inviting::InviteUi,
     /// "+" in the rail: the join card over the room we are in.
-    adding: bool,
     /// The room we are leaving for, while it connects (the room view's "Connecting to …" pill).
     switching: Option<String>,
     /// A line that is not a problem, for the join screen and Settings (a room shows `notice`).
@@ -459,7 +458,6 @@ impl Shell {
         }
         if v.phase == Phase::Joined {
             self.switching = None;
-            self.adding = false;
             if !self.entered {
                 self.focus = Some(Focus::Message);
                 self.send_status(true); // a new join starts with none
@@ -506,7 +504,6 @@ impl Shell {
             self.entered = false;
             self.focus = Some(Focus::Join);
             self.switching = None;
-            self.adding = false;
         }
         self.room = v;
         self.space_sync(cx);

@@ -18,7 +18,7 @@ pub(crate) type ModalBody = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shel
 /// The open dialog.
 #[derive(Clone)]
 pub(crate) struct Modal {
-    title: SharedString,
+    pub(super) title: SharedString,
     body: ModalBody,
     focus: FocusHandle,
     back: Option<FocusHandle>,
