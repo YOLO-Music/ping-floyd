@@ -406,7 +406,7 @@ impl Shell {
                 .child(self.notify_section(false, cx))
                 .into_any_element(),
             Section::Sounds => card("Sounds").child(self.notify_section(true, cx)).into_any_element(),
-            Section::Keybinds => self.keys_section(&this),
+            Section::Keybinds => Shell::keys_section(&this),
             Section::Voice => self.voice_section(&this),
             Section::Jam => self.jam_section(&this, cx),
             Section::Appearance => self.appearance(&this, &hex),
@@ -421,7 +421,7 @@ impl Shell {
             Section::People => self.people_section(&this),
             Section::Who => self.who_section(&this),
             Section::Password => self.password_section(&this),
-            Section::Bans => self.bans_section(&this),
+            Section::Bans => Shell::bans_section(&this),
             Section::Danger => self.danger_section(&this),
         };
         let close = crate::widgets::button::icon_btn("close-settings", "x", "Close settings", None)

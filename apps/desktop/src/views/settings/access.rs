@@ -180,7 +180,6 @@ mod tests {
 
     use super::super::super::call_model::tests::roster;
     use super::super::super::harness::{Harness, shell};
-    use super::room::set_hint;
     use super::*;
 
     type Press = Box<dyn Fn(&mut Shell, &mut Context<Shell>)>;

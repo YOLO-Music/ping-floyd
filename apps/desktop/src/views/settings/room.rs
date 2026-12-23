@@ -192,7 +192,7 @@ impl Shell {
         div().flex().flex_col().gap_3().child(c).into_any_element()
     }
 
-    pub(super) fn bans_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+    pub(super) fn bans_section(this: &WeakEntity<Self>) -> gpui::AnyElement {
         card("Bans")
             .child(
                 quiet("unban", "Let everyone banned join again")

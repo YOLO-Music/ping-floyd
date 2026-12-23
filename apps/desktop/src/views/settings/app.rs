@@ -3,6 +3,7 @@ use super::*;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::segmented::seg_track;
 use gpui::StyledImage as _;
+use std::fmt::Write as _;
 
 impl Shell {
     #[allow(clippy::too_many_lines)] // one card: theme, accent, zoom
@@ -104,24 +105,18 @@ impl Shell {
         }
         // today's `.accent-custom`: any colour, a rainbow until one is picked
         let own_pick = picked.filter(|c| ACCENTS.iter().all(|(_, a)| a != c));
-        let any = focus_ring(div().id("accent-any"))
-            .role(Role::RadioButton)
-            .aria_label("Custom colour")
-            .aria_selected(own_pick.is_some())
-            .focusable()
-            .tab_stop(true)
-            .cursor_pointer()
-            .size(t::u(28.))
-            .rounded_full()
-            .on_click(click(this, |s, cx| {
+        let fill = own_pick.unwrap_or(p.panel);
+        let any =
+            swatch("accent-any".into(), "Custom colour", own_pick.is_some(), fill).on_click(click(this, |s, cx| {
                 if let Some(u) = &mut s.settings_ui {
                     u.custom = !u.custom;
                 }
                 cx.notify();
             }));
-        swatches = swatches.child(match own_pick {
-            Some(c) => any.bg(rgb(c)).shadow(vec![spread(4., p.text), spread(2., p.panel)]),
-            None => any.child(svg_img(rainbow()).size(t::u(28.))),
+        swatches = swatches.child(if own_pick.is_some() {
+            any
+        } else {
+            any.child(svg_img(rainbow()).size(t::u(28.)))
         });
         let custom_out = own_pick.is_some() || self.settings_ui.as_ref().is_some_and(|u| u.custom);
         let custom = quiet("accent-custom", "Use this colour").on_click(click(this, |s, cx| {
@@ -455,7 +450,7 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(super) fn keys_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
+    pub(super) fn keys_section(this: &WeakEntity<Self>) -> gpui::AnyElement {
         card("Keybinds")
             .child(row(
                 "Keyboard shortcuts",
@@ -561,6 +556,7 @@ fn svg_img(svg: String) -> gpui::Img {
 }
 
 /// Today's custom swatch: a conic sweep of six colours, drawn as wedges.
+#[allow(clippy::many_single_char_names)] // colour channels and two points
 fn rainbow() -> String {
     const STOPS: [u32; 7] = [
         0xf4_3f5e, 0xf5_9e0b, 0x22_c55e, 0x14_b8a6, 0x1d_8cf8, 0xa8_55f7, 0xf4_3f5e,
@@ -581,10 +577,8 @@ fn rainbow() -> String {
         let hex = [c.r, c.g, c.b].map(|v| (v * 255.) as u8);
         // the next wedge's start, a hair over, so no seam shows
         let (a, b) = (point(f32::from(i)), point(f32::from(i) + 1.1));
-        svg.push_str(&format!(
-            r##"<path d="M0,0L{a}L{b}Z" fill="#{:02x}{:02x}{:02x}"/>"##,
-            hex[0], hex[1], hex[2]
-        ));
+        let [r, g, bl] = hex;
+        _ = write!(svg, r##"<path d="M0,0L{a}L{b}Z" fill="#{r:02x}{g:02x}{bl:02x}"/>"##);
     }
     svg.push_str("</g></svg>");
     svg
