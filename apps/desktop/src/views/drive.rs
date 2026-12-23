@@ -127,7 +127,7 @@ pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
             }
         }
         "shot" => shot(st, cx).await?,
-        "frames" => frames(st, cx).await?,
+        "frames" => motion_frames(st, cx).await?,
         "fx" => fx(st, cx).await?,
         other => return Err(format!("unknown step {other}")),
     }
@@ -200,7 +200,7 @@ pub(super) fn hold(cx: &mut AsyncApp) {
 
 /// Pictures of the motion the step before set off, at each `at` ms of the held clock (`{path}-{ms}.png`), display or
 /// no display. Then the clock runs again, and a second later it says how many frames the window still asks for.
-async fn frames(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
+async fn motion_frames(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
     let path = st["path"].as_str().ok_or("frames needs `path`")?;
     let at = st["at"].as_array().ok_or("frames needs `at`: [ms, ..]")?;
     let win = window(st, cx)?;
