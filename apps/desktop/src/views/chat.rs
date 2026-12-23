@@ -6,11 +6,16 @@ use row::render_row;
 pub(super) use row::{message_head, poll_card, rainbow};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use crate::widgets::motion::{T_2, T_3};
+use crate::widgets::tokens::{self as t, u};
+use crate::widgets::{Enter, Motion as _};
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, Focusable, InteractiveElement, IntoElement, ListAlignment,
-    ListState, MouseButton, ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement, Styled,
-    WeakEntity, Window, div, list, prelude::FluentBuilder as _, px, rgb,
+    Animation, AnimationExt as _, AnyElement, App, ClipboardItem, Context, Entity, Focusable, InteractiveElement,
+    IntoElement, ListAlignment, ListState, MouseButton, ParentElement, Pixels, Point, Role, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, list, prelude::FluentBuilder as _, px, rgb, rgba,
 };
 use pf_core::chat::look::{self, Row};
 use pf_core::chat::tools::{self, Action};
@@ -20,6 +25,25 @@ use pf_proto::{Ms, MsgId, Reply, Src};
 use super::people::now_ms;
 use super::{Shell, pal, time};
 use crate::widgets::{Editor, MenuItem, editor};
+
+/// How long a jumped-to message stays lit.
+const FLASH: Duration = Duration::from_secs(2);
+
+/// What moves in the chat.
+#[derive(Default)]
+pub(super) struct ChatFx {
+    /// Messages that just came in (never history), by key: they rise in.
+    arrived: Vec<(String, Instant)>,
+    /// The message jumped to, and when.
+    flash: Option<(String, Instant)>,
+    /// Your last reaction (message key, emoji), which pops as it comes back.
+    popped: Option<(String, String, Instant)>,
+}
+
+/// Said within the last minute: it arrived, it isn't history (the server's clock and ours may differ a little).
+fn just_said(ts: u64, now: u64) -> bool {
+    now.abs_diff(ts) < 60_000
+}
 
 /// What the list's rows need, snapshotted each frame (the list builds rows outside the shell's borrow).
 struct RowCtx {
@@ -43,25 +67,58 @@ struct RowCtx {
     files: Rc<super::files::Cards>,
     /// The messages that set off the party: a rainbow behind each.
     rainbows: Vec<pf_proto::MsgId>,
+    /// The message ↑ brought back into the box.
+    recalled: Option<String>,
+    arrived: Vec<String>,
+    flash: Option<(String, Instant)>,
+    popped: Option<(String, String)>,
 }
 
 /// The list state for a channel's rows: bottom-aligned, following new messages while at the bottom.
 pub(super) fn new_list() -> ListState {
-    let l = ListState::new(0, ListAlignment::Bottom, px(400.));
+    let l = ListState::new(0, ListAlignment::Top, px(400.));
     l.set_follow_mode(gpui::FollowMode::Tail);
     l
 }
 
-/// The line under a chat's messages saying who is typing; empty, it keeps its height. The song's chat draws it too.
+/// The line under a chat's messages saying who is typing, behind three breathing dots; empty, it keeps its height.
+/// The song's chat draws it too.
 pub(super) fn typing_line(names: &[String]) -> gpui::Stateful<gpui::Div> {
+    let p = pal();
     div()
         .id("typing")
         .role(Role::Status)
-        .h(gpui::rems(18. / 16.))
-        .text_size(gpui::rems(12. / 16.))
-        .text_color(rgb(pal().muted))
-        .when_some(typing_text(names), |d, t| {
-            d.debug_selector(|| "typing-line".into()).aria_label(t.clone()).child(t)
+        .h(u(18.))
+        .flex()
+        .items_center()
+        .gap(t::S_1)
+        .px(t::S_1)
+        .text_size(t::FS_SM)
+        .text_color(rgb(p.muted))
+        .when_some(typing_text(names), |d, text| {
+            let dots = div().child("•••").with_animation(
+                "typing-dots",
+                Animation::new(Duration::from_millis(1200)).repeat(),
+                // .6 s each way (`alternate`)
+                |d, x| d.opacity(1. - (2. * x - 1.).abs()),
+            );
+            // the names stand out; "Several people" is not a name
+            let bold = names.iter().filter(|_| names.len() < 3).filter_map(|n| {
+                let at = text.find(n.as_str())?;
+                let style = gpui::HighlightStyle {
+                    color: Some(rgb(p.text).into()),
+                    font_weight: Some(gpui::FontWeight::SEMIBOLD),
+                    ..Default::default()
+                };
+                Some((at..at + n.len(), style))
+            });
+            let mut bold: Vec<_> = bold.collect();
+            bold.sort_by_key(|(r, _)| r.start);
+            bold.dedup_by(|b, a| b.0.start < a.0.end);
+            d.debug_selector(|| "typing-line".into())
+                .aria_label(text.clone())
+                .child(dots)
+                .child(gpui::StyledText::new(text.clone()).with_highlights(bold))
         })
 }
 
@@ -94,6 +151,18 @@ impl Shell {
         let old = self.rows.len();
         if same_channel && rows.len() >= old && rows[..old] == self.rows[..] {
             if rows.len() > old {
+                let now = now_ms();
+                self.chat_fx.arrived.retain(|(_, at)| at.elapsed() < T_3);
+                let fresh: Vec<_> = rows[old..]
+                    .iter()
+                    .filter_map(|r| match r {
+                        Row::Message { index, .. } => self.open_messages().get(*index),
+                        _ => None,
+                    })
+                    .filter(|m| just_said(m.ts.0, now))
+                    .map(|m| (m.key.clone(), Instant::now()))
+                    .collect();
+                self.chat_fx.arrived.extend(fresh);
                 let added = rows[old..].iter().filter(|r| matches!(r, Row::Message { .. })).count();
                 if !self.list.is_following_tail() {
                     self.below += added;
@@ -162,6 +231,7 @@ impl Shell {
         };
         let Some(id) = m.id else { return };
         if !m.reactions.iter().any(|r| r.emoji == emoji && r.mine) {
+            self.chat_fx.popped = Some((key.to_owned(), emoji.to_owned(), Instant::now()));
             *self.react_use.entry(emoji.to_owned()).or_default() += 1;
             self.save_react_use();
         }
@@ -356,15 +426,17 @@ impl Shell {
                 let mut col = div().flex().flex_col().gap_1();
                 for (i, p) in pins.into_iter().enumerate() {
                     let id = p.id.clone();
+                    let text = tools::quote_text(&p.text);
                     col = col.child(
-                        pick_row(("pin", i), format!("{}: {}", p.name, tools::quote_text(&p.text))).on_click(
-                            cx.listener(move |s, _, w, cx| {
+                        card_row(("pin", i), format!("{}: {text}", p.name))
+                            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(p.name.clone()))
+                            .child(div().mt(u(2.)).child(text))
+                            .on_click(cx.listener(move |s, _, w, cx| {
                                 s.close_modal(w, cx);
                                 if let Some(id) = &id {
                                     s.jump_to(id, cx);
                                 }
-                            }),
-                        ),
+                            })),
                     );
                 }
                 col.into_any_element()
@@ -376,9 +448,23 @@ impl Shell {
 
     /// Scrolls to a message of the open channel and selects it (a reply's quote, a pin, a search hit, a `pf:` link).
     pub(super) fn jump_to(&mut self, id: &MsgId, cx: &mut Context<Self>) {
+        self.reveal(id, cx);
+        let Some(key) = self.selected_key.clone() else { return };
+        self.chat_fx.flash = Some((key, Instant::now()));
+        // with reduced motion nothing else draws again when its time is up
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FLASH).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    /// Scrolls to it and selects it, without the flash (↑ and ↓).
+    fn reveal(&mut self, id: &MsgId, cx: &mut Context<Self>) {
         let msgs = self.open_messages();
         let Some(index) = msgs.iter().position(|m| m.id.as_ref() == Some(id)) else {
             self.notice = Some("That message isn't loaded here.".into());
+            self.selected_key = None;
             cx.notify();
             return;
         };
@@ -427,17 +513,33 @@ impl Shell {
             riff: self.riff_now(),
             files: self.files_ui.cards.clone(),
             rainbows: self.notify_ui.fx.rainbows(self.current.as_deref()),
+            recalled: self.compose.recalled(),
+            arrived: (self.chat_fx.arrived.iter())
+                .filter(|(_, at)| at.elapsed() < T_3)
+                .map(|(k, _)| k.clone())
+                .collect(),
+            flash: self.chat_fx.flash.clone(),
+            popped: (self.chat_fx.popped.as_ref())
+                .filter(|(.., at)| at.elapsed() < FLASH)
+                .map(|(k, e, _)| (k.clone(), e.clone())),
         });
         let messages = list(self.list.clone(), move |i, w, cx| render_row(&ctx, i, w, cx))
             .size_full()
+            .pt(t::S_2)
+            .pb(t::S_4)
             .when_some(self.chat_font(), gpui::Styled::font_family)
+            .into_any_element();
+        // another channel fades in (`#messages { animation: pf-fade }`)
+        let messages = div()
+            .id(SharedString::from(format!("list-{}", self.channel)))
+            .size_full()
+            .child(messages)
+            .enter(Enter::FADE, T_2)
             .into_any_element();
         // files dropped on the chat are sent (files.ts: on the window)
         let mut col = Self::drop_target(div().flex_1().min_h(px(0.)).flex().flex_col().relative(), cx);
-        if let Some(bar) = self.new_bar(cx) {
-            col = col.child(bar);
-        }
-        col = col.child(
+        // the list, and what floats over its bottom edge: the typing line and the jump pill
+        let mut area = div().flex_1().min_h(px(0.)).flex().flex_col().relative().child(
             div()
                 .id("messages")
                 .role(Role::List)
@@ -448,69 +550,91 @@ impl Shell {
                 .min_h(px(0.))
                 .child(crate::widgets::scroll_list("chat-bar", &self.list, messages)),
         );
-        if !self.list.is_following_tail() && !self.rows.is_empty() {
-            col = col.child(
-                // its text says how many are new
-                crate::widgets::button::pick("jump", look::jump_text(self.below), true)
+        let typing = self.chat.channels.get(self.channel).map_or(&[][..], |c| &c.typing);
+        if !typing.is_empty() {
+            area = area.child(
+                div()
                     .absolute()
-                    .bottom(gpui::rems(8. / 16.))
-                    .right(gpui::rems(1.))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.list.scroll_to_end();
-                        s.list.set_follow_mode(gpui::FollowMode::Tail);
-                        s.below = 0;
-                        s.focus = Some(super::Focus::Message);
-                        s.mark_read();
-                        cx.notify();
-                    })),
+                    .left(t::S_4)
+                    .bottom(px(1.))
+                    .bg(rgb(pal().bg))
+                    .child(typing_line(typing)),
             );
         }
+        if !self.list.is_following_tail() && !self.rows.is_empty() {
+            area = area.child(self.jump_pill(cx));
+        }
+        area = area.children(self.new_bar(cx));
+        col = col.group("chat-drop").child(area);
         // files on their way to the room's storage (files.ts `storeFile`: a pending card, "Uploading n%")
         for (i, line) in self.upload_lines().into_iter().enumerate() {
             col = col.child(
                 div()
                     .id(SharedString::from(format!("upload-{i}")))
                     .role(Role::Status)
-                    .px_2()
-                    .text_size(gpui::rems(12. / 16.))
+                    .px(t::S_4)
+                    .text_size(t::FS_SM)
                     .text_color(rgb(pal().muted))
                     .aria_label(line.clone())
                     .child(line),
             );
         }
-        let typing = self.chat.channels.get(self.channel).map_or(&[][..], |c| &c.typing);
-        col = col.child(typing_line(typing));
         if let Some(r) = &self.reply {
-            col = col.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .mx_4()
-                    .px_4()
-                    .rounded_t_lg()
-                    .bg(rgb(pal().panel))
-                    .child(div().flex_1().child(format!("Replying to {}", r.name)))
-                    .child(
-                        div()
-                            .id("reply-x")
-                            .role(Role::Button)
-                            .aria_label("Cancel reply")
-                            .focusable()
-                            .px_2()
-                            .child(crate::widgets::icon("x", 14., gpui::rgb(super::pal().muted)))
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.reply = None;
-                                cx.notify();
-                            })),
-                    ),
-            );
+            col = col.child(reply_bar(
+                &r.name,
+                cx.listener(|s, _, _, cx| {
+                    s.reply = None;
+                    cx.notify();
+                }),
+            ));
         }
-        col.into_any_element()
+        let into = (self.chat.channels.get(self.channel)).map_or_else(String::new, |c| c.name.clone());
+        col.child(drop_overlay(&into)).into_any_element()
     }
 
-    /// "N new messages since …" while the New line is above the view.
-    fn new_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+    /// "Jump to present", or how many came in meanwhile.
+    fn jump_pill(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal();
+        let text = look::jump_text(self.below);
+        crate::widgets::a11y::focus_ring(div().id("jump"))
+            .role(Role::Button)
+            // its text says how many are new
+            .aria_label(text.clone())
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .absolute()
+            .right(t::S_5)
+            .bottom(t::S_2)
+            .occlude()
+            .flex()
+            .items_center()
+            .gap(u(6.))
+            .py(u(6.))
+            .pl(u(10.))
+            .pr(t::S_4)
+            .rounded_full()
+            .bg(rgb(p.accent))
+            .text_color(rgb(p.on_accent))
+            .text_size(t::FS_MD)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .shadow(t::elev_2())
+            .child(crate::widgets::icon("arrow-down", 16., rgb(p.on_accent)))
+            .child(text)
+            .hover_ease(move |s| s.bg(rgb(p.accent_hover)))
+            .enter(Enter::RISE, T_2)
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.list.scroll_to_end();
+                s.list.set_follow_mode(gpui::FollowMode::Tail);
+                s.below = 0;
+                s.focus = Some(super::Focus::Message);
+                s.mark_read();
+                cx.notify();
+            }))
+    }
+
+    /// "N new messages since …" while the New line is above the view: a bar over the messages' top.
+    fn new_bar(&self, cx: &mut Context<Self>) -> Option<crate::widgets::motion::Eased> {
         let at = self.rows.iter().position(|r| *r == Row::New)?;
         if self.list.logical_scroll_top().item_ix <= at {
             return None;
@@ -520,34 +644,52 @@ impl Shell {
         let first = first?;
         let today = time::long_date(&first) == time::long_date(&Ms(now_ms()));
         let when = if today { time::clock(&first) } else { time::full(&first) };
+        let p = pal();
+        let part = |id: &'static str, label: &'static str| {
+            crate::widgets::a11y::focus_ring(div().id(id))
+                .role(Role::Button)
+                .aria_label(label)
+                .focusable()
+                .tab_stop(true)
+                .cursor_pointer()
+                .px(t::S_3)
+                .py(t::S_1)
+                .hover_ease(|s| s.bg(rgba(0xffff_ff24)))
+        };
         Some(
             div()
                 .id("new-bar")
+                .absolute()
+                .top_0()
+                .left(t::S_4)
+                .right(t::S_4)
+                .occlude()
                 .flex()
-                .gap_2()
-                .px_2()
-                .bg(rgb(pal().accent))
-                .text_color(rgb(pal().on_accent))
-                .child(div().flex_1().child(look::new_since(n, &when)))
+                .rounded_b(t::R_MD)
+                .overflow_hidden()
+                .bg(rgb(p.accent))
+                .text_color(rgb(p.on_accent))
+                .text_size(t::FS_MD)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .shadow(t::elev_2())
                 .child(
-                    div()
-                        .id("new-jump")
-                        .role(Role::Button)
-                        .aria_label("Jump to the New line")
-                        .focusable()
-                        .child("Jump")
+                    part("new-jump", "Jump to the New line")
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(look::new_since(n, &when))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.list.scroll_to_reveal_item(at);
                             cx.notify();
                         })),
                 )
                 .child(
-                    div()
-                        .id("new-read")
-                        .role(Role::Button)
-                        .aria_label("Mark as read")
-                        .focusable()
+                    part("new-read", "Mark as read")
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(u(6.))
                         .child("Mark as read")
+                        .child(crate::widgets::icon("check", 16., rgb(p.on_accent)))
                         .on_click(cx.listener(|s, _, _, cx| {
                             if let Some(c) = s.open_name() {
                                 s.send_command(Command::MarkRead { channel: c });
@@ -556,7 +698,8 @@ impl Shell {
                             s.relayout(true);
                             cx.notify();
                         })),
-                ),
+                )
+                .enter(Enter::RISE, T_2),
         )
     }
 
@@ -580,7 +723,7 @@ impl Shell {
             let id = msgs[n].id.clone();
             self.selected_key = Some(msgs[n].key.clone());
             if let Some(id) = id {
-                self.jump_to(&id, cx);
+                self.reveal(&id, cx);
             }
             cx.stop_propagation();
             return;
@@ -596,6 +739,85 @@ impl Shell {
             cx.stop_propagation();
         }
     }
+}
+
+/// "Replying to …" joined onto the message box's top. The song's chat could draw it too.
+fn reply_bar(name: &str, cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    let p = pal();
+    let text = format!("Replying to {name}");
+    let bold = gpui::HighlightStyle {
+        color: Some(rgb(p.text).into()),
+        font_weight: Some(gpui::FontWeight::BOLD),
+        ..Default::default()
+    };
+    div()
+        .id("reply-bar")
+        .flex()
+        .items_center()
+        .gap(t::S_1)
+        .mx(t::S_4)
+        .py(t::S_1)
+        .pr(t::S_1)
+        .pl(t::S_3)
+        .rounded_t(t::R_MD)
+        .bg(rgb(p.panel))
+        .text_size(t::FS_MD)
+        .text_color(rgb(p.muted))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .child(gpui::StyledText::new(text.clone()).with_highlights([("Replying to ".len()..text.len(), bold)])),
+        )
+        .child(
+            crate::widgets::button::face_btn("reply-x", "Cancel reply", false)
+                .rounded(t::R_MD)
+                .child(crate::widgets::icon("x", 16., rgb(p.muted)))
+                .on_click(cancel),
+        )
+        .enter(Enter::RISE, T_2)
+}
+
+/// Today's pinned message and search result: a card that tints on hover.
+pub(super) fn card_row(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .px(u(10.))
+        .py(t::S_2)
+        .rounded(t::R_MD)
+        .bg(rgb(pal().panel))
+        .shadow(t::elev_1())
+        .hover(|s| s.bg(rgb(pal().raised_hover)))
+}
+
+/// Today's "Drop to send it in X", over the chat while a file is dragged onto it.
+fn drop_overlay(channel: &str) -> gpui::Div {
+    let p = pal();
+    div()
+        .absolute()
+        .top(u(8.))
+        .bottom(u(8.))
+        .left(u(8.))
+        .right(u(8.))
+        .invisible()
+        .group_drag_over::<gpui::ExternalPaths>("chat-drop", gpui::Styled::visible)
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(t::S_5)
+        .rounded(t::R_LG)
+        .border_2()
+        .border_dashed()
+        .border_color(rgb(p.accent))
+        .bg(gpui::rgba((p.deep << 8) | 0xe6))
+        .text_size(u(18.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(format!("Drop to send it in #{channel}"))
 }
 
 /// A row to pick in a dialog's list.
@@ -624,6 +846,13 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::typing_text;
+
+    #[test]
+    fn only_what_was_just_said_rises_in() {
+        assert!(super::just_said(100_000, 100_500));
+        assert!(super::just_said(100_500, 100_000), "a clock a little ahead");
+        assert!(!super::just_said(100_000, 200_000), "history");
+    }
 
     #[test]
     fn says_who_is_typing() {
