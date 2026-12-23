@@ -4128,6 +4128,7 @@ try {
   osc = await heard(b);
   await tell(a, 'taco night');
   check('effects: Do Not Disturb: the look, no sound', (await b.until(`return $$('.mw-rain i').some((i) => i.textContent === '🌮')`)) && (await heard(b)) === osc, `${(await heard(b)) - osc}`);
+  await b.until(`return !$('.beth-party')`); // the one before stays 3 s
   await later(b);
   await tell(a, 'so, beth is gay');
   check('party: its fanfare plays under Do Not Disturb (only Deafen stops it)', (await b.until(`return !!$('.beth-party')`)) && (await heard(b)) === osc + 8, `${(await heard(b)) - osc}`);
