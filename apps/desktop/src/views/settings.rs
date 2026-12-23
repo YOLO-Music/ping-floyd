@@ -16,6 +16,7 @@ use crate::palette::{self, ACCENTS, Palette, Theme};
 use crate::prefs::{Prefs, ZOOMS};
 use crate::settings_nav::{self, Group, Section};
 use crate::update::update_box;
+use crate::widgets::button::{link, nav_item};
 use crate::widgets::meter::usage;
 use crate::widgets::motion::{Enter, Motion as _, T_3};
 use crate::widgets::picker::Picker;
@@ -179,39 +180,6 @@ pub(super) fn row(label: &str, help: &str, control: impl IntoElement) -> gpui::D
         .child(div().flex().ml_auto().max_w_full().child(control))
 }
 
-/// One entry of the section list (`.set-items button`).
-fn nav_item(id: impl Into<gpui::ElementId>, label: &'static str, on: bool) -> crate::widgets::motion::Eased {
-    let p = pal();
-    let item = crate::widgets::a11y::focus_ring(div().id(id))
-        .role(Role::Button)
-        .aria_label(label)
-        .aria_selected(on)
-        .focusable()
-        .tab_stop(true)
-        .cursor_pointer()
-        .flex()
-        .flex_none()
-        .items_center()
-        .min_h(t::CTL_MD)
-        .px(t::S_2)
-        .rounded(t::R_SM)
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(rgb(p.text_2))
-        .child(label)
-        .hover_ease(move |s| {
-            if on {
-                s
-            } else {
-                s.bg(rgba(p.wash_1)).text_color(rgb(p.text))
-            }
-        });
-    if on {
-        item.bg(rgba(p.wash_2)).text_color(rgb(p.text))
-    } else {
-        item
-    }
-}
-
 impl Shell {
     /// Today's packet-loss hint: a friend keeps losing over 5% of our audio, so it suggests the next lower Audio
     /// quality (it never switches by itself). Shown in settings and on the mixer's To call strip.
@@ -352,17 +320,6 @@ impl Shell {
                 })));
             }
         }
-        let link = |id: &'static str, label: &'static str| {
-            crate::widgets::a11y::focus_ring(div().id(id))
-                .role(Role::Button)
-                .aria_label(label)
-                .focusable()
-                .tab_stop(true)
-                .cursor_pointer()
-                .text_color(rgb(p.link))
-                .hover(|s| s.underline())
-                .child(label)
-        };
         // today's .set-nav-foot
         nav = nav.child(
             div()

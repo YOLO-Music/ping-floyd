@@ -2,6 +2,7 @@
 //! typed back), Your rooms, room and password, Join, the launch join's quiet "Joining <room>…", and the update button.
 mod account;
 
+use crate::widgets::button::link;
 use crate::widgets::motion::{Enter, Motion as _, T_2};
 use crate::widgets::tokens as t;
 
@@ -638,23 +639,6 @@ pub(super) fn error_line(e: String) -> gpui::Stateful<gpui::Div> {
         .aria_label(SharedString::from(e.clone()))
         .text_color(rgb(pal().error))
         .child(SharedString::from(e))
-}
-
-/// A quiet text link that is a button for the keyboard and screen readers.
-pub(super) fn link(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
-    crate::widgets::a11y::focus_ring(
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(text)
-            .focusable()
-            .tab_stop(true)
-            .text_color(rgb(pal().link))
-            .cursor_pointer()
-            .font_weight(FontWeight::MEDIUM)
-            .hover(|s| s.underline())
-            .child(text),
-    )
 }
 
 #[cfg(test)]

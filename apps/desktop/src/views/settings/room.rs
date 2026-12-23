@@ -6,6 +6,7 @@ use gpui::rgba;
 use serde_json::json;
 
 impl Shell {
+    #[allow(clippy::too_many_lines)] // one flat element tree
     pub(super) fn channels_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
         let mut text = card("Text channels");
         for (i, ch) in self.chat.channels.iter().enumerate() {

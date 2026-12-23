@@ -194,7 +194,7 @@ mod tests {
         let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
         v.run_until_parked();
         let at = v.debug_bounds("in-it").unwrap().center();
-        h.window.update(&mut v, |s, w, cx| s.close_modal(w, cx)).unwrap();
+        h.window.update(&mut v, super::super::Shell::close_modal).unwrap();
         v.run_until_parked();
         assert!(v.debug_bounds("in-it").is_some(), "still drawn");
         // a click where its scrim was is not the dialog's any more
