@@ -43,7 +43,7 @@
   }
 </script>
 
-<Sheet label={stickers ? 'Stickers' : 'GIFs'} {onclose}>
+<Sheet label={stickers ? 'Stickers' : 'GIFs'} title={stickers ? 'Send a sticker' : 'Send a GIF'} {onclose}>
   <Segments options={[[false, 'GIFs'], [true, 'Stickers']]} value={!!stickers} pick={tab} />
   <form class="search" onsubmit={(e) => (e.preventDefault(), clearTimeout(timer), search(q.trim()))}>
     <input bind:value={q} {oninput} placeholder={stickers ? 'Search stickers' : 'Search GIFs'} aria-label={stickers ? 'Search stickers' : 'Search GIFs'} enterkeyhint="search" />
@@ -68,4 +68,9 @@
   {#if gifs?.next && !gifs.loading}
     <button class="more-gifs" onclick={() => search(gifs.q, gifs.next)}>More {stickers ? 'stickers' : 'GIFs'}</button>
   {/if}
+  <p class="hint klipy">Powered by KLIPY</p>
 </Sheet>
+
+<style>
+  .klipy { margin: var(--s-2) 0 0; text-align: right; }
+</style>

@@ -5,10 +5,11 @@
   // they're only ever set as text ({…} in Svelte), never as markup.
   import { tick } from 'svelte';
   import { core, send, me, notice, isSaved, toggleSaved, shareFile, downloadFile, fileLine, fileKind, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, formatMessage, inbox } from './core.svelte.js';
-  import { ui } from './page.svelte.js';
+  import { ui, message } from './page.svelte.js';
   import { draftOf, keepDraft } from './drafts.svelte.js';
   import { longpress } from './longpress.js';
   import MessageMenu from './MessageMenu.svelte';
+  import Sheet from './ui/Sheet.svelte';
   import PollCard from './PollCard.svelte';
   import TypingLine from './TypingLine.svelte';
   import { typer, reader } from './chatting.js';
@@ -53,6 +54,15 @@
   let editing = $state(draft?.editing ?? null); // the message being edited
   $effect(() => keepDraft(conv, { text, reply, editing }));
   let actions = $state(null); // the message whose action sheet is open
+  let reactTo = $state(null); // the message the emoji picker reacts to
+  let forwarding = $state(null); // the message to forward
+  // its writer, when that's someone else who's still here (today's Message <name>)
+  const writer = (m) => !core.inbox.off && core.people.members.find((p) => !p.isMe && (p.id === m.from || p.name === m.name));
+  function forward(cmd, to) {
+    const m = forwarding;
+    forwarding = null;
+    send(cmd, { ...to, src: { channel: m.from_channel, id: m.id } });
+  }
   let picking = $state(false); // the GIF picker
   let list = $state();
   let box = $state();
@@ -575,6 +585,7 @@
           <!-- a mouse's bar on the hovered row (today's .msg-tools); touch holds the message for the sheet -->
           <div class="msg-tools">
             {#each ['👍', '❤️', '😂'] as e (e)}<button type="button" aria-label={`React ${e}`} onclick={() => react(m, e)}>{e}</button>{/each}
+            <button type="button" aria-label="Add reaction" title="Add reaction" aria-haspopup="dialog" onclick={() => (reactTo = m)}><Icon name="smile-plus" /></button>
             <span class="tools-sep"></span>
             <button type="button" aria-label="Reply" title="Reply" onclick={() => startReply(m)}><Icon name="reply" /></button>
             {#if m.mine && !m.file}<button type="button" aria-label="Edit" title="Edit" onclick={() => startEdit(m)}><Icon name="pencil" /></button>{/if}
@@ -683,11 +694,30 @@
     onunread={reading.hold}
     onreact={dm ? null : react}
     onreply={dm ? null : startReply}
+    onpick={(m) => (reactTo = m)}
+    onforward={dm ? null : (m) => (forwarding = { ...m, from_channel: channel.name })}
+    other={dm ? null : writer(actions) || null}
+    onmessage={message}
     onpin={dm ? null : (m) => send('pin', { channel: channel.name, id: m.id, pinned: !m.pinned })}
     onsave={dm ? null : (m) => toggleSaved(channel.name, m)}
     onedit={!dm && actions.mine && !actions.file ? startEdit : null}
     ondelete={!dm && (actions.mine || admin) ? (m) => (deleting = { channel: channel.name, id: m.id }) : null}
   />
+{/if}
+
+{#if reactTo}
+  <EmojiPicker onpick={(e) => (react(reactTo, e), (reactTo = null))} onclose={() => (reactTo = null)} />
+{/if}
+
+{#if forwarding}
+  <Sheet label="Forward to" onclose={() => (forwarding = null)}>
+    <h2 class="sheet-title">Forward to</h2>
+    <div class="rows">
+      {#each core.chat.channels.filter((c) => !c.name.startsWith('jam:')) as c (c.name)}<button onclick={() => forward('forward', { channel: c.name })}># {c.name}</button>{/each}
+      {#each core.jam.songs as s (s.id)}<button onclick={() => forward('forward', { channel: `jam:${s.id}` })}>♫ {s.name}</button>{/each}
+      {#each core.inbox.convs.filter((c) => c.member != null) as c (c.key)}<button onclick={() => forward('forwardDm', { to: c.member })}>@{c.name}</button>{/each}
+    </div>
+  </Sheet>
 {/if}
 
 {#if deleting}

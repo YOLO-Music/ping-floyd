@@ -1,4 +1,5 @@
 <script>
+  import { untrack } from 'svelte';
   import Switch from './ui/Switch.svelte';
   import Segments from './ui/Segments.svelte';
   import Question from './ui/Question.svelte';
@@ -9,23 +10,11 @@
   import { MAGIC, MAGIC_STYLES, MAGIC_SOUNDS } from '../../../renderer/magic.ts';
   import { magicParty, magicMini } from './effects.svelte.js';
   import { emojiPic, roomPic } from './emoji-pic.js';
-  import Sheet from './ui/Sheet.svelte';
   import Meter from './ui/Meter.svelte';
   import SpaceBanner from './ui/SpaceBanner.svelte';
   import Icon from './Icon.svelte';
 
-  let { onclose } = $props();
-  const SECTIONS = [
-    ['room', 'Name and picture', 'image'],
-    ['channels', 'Channels', 'hash'],
-    ['people', 'People', 'users'],
-    ['access', 'Access', 'lock'],
-    ['drive', 'Google Drive', 'cloud'],
-    ['emoji', 'Emoji', 'smile'],
-    ['effects', 'Room effects', 'sparkles'],
-    ['danger', 'Delete room', 'trash-2']
-  ];
-  let page = $state(null);
+  let { page, onleave } = $props();
   let ask = $state(null); // { text, label, run }: a destructive step waits for its confirm
   const admin = (c) => send('admin', c);
   // the room answers these with a notice only: ask for the access list again
@@ -41,14 +30,17 @@
     return core.people.offline.find((o) => o.who === g.who)?.name ?? (g.who.startsWith('a:') ? g.who.slice(2) : `Guest ${g.who.slice(2, 6)}`);
   };
   let roomName = $state('');
-  const go = (k) => {
-    page = k;
-    if (k === 'room') roomName = core.room.name ?? '';
-    ask = null;
-    if (k === 'access' && keeps) admin({ do: 'access' });
-    if (k === 'drive') (driveSignIn.url = ''), send('drive', { do: 'status' });
-    if (k === 'effects') admin({ do: 'magic', op: 'get' });
-  };
+  // a page that opens asks the room for what it shows
+  $effect(() => {
+    const k = page;
+    untrack(() => {
+      if (k === 'room') roomName = core.room.name ?? '';
+      ask = null;
+      if (k === 'access' && keeps) admin({ do: 'access' });
+      if (k === 'drive') (driveSignIn.url = ''), send('drive', { do: 'status' });
+      if (k === 'effects') admin({ do: 'magic', op: 'get' });
+    });
+  });
 
   // Link waits for the room's answer; a room with no Google set up only sends a notice, so the wait ends after 20 s
   let asked = $state(false);
@@ -127,27 +119,14 @@
     admin({ do: 'magic', op: 'save', word: word.trim(), style, emoji, sound });
     word = icons = '';
   }
-  const title = $derived(SECTIONS.find(([k]) => k === page)?.[1] ?? 'Room settings');
 </script>
 
-<Sheet label="Room settings" {onclose}>
   {#snippet tile(label, icon, marker)}
     <button type="button" class="mw-tile" title="Preview (only you see it)" aria-label={`Preview ${label}`} onclick={() => preview(marker)}>{icon}<span class="mw-tile-play"><Icon name="play" /></span></button>
   {/snippet}
-  <header class="rs-head">
-    {#if page}<button class="icon" aria-label="Back to room settings" onclick={() => (page = null)}><Icon name="chevron-left" /></button>{/if}
-    <h2 class="sheet-title">{title}</h2>
-  </header>
-
   <SpaceBanner />
 
-  {#if !page}
-    <div class="rows sections">
-      {#each SECTIONS as [k, words, icon] (k)}
-        <button data-section={k} onclick={() => go(k)}><Icon name={icon} /> {words} <Icon name="chevron-right" /></button>
-      {/each}
-    </div>
-  {:else if page === 'room'}
+  {#if page === 'room'}
     <h3>Room name</h3>
     <form class="rs-form" onsubmit={saveName}>
       <input bind:value={roomName} aria-label="Room name" placeholder="up to 40 characters" maxlength="40" autocomplete="off" />
@@ -291,9 +270,11 @@
     </form>
   {:else if page === 'danger'}
     <p class="hint rs-pad">Deletes {session.address} for everyone: its chat and its password.</p>
-    <div class="rows"><button class="danger" onclick={() => confirm(`Delete ${session.address} for everyone? Its chat and password are lost.`, 'Delete room', () => admin({ do: 'deleteroom' }))}><Icon name="trash-2" /> Delete room</button></div>
+    <div class="rows">
+    <button onclick={onleave}><Icon name="log-out" /> Leave room</button>
+    <button class="danger" onclick={() => confirm(`Delete ${session.address} for everyone? Its chat and password are lost.`, 'Delete room', () => admin({ do: 'deleteroom' }))}><Icon name="trash-2" /> Delete room</button>
+    </div>
   {/if}
-</Sheet>
 
 {#if ask}
   <Question text={ask.text} action={ask.label} onaction={() => (ask.run(), (ask = null))} oncancel={() => (ask = null)} />
@@ -303,7 +284,6 @@
   a.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 8px; background: var(--accent); color: var(--on-accent, #fff); text-decoration: none; }
   .drive-state { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
   .drive-state.err { color: var(--danger, #f87171); }
-  .rs-head { display: flex; align-items: center; }
   .rs-list { list-style: none; margin: 0; padding: 0 8px; display: grid; gap: 4px; }
   .rs-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: var(--tap); overflow-wrap: anywhere; }
   .rs-list li { flex-wrap: wrap; }
@@ -314,7 +294,6 @@
   .grant small { padding: 0; }
   .rs-form { display: grid; gap: 8px; padding: 8px; }
   .rs-pad { padding: 0 8px; }
-  .sections button { justify-content: space-between; }
   .file-chip { display: inline-flex; align-items: center; gap: 6px; min-height: var(--tap); cursor: pointer; justify-self: start; }
   .room-now { border-radius: 16px; }
   .emoji-preview { image-rendering: pixelated; }

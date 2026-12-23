@@ -18,9 +18,13 @@ use pf_core::{JamStripVm, MixerCommand, SlotAt};
 use serde_json::Value;
 use std::time::Instant;
 
+/// The least the Console is squeezed to, and a strip's height before it scrolls instead.
+const LEAST: f32 = 90.;
+const STRIP_MIN: f32 = 284.;
+
 /// The Console's height.
 pub(super) fn console_h(window: &Window) -> f32 {
-    (f32::from(window.viewport_size().height) * 0.5).clamp(300., 470.)
+    (f32::from(window.viewport_size().height) / crate::mixer::zoom(window) * 0.5).clamp(300., 470.)
 }
 
 impl JamView {
@@ -64,11 +68,12 @@ impl JamView {
         let mut row = div()
             .id("jam-console")
             .flex()
-            .gap(px(6.))
+            .gap(crate::widgets::tokens::u(6.))
             .p_2()
-            .h(px(tall))
-            .flex_none()
-            .overflow_x_scroll()
+            .h(crate::widgets::tokens::u(tall))
+            // a zoomed or short window: the console gives way to two tracks, and scrolls
+            .min_h(crate::widgets::tokens::u(LEAST))
+            .overflow_scroll()
             .bg(rgb(look::mix(pal().panel, 0x00_0000, 0.12)))
             .border_t_1()
             .border_color(rgb(look::line()));
@@ -103,7 +108,7 @@ impl JamView {
         let Some(track) = self.song.as_ref().and_then(|s| s.tracks.get(i)).cloned() else {
             return div().into_any_element();
         };
-        let (key, name, color) = (track.id.to_string(), track.name.clone(), color_of(&track, i));
+        let (key, name, color) = (track.id.to_string(), track.name.clone(), color_of(&track));
         let found = (self.mix.racks.iter().enumerate()).find(|(_, r)| r.track == key);
         // by track, not rack place: a drag stays on it when a friend deletes one above
         #[allow(clippy::cast_possible_truncation)] // ids count from 1
@@ -111,16 +116,16 @@ impl JamView {
         // the inspector's strip and the Console's are drawn at once: a fader's drag and bounds go by this id
         let n = if insp { n + INSPECTOR_IDS } else { n };
         let mut rack = look::well()
-            .p(px(2.))
+            .p(crate::widgets::tokens::u(2.))
             .id(("jam-rack", n))
             .role(gpui::Role::Group)
             .accessibility_id(crate::widgets::SCROLLS)
             .flex()
             .flex_col()
             .flex_1()
-            .min_h(px(RACK_MIN))
+            .min_h(crate::widgets::tokens::u(RACK_MIN))
             .overflow_y_scroll()
-            .gap(px(2.));
+            .gap(crate::widgets::tokens::u(2.));
         if self.mix.over.contains(&key) {
             rack = rack.child(
                 div()
@@ -154,6 +159,7 @@ impl JamView {
         let id = track.id.clone();
         let mut col = frame(("jam-strip", n), color)
             .h_full()
+            .when(!insp, |d| d.min_h(crate::widgets::tokens::u(STRIP_MIN)))
             .child(div().flex().child(head_name(div()).child(name.clone())))
             // Re-amp and the rack share the room over the pan, so the inspector's two faders line up
             .child(
@@ -162,7 +168,9 @@ impl JamView {
                     .flex_col()
                     .flex_1()
                     .gap_1()
-                    .when(insp, |d| d.min_h(px(super::super::inspector::TOP_MIN)))
+                    .when(insp, |d| {
+                        d.min_h(crate::widgets::tokens::u(super::super::inspector::TOP_MIN))
+                    })
                     .children(self.reamp_lamp(n, &id, cx))
                     .child(rack),
             );
@@ -171,7 +179,9 @@ impl JamView {
         let rack_at = found.map(|f| f.0);
         // no rack (no insert, outside Mix), nothing to read: no meter rather than a dead one
         let meter = (rack_at.and_then(|k| self.mix.meters.get(k).cloned())).unwrap_or_default();
-        let arm = self.track_arm(&track, i, px(look::LAMP_H).into(), cx).map(|a| a.r);
+        let arm = self
+            .track_arm(&track, i, crate::widgets::tokens::u(look::LAMP_H).into(), cx)
+            .map(|a| a.r);
         let (mute, solo) = self.track_lamps(&track, ("jam-mix-mute", "jam-mix-solo"), ("Mute", "Solo"), i, cx);
         let pan = {
             let (me, t) = (cx.weak_entity(), track.clone());
@@ -236,7 +246,7 @@ impl JamView {
             .child(
                 pan_row().justify_center().child(pan).child(
                     div()
-                        .w(px(40.))
+                        .w(crate::widgets::tokens::u(40.))
                         .text_size(u(11.))
                         .text_color(rgb(pal().muted))
                         .child(pan_text(track.pan)),
@@ -245,11 +255,14 @@ impl JamView {
             // its place stays, so the strips' rows line up
             .child(match rack_at {
                 Some(_) => peak.into_any_element(),
-                None => div().h(px(look::READOUT_H)).flex_none().into_any_element(),
+                None => div()
+                    .h(crate::widgets::tokens::u(look::READOUT_H))
+                    .flex_none()
+                    .into_any_element(),
             })
             .child(
                 fader_zone(look::FADER_YIELDS, FADER_H)
-                    .mt(px(CAP_CLEAR))
+                    .mt(crate::widgets::tokens::u(CAP_CLEAR))
                     .child(level)
                     .child(scale(TOP_DB))
                     .children(rack_at.map(|_| bar)),
@@ -281,7 +294,7 @@ impl JamView {
             .flex()
             .flex_none()
             .h(u(22.))
-            .gap(px(2.))
+            .gap(crate::widgets::tokens::u(2.))
             .items_center()
             .drag_over::<DragSlot>(|st, _, _, _| st.bg(look::tint(pal().accent, 0.25)))
             .on_drop(cx.listener(move |s, d: &DragSlot, w, _| {
@@ -310,8 +323,8 @@ impl JamView {
         line.child(
             lamp(("jam-ins", id), slot.label.clone(), "", !slot.bypass, look::LED_GREEN)
                 .flex_none()
-                .w(px(12.))
-                .h(px(12.))
+                .w(crate::widgets::tokens::u(12.))
+                .h(crate::widgets::tokens::u(12.))
                 .on_click(cx.listener(move |s, _, _, _| {
                     let on = s.slot_bypassed(at);
                     s.player.mixer(MixerCommand::Bypass { at, on: !on });
@@ -340,7 +353,7 @@ impl JamView {
                 &format!("{}: move, swap or remove", slot.label),
             )
             .flex_none()
-            .px(px(2.))
+            .px(crate::widgets::tokens::u(2.))
             .child(icon("chevron-down", 12., rgb(pal().muted)))
             .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| s.insert_menu(at, e.position(), w, cx))),
         )

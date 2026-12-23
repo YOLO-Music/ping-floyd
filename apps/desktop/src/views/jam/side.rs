@@ -615,7 +615,7 @@ impl JamView {
     }
 
     /// The Chat button for the control bar, with the unread count.
-    pub(super) fn chat_button(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn chat_button(&self, cx: &mut Context<Self>) -> crate::widgets::motion::Eased {
         let (unread, mentions) = self.song_channel().map_or((0, 0), |c| (c.unread, c.mentions));
         let on = self.side == Side::Chat;
         let tip = match (unread, mentions) {

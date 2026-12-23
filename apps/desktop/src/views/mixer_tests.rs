@@ -874,3 +874,20 @@ fn a_strip_with_plug_ins_asks_before_it_goes_a_name_is_kept_as_typed_and_a_long_
         assert!(closed, "{end}: Escape after the name is done closes the settings");
     }
 }
+
+#[gpui::test]
+fn a_strips_settings_fade_out_before_they_go(cx: &mut TestAppContext) {
+    let o = open("mixer-leaving", cx);
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let mixer = o.window(cx);
+    let mut v = VisualTestContext::from_window(mixer.into(), cx);
+    v.run_until_parked();
+    click(&mut v, "name-0");
+    assert!(v.debug_bounds("settings-0").is_some());
+    click(&mut v, "name-0");
+    assert!(v.debug_bounds("settings-0").is_some(), "still drawn on its way out");
+    v.executor().advance_clock(crate::widgets::motion::T_OUT);
+    mixer.update(&mut v, |_, _, cx| cx.notify()).unwrap();
+    v.run_until_parked();
+    assert!(v.debug_bounds("settings-0").is_none());
+}

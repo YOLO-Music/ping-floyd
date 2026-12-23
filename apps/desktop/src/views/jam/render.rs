@@ -1,6 +1,5 @@
 //! The room put together, and what its keys do.
 use super::bar::tracks_label;
-use super::heads::slots;
 use super::keys::{
     AddMarker, AddNote, Back, BackBar, BackFine, BarBack, BarFwd, Copy, Delete, EditNotes, Enter, Escape, Fit,
     FitTracks, Fwd, FwdBar, FwdFine, GainDown, GainUp, GroupTracks, Join, NewRegion, NextChange, OpenKeys, Paste,
@@ -18,14 +17,45 @@ use crate::mixer::look::tint;
 use crate::palette::pal;
 use crate::views::{FocusNext, FocusPrev};
 use crate::widgets::a11y::focus_ring;
+use crate::widgets::motion::{T_2, T_3};
 use gpui::{
     Context, ExternalPaths, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, point, prelude::*, rgb,
 };
 use pf_core::jam::state::JamCmd;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+
+impl JamView {
+    /// How far along each new region and waveform is (empty once they've settled, or with reduced motion).
+    fn arriving(
+        &mut self,
+        song: &super::model::Song,
+        peaks: &HashMap<String, std::sync::Arc<[i8]>>,
+        cx: &Context<Self>,
+    ) -> (HashMap<String, f32>, HashMap<String, f32>, HashMap<String, f32>) {
+        if cx.reduce_motion() {
+            return Default::default();
+        }
+        let id = self.song_id.clone().unwrap_or_default();
+        let now = cx.background_executor().now();
+        let drawn = song
+            .clips()
+            .filter(|(_, _, c)| c.segs.iter().any(|s| peaks.contains_key(&s.blob)));
+        (
+            self.arrivals
+                .0
+                .step(&id, song.clips().map(|(_, _, c)| c.key.as_str()), true, now, T_3),
+            self.arrivals
+                .1
+                .step(&id, drawn.map(|(_, _, c)| c.key.as_str()), false, now, T_2),
+            self.arrivals
+                .2
+                .step(&id, self.folders.iter().map(String::as_str), true, now, T_2),
+        )
+    }
+}
 
 impl Render for JamView {
     #[allow(clippy::too_many_lines)] // one element tree, built top to bottom
@@ -164,10 +194,25 @@ impl Render for JamView {
             (_, Some(m)) => Some((m.t, m.c, m.k, m.from, m.to)),
             _ => None,
         };
-        let p_tops = slots(&rows, self.lifted());
+        self.glide = (self.landing.as_ref())
+            .and_then(|l| crate::mixer::born::still_to_go(l.2, cx))
+            .unwrap_or(0.);
+        if self.glide > 0. {
+            window.request_animation_frame();
+        } else {
+            self.landing = None;
+        }
+        let p_tops = self.tops(&rows);
         let others = self.others(&shown);
         let other_names = self.other_names(&others, &p_tops, &rows.iter().map(|r| r.h).collect::<Vec<_>>());
+        let (rise, drawn, opening) = self.arriving(&shown, &peaks, cx);
+        if !rise.is_empty() || !drawn.is_empty() || !opening.is_empty() {
+            window.request_animation_frame();
+        }
         let p = Paint {
+            rise,
+            drawn,
+            opening,
             others,
             bands: self.note_bands(&shown),
             song: shown.clone(),
@@ -319,12 +364,19 @@ impl Render for JamView {
             .child(
                 div()
                     .flex_1()
-                    // under the piano roll, the ruler and one track row stay
-                    .min_h(u(if self.roll.open.is_some() {
-                        super::model::RULER_H
-                            + super::model::row_h(self.size()).min(super::model::row_h(pf_core::jam::vm::TrackSize::M))
-                    } else {
-                        0.
+                    // the ruler stays, with two track rows over the Console and one under the piano roll
+                    .min_h(u({
+                        let row =
+                            super::model::row_h(self.size()).min(super::model::row_h(pf_core::jam::vm::TrackSize::M));
+                        match (self.mix.on, self.roll.open.is_some()) {
+                            // under 478 design px (200 % in a small window) two rows would push the Console off the bottom
+                            (true, _) => {
+                                let tall = f32::from(window.viewport_size().height) / crate::mixer::zoom(window);
+                                super::model::RULER_H + if tall < 478. { row } else { 2. * row }
+                            }
+                            (false, true) => super::model::RULER_H + row,
+                            (false, false) => 0.,
+                        }
                     }))
                     .flex()
                     .child(heads)

@@ -204,7 +204,9 @@ async function page(phone, { port, browser, ctx } = chromes[0]) {
     for (let i = 0; i < 20 && k === 'Escape' && (await evaluate(`return !!$('.sheet.leaving')`)); i++) await sleep(50);
   };
   const tap = async (sel) => {
-    const [x, y] = await evaluate(`const r = $(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
+    // a sheet still sliding up moves its buttons away from under the tap (seen on a slow CI runner): wait until it rests
+    const [x, y] = await evaluate(`const el = $(${JSON.stringify(sel)}); const at = () => { const r = el.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; };
+      let p = at(); for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 30)); const q = at(); if (q[0] === p[0] && q[1] === p[1]) break; p = q; } return p`);
     await touch('touchStart', x, y);
     await touch('touchEnd', x, y);
   };
@@ -469,6 +471,12 @@ async function inviteByWho() {
   gus.ws.close();
   for (const p of [ann, back]) await p.close();
 }
+// Settings is a window of sections (today's): pick one by its button in the list
+async function section(p, k) {
+  await p.until(`return !!$('.set-items [data-section=${k}]')`);
+  await p.evaluate(`$('.set-items [data-section=${k}]').click()`);
+}
+
 async function recording() {
   const room = `rec${Date.now().toString(36)}`;
   const r = await page(false, chromes[2]);
@@ -537,6 +545,7 @@ async function recording() {
   await r.shot('web-record-take');
   // letters on the accent (avatars, the room's tile), in every theme and with every accent
   await click(r, '.me-row [aria-label="Settings"]');
+  await section(r, 'appearance');
   await r.until(`return !!$('dialog .theme-chip')`);
   const low = await r.evaluate(`const lum = (c) => { const [r, g, b] = c.match(/[0-9.]+/g).slice(0, 3).map((n) => n / 255).map((n) => (n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
     const tick = () => new Promise((f) => setTimeout(f, 250)), out = [];
@@ -552,6 +561,7 @@ async function recording() {
   await r.until(`return !$('dialog[open]')`);
   await r.shot('web-record-take-light');
   await click(r, '.me-row [aria-label="Settings"]');
+  await section(r, 'appearance');
   await r.until(`return !!$('dialog .theme-chip')`);
   await r.evaluate(`$$('dialog .theme-chip')[0].click()`);
   await r.key('Escape');
@@ -617,7 +627,7 @@ async function recording() {
       if (o?.method === 'POST' && String(u).includes('/jam/') && !window.__post) throw new TypeError('offline');
       return f(u, o); }`);
     await q.evaluate(`window.__call = 1`); // the call's mic is Chrome's fake device
-    await clickText(q, '.sidebar .chan', 'lounge');
+    await clickText(q, '.sidebar .chan', 'Lounge');
     await q.until(`return $$('.main button').some((b) => b.textContent.includes('Join'))`, 5000);
     await clickText(q, '.main button', 'Join');
     check('record: (fixture) in the call', await q.until(`return !!$('.voice-bar')`, 10000), await q.evaluate(`return $('.sidebar').textContent`));
@@ -671,7 +681,7 @@ async function recording() {
   await clickText(q, '.recorder .chip', 'Stop');
   await sleep(1500);
   await q.evaluate(`window.__call = 1`);
-  await clickText(q, '.sidebar .chan', 'lounge');
+  await clickText(q, '.sidebar .chan', 'Lounge');
   await q.until(`return $$('.main button').some((b) => b.textContent.includes('Join'))`, 5000);
   await clickText(q, '.main button', 'Join');
   await q.until(`return !!$('.voice-bar')`, 10000);
@@ -1212,7 +1222,7 @@ async function roomLooks() {
   const head = `$('.room-name .room-title')?.textContent`;
   const rail = `$('.room-icon.here')`;
   await settings(r);
-  check('room name: admins have "Name and picture", which says the address', await r.evaluate(`return $('.rs-head h2').textContent === 'Name and picture' && $('dialog').textContent.includes('Address: ${room}. Invite links and passwords keep using it.') && $('dialog [aria-label="Room name"]').maxLength === 40`), await r.evaluate(`return $('dialog').textContent`));
+  check('room name: admins have "Name and picture", which says the address', await r.evaluate(`return $('.set-section > h3').textContent === 'Name and picture' && $('dialog').textContent.includes('Address: ${room}. Invite links and passwords keep using it.') && $('dialog [aria-label="Room name"]').maxLength === 40`), await r.evaluate(`return $('dialog').textContent`));
   await fill(r, 'dialog [aria-label="Room name"]', '  The <b>Band</b>  ');
   await clickText(r, 'dialog button', 'Save name');
   const got = await sam.next('roomLook', 10000);
@@ -1347,12 +1357,12 @@ async function channelAdmin() {
   await sam.send({ t: 'admin', do: 'renamechannel', name: 'plans', to: 'riffs' });
   check('rename: two in a row by someone else: the view, draft and mute follow', await r.until(`return $('.top .title').textContent.includes('riffs') && $('.composer textarea').value === 'half a thought' && Object.keys(localStorage).some((k) => k.startsWith('mute:') && k.endsWith(':riffs')) && !!$('.sidebar .chan.here.muted')`, 10000), await r.evaluate(`return $('.top .title').textContent + ' | ' + $('.composer textarea').value + ' | ' + Object.keys(localStorage).filter((k) => k.startsWith('mute:'))`));
   await r.evaluate(`document.activeElement.blur()`);
-  await menu('.sidebar .chan', 'lounge');
+  await menu('.sidebar .chan', 'Lounge');
   await r.until(`return !!$('dialog .rows button')`);
   await clickText(r, 'dialog .rows button', 'Rename channel');
   await r.until(`return !!${field('Voice channel name')}`);
   await type('Voice channel name', 'studio', 'Enter');
-  check('rename: a voice channel too', await r.until(`return $$('.sidebar .voice-chan').some((b) => b.textContent.trim() === 'studio')`, 10000), await r.evaluate(`return $('.sidebar').textContent`));
+  check('rename: a voice channel too', await r.until(`return $$('.sidebar .voice-chan').some((b) => b.textContent.trim() === 'Studio')`, 10000), await r.evaluate(`return $('.sidebar').textContent`));
   await sam.send({ t: 'voice', joined: true, channel: 'studio' });
   await r.until(`return $$('.voice-person, .sidebar li').some((e) => /sam/.test(e.textContent))`, 10000);
   await clickText(r, '.members button', 'sam');
@@ -2213,7 +2223,7 @@ async function waysOut() {
   const eve = await device();
   await enter(eve, 'eve');
   await voice(eve);
-  await click(ann, '[aria-label="Back to room settings"]');
+  await click(ann, '[aria-label="Back to all settings"]');
   await click(ann, '[data-section=danger]');
   await clickText(ann, '.sheet .rows button', 'Delete room');
   await ann.until(`return !!$('.question')`);
@@ -2479,7 +2489,7 @@ try {
   // --- Calls (#1125): the cues, Audio quality, delays, call states ---
   check('cues: B joining plays the knock on A (three thumps scheduled on Web Audio), never a sound', await a.until(`return __oscn === 3`), await a.evaluate(`return __oscn`));
   check('call states: the voice bar went amber while B was connecting, and clears once it is up', (await a.evaluate(`return __amber`)) && (await a.until(`return !$('.voice-bar.connecting')`)));
-  check('call grid: a tile per person tinted in their colour, "(you)" on yours', await a.evaluate(`return $$('.tile').length === 2 && $$('.tile').every((t) => /^#/.test(t.style.getPropertyValue('--tc'))) && $('.tile .you')?.textContent.trim() === '(you)'`), await a.evaluate(`return $$('.tile').map((t) => t.style.cssText + '|' + (t.querySelector('.you')?.textContent ?? '')).join(' ; ')`));
+  check('call grid: a tile per person tinted in their colour, "you" on yours', await a.evaluate(`return $$('.tile').length === 2 && $$('.tile').every((t) => /^#/.test(t.style.getPropertyValue('--tc'))) && $('.tile .you')?.textContent.trim() === 'you'`), await a.evaluate(`return $$('.tile').map((t) => t.style.cssText + '|' + (t.querySelector('.you')?.textContent ?? '')).join(' ; ')`));
   check('call states: with a friend here there is no "Waiting for friends"', await a.evaluate(`return !$('.waiting')`));
   const oscMute = await a.evaluate(`return __oscn`);
   await a.tap('.voice-bar button:nth-child(1)'); // Mute
@@ -2499,6 +2509,7 @@ try {
   await b.evaluate(`$('.top [aria-label="More"]').click()`);
   await b.until(`return !!$('.sheet')`);
   await b.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.trim().startsWith('Settings')).click()`);
+  await section(b, 'app');
   check('Audio quality: Max, High and Data saver are a segment (no dropdown), Max pressed', await b.until(`const g = $('[aria-label="Audio quality"]'); return !!g && [...g.querySelectorAll('button')].map((x) => x.textContent).join() === 'Max,High,Data saver' && g.querySelector('[aria-pressed=true]').textContent === 'Max'`));
   check('Audio quality Max: speech goes out at 128 kbps', await b.until(`${bitrate} === 128000`), String(await b.evaluate(bitrate)));
   await b.evaluate(`$$('[aria-label="Audio quality"] button').find((x) => x.textContent === 'High').click()`);
@@ -2516,7 +2527,7 @@ try {
   // a computer in a call: the call view (no chat, no member list), the controls docked under 16:9 tiles that all fit
   check('computer in a call: the call view has no chat and no member list, the dock under the tiles', await b.evaluate(`return !$('.composer') && !$('.members') && !!$('.voice-bar.dock') && $('.voice-bar').getBoundingClientRect().top >= $('.call .grid').getBoundingClientRect().bottom - 1`));
   check('call grid: 16:9 tiles, all in view, as big as fit', await b.until(`const g = $('.call .grid').getBoundingClientRect(); const t = $$('.tile').map((x) => x.getBoundingClientRect()); return t.every((r) => Math.abs(r.width / r.height - 16 / 9) < 0.05 && r.width > 200 && r.right <= g.right + 1 && r.bottom <= g.bottom + 1)`), await b.evaluate(`return $$('.tile').map((x) => x.getBoundingClientRect().width + 'x' + x.getBoundingClientRect().height).join()`));
-  check('computer: the call view is titled with the voice channel and Voice connected; Voice channels sit above Jams; your row has your name and Settings', await b.evaluate(`const h = $$('.sidebar h3').map((x) => x.textContent); return $('.top .title').textContent.trim() === 'lounge' && $('.top .connected')?.textContent === 'Voice connected' && h.indexOf('Voice channels') < h.indexOf('Jams') && !!$('.me-row [aria-label=Settings]') && $('.me-row .me-name').textContent === 'bob'`), await b.evaluate(`return $('.top').textContent + ' | ' + $('.sidebar').textContent`));
+  check('computer: the call view is titled with the voice channel and Voice connected; Voice channels sit above Jams; your row has your name and Settings', await b.evaluate(`const h = $$('.sidebar h3').map((x) => x.textContent); return $('.top .title').textContent.trim() === 'Lounge' && $('.top .connected')?.textContent === 'Voice connected' && h.indexOf('Voice channels') < h.indexOf('Jams') && !!$('.me-row [aria-label=Settings]') && $('.me-row .me-name').textContent === 'bob'`), await b.evaluate(`return $('.top').textContent + ' | ' + $('.sidebar').textContent`));
   await b.shot('look-computer-call');
   const chatView = () => b.evaluate(`$('.sidebar .chan').click()`).then(() => b.until(`return !!$('.members')`));
   const callView = () => b.evaluate(`$$('.sidebar .chan').find((c) => c.matches('.voice-chan')).click()`).then(() => b.until(`return !!$('.call')`));
@@ -2923,6 +2934,7 @@ try {
   await a.tap('.top [aria-label="More"]');
   await a.until(`return !!$('.sheet')`);
   await a.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.trim().startsWith('Settings')).click()`);
+  await section(a, 'app');
   await a.until(`return !!$('[aria-label="Microphone"] .chip:nth-child(2)')`);
   await a.evaluate(`$('[aria-label="Microphone"] .chip:nth-child(2)').click()`);
   check('picking a mic in a call swaps the sent track (replaceTrack) and the voice still flows', (await a.until(`${senderId} !== ${JSON.stringify(wasTrack)}`)) && (await flow(b)).recv > 50 && (await flow(a)).sent > 50);
@@ -2986,6 +2998,7 @@ try {
     await a.tap('.top [aria-label="More"]');
     await a.until(`return !!$('.sheet')`);
     await a.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.trim().startsWith('Settings')).click()`);
+    await section(a, 'app');
     await a.until(`return !!$('[aria-label="Microphone"] .chip:nth-child(2)')`);
   };
   const pickMic = (n) => a.evaluate(`$('[aria-label="Microphone"] .chip:nth-child(${n})').click()`);
@@ -3428,7 +3441,7 @@ try {
     await t.until(`return !!$('.notes form input')`);
     check('tablet (834×1112): with a song open every target is at least 44 px and every text field 16 px', read.length + editing.length + chatting.length === 0, [...new Set([...read, ...editing, ...chatting])].join(', '));
     // light, for the pictures
-    const look = async (name) => (await click(t, '.me-row [aria-label="Settings"]'), await t.until(`return !!$('dialog .sheet-body')`), await clickText(t, 'dialog button', name), await t.key('Escape'), await t.until(`return !$('dialog[open]')`));
+    const look = async (name) => (await click(t, '.me-row [aria-label="Settings"]'), await t.until(`return !!$('dialog .sheet-body')`), await section(t, 'appearance'), await clickText(t, 'dialog button', name), await t.key('Escape'), await t.until(`return !$('dialog[open]')`));
     await look('Light');
     await t.shot('web-tablet-song-light');
     await clickText(t, '.sidebar .chan', 'Back to chat');
@@ -3569,7 +3582,7 @@ try {
   await a.tap('.top [aria-label="More"]');
   check('⋯ has Room settings for an admin', await a.until(`return $$('.rows button').some((x) => /Room settings/.test(x.textContent))`));
   await clickText(a, '.rows button', 'Room settings');
-  check('Room settings: a section list (Name and picture, Channels, People, Access, Google Drive, Emoji, Room effects, Delete room)', await a.until(`return $$('.sections button').map((x) => x.textContent.trim()).join('|') === 'Name and picture|Channels|People|Access|Google Drive|Emoji|Room effects|Delete room'`));
+  check('Room settings: the window lists its sections', await a.until(`return $$('.set-items button').slice(-8).map((x) => x.textContent.trim()).join('|') === 'Name and picture|Channels|Emoji and stickers|Magic words|Jam storage|Admins and bans|Access|Danger zone'`));
   await a.shot('web-phone-room-settings');
   await click(a, '[data-section=channels]');
   await fill(a, '[aria-label="New text channel"]', 'jamchan');
@@ -3599,7 +3612,7 @@ try {
   await click(a, '[aria-label="Delete booth"]');
   await clickText(a, '.question button', 'Delete');
   check('…and the voice channel', await a.until(`return !/booth/.test(document.body.textContent)`, 10000));
-  await click(a, '[aria-label="Back to room settings"]');
+  await click(a, '[aria-label="Back to all settings"]');
   await click(a, '[data-section=people]');
   check('People: everyone here with Admin, Kick and Ban', await a.until(`return $$('.people-list li').length >= 3 && /kim/.test($('.people-list').textContent)`), await a.evaluate(`return $$('.people-list li').map((l) => l.textContent.trim().slice(0, 12) + ':' + l.querySelector('.chip').getAttribute('aria-pressed')).join(' ')`));
   await a.evaluate(`const li = $$('.people-list li').find((l) => /kim/.test(l.textContent)); li.querySelector('.chip').click()`);
@@ -3612,13 +3625,13 @@ try {
   await a.evaluate(`const li = $$('.people-list li').find((l) => /kim/.test(l.textContent)); [...li.querySelectorAll('.chip')].find((c) => /Kick/.test(c.textContent)).click()`);
   await clickText(a, '.question button', 'Kick');
   check('Kick: kim leaves the room', await a.until(`return !/kim/.test($('.people-list').textContent)`, 10000), await a.evaluate(`return JSON.stringify(window.__toasts)`));
-  await click(a, '[aria-label="Back to room settings"]');
+  await click(a, '[aria-label="Back to all settings"]');
   await click(a, '[data-section=access]');
   check('Access: nobody is listed by a raw id', await a.until(`return !!$('.rs-form') && !/\bg:[0-9a-f]{8}/.test($('.sheet').textContent)`));
   await clickText(a, '.segment button', 'Only admins');
   check('Access: who can invite is a segment (Admins pressed)', await a.until(`return $$('[aria-label="Who can invite"] button').find((x) => x.textContent === 'Only admins').getAttribute('aria-pressed') === 'true'`, 10000), await a.evaluate(`return JSON.stringify(window.__toasts)`));
   await clickText(a, '.segment button', 'Members');
-  await click(a, '[aria-label="Back to room settings"]');
+  await click(a, '[aria-label="Back to all settings"]');
   await click(a, '[data-section=emoji]');
   const png = path.join(tmp, 'jamup.png');
   fs.writeFileSync(png, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
@@ -3631,7 +3644,7 @@ try {
   await click(a, '[aria-label="Remove :jamup:"]');
   await clickText(a, '.question button', 'Remove');
   check('…Remove takes it out', await a.until(`return !/:jamup:/.test($('.emoji-list').textContent)`, 10000));
-  await click(a, '[aria-label="Back to room settings"]');
+  await click(a, '[aria-label="Back to all settings"]');
   await click(a, '[data-section=effects]');
   check('Room effects: the built-in ones are chips', await a.until(`return $$('[aria-label="Built-in room effects"] .chip').length === 28`, 10000));
   await clickText(a, '[aria-label="Built-in room effects"] .chip', 'rain');
@@ -3647,7 +3660,7 @@ try {
   await click(a, '[aria-label="Delete jamword"]');
   await clickText(a, '.question button', 'Delete');
   check('…and deleted', await a.until(`return !/jamword/.test($('.rs-list').textContent)`, 10000));
-  await click(a, '[aria-label="Back to room settings"]');
+  await click(a, '[aria-label="Back to all settings"]');
   await click(a, '[data-section=danger]');
   await click(a, '.rows button.danger');
   check('Delete room asks first, naming the room (and Cancel keeps it)', await a.until(`return new RegExp('Delete ' + ${JSON.stringify(room)}).test($('.question')?.textContent ?? '')`));
@@ -3658,13 +3671,14 @@ try {
 
   // --- Settings (#1003) ---
   await more('Settings');
-  check('⋯ → Settings: profile, appearance, audio and notifications, as segments, chips and swatches (no dropdown)', await a.until(`const t = $('.sheet')?.textContent ?? ''; return /Profile/.test(t) && /Appearance/.test(t) && /Audio/.test(t) && !$('.sheet select') && $$('.sheet .theme-chip').length === 8`));
-  await a.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.includes("What's new")).click()`);
+  check('⋯ → Settings: one window with the sections listed, profile first, no dropdown', await a.until(`const t = $('.set-items')?.textContent ?? ''; return /Account/.test(t) && /Appearance/.test(t) && /Notifications/.test(t) && /App/.test(t) && /Profile/.test($('.set-section').textContent) && !$('.sheet select')`));
+  await a.evaluate(`$('.set-nav-foot .link').click()`);
   check("Settings: What's new opens the release notes any time", await a.until(`return $$('dialog.sheet .whats-new-rel .notes li').length > 0`, 10000), await a.evaluate(`return $('dialog.sheet')?.textContent.slice(0, 200)`));
   await a.key('Escape');
   await a.until(`return !$('.sheet')`);
   await more('Settings');
-  await a.until(`return !!$('.theme-chip')`);
+  await section(a, 'appearance');
+  await a.until(`return !!$('.theme-chip') && $$('.sheet .theme-chip').length === 8`);
   check('no Check for updates, Host or zoom in the browser', await a.evaluate(`return !/Check for updates|Host|Zoom/.test($('.sheet').textContent)`));
   await a.evaluate(`$$('.theme-chip').find((c) => c.textContent.includes('Light')).click()`);
   check('Light theme: the page repaints and the choice is kept (localStorage.theme)', await a.until(`return localStorage.theme === 'light' && document.documentElement.dataset.scheme === 'light' && getComputedStyle(document.body).backgroundColor === 'rgb(255, 255, 255)'`));
@@ -3672,6 +3686,7 @@ try {
   check('an accent swatch recolours buttons and is kept', await a.until(`return localStorage.accent === '#22c55e' && /^#[0-9a-f]{6}$/.test(document.documentElement.style.getPropertyValue('--accent'))`));
   await a.evaluate(`$$('.theme-chip').find((c) => c.textContent.includes('Dark')).click(); $$('.chip').find((c) => c.textContent === "Theme's own").click()`);
   check('Dark again and the theme\'s own accent: the stylesheet\'s colours are back', await a.until(`return localStorage.theme === 'dark' && !localStorage.accent && document.documentElement.style.getPropertyValue('--accent') === ''`));
+  await section(a, 'account');
   await a.evaluate(`const i = $('[aria-label="About me"]'); i.value = 'plays bass'; i.dispatchEvent(new Event('input', { bubbles: true })); i.form.requestSubmit()`);
   await a.evaluate(`$('[aria-label="Name colour green"]').click()`);
   await a.evaluate(`$$('[aria-label="Name font"] .chip').find((x) => x.textContent === 'Mono').click()`);
@@ -3683,8 +3698,9 @@ try {
   await b.evaluate(`$$('.members .person').find((p) => p.textContent.includes('ann')).click()`);
   check("a friend's people list shows your picture", await b.until(`return $$('.members .person').some((p) => p.textContent.includes('ann') && p.querySelector('img')?.src.startsWith('data:image/jpeg'))`));
   check("a friend's card for you shows About me", await b.until(`return /plays bass/.test($('.person-card .about')?.textContent ?? '')`));
-  await b.evaluate(`$$('.person-card button').find((x) => x.textContent === 'Close').click()`);
+  await b.evaluate(`$('.person-card [aria-label="Close"]').click()`);
   // the audio pickers
+  await section(a, 'app');
   check('Audio: Default is pressed; the microphones are chips', await a.until(`const g = $('[aria-label="Microphone"]'); return !!g && g.querySelector('.chip[aria-pressed="true"]').textContent === 'Default'`));
   const mics = await a.evaluate(`return $$('[aria-label="Microphone"] .chip').length`);
   if (mics > 1) {
@@ -3694,6 +3710,7 @@ try {
   const sinks = await a.evaluate(`return 'setSinkId' in HTMLMediaElement.prototype`);
   check('speakers can be picked where setSinkId exists', !sinks || (await a.evaluate(`return !!$('[aria-label="Speakers"]')`)));
   // Do Not Disturb: the core holds back the notification
+  await section(a, 'account');
   await a.evaluate(`$$('.pres button').find((x) => x.textContent === 'Do Not Disturb').click()`);
   check('Do Not Disturb is kept and friends see it (people list)', await a.until(`return localStorage.presence === 'dnd'`));
   await a.key('Escape');
@@ -3965,7 +3982,7 @@ try {
   check('mentions: @ lists everyone and the room\'s people; a pick writes @name', (await b.until(`return $$('#suggest li').length >= 2`)) && (await b.evaluate(`$$('#suggest button').find((x) => /everyone/.test(x.textContent)).click(); return true`)) && (await b.until(`return $('.composer textarea').value === 'hi @everyone '`)));
   await b.evaluate(`const i = $('.composer textarea'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer [aria-label="Emoji"]').click()`);
   await b.until(`return !!$('.emoji-grid button')`);
-  check('emoji picker: group chips and a search; a pick inserts the emoji', (await b.evaluate(`return $$('.sheet .chip').length > 3`)) && (await b.evaluate(`$('.emoji-grid button').click(); return true`)) && (await b.until(`return !$('.sheet') && $('.composer textarea').value.length > 0 && !/^[\\x00-\\x7f]/.test($('.composer textarea').value)`)));
+  check('emoji picker: one list with group headings, a search and ×; a pick inserts the emoji', (await b.evaluate(`return $$('.sheet .emoji-group').length > 3 && !!$('[aria-label="Close emoji"]')`)) && (await b.evaluate(`$('.emoji-grid button').click(); return true`)) && (await b.until(`return !$('.sheet') && $('.composer textarea').value.length > 0 && !/^[\\x00-\\x7f]/.test($('.composer textarea').value)`)));
   await b.evaluate(`const i = $('.composer textarea'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); const dt = new DataTransfer(); dt.setData('text/html', '<p>one <b>two</b></p><script>evil()</script><p>three</p>');
     i.focus(); i.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))`);
   check('paste: HTML alone becomes its text (no markup, no script text, paragraphs kept)', await b.until(`return $('.composer textarea').value === 'one two\\nthree'`));
@@ -4176,7 +4193,7 @@ try {
   check('phone: a tap outside a menu only closes it (the drawer stays)', await a.until(`return !$('.sheet') && !!$('.drawer.open')`));
   await hold('.voice-chan');
   check('phone: a long press on a voice channel opens its menu (Leave voice, Copy link, Rename channel for admins)', await a.until(`return $('.sheet .rows button')?.textContent === 'Leave voice' && /Copy link/.test($('.sheet .rows').textContent)`));
-  const chan = (await a.evaluate(`return $('.voice-chan').textContent.trim()`));
+  const chan = (await a.evaluate(`return $('.voice-chan').textContent.trim()`)).toLowerCase(); // shown as "Lounge", linked as it is
   await a.evaluate(`window.__clip = null; navigator.clipboard.writeText = async (t) => void (__clip = t)`);
   await clickText(a, '.sheet .rows button', 'Copy link');
   check('Copy link: the Clipboard API gets pf:voice:<channel> and a toast says so', await a.until(`return __clip === ${JSON.stringify(`pf:voice:${chan}`)} && $('.toast')?.textContent === 'Link copied.'`), await a.evaluate(`return __clip + ' | ' + $('.toast')?.textContent`));
