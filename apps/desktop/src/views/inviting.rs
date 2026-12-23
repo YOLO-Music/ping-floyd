@@ -1,6 +1,9 @@
 //! Inviting someone by who they are (#547): `/invite`, Invite to… on their card, and the card an invited person sees. Only
 //! rooms on our own room server count, on both sides: a hosted room can say anyone is anyone, and an invite never leads to
 //! another server. One sent while you were away waits on the account server (#548) and joins the same list.
+use crate::widgets::motion::{Enter, Motion as _, T_2};
+use crate::widgets::tokens as t;
+use gpui::rgba;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement,
     Styled, div, rgb,
@@ -292,7 +295,9 @@ impl Shell {
             .absolute()
             .bottom(gpui::rems(88. / 16.)) // over the message box, not on it
             .right_4()
-            .w(gpui::rems(300. / 16.));
+            .w(t::u(300.))
+            .shadow(t::elev_3())
+            .enter(Enter::RISE, T_2);
         Some(card.into_any_element())
     }
 
@@ -308,24 +313,31 @@ impl Shell {
         let (accept, decline) = (c.room.clone(), c.room.clone());
         let room = self.saved.title(&c.room);
         let title = format!("{name} invites you to {room}");
+        // today's sign-in hint card (`.signin-hint`): raised, outlined, its buttons at the right
         div()
             .id(("invited", i))
             .role(Role::Group)
             .aria_label(format!("Invite to {room}"))
-            .p_3()
+            .p(t::S_4)
             .flex()
             .flex_col()
-            .gap_2()
-            .rounded(gpui::rems(8. / 16.))
-            .bg(rgb(p.panel))
+            .gap(t::S_2)
+            .rounded(t::R_LG)
+            .bg(rgb(p.raised))
             .border_1()
-            .border_color(rgb(p.row))
-            .child(div().font_weight(FontWeight::BOLD).child(title))
-            .child(div().text_color(rgb(p.muted)).child("You can join without a password."))
+            .border_color(rgba(p.line_2))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(
+                div()
+                    .text_size(t::FS_SM)
+                    .text_color(rgb(p.muted))
+                    .child("You can join without a password."),
+            )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
+                    .justify_end()
                     .gap_2()
                     .child(
                         button("invite-accept", "Accept").on_click(cx.listener(move |s, _, _, cx| {

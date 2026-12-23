@@ -479,8 +479,6 @@ impl Shell {
                 .child(button("acct-discord", "Sign in with Discord").on_click(move |_, _, cx| {
                     t.update(cx, Shell::sign_in_here).ok();
                 }));
-        } else {
-            col = col.child(div().text_color(rgb(p.muted)).child("You're a guest on this device."));
         }
         if !vm.discord_waiting {
             col = col.child(self.account_more(this));
@@ -491,7 +489,7 @@ impl Shell {
         col.into_any_element()
     }
 
-    /// Sign in with Discord from inside a room (the hint, Settings › Account): the code comes back in Settings › Account.
+    /// Sign in with Discord from inside a room (the hint, Settings › Account): the code comes back in the account dialog.
     pub(in crate::views) fn sign_in_here(&mut self, cx: &mut Context<Self>) {
         self.acct.error = None;
         self.acct.not_listed = None;

@@ -66,8 +66,15 @@ fn tint(color: u32, base: u32) -> u32 {
 fn avatar(t: &TileVm, size: f32, ring: u32, dot: bool) -> gpui::Div {
     let status = dot.then(|| super::people::status_dot(t.shown, size, ring));
     let face = div().relative().flex_none().size(u(size));
-    if let Some(i) = t.pic.as_deref().and_then(super::people::pic_image) {
-        return face.child(gpui::img(i).size_full().rounded_full()).children(status);
+    // baby talk: a baby here too, as every picture is
+    let (baby, _) = super::effects::avatar_pic(&t.name);
+    let pink = baby.as_ref().map(|_| rgb(pal().baby_bg));
+    if let Some(i) = baby.or_else(|| t.pic.as_deref().and_then(super::people::pic_image)) {
+        let mut img = gpui::img(i).size_full().rounded_full();
+        if let Some(c) = pink {
+            img = img.bg(c);
+        }
+        return face.child(img).children(status);
     }
     face.rounded_full()
         .flex()

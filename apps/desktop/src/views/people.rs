@@ -813,7 +813,7 @@ impl Shell {
         )
     }
 
-    fn start_rename(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_rename(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let name = self
             .me_person()
             .map_or_else(|| self.saved.name.clone(), |p| p.name.clone());

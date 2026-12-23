@@ -3,6 +3,8 @@
 #![allow(unsafe_code)] // FFI crate (ADR-051)
 
 #[cfg(windows)]
+mod a11y;
+#[cfg(windows)]
 mod clipboard;
 #[cfg(windows)]
 mod idle;
@@ -10,6 +12,8 @@ mod idle;
 mod notify;
 #[cfg(windows)]
 mod video;
+#[cfg(windows)]
+pub use a11y::activate_accessibility;
 #[cfg(windows)]
 pub use clipboard::{clipboard_html, html_from_cf};
 #[cfg(windows)]
