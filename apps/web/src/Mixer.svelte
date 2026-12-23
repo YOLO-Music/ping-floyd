@@ -116,7 +116,7 @@
       {#if ui.phone}
         <button class="icon more" aria-label="Mixer options" aria-haspopup="menu" aria-expanded={more} aria-pressed={view === 'scenes' || view === 'call'} onclick={() => (more = !more)}><Icon name="ellipsis" /></button>
       {:else}
-        <button class="scenes" aria-pressed={view === 'scenes'} onclick={() => go(view === 'scenes' ? 'inputs' : 'scenes')}>Scenes</button>
+        <button class="scenes" aria-pressed={view === 'scenes'} onclick={() => go('scenes')}>Scenes</button>
       {/if}
       <button class="icon close" aria-label="Close" onclick={onclose}><Icon name="x" /></button>
     </div>

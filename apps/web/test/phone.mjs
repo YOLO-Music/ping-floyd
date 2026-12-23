@@ -1443,10 +1443,8 @@ async function accountAndDiscord(room) {
     await p.evaluate(`$('.voice-card .join-voice').click()`);
     await p.until(`return !!$('.mixer-btn')`, 15000);
     await p.evaluate(`$('.mixer-btn').click()`);
-    await p.until(`return !!$('.mixer .more')`);
-    await p.evaluate(`$('.mixer .more').click()`);
-    await p.until(`return !!$('.mixer [role=menuitem]')`);
-    await p.evaluate(`$$('.mixer [role=menuitem]').find((x) => x.textContent.trim() === 'Scenes').click()`);
+    await p.until(`return !!$('.mixer .scenes')`);
+    await p.evaluate(`$('.mixer .scenes').click()`); // a computer's Scenes is a button in the head
     await p.until(`return !!$('.mixer .chips')`);
   };
   const names = `$$('.mixer .chip.play').map((x) => x.textContent).join()`;
