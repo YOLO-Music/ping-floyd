@@ -1,14 +1,14 @@
 //! The room rail, a room's menu, invites, "are you sure?" and admin commands (web.md, "Room switcher", "Your rooms").
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role, StatefulInteractiveElement, Styled,
-    div, point, prelude::FluentBuilder as _, px, rgb,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
+    StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder as _, px, rgb,
 };
 
-use super::{Confirm, Shell, Then, pal};
+use super::{Confirm, Shell, Then, button, pal, quiet};
 use crate::rooms::{is_room, room_id};
 use crate::settings_nav::Section;
 use crate::widgets::modal::question;
-use crate::widgets::{MenuItem, motion, tokens as t};
+use crate::widgets::{MenuItem, TextInput, motion, tokens as t};
 
 /// The red @mention count on a rail icon's corner (99+ past 99), ringed in the rail's colour (today's `.rail-count`).
 pub(super) fn mention_badge(n: u32) -> gpui::Div {
@@ -70,6 +70,51 @@ pub(super) struct Asked {
     yes: Option<&'static str>,
     no: &'static str,
     red: bool,
+}
+
+const JOIN_ANOTHER: &str = "Join another room";
+
+fn room_dialog(s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
+    s.modal_wide = Some(400.);
+    // today's: a click outside leaves it up
+    s.modal_typed = true;
+    s.address
+        .update(cx, |t, _| t.set_placeholder("a room name, or an invite link"));
+    if s.invite_code(s.address.read(cx).text()).is_none() {
+        s.password.update(cx, |t, _| t.set_placeholder(""));
+    }
+    let field = |name: &'static str, input: &gpui::Entity<TextInput>| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(t::u(6.))
+            .child(
+                div()
+                    .text_size(t::FS_SM)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(pal().muted))
+                    .child(name.to_uppercase()),
+            )
+            .child(input.clone())
+    };
+    let error = s.form_error.clone().map(super::join::error_line);
+    div()
+        .flex()
+        .flex_col()
+        .gap(t::S_3)
+        .child(field("Room", &s.address))
+        .child(field("Room password", &s.password))
+        // today's empty `#room-error` keeps its gap
+        .child(div().children(error))
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(t::S_2)
+                .child(quiet("room-cancel", "Cancel").on_click(cx.listener(|s, _, w, cx| s.close_modal(w, cx))))
+                .child(button("room-join", "Join").on_click(cx.listener(|s, _, _, cx| s.join_another(cx)))),
+        )
+        .into_any_element()
 }
 
 impl Shell {
@@ -175,7 +220,6 @@ impl Shell {
     /// A rail click: switch to a saved room with its password.
     pub(super) fn switch_to(&mut self, address: &str, cx: &mut Context<Self>) {
         if self.current.as_deref().is_some_and(|c| room_id(c) == room_id(address)) {
-            self.adding = false;
             // back to the room from whatever covers it (a conversation, the jam room, the call), in the channel you were in
             if !self.channel_shown() {
                 self.show_channel(self.channel, cx);
@@ -200,7 +244,9 @@ impl Shell {
 
     /// Join another room from "+": asks first when in a call.
     pub(super) fn join_another(&mut self, cx: &mut Context<Self>) {
-        if self.entered {
+        if self.modal.as_ref().is_some_and(|m| m.title == JOIN_ANOTHER) {
+            self.join_from_dialog(cx);
+        } else if self.entered {
             let to = self.address.read(cx).text().trim().to_string();
             // this room again starts over, its call too
             let again = (self.current.as_deref()).is_some_and(|c| room_id(c) == room_id(&to));
@@ -209,6 +255,31 @@ impl Shell {
         } else {
             self.join_typed(cx);
         }
+    }
+
+    /// The rail's +: today's `#room-dialog`, the join screen's Room and password boxes in a dialog over the room.
+    pub(super) fn open_room_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for field in [&self.address, &self.password] {
+            field.update(cx, |t, cx| t.set_text("", cx));
+        }
+        (self.form_error, self.info) = (None, None);
+        self.open_modal(JOIN_ANOTHER, room_dialog, window, cx);
+        window.focus(&gpui::Focusable::focus_handle(self.address.read(cx), cx), cx);
+    }
+
+    fn join_from_dialog(&mut self, cx: &mut Context<Self>) {
+        let to = self.address.read(cx).text().trim().to_string();
+        let here = (self.current.as_deref()).is_some_and(|c| room_id(c) == room_id(&to));
+        self.form_error = (crate::rooms::address_error(&to))
+            .or(here.then_some("You're in this room already."))
+            .map(Into::into);
+        if self.form_error.is_none() {
+            // not `close_modal`: the focus goes to the new room, not back to the +
+            self.modal = None;
+            self.focus = Some(super::Focus::Message);
+            self.join_typed(cx);
+        }
+        cx.notify();
     }
 
     /// Leave this room (the door icon, the rail's menu, the Danger zone): back to the join screen, nothing auto-joins
@@ -493,12 +564,8 @@ impl Shell {
                 .on_hover(move |over, _, cx| {
                     t0.update(cx, |s, cx| s.rail_hover(usize::MAX, *over, cx)).ok();
                 })
-                .on_click(move |_, _, cx| {
-                    t.update(cx, |s, cx| {
-                        s.adding = true;
-                        cx.notify();
-                    })
-                    .ok();
+                .on_click(move |_, w, cx| {
+                    t.update(cx, |s, cx| s.open_room_dialog(w, cx)).ok();
                 })
                 .into_any_element()
         });
@@ -638,6 +705,29 @@ fn leave_question(call: Option<String>, unsent_riff: bool, uploading: &[String])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Today's `#room-form`: a bad name or this room keeps the dialog up with why; another room closes it and joins.
+    #[gpui::test]
+    fn join_another_room_says_why_not_and_closes_to_join(cx: &mut gpui::TestAppContext) {
+        let h = super::super::harness::shell("room-dialog", false, cx);
+        h.window
+            .update(cx, |s, w, cx| {
+                s.name.update(cx, |t, cx| t.set_text("Alex", cx));
+                (s.entered, s.current) = (true, Some("band".into()));
+                s.open_room_dialog(w, cx);
+                for (typed, why) in [("no good", "Room names use"), ("Band", "in this room already")] {
+                    s.address.update(cx, |t, cx| t.set_text(typed, cx));
+                    s.join_another(cx);
+                    assert!(s.form_error.as_ref().is_some_and(|e| e.contains(why)), "{typed}");
+                    assert!(s.modal.is_some());
+                }
+                s.address.update(cx, |t, cx| t.set_text("garage", cx));
+                s.join_another(cx);
+                assert!(s.modal.is_none() && s.form_error.is_none());
+                assert_eq!(s.joining.as_ref().map(|j| j.address.as_str()), Some("garage"));
+            })
+            .unwrap();
+    }
 
     #[gpui::test]
     fn the_rooms_own_icon_brings_the_room_back(cx: &mut gpui::TestAppContext) {

@@ -71,7 +71,7 @@ pub fn card(width: f32) -> gpui::Div {
 /// (not over something typed, which it would lose).
 pub fn modal(
     // the title and, under it, today's `.dialog-sub`
-    (title, sub): (SharedString, Option<&'static str>),
+    (title, sub): (SharedString, Option<SharedString>),
     body: AnyElement,
     focus: &FocusHandle,
     width: f32,
@@ -112,6 +112,7 @@ pub fn modal(
                 .child(
                     div()
                         .flex_1()
+                        .min_w(gpui::px(0.)) // a long subtitle wraps
                         .child(
                             div()
                                 .text_size(t::FS_XL)

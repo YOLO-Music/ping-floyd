@@ -142,7 +142,7 @@ impl Shell {
 
     /// The rule: a riff records only while its bar is on screen; anything that takes it off stops it and keeps the take.
     pub(super) fn riff_only_on_screen(&mut self, cx: &mut Context<Self>) {
-        if !(self.entered && !self.adding && self.settings_ui.is_none()) {
+        if !(self.entered && self.settings_ui.is_none()) {
             self.riff_stop(cx);
         }
     }
@@ -767,20 +767,5 @@ mod shell_tests {
             who: None,
             lite: false,
         }
-    }
-
-    #[gpui::test]
-    #[ignore = "needs the engine built"]
-    fn add_a_room_stops_the_riff_and_keeps_the_take(cx: &mut TestAppContext) {
-        let h = shell("adding", true, cx);
-        enter(&h, cx);
-        recording(&h, cx);
-        h.window
-            .update(cx, |s, _, cx| {
-                s.adding = true;
-                cx.notify();
-            })
-            .unwrap();
-        stopped_and_kept(&h, cx);
     }
 }

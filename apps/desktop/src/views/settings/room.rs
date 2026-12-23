@@ -1,8 +1,10 @@
 //! Settings for the room: channels, people, looks, emoji, storage, magic words and delete.
+use super::magic::magic_says_custom;
 use super::*;
+use crate::widgets::MenuItem;
 use crate::widgets::button::{button, danger, del_btn, ghost};
 use crate::widgets::segmented::seg_track;
-use gpui::rgba;
+use gpui::{StyledImage as _, prelude::FluentBuilder as _, rgba};
 use serde_json::json;
 
 impl Shell {
@@ -310,7 +312,7 @@ impl Shell {
         let (name_in, chosen) = self
             .settings_ui
             .as_ref()
-            .map(|u| (u.emoji_name.clone(), u.emoji_pic.as_ref().map(|(_, f)| f.clone())))
+            .map(|u| (u.emoji_name.clone(), u.emoji_pic.as_ref()))
             .unzip();
         let pick = picture_button("emoji-pick", "New emoji picture", chosen.flatten())
             .on_click(click(this, |_, cx| Self::pick_room_emoji(cx)));
@@ -422,11 +424,54 @@ impl Shell {
     }
 
     /// An admin's Preview: the animation and its sound here only, by the same rules as a real one.
-    fn preview_magic(&mut self, marker: &serde_json::Value, cx: &mut Context<Self>) {
+    pub(super) fn preview_magic(&mut self, marker: &serde_json::Value, cx: &mut Context<Self>) {
         if let Some(sound) = self.notify_ui.fx.preview(&marker.to_string()) {
             self.fx_sounds(&[sound], cx);
         }
         cx.notify();
+    }
+
+    /// A custom word's ⋯: Edit, Delete.
+    fn magic_menu(
+        &mut self,
+        word: pf_proto::MagicWord,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (t1, t2) = (cx.weak_entity(), cx.weak_entity());
+        let label = format!("More for {}", word.word);
+        let gone = word.word.clone();
+        let items = vec![
+            MenuItem::new("Edit", move |w, cx| {
+                t1.update(cx, |s, cx| s.edit_magic(Some(&word), w, cx)).ok();
+            }),
+            MenuItem::new("Delete", move |_, cx| {
+                let word = gone.clone();
+                t2.update(cx, |s, cx| {
+                    s.ask(
+                        format!("Delete the magic word \"{word}\"?"),
+                        "Delete",
+                        move |s, _| {
+                            s.admin(AdminReq::Magic(MagicChange {
+                                op: MagicOp::Remove,
+                                id: None,
+                                word: Some(word),
+                                on: None,
+                                was: None,
+                                style: None,
+                                emoji: None,
+                                sound: None,
+                            }));
+                        },
+                        cx,
+                    );
+                })
+                .ok();
+            })
+            .danger(),
+        ];
+        self.open_menu(label, at, items, window, cx);
     }
 
     /// Room settings › Magic words: every word switched on or off, your own words (Delete) and the form that adds one.
@@ -457,7 +502,7 @@ impl Shell {
             .child(div().flex_1())
             .child(info(
                 "magic-help",
-                "A word in chat sets off an animation for everyone. Those with message sounds on hear its sound too. Only admins see this list: finding them is the fun.",
+                "A word in a chat message sets off its animation for everyone (and its sound, for those with message sounds on). Only admins see this list: finding them is the fun.",
             ))
             .child(
                 seg_track()
@@ -487,18 +532,20 @@ impl Shell {
         let mut mine = div().flex().flex_col().child(heading("This room's"));
         for (i, c) in m.custom.iter().enumerate() {
             let (word, on) = (c.word.clone(), c.on);
-            let (w1, w2) = (word.clone(), word.clone());
+            let w1 = word.clone();
             let marker = json!({ "style": c.style, "emoji": c.emoji, "sound": c.sound });
+            let (this2, c2) = (this.clone(), c.clone());
             mine = mine.child(
                 magic_row()
                     .child(
                         tile(("magic-play-mine", i), &c.emoji.join(""), &word, marker, this)
+                            .when(!on, |d| d.opacity(0.55))
                             .debug_selector(move || format!("magic-play-mine-{i}")),
                     )
                     .child(div().flex_1().min_w(px(0.)).child(switch(
                         ("magic-mine", i),
-                        &format!("{word} {}", c.emoji.join("")),
-                        &format!("{} · {}", c.style, if c.sound.is_empty() { "silent" } else { &c.sound }),
+                        &word,
+                        &magic_says_custom(c),
                         on,
                         click(this, move |s, _| {
                             s.admin(AdminReq::Magic(MagicChange {
@@ -509,164 +556,33 @@ impl Shell {
                         }),
                     )))
                     .child(
-                        quiet(("magic-edit", i), "Edit")
-                            .aria_label(format!("Edit {word}"))
-                            .on_click(click(this, {
-                                let c = c.clone();
-                                move |s, cx| {
-                                    // the add form, filled with this word; Save then renames it (`was`)
-                                    let Some(u) = &mut s.settings_ui else { return };
-                                    u.magic_style = MAGIC_STYLES.iter().position(|(id, _)| *id == c.style).unwrap_or(0);
-                                    u.magic_sound = MAGIC_SOUNDS.iter().position(|(id, _)| *id == c.sound).unwrap_or(0);
-                                    u.magic_was = Some(c.word.clone());
-                                    u.magic_word.update(cx, |t, cx| t.set_text(&c.word, cx));
-                                    u.magic_emoji.update(cx, |t, cx| t.set_text(&c.emoji.join(" "), cx));
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(
-                        quiet(("magic-del", i), "Delete")
-                            .aria_label(format!("Delete {word}"))
-                            .on_click(click(this, move |s, cx| {
-                                let w = w2.clone();
-                                s.ask(
-                                    format!("Delete the magic word \"{w}\"?"),
-                                    "Delete",
-                                    move |s, _| {
-                                        s.admin(AdminReq::Magic(MagicChange {
-                                            word: Some(w),
-                                            ..magic(MagicOp::Remove)
-                                        }));
-                                    },
-                                    cx,
-                                );
-                            })),
+                        crate::widgets::button::icon_btn(("magic-more", i), "ellipsis", "More", None)
+                            .aria_label(format!("More for {word}"))
+                            .on_click(move |e, w, cx| {
+                                let at = e.position();
+                                this2.update(cx, |s, cx| s.magic_menu(c2.clone(), at, w, cx)).ok();
+                            }),
                     ),
             );
         }
-        let Some(ui) = &self.settings_ui else {
-            return div().into_any_element();
+        let full = m.custom.len() >= pf_relay::rules::text::MAGIC_MAX;
+        let t1 = this.clone();
+        let mut add = quiet("magic-new", "")
+            .aria_label("Add magic word")
+            .debug_selector(|| "magic-new".into())
+            .self_start()
+            .flex()
+            .items_center()
+            .mt(t::S_2)
+            .child(crate::widgets::icon("plus", 16., rgb(p.on_accent)).mr(t::S_1))
+            .child("Add magic word");
+        add = if full {
+            add.opacity(0.5)
+        } else {
+            add.on_click(move |_, w, cx| {
+                t1.update(cx, |s, cx| s.edit_magic(None, w, cx)).ok();
+            })
         };
-        let (style, sound) = (ui.magic_style, ui.magic_sound);
-        let mut styles = seg_track();
-        for (i, (_, label)) in MAGIC_STYLES.iter().enumerate() {
-            styles = styles.child(div().debug_selector(move || format!("magic-style-{i}")).child(choice(
-                ("magic-style", i),
-                *label,
-                i == style,
-                click(this, move |s, cx| {
-                    let Some(u) = &mut s.settings_ui else { return };
-                    u.magic_style = i;
-                    let mut emoji = typed_emoji(u, cx);
-                    if emoji.is_empty() {
-                        emoji.push("✨".into());
-                    }
-                    // the style alone, silent
-                    s.preview_magic(&json!({ "style": MAGIC_STYLES[i].0, "emoji": emoji }), cx);
-                }),
-            )));
-        }
-        let mut sounds = seg_track();
-        for (i, (_, label)) in MAGIC_SOUNDS.iter().enumerate() {
-            sounds = sounds.child(choice(
-                ("magic-sound", i),
-                *label,
-                i == sound,
-                click(this, move |s, _| {
-                    if let Some(u) = &mut s.settings_ui {
-                        u.magic_sound = i;
-                    }
-                }),
-            ));
-        }
-        let editing = ui.magic_was.is_some();
-        let add = (div().flex().flex_col().gap_2())
-            .child(heading(if editing { "Edit magic word" } else { "Add a magic word" }))
-            .child(ui.magic_word.clone())
-            .child(
-                div()
-                    .text_color(rgb(p.muted))
-                    .child("Style (picking one plays it, for you only)"),
-            )
-            .child(styles)
-            .child(ui.magic_emoji.clone())
-            .child(sounds)
-            // today's `.dialog-buttons`: Preview on the left, Cancel and Add on the right
-            .child(
-                (div().flex().items_center().gap_2())
-                    .child(
-                        quiet("magic-preview", "Preview")
-                            .self_start()
-                            .aria_label("Preview this magic word")
-                            .debug_selector(|| "magic-preview".into())
-                            .on_click(click(this, |s, cx| {
-                                let Some(u) = &s.settings_ui else { return };
-                                let emoji = typed_emoji(u, cx);
-                                if emoji.is_empty() {
-                                    s.notice = Some("Pick an emoji first.".into());
-                                    return cx.notify();
-                                }
-                                let (style, sound) = (MAGIC_STYLES[u.magic_style].0, MAGIC_SOUNDS[u.magic_sound].0);
-                                s.preview_magic(&json!({ "style": style, "emoji": emoji, "sound": sound }), cx);
-                            })),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        quiet("magic-cancel", "Cancel")
-                            .self_start()
-                            .on_click(click(this, |s, cx| {
-                                if let Some(u) = &mut s.settings_ui {
-                                    (u.magic_adding, u.magic_was) = (false, None);
-                                    u.magic_word.update(cx, |t, cx| t.set_text("", cx));
-                                    u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        quiet("magic-add", if editing { "Save" } else { "Add" })
-                            .aria_label(if editing { "Save magic word" } else { "Add magic word" })
-                            .self_start()
-                            .on_click(click(this, |s, cx| {
-                                let Some(u) = &s.settings_ui else { return };
-                                let word = u
-                                    .magic_word
-                                    .read(cx)
-                                    .text()
-                                    .split_whitespace()
-                                    .collect::<Vec<_>>()
-                                    .join(" ")
-                                    .to_lowercase();
-                                let emoji = typed_emoji(u, cx);
-                                if word.chars().count() < 2 {
-                                    s.notice = Some("A magic word is 2–40 letters, numbers and spaces.".into());
-                                    return;
-                                }
-                                if emoji.is_empty() || emoji.len() > 3 {
-                                    s.notice = Some("Pick one to three emoji, with spaces between them.".into());
-                                    return;
-                                }
-                                s.notice = None;
-                                let (style, sound) = (MAGIC_STYLES[u.magic_style].0, MAGIC_SOUNDS[u.magic_sound].0);
-                                s.admin(AdminReq::Magic(MagicChange {
-                                    op: MagicOp::Save,
-                                    id: None,
-                                    word: Some(word),
-                                    on: None,
-                                    was: u.magic_was.clone(),
-                                    style: Some(style.into()),
-                                    emoji: Some(emoji),
-                                    sound: Some(sound.into()),
-                                }));
-                                if let Some(u) = &mut s.settings_ui {
-                                    (u.magic_adding, u.magic_was) = (false, None);
-                                    u.magic_word.update(cx, |t, cx| t.set_text("", cx));
-                                    u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
-                                }
-                            })),
-                    ),
-            );
         let mut built = div().flex().flex_col().child(heading("Built in"));
         for (i, (id, words)) in MAGIC_DEFS.iter().enumerate() {
             let on = !m.off.iter().any(|o| o == id);
@@ -678,6 +594,7 @@ impl Shell {
             let label = shown.join(", ");
             let marker = json!({ "id": id });
             let play = tile(("magic-play", i), magic_icon(id), &label, marker, this)
+                .when(!on, |d| d.opacity(0.55))
                 .debug_selector(move || format!("magic-play-{i}"));
             let id = (*id).to_owned();
             built = built.child(magic_row().child(play).child(div().flex_1().min_w(px(0.)).child(switch(
@@ -694,21 +611,6 @@ impl Shell {
                 }),
             ))));
         }
-        let add = if ui.magic_adding || editing {
-            add.into_any_element()
-        } else {
-            quiet("magic-new", "+ Add magic word")
-                .self_start()
-                .mt(t::S_2)
-                .aria_label("Add magic word")
-                .on_click(click(this, |s, cx| {
-                    if let Some(u) = &mut s.settings_ui {
-                        u.magic_adding = true;
-                    }
-                    cx.notify();
-                }))
-                .into_any_element()
-        };
         card_bare()
             .child(tools)
             .child(mine)
@@ -769,20 +671,29 @@ pub(in crate::views) fn add_row(name: impl IntoElement, pick: impl IntoElement, 
         .child(add)
 }
 
-/// Today's `.set-emoji-pick`: an upload arrow and "Picture", or the chosen file's name.
+/// Today's `.set-emoji-pick`: an upload arrow and "Picture", or the chosen picture (a data URL) and its file's name.
 pub(in crate::views) fn picture_button(
     id: &'static str,
     label: &'static str,
-    chosen: Option<String>,
+    chosen: Option<&(String, String)>,
 ) -> crate::widgets::motion::Eased {
+    let thumb = chosen.and_then(|(url, _)| crate::views::people::pic_image(url));
+    let file = chosen.map_or_else(|| "Picture".to_owned(), |(_, f)| f.clone());
     quiet(id, "")
         .aria_label(label)
         .flex()
         .items_center()
         .gap(t::S_1)
         .max_w(gpui::relative(0.4))
-        .child(crate::widgets::icon("upload", 16., rgb(pal().on_accent)))
-        .child(div().truncate().child(chosen.unwrap_or_else(|| "Picture".into())))
+        .child(match thumb {
+            Some(i) => gpui::img(i)
+                .flex_none()
+                .size(t::u(20.))
+                .object_fit(gpui::ObjectFit::Contain)
+                .into_any_element(),
+            None => crate::widgets::icon("upload", 16., rgb(pal().on_accent)).into_any_element(),
+        })
+        .child(div().truncate().child(file))
 }
 
 /// Today's `.hint` under a section's list.
@@ -843,12 +754,6 @@ fn tile(
                 .child(crate::widgets::icon("play", 10., rgb(p.on_accent))),
         )
         .on_click(click(this, move |s, cx| s.preview_magic(&marker, cx)))
-}
-
-/// The emoji typed into the add form, apart at the spaces.
-fn typed_emoji(u: &SettingsUi, cx: &gpui::App) -> Vec<String> {
-    let text = u.magic_emoji.read(cx).text();
-    text.split_whitespace().map(str::to_owned).collect()
 }
 
 /// What a built-in word does, under its name (magic.ts `says`).

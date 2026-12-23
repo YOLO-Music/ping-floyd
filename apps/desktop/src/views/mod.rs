@@ -314,12 +314,16 @@ pub struct Shell {
     fading: Option<(String, gpui::Task<()>)>,
     /// The dialog up holds something typed: a click outside leaves it.
     modal_typed: bool,
+    /// Room settings' Add and Edit magic word dialog.
+    magic_editor: Option<settings::MagicEditor>,
     /// A line of the app's own at the foot of the open channel (today's `li.notice`), gone with the channel.
     chat_note: Option<gpui::SharedString>,
     /// The open dialog is one today closes on a click outside.
     modal_light: bool,
     /// The open dialog's line under its title; its body says so as it draws.
-    modal_sub: Option<&'static str>,
+    modal_sub: Option<gpui::SharedString>,
+    /// A title the body changed its mind about.
+    modal_title: Option<gpui::SharedString>,
     /// The dialog up asks for more than the usual width.
     modal_wide: Option<f32>,
     /// Who we rang last and until when their card says so.
@@ -411,7 +415,6 @@ pub struct Shell {
     invite: Option<pf_core::invite::Invite>,
     inviting: inviting::InviteUi,
     /// "+" in the rail: the join card over the room we are in.
-    adding: bool,
     /// The room we are leaving for, while it connects (the room view's "Connecting to …" pill).
     switching: Option<String>,
     /// A line that is not a problem, for the join screen and Settings (a room shows `notice`).
@@ -461,7 +464,6 @@ impl Shell {
         }
         if v.phase == Phase::Joined {
             self.switching = None;
-            self.adding = false;
             if !self.entered {
                 self.focus = Some(Focus::Message);
                 self.send_status(true); // a new join starts with none
@@ -508,7 +510,6 @@ impl Shell {
             self.entered = false;
             self.focus = Some(Focus::Join);
             self.switching = None;
-            self.adding = false;
         }
         self.room = v;
         self.space_sync(cx);

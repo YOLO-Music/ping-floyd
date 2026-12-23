@@ -54,7 +54,7 @@ impl Render for Shell {
         if in_room {
             self.phone_frame(window);
         }
-        let page = if in_room && !self.adding {
+        let page = if in_room {
             self.render_room(window, cx).into_any_element()
         } else {
             self.render_join(cx).into_any_element()
@@ -125,15 +125,11 @@ impl Render for Shell {
             .child(super::anim::cover(covered))
             .child(crate::widgets::title_bar::title_bar(bar, window))
             .child(div().flex_1().min_h(px(0.)).child(body));
-        let share = (in_room && !self.adding)
-            .then(|| self.render_share_dialogs(window, cx))
-            .flatten();
+        let share = in_room.then(|| self.render_share_dialogs(window, cx)).flatten();
         // over everything, as today's (its dialogs and pictures shown large included)
         let effects = self.render_effects(window, cx);
         // the person card dims everything, its ⋯ menu (an overlay) over it
-        let card = (in_room && !self.adding)
-            .then(|| self.render_people_overlays(window, cx))
-            .flatten();
+        let card = in_room.then(|| self.render_people_overlays(window, cx)).flatten();
         let (dx, dy) = self.notify_ui.fx.shaken();
         let root = Self::on_shortcut_actions(root, cx)
             .children(card)
@@ -142,7 +138,6 @@ impl Render for Shell {
             .child(super::anim::cover(false))
             .children(settings)
             .children(self.render_signin_hint(cx))
-            .children(self.render_whats_new(cx))
             .children(self.render_invited(cx))
             .child(self.announcer.element())
             .children(dialog)
