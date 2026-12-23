@@ -389,7 +389,11 @@ impl JamView {
                 me.update(cx, |s, _| s.ungroup(&id)).ok();
             })
         };
-        let items = vec![rename, MenuItem::sub("Color", colors), ungroup];
+        let items = vec![
+            rename.icon("pencil"),
+            MenuItem::sub("Color", colors).icon("palette"),
+            ungroup.icon("x"),
+        ];
         self.open_menu(format!("Group {}", g.name), at, items, w, cx);
     }
 

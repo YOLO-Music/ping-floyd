@@ -37,6 +37,11 @@ pub(super) struct Phone {
 }
 
 impl Phone {
+    /// Our own channel picked again (or a LIVE pill): the Voice tab.
+    pub(super) fn show_call(&mut self) {
+        (self.tab, self.drawer) = (Tab::Voice, false);
+    }
+
     pub(super) fn drawer_open(&self) -> bool {
         self.drawer
     }
@@ -299,7 +304,7 @@ impl Shell {
     fn voice_bar(&mut self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let channel = self.me_in_voice()?;
         let screen = crate::views::call_model::call_screen(&self.people, &self.voice_ui.feed)?;
-        let dock = crate::views::call_view::call_dock(&screen, &Self::on_action(cx));
+        let dock = crate::views::call_view::call_dock(&screen, true, &Self::on_action(cx));
         Some(
             div()
                 .flex()
@@ -316,14 +321,14 @@ impl Shell {
 
     /// The header's ⋯: the tools a computer shows in a row, as today's sheet from the bottom.
     fn tools_sheet(&mut self, focus: &gpui::FocusHandle, cx: &mut Context<Self>) -> AnyElement {
-        type Open = fn(&mut Shell, &mut Window, &mut Context<Shell>);
+        type Open = fn(&mut Shell, &gpui::ClickEvent, &mut Window, &mut Context<Shell>);
         let p = pal();
         let level = self.level_name();
         let tools: [(&'static str, &'static str, Open); 4] = [
-            ("pin", "Pinned messages", Self::pins_dialog),
-            ("at-sign", "Mentions", Self::inbox_dialog),
-            ("bookmark", "Saved messages", Self::saved_dialog),
-            ("bell", "Notifications", Self::bell_dialog),
+            ("pin", "Pinned messages", |s, _, w, cx| s.pins_dialog(w, cx)),
+            ("at-sign", "Mentions", |s, _, w, cx| s.inbox_dialog(w, cx)),
+            ("bookmark", "Saved messages", |s, _, w, cx| s.saved_dialog(w, cx)),
+            ("bell", "Notifications", Self::bell_menu),
         ];
         let rows = tools.into_iter().map(|(glyph, label, open)| {
             focus_ring(div().id(label))
@@ -342,9 +347,9 @@ impl Shell {
                 .child(icon(glyph, 18., rgb(p.muted)))
                 .child(div().flex_1().child(label))
                 .children((glyph == "bell").then(|| div().text_size(t::FS_SM).text_color(rgb(p.muted)).child(level)))
-                .on_click(cx.listener(move |s, _, w, cx| {
+                .on_click(cx.listener(move |s, e, w, cx| {
                     s.phone.sheet = None;
-                    open(s, w, cx);
+                    open(s, e, w, cx);
                     cx.notify();
                 }))
         });

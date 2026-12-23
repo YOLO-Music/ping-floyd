@@ -185,6 +185,7 @@ impl Shell {
             .track_focus(&self.song_ui.focus)
             .flex()
             .flex_col()
+            .gap(gpui::rems(2. / 16.))
             .on_key_down(cx.listener(Self::song_key));
         let mut list = Vec::new();
         let open = self.open_song_shown(cx);
@@ -194,14 +195,15 @@ impl Shell {
             // the focus stays on the tree: the cursor's row is what a screen reader is told of
             let (id, row) = (song.id.clone(), *row);
             let picked = matches!(row, Row::Song(_)) && open.as_ref() == Some(&song.id);
-            let tracks = self
-                .jam_vm
-                .borrow()
-                .songs
-                .iter()
-                .find(|s| s.id == id)
-                .map_or(0, |s| s.tracks);
+            let about =
+                (self.jam_vm.borrow().songs.iter().find(|s| s.id == id)).map(|s| (s.tracks, s.bpm, s.by.clone()));
+            let (tracks, bpm, by) = about.unwrap_or_default();
+            let about = (matches!(row, Row::Song(_))).then(|| {
+                let s = if tracks == 1 { "" } else { "s" };
+                format!("{bpm} BPM · {tracks} track{s} · by {by}")
+            });
             let el = (Self::song_row(row, song, tracks, cx))
+                .when_some(about, |d, t| d.tooltip(crate::widgets::tooltip::tip(t)))
                 .when(picked, |d| d.bg(rgb(pal().row)))
                 .on_click(cx.listener(move |s, _, w, cx| s.press_song_row(&id, row, w, cx)))
                 .aria_selected(cursor == at)
@@ -213,7 +215,7 @@ impl Shell {
                 let channel = format!("jam:{}", song.id);
                 let on = Self::on_action(cx);
                 for c in super::call_model::voice_list(&[channel], &self.people, self.view_feed()) {
-                    let people = voice_people(&c, &on).into_iter();
+                    let people = voice_people(&c, &self.live_rows(), &on).into_iter();
                     list.push(div().pl(gpui::rems(1.)).children(people).into_any_element());
                 }
             }
@@ -262,7 +264,9 @@ impl Shell {
             .py(gpui::rems(6. / 16.))
             .rounded(gpui::rems(6. / 16.))
             .cursor_pointer()
-            .text_color(rgb(if bright || song.here && kind == "song-voice" {
+            .text_color(rgb(if bright {
+                p.hi_line
+            } else if song.here && kind == "song-voice" {
                 p.text
             } else {
                 p.muted
@@ -276,7 +280,7 @@ impl Shell {
                         .w(gpui::rems(4. / 16.))
                         .h(gpui::rems(8. / 16.))
                         .rounded_r(gpui::rems(4. / 16.))
-                        .bg(rgb(p.text)),
+                        .bg(rgb(p.hi_line)),
                 )
             });
         let name = |text: String| div().flex_1().min_w(px(0.)).truncate().child(text);
@@ -399,6 +403,7 @@ mod tests {
                 by: "Ada".into(),
                 changed: 0.0,
                 tracks: 0,
+                bpm: 120,
                 news: false,
                 recording: Vec::new(),
                 kept: false,

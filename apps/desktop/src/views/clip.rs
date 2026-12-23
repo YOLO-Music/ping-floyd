@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, ImageFrame, InteractiveElement, IntoElement, ParentElement, RenderImage,
-    Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, img,
-    prelude::FluentBuilder as _, px, rgb,
+    Role, SharedString, StatefulInteractiveElement, Styled, StyledImage as _, WeakEntity, Window, canvas, div, img,
+    prelude::FluentBuilder as _, rgb,
 };
 use pf_engine::{Kind, Sound};
 
@@ -18,6 +18,7 @@ use super::{PLAY_SECS, length};
 use crate::platform::clip::{ClipDecoder, Frame, clip_sound, open_clip};
 use crate::views::{Shell, pal};
 use crate::widgets::button::icon_btn;
+use crate::widgets::tokens::{self as t, u};
 use crate::widgets::{Slider, slider};
 
 /// Pictures are decoded to fit this on their long side (the card is at most 440 px wide, at 2× on Retina... less).
@@ -31,7 +32,8 @@ const DRIFT_MS: u64 = 150;
 /// The decoding thread says where it is at least this often.
 const STEP: Duration = Duration::from_millis(100);
 /// The card's picture at most this wide.
-const WIDE: f32 = 440.;
+/// The width inside a file's card, CSS px: 432 less its padding.
+const WIDE: f32 = 410.;
 
 enum Ctl {
     Play(bool),
@@ -502,11 +504,12 @@ pub(super) fn clip_view(
     cx: &mut App,
 ) -> AnyElement {
     let p = pal();
-    let (w, h) = c.image.as_ref().map_or((WIDE, WIDE * 9. / 16.), |image| {
+    // `.file-card > video`: the card's width, as tall as the video makes it up to 360 (bars at the sides past that)
+    let shape = c.image.as_ref().map_or(9. / 16., |image| {
         let size = crate::images::size_of(image);
-        let k = (WIDE / size.width.max(1.)).min(1.);
-        (size.width * k, size.height * k)
+        size.height / size.width.max(1.)
     });
+    let h = (WIDE * shape).min(360.);
     let seen = c.seen.clone();
     // marks the card seen while any of it is on screen (the chat's list draws only rows near the view)
     let mark = canvas(
@@ -522,13 +525,17 @@ pub(super) fn clip_view(
     .size_full();
     let picture = div()
         .relative()
-        .w(px(w))
-        .h(px(h))
-        .rounded(gpui::rems(8. / 16.))
+        .w_full()
+        .h(u(h))
+        .rounded(t::R_XS)
         .overflow_hidden()
         .bg(gpui::black())
         .when_some(c.image.clone(), |d, i| {
-            d.child(img(gpui::ImageSource::Render(i)).size_full())
+            d.child(
+                img(gpui::ImageSource::Render(i))
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Contain),
+            )
         })
         .child(mark);
     let t = this.clone();
@@ -576,7 +583,6 @@ pub(super) fn clip_view(
                 .flex()
                 .items_center()
                 .gap_2()
-                .max_w(px(w.max(240.)))
                 .child(seek_bar)
                 .child(
                     div()
@@ -596,6 +602,7 @@ pub(super) fn clip_view(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use gpui::px;
 
     /// Pictures 30 ms apart from the first field on, up to the second; the third is the stated length (all ms).
     struct Fake(u64, u64, u64);

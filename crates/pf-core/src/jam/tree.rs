@@ -144,6 +144,7 @@ mod tests {
             by: "Ada".into(),
             changed: 0.0,
             tracks: 0,
+            bpm: 120,
             news: false,
             recording: Vec::new(),
             kept: false,

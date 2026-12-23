@@ -9,8 +9,8 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler,
     FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString, StrikethroughStyle,
-    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, div, fill, hsla, point, prelude::*, px, relative,
-    rgb, size,
+    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, div, fill, point, prelude::*, px, relative, rgb,
+    size,
 };
 
 use crate::palette::pal;
@@ -611,18 +611,23 @@ fn styled(base: &TextRun, len: usize, marks: Marks, syntax: bool) -> TextRun {
     if on(Mark::Bold) || on(Mark::H1) || on(Mark::H2) || on(Mark::H3) {
         r.font.weight = FontWeight::BOLD;
     }
-    if on(Mark::Italic) || on(Mark::Quote) {
+    if on(Mark::Italic) {
         r.font.style = FontStyle::Italic;
+    }
+    // today's `.rich-mirror`: its colours are of the text's own
+    let tint = |a| Hsla::from(rgb(pal().text)).opacity(a);
+    if on(Mark::Quote) {
+        r.color = rgb(pal().text_2).into();
     }
     if on(Mark::Code) || on(Mark::Block) {
         r.font.family = MONO.into();
-        r.background_color = Some(rgb(pal().row).into());
+        r.background_color = Some(tint(0.13));
     }
     if on(Mark::Link) {
-        r.color = rgb(pal().accent).into();
+        r.color = rgb(pal().link).into();
     }
     if on(Mark::Spoiler) {
-        r.background_color = Some(hsla(0., 0., 0., 0.45));
+        r.background_color = Some(tint(0.22));
     }
     if on(Mark::Underline) {
         r.underline = Some(UnderlineStyle {
@@ -637,8 +642,10 @@ fn styled(base: &TextRun, len: usize, marks: Marks, syntax: bool) -> TextRun {
             color: None,
         });
     }
+    // the marks show, dimmed; a list's in the accent
     if syntax {
-        r.color = Hsla { a: 0.45, ..r.color };
+        let list = on(Mark::Ul) || on(Mark::Ol);
+        r.color = rgb(if list { pal().accent_text } else { pal().text_2 }).into();
     }
     r
 }
@@ -793,7 +800,7 @@ impl Editor {
         TextRun {
             len: self.placeholder.len(),
             font,
-            color: rgb(pal().muted).into(),
+            color: rgb(pal().muted_2).into(),
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -844,8 +851,8 @@ impl Editor {
         let caret = self.point_for(self.cursor_offset()).unwrap_or_default();
         if focused && sel.is_empty() {
             window.paint_quad(fill(
-                Bounds::new(bounds.origin + caret, size(px(2.), lh)),
-                rgb(pal().accent),
+                Bounds::new(bounds.origin + caret, size(window.rem_size() / 16., lh)),
+                rgb(pal().text),
             ));
         }
         if std::mem::take(&mut self.reveal) {
@@ -870,7 +877,7 @@ impl Editor {
 }
 
 impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let area = div()
             .id(ElementId::NamedChild(
                 std::sync::Arc::new("editor".into()),
@@ -934,7 +941,7 @@ impl Render for Editor {
             )
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .max_h(gpui::rems(220. / 16.))
+            .max_h(window.viewport_size().height * 0.4)
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             // today's `#chat-input`

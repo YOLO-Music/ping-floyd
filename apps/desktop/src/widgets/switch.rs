@@ -139,7 +139,7 @@ pub fn titled(id: &'static str, name: &'static str, help: &'static str) -> gpui:
 /// The info button itself: `help` on hover and as its description.
 pub fn info(id: &'static str, help: &'static str) -> impl IntoElement {
     let p = pal();
-    focus_ring(div().id(id))
+    focus_ring(div().id(id).rounded_full())
         .role(Role::Note)
         .aria_label("About this")
         .aria_description(help)

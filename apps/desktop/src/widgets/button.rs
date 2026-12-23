@@ -230,7 +230,13 @@ pub fn icon_btn(
     };
     let lit = pressed == Some(true) && warn.is_none();
     let color = warn.unwrap_or(if lit { p.text } else { p.muted });
-    let mut b = face_btn(id, label, lit).child(icon(name, 20., rgb(color)));
+    // a ghost's icon brightens under the pointer, as its text would
+    let text = p.text;
+    let mut i = icon(name, 20., rgb(color));
+    if color == p.muted {
+        i = i.group_hover("icon-btn", move |s| s.text_color(rgb(text)));
+    }
+    let mut b = face_btn(id, label, lit).group("icon-btn").child(i);
     if let Some(on) = pressed {
         b = b.aria_toggled(on.into());
     }

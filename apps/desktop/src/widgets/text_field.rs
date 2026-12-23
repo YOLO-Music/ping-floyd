@@ -77,6 +77,7 @@ pub struct TextInput {
     on_submit: Option<OnSubmit>,
     secret: bool,
     tall: bool,
+    compact: bool,
     search: bool,
     /// The focus ring touches the box.
     flush: bool,
@@ -104,6 +105,7 @@ impl TextInput {
             on_submit: None,
             secret: false,
             tall: false,
+            compact: false,
             search: false,
             flush: false,
             secure_watch: Vec::new(),
@@ -138,6 +140,13 @@ impl TextInput {
     #[must_use]
     pub fn tall(mut self) -> Self {
         self.tall = true;
+        self
+    }
+
+    /// Today's `.rich-link input`: a little lower.
+    #[must_use]
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
@@ -854,7 +863,8 @@ impl Render for TextInput {
                     .child(
                         div()
                             // rems: the text scales with the zoom, so must its box (#1194)
-                            .h(gpui::rems(if self.tall { 40. } else { 34. } / 16.))
+                            // today's `input`: 10 px around one line
+                            .h(gpui::rems(if self.compact { 37. } else { 41. } / 16.))
                             .rounded(gpui::rems(if self.tall { 8. } else { 4. } / 16.))
                             .w_full()
                             .px(gpui::rems(if self.tall { 10. } else { 8. } / 16.))

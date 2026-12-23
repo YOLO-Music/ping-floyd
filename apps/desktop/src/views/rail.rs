@@ -38,22 +38,18 @@ fn pill(key: usize, v: f32) -> impl IntoElement {
     })
 }
 
-/// A rail icon per room: its first letter, upper case, and a number from the second room that starts with it
-/// ("W", "W2").
+/// Today's `railLabel`: the first letters of the address's first two words that aren't numbers, upper case, then
+/// its trailing number's last two digits.
 #[must_use]
 pub fn rail_icons(rooms: &[String]) -> Vec<String> {
-    let mut seen: Vec<(char, usize)> = Vec::new();
+    let sep = |c: char| matches!(c, '-' | '.' | '_') || c.is_whitespace();
     rooms
         .iter()
         .map(|r| {
-            let c = r.chars().next().map_or('?', |c| c.to_uppercase().next().unwrap_or(c));
-            if let Some((_, n)) = seen.iter_mut().find(|(k, _)| *k == c) {
-                *n += 1;
-                format!("{c}{n}")
-            } else {
-                seen.push((c, 1));
-                c.to_string()
-            }
+            let words = r.split(sep).filter(|w| w.chars().any(|c| !c.is_ascii_digit()));
+            let letters: String = words.take(2).filter_map(|w| w.chars().next()).collect();
+            let digits = r.len() - r.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            letters.to_uppercase() + &r[r.len() - digits.min(2)..]
         })
         .collect()
 }
@@ -288,10 +284,10 @@ impl Shell {
         let current = self.current.as_deref().is_some_and(|c| room_id(c) == room_id(room));
         let mut items = Vec::new();
         if self.lite_live(room) {
-            items.push(MenuItem::new("Mark as read", act(Self::lite_mark_read)));
+            items.push(MenuItem::new("Mark as read", act(Self::lite_mark_read)).icon("check-check"));
         }
         if current {
-            items.push(MenuItem::new(
+            let read = MenuItem::new(
                 "Mark as read",
                 act(|s, _, cx| {
                     // today's markRoomRead: the channels, the song chats and the conversations
@@ -300,28 +296,39 @@ impl Shell {
                     }
                     cx.notify();
                 }),
-            ));
+            );
+            items.push(read.icon("check-check"));
         }
         let url = crate::rooms::room_url(&self.server, room).0;
         items.extend(self.room_notify_items(&url, cx));
+        items.push(MenuItem::separator());
+        if current && self.am_admin() {
+            let open = act(|s, _, cx| s.open_settings(Section::Channels, cx));
+            items.push(MenuItem::new("Room settings", open).icon("settings"));
+        }
         if is_room(room) {
-            items.push(MenuItem::new("Copy invite link", act(Self::copy_invite)));
+            items.push(MenuItem::new("Copy invite", act(Self::copy_invite)).icon("user-plus"));
         }
+        items.push(MenuItem::separator());
         if current {
-            items.push(MenuItem::new("Leave room", act(|s, _, cx| s.leave_room(cx))));
+            let leave = MenuItem::new("Leave room", act(|s, _, cx| s.leave_room(cx)));
+            items.push(leave.icon("log-out").danger());
         }
-        let mut forget = MenuItem::new("Forget room", act(Self::forget_room));
-        forget.danger = true;
-        items.push(forget);
+        items.push(
+            MenuItem::new("Forget room", act(Self::forget_room))
+                .icon("trash-2")
+                .danger(),
+        );
         self.open_menu(room.to_string(), at, items, window, cx);
     }
 
     #[allow(clippy::too_many_lines)] // one icon per room, its pill and badge
     pub(super) fn render_rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
-        let rooms: Vec<String> = self.saved.rooms.iter().map(|r| r.address.clone()).collect();
-        let titles: Vec<String> = rooms.iter().map(|r| self.saved.title(r)).collect();
-        let icons = rail_icons(&titles);
+        // by address, not newest first like the join screen: the rail would reshuffle on every switch
+        let mut rooms: Vec<String> = self.saved.rooms.iter().map(|r| r.address.clone()).collect();
+        rooms.sort_by_key(|r| r.to_lowercase());
+        let icons = rail_icons(&rooms);
         let titles: Vec<String> = rooms.iter().map(|r| self.saved.title_at(r)).collect();
         let here = self.current.as_deref().map(room_id);
         // Aubergine's rail is dark in a light theme
@@ -352,9 +359,15 @@ impl Shell {
             let color = pf_core::people::color_of(&room_id(addr));
             let (unread, mentions) = if current { (false, 0) } else { self.lite_pill(addr) };
             let call = self.call_in(addr);
+            let url = crate::rooms::room_url(&self.server, addr).0;
+            let muted = (self.notify_ui.core)
+                .muted(&url, None, super::people::now_ms())
+                .is_some();
             let label = super::voice_room::with_call(
                 call,
-                if current {
+                if muted {
+                    format!("{title} (muted)")
+                } else if current {
                     format!("{title}, this room")
                 } else if mentions > 0 {
                     format!("{title}, {mentions} mentions")
@@ -379,7 +392,7 @@ impl Shell {
                     .id(("rail-room", i))
                     .role(Role::Button)
                     .aria_label(label)
-                    .tooltip(crate::widgets::tooltip::tip(title))
+                    .tooltip(crate::widgets::tooltip::tip(format!("{title} (right-click for more)")))
                     .focusable()
                     .tab_stop(true)
                     .cursor_pointer()
@@ -391,7 +404,15 @@ impl Shell {
                     .bg(rgb(color))
                     .text_color(rgb(pf_core::people::ink_on(color)))
                     .font_weight(gpui::FontWeight::BOLD)
-                    .child(room_face(face.as_deref(), icon, round))
+                    .child(
+                        div()
+                            .size_full()
+                            .flex()
+                            .justify_center()
+                            .items_center()
+                            .when(muted, |d| d.opacity(0.45))
+                            .child(room_face(face.as_deref(), icon, round)),
+                    )
                     .on_hover(move |over, _, cx| {
                         t0.update(cx, |s, cx| s.rail_hover(i, *over, cx)).ok();
                     })
@@ -618,10 +639,12 @@ mod tests {
     }
 
     #[test]
-    fn icons_are_letters_and_the_second_w_is_w2() {
+    fn a_rooms_letters_are_its_words_and_number() {
         let r = |v: &[&str]| rail_icons(&v.iter().map(ToString::to_string).collect::<Vec<_>>());
-        assert_eq!(r(&["warehouse", "jam", "w2", "wxyz"]), ["W", "J", "W2", "W3"]);
-        assert_eq!(r(&["10.0.0.2"]), ["1"]);
+        assert_eq!(
+            r(&["warehouse", "the-band", "w2", "room 123", "10.0.0.2"]),
+            ["W", "TB", "W2", "R23", "2"]
+        );
     }
 
     #[test]

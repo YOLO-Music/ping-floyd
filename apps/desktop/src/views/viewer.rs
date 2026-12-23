@@ -5,7 +5,7 @@
 use gpui::{
     AnyElement, App, ClipboardItem, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Role, ScrollEvent, Size,
-    StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div, img, point, px, rgb, rgba,
+    StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div, point, px, rgb, rgba,
 };
 
 use std::time::Duration;
@@ -286,7 +286,7 @@ fn shown(image: std::sync::Arc<gpui::RenderImage>, at: Point<f32>, size: Size<f3
         .top(px(at.y))
         .w(px(size.width))
         .h(px(size.height))
-        .child(img(gpui::ImageSource::Render(image)).size_full())
+        .child(super::anim::picture(image, gpui::ObjectFit::Fill, crate::widgets::tokens::u(0.)).size_full())
         .on_mouse_down(MouseButton::Right, move |_, _, cx| {
             if link.starts_with("https://") {
                 open_link(&link, cx);
@@ -365,7 +365,7 @@ fn bar(link: &str) -> impl IntoElement {
 /// Today's `.viewer-x`: a round × on a dark chip, top right.
 fn close_x(this: &WeakEntity<Rich>) -> impl IntoElement {
     let t = this.clone();
-    focus_ring(div().id("viewer-close"))
+    focus_ring(div().id("viewer-close").rounded_full())
         .role(Role::Button)
         .aria_label("Close")
         .focusable()
@@ -380,6 +380,7 @@ fn close_x(this: &WeakEntity<Rich>) -> impl IntoElement {
         .justify_center()
         .bg(rgba(0x0000_0080))
         .cursor_pointer()
+        .hover(|s| s.bg(rgba(pal().chip)))
         .child(crate::widgets::icon("x", 20., rgb(0x00ff_ffff)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())

@@ -5,8 +5,7 @@ use std::io::Cursor;
 use base64::Engine as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _, ObjectFit,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, WeakEntity,
-    div, img, rgb,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, div, rgb,
 };
 use image::AnimationDecoder as _;
 use pf_core::chat::{Sticker, sticker_of};
@@ -46,10 +45,9 @@ impl Rich {
             return None;
         };
         Some(
-            img(gpui::ImageSource::Render(image.clone()))
+            super::anim::picture(image.clone(), ObjectFit::Contain, u(0.))
                 .w(u(size))
                 .h(u(size))
-                .object_fit(ObjectFit::Contain)
                 .into_any_element(),
         )
     }

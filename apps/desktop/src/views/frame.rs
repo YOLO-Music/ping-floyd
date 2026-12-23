@@ -9,6 +9,7 @@ use pf_core::Command;
 use super::{Shell, pal};
 use crate::palette::{AMBER, RED};
 use crate::settings_nav::Section;
+use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::face_btn;
 pub(super) use crate::widgets::button::icon_btn;
 use crate::widgets::motion::{Eased, T_2};
@@ -28,6 +29,25 @@ pub(super) fn heading(text: &'static str) -> gpui::Div {
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(pal().muted))
         .child(text.to_uppercase())
+}
+
+/// Today's `.head-add`: a section heading's +, at its right edge.
+fn head_add(
+    id: &'static str,
+    label: &'static str,
+    on: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Div {
+    let muted = rgb(pal().muted);
+    div().flex().flex_1().justify_end().child(
+        face_btn(id, label, false)
+            .tooltip(crate::widgets::tooltip::tip(label))
+            .size(t::u(22.))
+            .my(t::u(-4.))
+            .mr(t::u(-4.))
+            .rounded(t::R_XS)
+            .on_click(on)
+            .child(icon("plus", 16., muted)),
+    )
 }
 
 /// A sidebar row (today's `.channel`): padding 6 8, radius 6, the raised wash easing in under the pointer.
@@ -148,13 +168,17 @@ impl Shell {
         let channel_list = self.render_channels(cx);
         let voice_list = self.render_voice_list(cx);
         let jams = self.render_jams(window, cx);
+        let add = self.am_admin().then(|| {
+            let typed = cx.listener(|s, _, w, cx| s.type_command("/newchannel ", w, cx));
+            head_add("add-channel", "New channel", typed)
+        });
         let scroll = div()
             .id("sidebar-scroll")
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
             .px_2()
-            .child(heading("Text channels"))
+            .child(heading("Text channels").children(add))
             .child(channel_list)
             .child(voice_list)
             .child(jams);
@@ -200,7 +224,7 @@ impl Shell {
             (false, m, _) => format!("Jam room, {m} mentioning you"),
         };
         let jam_picked = jam_on && self.open_song_shown(cx).is_none();
-        let jam_row = crate::widgets::a11y::focus_ring(channel_row("jam-room", jam_picked))
+        let jam_row = focus_ring(channel_row("jam-room", jam_picked))
             .role(Role::Button)
             .aria_label(jam_name)
             .focusable()
@@ -263,18 +287,68 @@ impl Shell {
                         .child("Experimental"),
                 )
             } else {
-                heading("Jams").child(icon("flask-conical", 14., rgb(AMBER)))
+                let new = cx.listener(|s, _, _, cx| s.new_song(cx));
+                heading("Jams")
+                    .child(icon("flask-conical", 14., rgb(AMBER)))
+                    .child(head_add("add-jam", "New song", new))
             })
             .child(jam_row)
-            .children(no_songs.then(|| {
-                div()
-                    .px(t::S_2)
-                    .py(t::u(6.))
-                    .text_size(t::FS_MD)
-                    .text_color(rgb(p.muted))
-                    .child("No songs yet.")
-            }))
+            .children(no_songs.then(|| Self::no_songs(cx)))
             .children(songs)
+    }
+
+    /// Today's `.jam-empty`: the heading's + is easy to miss.
+    fn no_songs(cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal();
+        let new = focus_ring(div().id("jam-empty-new"))
+            .role(Role::Button)
+            .aria_label("Start a new song")
+            .tooltip(crate::widgets::tooltip::tip("Start a new song"))
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(t::S_1)
+            .px(t::S_2)
+            .py(t::S_1)
+            .rounded(t::R_SM)
+            .text_size(t::FS_SM)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .hover_ease(|s| s.bg(rgb(pal().raised)).text_color(rgb(pal().text)))
+            .on_click(cx.listener(|s, _, _, cx| s.new_song(cx)))
+            .child(icon("plus", 14., rgb(p.muted)))
+            .child("New song");
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(t::S_2)
+            .min_h(t::u(32.))
+            .pl(t::S_4)
+            .pr(t::S_2)
+            .text_size(t::FS_MD)
+            .text_color(rgb(p.muted))
+            .child("No songs yet.")
+            .child(new)
+    }
+
+    /// Today's + on Jams: a new song, at 120 BPM.
+    fn new_song(&mut self, cx: &mut Context<Self>) {
+        self.send_command(Command::Jam(pf_core::jam::state::JamCmd::New {
+            name: Some("New song".into()),
+            bpm: Some(120.),
+            beats: None,
+        }));
+        cx.notify();
+    }
+
+    /// Today's `typeCommand`: the chat, with the command typed in the message box.
+    fn type_command(&mut self, text: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.show_channel(self.channel, cx);
+        self.message.update(cx, |e, cx| e.set_text(text, cx));
+        self.focus = Some(super::Focus::Message);
+        window.refresh();
     }
 
     /// Under the sidebar (above the phone's tabs): the voice panel while in voice, and your row.

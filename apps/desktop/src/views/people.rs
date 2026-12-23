@@ -403,7 +403,12 @@ pub(crate) fn byline(
                 .left(gpui::rems(-56. / 16.))
                 .top(gpui::rems(top / 16.)),
         )
-        .child(styled_name(name, who.and_then(|p| p.profile.as_ref())).font_weight(gpui::FontWeight::SEMIBOLD));
+        .child(
+            styled_name(name, who.and_then(|p| p.profile.as_ref()))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                // `strong[role=button]:hover`: only a name that opens a card
+                .when(who.is_some(), |d| d.hover(gpui::Styled::underline)),
+        );
     // someone still here opens their card, by mouse or keyboard; a name from history is just a name
     let Some(id) = who.map(|p| p.id.clone()) else { return by };
     focus_ring(
@@ -414,7 +419,13 @@ pub(crate) fn byline(
     )
     .cursor_pointer()
     .on_click(move |_, w, cx| {
-        this.update(cx, |s, cx| s.open_person(&id, w, cx)).ok();
+        this.update(cx, |s, cx| {
+            // a drag that started on the name selects it
+            if !s.chat_fx.select.dragged() {
+                s.open_person(&id, w, cx);
+            }
+        })
+        .ok();
     })
 }
 
@@ -626,7 +637,7 @@ impl Shell {
             .on_click(open)
             .on_mouse_down(MouseButton::Right, move |e, w, cx| {
                 let (id, pos) = (id2.clone(), e.position);
-                t2.update(cx, |s, cx| s.person_menu(&id, pos, w, cx)).ok();
+                t2.update(cx, |s, cx| s.person_menu(&id, false, pos, w, cx)).ok();
             })
             .on_key_down({
                 let (id, t) = (p.id.clone(), cx.weak_entity());
@@ -635,7 +646,7 @@ impl Shell {
                         let pos = w.mouse_position();
                         t.update(cx, |s, cx| {
                             s.menu_by_key = true;
-                            s.person_menu(&id, pos, w, cx);
+                            s.person_menu(&id, false, pos, w, cx);
                         })
                         .ok();
                     }
@@ -744,20 +755,18 @@ impl Shell {
             Some(&my.status.text),
             self.people_ui.daw.filter(|_| my.status.show_daw),
         );
-        let line = if line.is_empty()
-            && shown == Shown::Online
-            && let Some(c) = &self.room.call.voice
-        {
-            format!("In {}", people::voice_title(c)) // today's #me-status
-        } else if line.is_empty() && shown != Shown::Online {
-            shown.label().to_string()
-        } else {
-            line
-        };
+        // today's paintMe: your status line, then the voice channel you're in
+        let voice = (self.room.call.voice.as_deref()).map(|c| format!("In {}", people::voice_title(c)));
+        let line: Vec<String> = [Some(line).filter(|l| !l.is_empty()), voice]
+            .into_iter()
+            .flatten()
+            .collect();
+        let line = line.join(" · ");
         let t = cx.weak_entity();
         let pic = focus_ring(
             div()
                 .id("me-pic")
+                .rounded_full()
                 .role(Role::Button)
                 .aria_label("Your status")
                 .aria_description(shown.label())
@@ -786,6 +795,14 @@ impl Shell {
             focus_ring(
                 div()
                     .id("me-name")
+                    // today's `.me-name`: padded, washed under the pointer
+                    .self_start()
+                    .max_w_full()
+                    .px(t::S_1)
+                    .py(t::u(2.))
+                    .rounded(t::R_SM)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(gpui::rgba(pal().wash_1)))
                     .role(Role::Button)
                     .aria_label(format!("{name}: change your name"))
                     .focusable()

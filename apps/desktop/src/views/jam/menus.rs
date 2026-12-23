@@ -17,7 +17,7 @@ pub(super) fn paste_item(me: &gpui::WeakEntity<JamView>, cx: &App) -> MenuItem {
 
 impl JamView {
     /// Opens a menu of `items` at `at` (a click's position), closing any other; focus goes back when it closes.
-    pub(super) fn open_menu(
+    pub(in crate::views) fn open_menu(
         &mut self,
         label: impl Into<SharedString>,
         at: Point<Pixels>,
@@ -116,33 +116,42 @@ impl JamView {
         let note = me.clone();
         let mut items = vec![
             MenuItem::new("Split at the playhead", act(|s, cx| s.with_song(split_ops, cx)))
-                .hint(keymap::hint(cx, Do::Split)),
+                .hint(keymap::hint(cx, Do::Split))
+                .icon("scissors"),
             MenuItem::new(
                 "Join with the next part",
                 act(|s, cx| s.with_song(|s, sel, _| join_ops(s, sel), cx)),
-            ),
-            MenuItem::new("Copy", act(Self::copy)).hint(keymap::hint(cx, Do::Copy)),
-            paste_item(&me, cx),
+            )
+            .icon("link"),
+            MenuItem::new("Copy", act(Self::copy))
+                .hint(keymap::hint(cx, Do::Copy))
+                .icon("copy"),
+            paste_item(&me, cx).icon("file"),
             match here {
                 Some(mode) => MenuItem::new("Add note here", move |w, cx| {
                     note.update(cx, |s, cx| s.compose_note(mode.clone(), w, cx)).ok();
-                }),
+                })
+                .icon("pin"),
                 None => MenuItem::new("Add note", move |w, cx| {
                     note.update(cx, |s, cx| s.compose_note(notes::Mode::New, w, cx)).ok();
                 })
-                .hint(keymap::hint(cx, Do::Note)),
+                .hint(keymap::hint(cx, Do::Note))
+                .icon("pin"),
             },
             MenuItem::new(
                 "Gain back to 0 dB",
                 act(|s, cx| s.with_song(|s, sel, _| gain_ops(s, sel, None), cx)),
-            ),
+            )
+            .icon("volume-2"),
+            MenuItem::separator(),
             MenuItem::new("Delete…", act(Self::delete))
                 .hint(keymap::hint(cx, Do::Delete))
+                .icon("trash-2")
                 .danger(),
         ];
         let mut to = self.track_subs(cx);
         to.extend(self.upload_dry_item(cx));
-        items.splice(items.len() - 1..items.len() - 1, to);
+        items.splice(items.len() - 2..items.len() - 2, to);
         items
     }
 
@@ -185,15 +194,14 @@ impl JamView {
             })
             .hint(key)
         };
-        let mut items: Vec<MenuItem> = [
+        let mut items = self.track_items(t, at, cx);
+        // Next's one menu has today's grip's moves too
+        let moves = [
             (i > 0).then(|| mv("Move up", "↑", false)),
             (i + 1 < n).then(|| mv("Move down", "↓", true)),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        ];
+        items.extend(moves.into_iter().flatten());
         items.extend(self.group_items(i, cx));
-        items.extend(self.track_items(t, cx));
         self.open_menu("Track", at, items, window, cx);
     }
 }

@@ -62,6 +62,7 @@ pub(super) fn input(vm: &MixerVm, s: &StripVm) -> Option<Content> {
             name: r.name,
             picked: r.picked,
             disabled: None,
+            icon: Some("mic"),
         }
     });
     if s.unplugged {
@@ -150,6 +151,7 @@ pub(crate) fn output(vm: &MixerVm) -> Content {
         note: r.note,
         picked: r.picked,
         disabled: None,
+        icon: Some("headphones"),
     });
     let on = vm.output_devices.iter().find(|d| d.picked);
     let heading = (sections.iter())
