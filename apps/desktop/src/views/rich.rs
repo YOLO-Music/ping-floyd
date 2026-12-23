@@ -20,6 +20,7 @@ use pf_proto::MsgId;
 use tokio::sync::mpsc;
 
 use super::Shell;
+use super::chat::select::{At, Part, seg};
 use super::viewer::Viewer;
 use crate::images::{Images, Load, size_of};
 use crate::palette::pal;
@@ -42,6 +43,8 @@ const MONO: &str = "Consolas";
 /// What a message body needs besides the message: the chat (link previews, room emoji, quoted messages) and who an
 /// `@` can name.
 pub(crate) struct BodyCtx<'a> {
+    /// Where its text can be selected: what draws it.
+    pub at: Option<At>,
     pub chat: &'a ChatVm,
     pub names: Names<'a>,
 }
@@ -169,6 +172,11 @@ pub(crate) fn message_body(m: &MessageVm, ctx: &BodyCtx<'_>, rich: &Entity<Rich>
 }
 
 impl Rich {
+    #[cfg(test)]
+    pub(super) fn any_revealed(&self) -> bool {
+        !self.revealed.is_empty()
+    }
+
     fn body(
         &mut self,
         m: &MessageVm,
@@ -199,13 +207,11 @@ impl Rich {
         }
         let only = media::only_links(&m.text);
         let back = pics.iter().any(|(_, s)| s.text_back());
-        // a file's card says its 📎 line and a poll's card its question (their own rows draw them)
-        let has_card = m.file.is_some() || m.poll.is_some() || (m.riff.is_some() && !m.edited);
         let mut col = div().flex().flex_col().min_w(px(0.));
-        if !has_card && (!only || back) {
+        if says_text(m, back) {
             let blocks = pf_core::chat::format(&m.text, ctx.names);
             let mut n = Counter::default();
-            col = col.children(blocks.iter().map(|b| self.block(b, &m.key, &mut n, ctx.chat, this, cx)));
+            col = col.children(blocks.iter().map(|b| self.block(b, &m.key, &mut n, ctx, this, cx)));
         }
         if pics.iter().any(|(_, s)| !matches!(s, Shown::Gone)) {
             col = col.child(self.pictures(&pics, only, &m.key, this));
@@ -221,12 +227,12 @@ impl Rich {
         b: &Block,
         key: &str,
         n: &mut Counter,
-        chat: &ChatVm,
+        ctx: &BodyCtx<'_>,
         this: &WeakEntity<Self>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match b {
-            Block::Para(spans) => self.text(spans, key, n, chat, this, cx),
+            Block::Para(spans) => self.text(spans, key, n, ctx, this, cx),
             Block::Heading(level, spans) => {
                 // 1.5, 1.25 and 1.1 em
                 let size = match level {
@@ -240,11 +246,11 @@ impl Rich {
                     .text_size(u(size))
                     .line_height(u(size * 1.3))
                     .font_weight(FontWeight::BOLD)
-                    .child(self.text(spans, key, n, chat, this, cx))
+                    .child(self.text(spans, key, n, ctx, this, cx))
                     .into_any_element()
             }
             Block::Quote(inner) => {
-                let rows: Vec<AnyElement> = inner.iter().map(|b| self.block(b, key, n, chat, this, cx)).collect();
+                let rows: Vec<AnyElement> = inner.iter().map(|b| self.block(b, key, n, ctx, this, cx)).collect();
                 div()
                     .my(u(2.))
                     .flex()
@@ -272,13 +278,13 @@ impl Rich {
                                 div()
                                     .flex_1()
                                     .min_w(px(0.))
-                                    .child(self.text(item, key, n, chat, this, cx)),
+                                    .child(self.text(item, key, n, ctx, this, cx)),
                             ),
                     );
                 }
                 div().my(u(2.)).flex().flex_col().children(rows).into_any_element()
             }
-            Block::Code { lang, code } => self.code_block(lang, code, key, n, this),
+            Block::Code { lang, code } => self.code_block(lang, code, key, n, ctx.at.as_ref(), this),
         }
     }
 
@@ -289,25 +295,17 @@ impl Rich {
         spans: &[Span],
         key: &str,
         n: &mut Counter,
-        chat: &ChatVm,
+        ctx: &BodyCtx<'_>,
         this: &WeakEntity<Self>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut f = Flat::default();
+        let chat = ctx.chat;
+        let f = self.flat(spans, key, &mut n.spoilers, chat);
         let shown = |i: usize| self.revealed.contains(&(key.to_string(), i));
-        let env = Env {
-            shown: &shown,
-            chat,
-            emoji: &|k: &str| {
-                chat.emoji
-                    .iter()
-                    .any(|e| e.name == k && e.pic.starts_with("data:image/"))
-            },
-        };
-        flatten(spans, Look::default(), &mut f, &mut n.spoilers, &env);
+        let select = ctx.at.as_ref().map(|a| (a, n.next_seg()));
         let hidden: Vec<(Range<usize>, usize)> = f.spoilers.iter().filter(|(_, i)| !shown(*i)).cloned().collect();
         if f.emoji.is_empty() {
-            return Self::piece(f, hidden, key, n, this);
+            return Self::piece(f, hidden, key, n, select.map(|(a, s)| (a, s, 0)), this);
         }
         // the text between pictures, each piece its own text element
         let mut cuts: Vec<(usize, Option<String>)> = f.emoji.iter().map(|(at, k)| (*at, Some(k.clone()))).collect();
@@ -317,7 +315,7 @@ impl Rich {
             if at > from {
                 let part = f.slice(from..at);
                 let hid = shift(&hidden, from..at);
-                row.push(Self::piece(part, hid, key, n, this));
+                row.push(Self::piece(part, hid, key, n, select.map(|(a, s)| (a, s, from)), this));
             }
             if let Some(k) = emoji {
                 row.push(if k == VOICE_ICON {
@@ -334,12 +332,64 @@ impl Rich {
         div().flex().flex_wrap().items_center().children(row).into_any_element()
     }
 
+    /// A block's spans as one string: what's drawn, and what's copied.
+    fn flat(&self, spans: &[Span], key: &str, spoilers: &mut usize, chat: &ChatVm) -> Flat {
+        let mut f = Flat::default();
+        let shown = |i: usize| self.revealed.contains(&(key.to_string(), i));
+        let env = Env {
+            shown: &shown,
+            chat,
+            emoji: &|k: &str| {
+                chat.emoji
+                    .iter()
+                    .any(|e| e.name == k && e.pic.starts_with("data:image/"))
+            },
+        };
+        flatten(spans, Look::default(), &mut f, spoilers, &env);
+        f
+    }
+
+    /// The body's text as it's copied, its segments numbered as [`Self::body`] draws them.
+    pub(super) fn parts(&self, m: &MessageVm, ctx: &BodyCtx<'_>) -> Vec<Part> {
+        let mut out = Vec::new();
+        // shortcut: a link-only message whose pictures failed shows its link, but doesn't copy it
+        if says_text(m, false) && !(media::only_links(&m.text) && !media::pics_of(&m.text, None).is_empty()) {
+            let blocks = pf_core::chat::format(&m.text, ctx.names);
+            let mut n = Counter::default();
+            for b in &blocks {
+                self.block_parts(b, &m.key, &mut n, ctx.chat, &mut out);
+            }
+        }
+        out
+    }
+
+    fn block_parts(&self, b: &Block, key: &str, n: &mut Counter, chat: &ChatVm, out: &mut Vec<Part>) {
+        let mut text = |spans: &[Span], n: &mut Counter| {
+            let f = self.flat(spans, key, &mut n.spoilers, chat);
+            let mut p = Part::new(n.next_seg(), f.text);
+            // a room emoji copies as its name (the voice channel's icon as nothing)
+            p.extra = f.emoji.into_iter().filter(|(_, k)| k != VOICE_ICON).collect();
+            out.push(p);
+        };
+        match b {
+            Block::Para(spans) | Block::Heading(_, spans) => text(spans, n),
+            Block::List { items, .. } => items.iter().for_each(|i| text(i, n)),
+            Block::Quote(inner) => inner.iter().for_each(|b| self.block_parts(b, key, n, chat, out)),
+            Block::Code { lang, code } => {
+                out.push(Part::new(n.next_seg(), lang.to_lowercase()));
+                out.push(Part::new(n.next_seg(), code.clone()));
+            }
+        }
+    }
+
     /// One text element of flattened spans: its links and hidden spoilers are clickable.
     fn piece(
         f: Flat,
         hidden: Vec<(Range<usize>, usize)>,
         key: &str,
         n: &mut Counter,
+        // the selection's handle, its segment and where in it this piece starts
+        select: Option<(&At, u32, usize)>,
         this: &WeakEntity<Self>,
     ) -> AnyElement {
         let text_id = n.next_text();
@@ -358,9 +408,14 @@ impl Rich {
         let mut ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
         ranges.extend(hidden.iter().map(|(r, _)| r.clone()));
         let (this, key) = (this.clone(), key.to_string());
+        let sel = select.map(|(at, ..)| at.clone());
         let layout = styled.layout().clone();
         let text = InteractiveText::new(ElementId::NamedInteger(format!("md-{key}").into(), text_id), styled)
             .on_click(ranges, move |i, window, cx| {
+                // a drag that started on it selects, it doesn't open
+                if sel.as_ref().is_some_and(At::dragged) {
+                    return;
+                }
                 if let Some((_, to)) = links.get(i) {
                     let shell = this.upgrade().map(|r| r.read(cx).shell.clone());
                     follow(to, shell, window, cx);
@@ -373,6 +428,10 @@ impl Rich {
                 }
             })
             .into_any_element();
+        let text = match select {
+            Some((at, seg, base)) => at.mark(seg, base, layout.clone(), text),
+            None => text,
+        };
         if chips.is_empty() {
             return text;
         }
@@ -384,8 +443,17 @@ impl Rich {
         })
     }
 
-    fn code_block(&self, lang: &str, code: &str, key: &str, n: &mut Counter, this: &WeakEntity<Self>) -> AnyElement {
+    fn code_block(
+        &self,
+        lang: &str,
+        code: &str,
+        key: &str,
+        n: &mut Counter,
+        at: Option<&At>,
+        this: &WeakEntity<Self>,
+    ) -> AnyElement {
         let id = format!("{key}#{}", n.next_text());
+        let (lang_seg, code_seg) = (n.next_seg(), n.next_seg());
         let mut text = String::new();
         let mut runs = vec![];
         for (class, t) in highlight::tokens(code, Some(lang)) {
@@ -438,12 +506,15 @@ impl Rich {
             .overflow_x_scroll()
             .whitespace_nowrap()
             .text_size(t::FS_MD)
-            .line_height(gpui::relative(t::LH_READ))
-            .child(
-                StyledText::new(text)
-                    .with_highlights(runs)
-                    .with_font_family_overrides([(all, SharedString::new_static(MONO))]),
-            );
+            .line_height(gpui::relative(t::LH_READ));
+        let styled = StyledText::new(text)
+            .with_highlights(runs)
+            .with_font_family_overrides([(all, SharedString::new_static(MONO))]);
+        let layout = styled.layout().clone();
+        pre = pre.child(match at {
+            Some(at) => at.mark(code_seg, 0, layout, styled.into_any_element()),
+            None => styled.into_any_element(),
+        });
         // the wheel still scrolls the chat
         pre.style().restrict_scroll_to_axis = Some(true);
         div()
@@ -467,7 +538,7 @@ impl Rich {
                     .border_color(rgb(p.well))
                     .text_size(t::FS_XS)
                     .text_color(rgb(p.muted))
-                    .child(lang.to_lowercase())
+                    .child(super::chat::select::words(at, lang_seg, lang.to_lowercase()))
                     .child(copy),
             )
             .child(pre)
@@ -649,13 +720,27 @@ pub(crate) fn tabular() -> gpui::FontFeatures {
 struct Counter {
     texts: u64,
     spoilers: usize,
+    /// The next selectable segment, from [`seg::BODY`].
+    segs: u32,
 }
 
 impl Counter {
+    fn next_seg(&mut self) -> u32 {
+        self.segs += 1;
+        seg::BODY + self.segs - 1
+    }
+
     fn next_text(&mut self) -> u64 {
         self.texts += 1;
         self.texts
     }
+}
+
+/// Whether the message's words are drawn: a file's card says its 📎 line, a poll's its question, a riff's its own, and
+/// links that are all pictures (`back`: that failed) are just the pictures.
+fn says_text(m: &MessageVm, back: bool) -> bool {
+    let has_card = m.file.is_some() || m.poll.is_some() || (m.riff.is_some() && !m.edited);
+    !has_card && (!media::only_links(&m.text) || back)
 }
 
 /// A size `natural` scaled to fit the picture's box (never up), or a grid's cell (CSS px).

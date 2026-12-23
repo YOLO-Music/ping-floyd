@@ -2,6 +2,7 @@
 //! bylines grouped as today, each message's tools bar and menu (react, reply, forward, copy, pin, edit, delete),
 //! replies' quotes, polls, the jump pill and the New bar. Rows are a `gpui::list`: only the visible ones are built.
 mod row;
+pub(in crate::views) mod select;
 use row::render_row;
 pub(super) use row::{message_head, poll_card, rainbow};
 use std::collections::BTreeMap;
@@ -39,6 +40,8 @@ pub(super) struct ChatFx {
     flash: Option<(String, Instant)>,
     /// Your last reaction (message key, emoji), which pops as it comes back.
     popped: Option<(String, String, Instant)>,
+    /// The dragged selection.
+    pub(in crate::views) select: select::Sel,
 }
 
 /// Said within the last minute: it arrived, it isn't history (the server's clock and ours may differ a little).
@@ -73,6 +76,7 @@ struct RowCtx {
     arrived: Vec<String>,
     flash: Option<(String, Instant)>,
     popped: Option<(String, String)>,
+    select: select::Sel,
 }
 
 /// The list state for a channel's rows: bottom-aligned, following new messages while at the bottom.
@@ -190,6 +194,7 @@ impl Shell {
         self.selected_key = None;
         self.hovered = None;
         self.editing = None;
+        self.chat_fx.select.clear();
         self.reply = None;
         self.new_since = self
             .chat
@@ -538,6 +543,7 @@ impl Shell {
             popped: (self.chat_fx.popped.as_ref())
                 .filter(|(.., at)| motion::now(cx).duration_since(*at) < FLASH)
                 .map(|(k, e, _)| (k.clone(), e.clone())),
+            select: self.chat_fx.select.clone(),
         });
         let messages = list(self.list.clone(), move |i, w, cx| render_row(&ctx, i, w, cx))
             .size_full()
@@ -545,6 +551,13 @@ impl Shell {
             .pb(t::S_4)
             .when_some(self.chat_font(), gpui::Styled::font_family)
             .into_any_element();
+        let messages = crate::widgets::scroll_list("chat-bar", &self.list, messages);
+        let messages = (self.chat_fx.select).area(
+            self.chat.clone(),
+            self.channel,
+            self.list.clone(),
+            messages.into_any_element(),
+        );
         // `#messages { animation: pf-fade }` runs when the room shows; another channel just replaces the rows
         let messages = div()
             .id("list")
@@ -564,7 +577,7 @@ impl Shell {
                 .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| s.message_key(e, w, cx)))
                 .flex_1()
                 .min_h(px(0.))
-                .child(crate::widgets::scroll_list("chat-bar", &self.list, messages)),
+                .child(messages),
         );
         let typing = self.chat.channels.get(self.channel).map_or(&[][..], |c| &c.typing);
         if !typing.is_empty() {
@@ -710,9 +723,27 @@ impl Shell {
         )
     }
 
+    /// The selected text, as it's copied.
+    pub(super) fn selection(&self, cx: &App) -> Option<String> {
+        let msgs = self.open_messages();
+        let rich = self.compose.rich.read(cx);
+        let cont = |i| self.rows.iter().any(|r| *r == Row::Message { index: i, cont: true });
+        self.chat_fx.select.text(|i| {
+            msgs.get(i)
+                .map_or_else(Vec::new, |m| row::parts(m, cont(i), &self.chat, &self.people, rich))
+        })
+    }
+
     /// Keys on the message list: ↑ ↓ select, and the selected message's R, E, +, Delete.
     fn message_key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = e.keystroke.key.as_str();
+        if k == "c" && e.keystroke.modifiers.secondary(cx) && !e.keystroke.modifiers.alt {
+            if let Some(text) = self.selection(cx) {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                cx.stop_propagation();
+            }
+            return;
+        }
         let msgs = self.open_messages();
         if msgs.is_empty() || e.keystroke.modifiers.control || e.keystroke.modifiers.platform {
             return;

@@ -1,4 +1,5 @@
 //! One message's row in the channel: its head, body, poll and tools.
+use super::select::{At, Part, seg, words};
 use super::*;
 use crate::widgets::motion::{Ease, T_1, T_2};
 use crate::widgets::tokens::{self as t, u};
@@ -102,16 +103,27 @@ pub(super) fn render_row(ctx: &Rc<RowCtx>, i: usize, window: &mut Window, cx: &m
 }
 
 /// The line over a message: who, when, and whether it was edited or pinned. The song's chat draws it too.
-pub(in crate::views) fn message_head(by: impl IntoElement, m: &MessageVm) -> gpui::Div {
+pub(in crate::views) fn message_head(by: impl IntoElement, m: &MessageVm, at: Option<&At>) -> gpui::Div {
     let p = pal();
-    let small = |size, text: String| div().text_size(size).text_color(rgb(p.muted)).child(text);
+    let small = |size, seg, text: String| {
+        div()
+            .text_size(size)
+            .text_color(rgb(p.muted))
+            .child(words(at, seg, text))
+    };
+    let by = match at {
+        Some(at) => at.boxed(seg::NAME, m.name.len(), by),
+        None => by.into_any_element(),
+    };
     div()
         .flex()
         .items_baseline()
         .gap(t::S_2)
         .child(by)
-        .child(small(t::FS_SM, time::clock(&m.ts)).when(m.mentions_me, |d| d.text_color(rgb(p.text_2))))
-        .when(m.edited, |d| d.child(small(t::FS_XS, "(edited)".into()).ml(u(-2.))))
+        .child(small(t::FS_SM, seg::TIME, time::clock(&m.ts)).when(m.mentions_me, |d| d.text_color(rgb(p.text_2))))
+        .when(m.edited, |d| {
+            d.child(small(t::FS_XS, seg::EDITED, "(edited)".into()).ml(u(-2.)))
+        })
         .when(m.pinned, |d| d.child(crate::widgets::icon("pin", 13., rgb(p.muted))))
 }
 
@@ -134,7 +146,7 @@ pub(in crate::views) fn rainbow() -> gpui::Div {
 }
 
 /// The line over a reply: a hook, who was answered, and one line of what they said.
-fn reply_quote(key: &str, r: &pf_proto::Reply, this: WeakEntity<Shell>) -> impl IntoElement {
+fn reply_quote(key: &str, r: &pf_proto::Reply, at: At, this: WeakEntity<Shell>) -> impl IntoElement {
     let p = pal();
     let id = r.id.clone();
     div()
@@ -167,7 +179,7 @@ fn reply_quote(key: &str, r: &pf_proto::Reply, this: WeakEntity<Shell>) -> impl 
                 .mr(u(6.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(rgb(p.text))
-                .child(r.name.clone()),
+                .child(words(Some(&at), seg::REPLY, r.name.clone())),
         )
         .child(
             div()
@@ -176,11 +188,13 @@ fn reply_quote(key: &str, r: &pf_proto::Reply, this: WeakEntity<Shell>) -> impl 
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .child(r.text.replace('\n', " ")),
+                .child(words(Some(&at), seg::REPLY + 1, r.text.replace('\n', " "))),
         )
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
-            this.update(cx, |s, cx| s.jump_to(&id, cx)).ok();
+            if !at.dragged() {
+                this.update(cx, |s, cx| s.jump_to(&id, cx)).ok();
+            }
         })
 }
 
@@ -210,6 +224,12 @@ pub(super) fn message_row(
     let hovered = ctx.hovered.as_deref() == Some(&key);
     let recalled = ctx.recalled.as_deref() == Some(&key);
     let this = ctx.this.clone();
+    let ix = ctx
+        .chat
+        .channels
+        .get(ctx.channel)
+        .and_then(|c| c.messages.iter().position(|x| x.key == m.key));
+    let at = ctx.select.row(ix.unwrap_or(0), &key);
     // the mention's amber (8%, 12% under the pointer), else the hover band
     let bg = if m.mentions_me {
         Some(rgba(p.mention << 8 | if lit || hovered { 0x1f } else { 0x14 }))
@@ -276,13 +296,13 @@ pub(super) fn message_row(
             }
         });
     if let Some(r) = &m.reply {
-        row = row.child(reply_quote(&key, r, this.clone()));
+        row = row.child(reply_quote(&key, r, at.clone(), this.clone()));
     }
     if !cont {
         // the picture stays at the row's top, over the reply's line too
         let top = if m.reply.is_some() { 2. - 13. * t::LH - 2. } else { 2. };
         let by = crate::views::people::byline(&ctx.people.members, m.from.as_ref(), &m.name, &key, this.clone(), top);
-        row = row.child(message_head(by, m));
+        row = row.child(message_head(by, m, Some(&at)));
     } else if hovered || lit {
         // a message under the one before: its time in the gutter
         row = row.child(
@@ -307,13 +327,19 @@ pub(super) fn message_row(
                 .text_size(t::FS_SM)
                 .text_color(rgb(p.muted))
                 .child(crate::widgets::icon("forward", 14., rgb(p.muted)))
-                .child(format!("Forwarded from {} in #{}", f.name, f.channel)),
+                .child(words(
+                    Some(&at),
+                    seg::FWD,
+                    format!("Forwarded from {} in #{}", f.name, f.channel),
+                )),
         );
     }
     if ctx.editing.as_deref() == Some(&key) {
         row = row.child(
             div()
                 .mt(t::S_1)
+                // its own text is what a drag in it selects
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_action({
                     let t = this.clone();
                     move |_: &editor::Escape, _, cx| {
@@ -337,17 +363,23 @@ pub(super) fn message_row(
         );
     } else {
         // a picture-only or card message has no text: its margin goes with it
-        row = row.child(div().when(!cont, |d| d.mt(u(2.))).child(body(ctx, m, cx)));
+        row = row.child(div().when(!cont, |d| d.mt(u(2.))).child(body(ctx, m, at.clone(), cx)));
     }
     if let Some(poll) = &m.poll {
         let t = this.clone();
         let send = move |c, cx: &mut App| {
             t.update(cx, |s, _| s.send_command(c)).ok();
         };
-        row = row.child(div().mt(t::S_1).child(poll_card(send, channel, m, poll)));
+        row = row.child(div().mt(t::S_1).child(poll_card(send, channel, m, poll, Some(&at))));
     }
     if let Some(r) = &m.riff {
-        row = row.child(crate::views::player::riff_card(r, &ctx.riff, &key, &this));
+        // a drag on a player seeks, it doesn't select
+        let card = crate::views::player::riff_card(r, &ctx.riff, &key, &this);
+        row = row.child(
+            div()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(card),
+        );
     }
     if let Some(f) = &m.file {
         row = row.child(crate::views::files::file_card(
@@ -494,16 +526,18 @@ fn reactions(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> gpui::Div {
     chips
 }
 
+/// The members' names and yours, for the mentions in a body.
+fn mention_names(people: &pf_core::PeopleVm) -> (Vec<&str>, &str) {
+    let names = people.members.iter().map(|p| p.name.as_str()).collect();
+    let me = people.members.iter().find(|p| p.is_me).map_or("", |p| p.name.as_str());
+    (names, me)
+}
+
 /// The message's markdown, pictures and card (rich.rs): dimmed while pending.
-pub(super) fn body(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> AnyElement {
-    let names: Vec<&str> = ctx.people.members.iter().map(|p| p.name.as_str()).collect();
-    let me = ctx
-        .people
-        .members
-        .iter()
-        .find(|p| p.is_me)
-        .map_or("", |p| p.name.as_str());
+pub(super) fn body(ctx: &RowCtx, m: &MessageVm, at: At, cx: &mut App) -> AnyElement {
+    let (names, me) = mention_names(&ctx.people);
     let bc = crate::views::rich::BodyCtx {
+        at: Some(at),
         chat: &ctx.chat,
         names: pf_core::chat::Names { me, members: &names },
     };
@@ -514,12 +548,71 @@ pub(super) fn body(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> AnyElement {
     b
 }
 
+/// A message as it's copied: what its row draws, in that order.
+pub(super) fn parts(
+    m: &MessageVm,
+    cont: bool,
+    chat: &ChatVm,
+    people: &pf_core::PeopleVm,
+    rich: &crate::views::rich::Rich,
+) -> Vec<Part> {
+    let (names, me) = mention_names(people);
+    let bc = crate::views::rich::BodyCtx {
+        at: None,
+        chat,
+        names: pf_core::chat::Names { me, members: &names },
+    };
+    let mut out = Vec::new();
+    if let Some(r) = &m.reply {
+        out.push(Part::new(seg::REPLY, r.name.clone()));
+        out.push(Part::new(seg::REPLY + 1, r.text.replace('\n', " ")).glued(""));
+    }
+    // today's copy runs the name and the time together
+    if !cont {
+        out.push(Part::new(seg::NAME, m.name.clone()));
+        out.push(Part::new(seg::TIME, time::clock(&m.ts)).glued(""));
+        if m.edited {
+            out.push(Part::new(seg::EDITED, "(edited)").glued(""));
+        }
+    }
+    if let Some(f) = &m.fwd {
+        out.push(Part::new(
+            seg::FWD,
+            format!("Forwarded from {} in #{}", f.name, f.channel),
+        ));
+    }
+    out.extend(rich.parts(m, &bc));
+    if let Some(p) = &m.poll {
+        out.push(Part::new(seg::POLL, p.question.clone()));
+        for (i, o) in (0..).zip(&p.options) {
+            out.push(Part::new(seg::POLL + 1 + 2 * i, o.text.clone()));
+            out.push(Part::new(seg::POLL + 2 + 2 * i, o.who.len().to_string()));
+        }
+        out.push(Part::new(seg::POLL_FOOT, poll_foot(p)));
+    }
+    for (i, r) in (0..).zip(&m.reactions) {
+        out.push(Part::new(seg::REACT + i, format!("{} {}", r.emoji, r.who.len())));
+    }
+    out
+}
+
+fn poll_foot(p: &PollVm) -> String {
+    let total: usize = p.options.iter().map(|o| o.who.len()).sum();
+    let foot = format!("{total} vote{}", if total == 1 { "" } else { "s" });
+    match &p.ends {
+        _ if p.closed => foot + " · closed",
+        Some(e) => format!("{foot} · closes {}", time::short(e)),
+        None => foot,
+    }
+}
+
 /// A poll and its votes; `send` takes the vote. The song's chat draws it too.
 pub(in crate::views) fn poll_card(
     send: impl Fn(Command, &mut App) + Clone + 'static,
     channel: &str,
     m: &MessageVm,
     p: &PollVm,
+    at: Option<&At>,
 ) -> AnyElement {
     let p_ = pal();
     let total: usize = p.options.iter().map(|o| o.who.len()).sum();
@@ -533,12 +626,11 @@ pub(in crate::views) fn poll_card(
         .bg(rgb(p_.raised))
         .flex()
         .flex_col()
-        .child(
-            div()
-                .mb(t::S_1)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(p.question.clone()),
-        );
+        .child(div().mb(t::S_1).font_weight(gpui::FontWeight::SEMIBOLD).child(words(
+            at,
+            seg::POLL,
+            p.question.clone(),
+        )));
     for (i, o) in p.options.iter().enumerate() {
         let n = o.who.len();
         let pct = if total == 0 { 0. } else { n as f32 / total as f32 };
@@ -580,8 +672,12 @@ pub(in crate::views) fn poll_card(
                     .flex()
                     .justify_between()
                     .gap(t::S_2)
-                    .child(div().min_w(px(0.)).child(o.text.clone()))
-                    .child(n.to_string()),
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .child(words(at, seg::POLL + 1 + 2 * i32_, o.text.clone())),
+                    )
+                    .child(words(at, seg::POLL + 2 + 2 * i32_, n.to_string())),
             )
             .hover_ease(move |s| {
                 if p.closed || mine {
@@ -591,8 +687,13 @@ pub(in crate::views) fn poll_card(
                 }
             });
         if !p.closed {
+            let at = at.cloned();
             opt = opt.cursor_pointer().on_click(move |_, _, cx| {
                 cx.stop_propagation();
+                // a drag across it selects, it doesn't vote
+                if at.as_ref().is_some_and(At::dragged) {
+                    return;
+                }
                 if let Some(id) = id.clone() {
                     let vote = Command::Vote {
                         channel: channel.clone(),
@@ -605,18 +706,12 @@ pub(in crate::views) fn poll_card(
         }
         card = card.child(opt);
     }
-    let mut foot = format!("{total} vote{}", if total == 1 { "" } else { "s" });
-    if p.closed {
-        foot.push_str(" · closed");
-    } else if let Some(e) = &p.ends {
-        foot = format!("{foot} · closes {}", time::short(e));
-    }
     card.child(
         div()
             .mt(u(6.))
             .text_size(t::FS_SM)
             .text_color(rgb(p_.muted))
-            .child(foot),
+            .child(words(at, seg::POLL_FOOT, poll_foot(p))),
     )
     .into_any_element()
 }

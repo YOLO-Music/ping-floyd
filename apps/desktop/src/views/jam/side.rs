@@ -356,6 +356,7 @@ impl JamView {
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(m.name.clone()),
                 m,
+                None,
             ));
         if let Some(r) = &m.reply {
             row = row.child(
@@ -377,7 +378,7 @@ impl JamView {
                 let send = move |c, _: &mut gpui::App| {
                     let _ = commands.send(c);
                 };
-                row = row.child(div().text_size(u(13.)).child(poll_card(send, &channel, m, p)));
+                row = row.child(div().text_size(u(13.)).child(poll_card(send, &channel, m, p, None)));
             }
             None => row = row.child(div().text_size(u(13.)).child(text)),
         }

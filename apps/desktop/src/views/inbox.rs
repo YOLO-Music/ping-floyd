@@ -621,6 +621,7 @@ impl Shell {
         // the words as a channel's message has them: markdown, links, a GIF's picture
         let names = [name];
         let bc = super::rich::BodyCtx {
+            at: None,
             chat: &self.chat,
             names: pf_core::chat::Names {
                 me: "",
