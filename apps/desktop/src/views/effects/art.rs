@@ -295,7 +295,7 @@ fn base(art: &Art, px: u32, window: &mut Window, cx: &mut App) -> Option<Base> {
         Art::Rays(step) => square(rays(f32::from(*step) * 1.5)),
         Art::Flame => square(flame(px as f32)),
         Art::Paci => square(paci(cx)?),
-        Art::GlassShadow => square(glass_shadow()),
+        Art::GlassShadow(level) => square(glass_shadow(*level)),
     }
 }
 
@@ -382,17 +382,31 @@ fn flame(side: f32) -> RgbaImage {
     })
 }
 
-/// The glass's shadow (`drop-shadow(0 6px 16px)`): its outline in the 150 by 250 box, blurred.
-fn glass_shadow() -> RgbaImage {
-    paint(150, 250, |x, y| {
-        // the sides lean in from (22,22)-(32,190) and (98,22)-(88,190), at 1.25x
-        let lean = (y - 27.5) / 210.0 * 12.5;
-        let a = inside(x - 27.5 - lean, 8.0)
-            * inside(122.5 - lean - x, 8.0)
-            * inside(y - 27.5, 8.0)
-            * inside(237.5 - y, 8.0);
+/// The glass's shadow (`drop-shadow(0 6px 16px)`, whose blur is a sigma) at a quarter size with 49 px around it: what
+/// is solid casts it (the outline, the straw and the milk, `level` twentieths full), the clear glass hardly.
+fn glass_shadow(level: u8) -> RgbaImage {
+    let top = 186.0 - 134.0 * f32::from(level) / 20.0;
+    let all = paint(62, 87, |x, y| {
+        // in the template's 120 by 200 drawing
+        let (x, y) = ((x * 4.0 - 49.0) / 1.25, (y * 4.0 - 49.0) / 1.25);
+        let side = (y - 22.0) / 168.0 * 10.0;
+        let edge = (x - 22.0 - side).min(98.0 - side - x).min(y - 22.0).min(190.0 - y);
+        let straw = if y > 44.0 {
+            (y < 178.0).then_some(x - 78.0 + (y - 44.0) * 0.03)
+        } else {
+            (78.0..116.0).contains(&x).then_some(y - 44.0 + (x - 78.0).sqrt() * 5.8)
+        };
+        let solid = edge.abs() < 2.0 || (edge > 0.0 && y > top) || straw.is_some_and(|d| d.abs() < 3.5);
+        let a = if solid {
+            1.0
+        } else if edge > 0.0 {
+            0.09
+        } else {
+            0.0
+        };
         ([0.0; 3], 0.35 * a)
-    })
+    });
+    image::imageops::blur(&all, 4.0)
 }
 
 /// `svg` drawn `w` by `h` (GPUI draws SVGs at twice their size, to be smooth).

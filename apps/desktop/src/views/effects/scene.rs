@@ -112,7 +112,8 @@ pub(super) enum Art {
     Rays(u8),
     Flame,
     Paci,
-    GlassShadow,
+    /// The milk's level, in twentieths.
+    GlassShadow(u8),
 }
 
 /// What to draw, in order. Colours are `0xRRGGBBAA`.

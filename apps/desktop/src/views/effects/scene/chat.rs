@@ -125,24 +125,26 @@ pub(super) fn glass(still: bool, t: f32, v: &View, out: &mut Vec<Draw>) {
     }
     let mid = (v.w / 2.0, top + 125.0);
     let at = |x: f32, y: f32| turn((left + x * 1.25, top + y * 1.25 + ty), mid, rot);
-    // its shadow (drop-shadow 0 6px 16px)
-    let (sx, sy) = at(60.0, 106.0);
-    out.push(Draw::Art {
-        art: Art::GlassShadow,
-        x: sx,
-        y: sy + 6.0,
-        w: 150.0,
-        h: 250.0,
-        rot: 0.0,
-        mirror: false,
-        o,
-    });
     // the milk sinks to the bottom
     let drain = if still {
         1.0
     } else {
         kf(((t - 1.1) / 1.5).clamp(0.0, 1.0), EASE_IN, &[(0.0, 1.0), (1.0, 0.02)])
     };
+    // its shadow, turning with it
+    let (x, y) = at(60.0, 104.8);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0..=20
+    let level = (drain * 20.0).round() as u8;
+    out.push(Draw::Art {
+        art: Art::GlassShadow(level),
+        x,
+        y,
+        w: 248.0,
+        h: 348.0,
+        rot,
+        mirror: false,
+        o,
+    });
     let milk = |x: f32, y: f32| at(x, 186.0 + (y - 186.0) * drain);
     let poly = |pts: &[(f32, f32)], color: u32| Draw::Poly {
         pts: pts.iter().map(|p| milk(p.0, p.1)).collect(),
