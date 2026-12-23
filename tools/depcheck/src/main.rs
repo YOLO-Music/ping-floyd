@@ -89,6 +89,7 @@ const OWN_CONTROLS: &[(&str, usize)] = &[
     ("apps/desktop/src/mixer/slots.rs", 3),
     ("apps/desktop/src/mixer/song.rs", 2),
     ("apps/desktop/src/mixer/strip.rs", 2),
+    ("apps/desktop/src/views/board.rs", 5), // the tabs, a sound tile and its ×, a preview and Added
     ("apps/desktop/src/views/call_view/mod.rs", 5),
     ("apps/desktop/src/views/chat.rs", 4),
     ("apps/desktop/src/views/chat/row.rs", 5),
@@ -112,9 +113,9 @@ const OWN_CONTROLS: &[(&str, usize)] = &[
     ("apps/desktop/src/views/jam/track.rs", 2),
     ("apps/desktop/src/views/join.rs", 3),
     ("apps/desktop/src/views/notify/mod.rs", 2),
+    ("apps/desktop/src/views/own_dialogs.rs", 3), // a name colour, the font field, the picture button
     ("apps/desktop/src/views/people.rs", 5),
     ("apps/desktop/src/views/player.rs", 3),
-    ("apps/desktop/src/views/profile.rs", 2),
     ("apps/desktop/src/views/rail.rs", 2),
     ("apps/desktop/src/views/settings/app.rs", 2),
     ("apps/desktop/src/views/share.rs", 1),
