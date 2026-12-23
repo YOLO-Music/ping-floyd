@@ -165,8 +165,13 @@ pub(super) fn heading(title: &str) -> gpui::Div {
         .child(crate::widgets::lettering::spaced(title.to_uppercase(), t::LS_CAPS))
 }
 
-/// Today's `.set-section`: a card with its heading.
+/// Today's `.set-section`: a card with its heading (4 px above and below it: today's `.set-2p` heading padding).
 pub(super) fn card(title: &str) -> gpui::Div {
+    card_bare().child(heading(title).py(t::S_1))
+}
+
+/// [`card`] in a dialog, where today's heading has no padding.
+pub(super) fn dialog_card(title: &str) -> gpui::Div {
     card_bare().child(heading(title))
 }
 
@@ -210,7 +215,7 @@ fn titled_row(label: &str, help: &str, info: Option<gpui::AnyElement>, weight: g
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(if us { t::S_2 } else { t::S_1 })
                 .text_size(size)
                 .font_weight(weight)
                 .line_height(gpui::relative(lh))
@@ -219,7 +224,7 @@ fn titled_row(label: &str, help: &str, info: Option<gpui::AnyElement>, weight: g
         )
         .children((!help.is_empty()).then(|| {
             div()
-                .mt(t::u(2.))
+                .when(!us, |d| d.mt(t::u(2.)))
                 .text_size(t::FS_SM)
                 .line_height(gpui::relative(lh))
                 .text_color(rgb(quiet))
@@ -466,13 +471,19 @@ impl Shell {
             }
         }
         let listed = query.trim().is_empty().then(|| settings_nav::sections(admin));
-        for (group, sections) in listed.into_iter().flatten() {
+        for (i, (group, sections)) in listed.into_iter().flatten().enumerate() {
             let title = if group == settings_nav::Group::Room {
                 (self.current.as_deref()).map_or_else(|| group.label().into(), |a| self.saved.title(a))
             } else {
                 group.label().into()
             };
-            nav = nav.child(heading(&title).mt(t::S_4).mx(t::S_2).mb(t::S_1));
+            // the first one's 8 px are today's empty `.set-found`'s margin
+            nav = nav.child(
+                heading(&title)
+                    .mt(if i > 0 { t::S_4 } else { t::S_2 })
+                    .mx(t::S_2)
+                    .mb(t::S_1),
+            );
             for s in sections {
                 let mut item = nav_item(("section", s as usize), s.label(), s == section && !list_only);
                 if s == section {
@@ -480,7 +491,9 @@ impl Shell {
                 }
                 // today's Danger zone: apart, in red
                 let item = if s == Section::Danger {
-                    item.mt(t::S_3).text_color(rgb(p.error))
+                    // red until it's the shown one (today's `[aria-current]` wins)
+                    item.mt(t::S_3)
+                        .when(s != section || list_only, |d| d.text_color(rgb(p.error)))
                 } else {
                     item
                 };
@@ -497,20 +510,27 @@ impl Shell {
                 .mx(t::S_2)
                 .flex()
                 .flex_wrap()
-                .gap(t::S_2)
+                .gap(t::u(3.))
                 .text_size(t::FS_XS)
                 .text_color(rgb(p.muted))
-                .child(div().id("version").child(self.version_text()))
-                .child(link("whats-new-open", "What's new").on_click({
-                    let this = this.clone();
-                    move |_, w, cx| {
-                        this.update(cx, |s, cx| {
-                            s.leave_settings(w, cx);
-                            s.open_whats_new(w, cx);
-                        })
-                        .ok();
-                    }
-                }))
+                .child(div().id("version").child(format!(
+                    "Ping Floyd v{} ·",
+                    self.updater.version().as_deref().unwrap_or(env!("CARGO_PKG_VERSION"))
+                )))
+                .child(
+                    link("whats-new-open", "What's new")
+                        .font_weight(gpui::FontWeight::NORMAL)
+                        .on_click({
+                            let this = this.clone();
+                            move |_, w, cx| {
+                                this.update(cx, |s, cx| {
+                                    s.leave_settings(w, cx);
+                                    s.open_whats_new(w, cx);
+                                })
+                                .ok();
+                            }
+                        }),
+                )
                 .children(crate::platform::notices_file().map(|file| {
                     link("licenses-open", "Licenses").on_click(move |_, _, cx| crate::platform::open_file(&file, cx))
                 })),
@@ -593,8 +613,8 @@ impl Shell {
             .flex()
             .flex_none()
             .px(side_pad)
-            .pt(if narrow { t::S_4 } else { t::S_5 })
-            .pb(t::S_3)
+            .pt(t::u(if narrow { 10. } else { 14. })) // today's 20 px less the header row's -6
+            .pb(if section.admin_only() { t::u(36.) } else { t::S_4 }) // Room settings: today's empty status line
             .child(
                 div()
                     .w_full()
@@ -610,7 +630,7 @@ impl Shell {
                             .text_size(t::FS_XL)
                             .line_height(gpui::relative(t::LH_TIGHT))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(head),
+                            .child(crate::widgets::lettering::spaced(head, -0.01)),
                     )
                     .child(close),
             );
@@ -624,6 +644,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(t::S_3)
+            .pt(t::S_3) // today's first card's margin
             .children(section.admin_only().then(|| self.space.clone()))
             .child(body);
         if let Some(n) = &self.info {
@@ -645,14 +666,14 @@ impl Shell {
                 if narrow {
                     d.flex_1().min_h(px(0.)).px(t::S_4).pb(t::S_4)
                 } else {
-                    d.flex_basis(px(0.))
-                        .flex_grow(1.)
-                        .min_w(t::u(254.))
+                    // today's grid column: minmax(244px, 1fr) of 1 : 2.4, its padding inside it
+                    d.flex_none()
+                        .flex_basis(gpui::relative(1. / 3.4))
+                        .min_w(t::u(244.))
                         .items_end()
                         .pt(t::S_6)
                         .pl(t::S_2)
-                        // room for the scrollbar, so it covers neither the highlight nor the search box
-                        .pr(t::u(18.))
+                        .pr(t::S_2)
                         .pb(t::S_5)
                         .bg(rgb(p.panel))
                 }
@@ -673,7 +694,7 @@ impl Shell {
         let scrolled_page = crate::widgets::scroll("settings-bar", pane).on(&page_scroll);
         // two panes, or one column: the header over the list, or over the page
         let (side, main) = match (narrow, paged) {
-            (false, _) => (Some(side), main.flex_grow(2.4).flex_basis(px(0.)).child(scrolled_page)),
+            (false, _) => (Some(side), main.flex_1().child(scrolled_page)),
             (true, true) => (None, main.flex_1().child(scrolled_page)),
             (true, false) => (None, main.flex_1().child(side)),
         };

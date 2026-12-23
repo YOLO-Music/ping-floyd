@@ -31,7 +31,8 @@ impl Shell {
 
     pub(super) fn who_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
         let server = self.keeps_access();
-        let open = card("Who can join").child(switch(
+        let open = card("Who can join").child(switch_as(
+            Look::Plain,
             "open-room",
             "Anyone can join without a password",
             // today's words: a room on the server, or one you host

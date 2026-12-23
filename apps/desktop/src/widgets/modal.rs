@@ -118,7 +118,7 @@ pub fn modal(
                                 .text_size(t::FS_XL)
                                 .line_height(gpui::relative(t::LH_TIGHT))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(title),
+                                .child(crate::widgets::lettering::spaced(title, -0.01)),
                         )
                         // today's `.dialog-sub`
                         .children(sub.map(|s| {

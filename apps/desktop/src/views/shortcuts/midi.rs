@@ -58,11 +58,7 @@ impl Shell {
     }
 
     /// The MIDI pedal's section: the input, and Learn for Mute and push-to-talk.
-    pub(super) fn midi_rows(
-        &mut self,
-        body: gpui::Stateful<gpui::Div>,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn midi_rows(&mut self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         let picker = self.hot.midi_picker.get_or_insert_with(|| {
             let t = cx.weak_entity();
             cx.new(|cx| {
@@ -93,15 +89,15 @@ impl Shell {
                 .ok();
             })
             .child(picker);
-        let mut body = body
-            .child(heading("MIDI pedal (works with the app in the background)"))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(div().w(gpui::rems(160. / 16.)).child("Input"))
-                    .child(pick),
-            );
+        let mut body = body.child(
+            div()
+                .min_h(t::u(36.))
+                .flex()
+                .items_center()
+                .gap(t::u(6.))
+                .child(div().w(t::u(120.)).child("Input"))
+                .child(pick),
+        );
         for (action, label) in PEDAL {
             let id = self.keys.midi.get(action).map(String::as_str);
             let text = if id.is_some() { midi_text(id) } else { "Learn".into() };

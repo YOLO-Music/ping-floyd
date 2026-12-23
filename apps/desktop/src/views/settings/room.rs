@@ -118,7 +118,7 @@ impl Shell {
                 .items_center()
                 .gap(t::u(6.))
                 .child(format!("{name}{}", if me { " (you)" } else { "" }))
-                .children(is_admin.then(|| crate::widgets::icon("crown", 14., rgb(pal().muted))));
+                .children(is_admin.then(|| crate::widgets::icon("crown", 14., rgb(crate::palette::AMBER))));
             let a_id = id.clone();
             let op = if is_admin && me {
                 ghost(("admin", i), "Remove admin")
@@ -333,7 +333,7 @@ impl Shell {
                 }
             }));
         card("Room emoji")
-            .child(rows)
+            .children((!list.is_empty()).then_some(rows))
             .child(add_row(div().children(name_in), pick, add))
             .child(set_hint(
                 "Anyone here can use them as :name: in messages and reactions. Up to 50; each is made small (64 px).",
@@ -468,8 +468,7 @@ impl Shell {
                     );
                 })
                 .ok();
-            })
-            .danger(),
+            }),
         ];
         self.open_menu(label, at, items, window, cx);
     }
@@ -495,6 +494,8 @@ impl Shell {
         let all_on = m.off.is_empty() && m.custom.iter().all(|c| c.on);
         let all_off = m.off.len() == MAGIC_DEFS.len() && m.custom.iter().all(|c| !c.on);
         let tools = div()
+            .py(t::u(2.5))
+            .mb(t::S_1)
             .flex()
             .items_center()
             .gap_2()
@@ -529,7 +530,9 @@ impl Shell {
                         }),
                     )),
             );
-        let mut mine = div().flex().flex_col().child(heading("This room's"));
+        // today's `.mw-group-h`
+        let group = |name: &str| heading(name).mt(t::u(6.)).mb(t::u(3.5));
+        let mut mine = div().flex().flex_col().child(group("This room’s"));
         for (i, c) in m.custom.iter().enumerate() {
             let (word, on) = (c.word.clone(), c.on);
             let w1 = word.clone();
@@ -537,8 +540,10 @@ impl Shell {
             let (this2, c2) = (this.clone(), c.clone());
             mine = mine.child(
                 magic_row()
+                    .relative()
                     .child(
-                        tile(("magic-play-mine", i), &c.emoji.join(""), &word, marker, this)
+                        // today's `.mw-tile` is a grid: two or three emoji stack
+                        tile(("magic-play-mine", i), &c.emoji.join("\n"), &word, marker, this)
                             .when(!on, |d| d.opacity(0.55))
                             .debug_selector(move || format!("magic-play-mine-{i}")),
                     )
@@ -555,13 +560,24 @@ impl Shell {
                             }));
                         }),
                     )))
+                    // today's ⋯ sits before the switch; over the row, so its click doesn't toggle it
                     .child(
-                        crate::widgets::button::icon_btn(("magic-more", i), "ellipsis", "More", None)
-                            .aria_label(format!("More for {word}"))
-                            .on_click(move |e, w, cx| {
-                                let at = e.position();
-                                this2.update(cx, |s, cx| s.magic_menu(c2.clone(), at, w, cx)).ok();
-                            }),
+                        div()
+                            .absolute()
+                            .right(t::u(38.))
+                            .top_0()
+                            .bottom_0()
+                            .flex()
+                            .items_center()
+                            .child(
+                                crate::widgets::button::icon_btn(("magic-more", i), "ellipsis", "More", None)
+                                    .occlude()
+                                    .aria_label(format!("More for {word}"))
+                                    .on_click(move |e, w, cx| {
+                                        let at = e.position();
+                                        this2.update(cx, |s, cx| s.magic_menu(c2.clone(), at, w, cx)).ok();
+                                    }),
+                            ),
                     ),
             );
         }
@@ -583,7 +599,7 @@ impl Shell {
                 t1.update(cx, |s, cx| s.edit_magic(None, w, cx)).ok();
             })
         };
-        let mut built = div().flex().flex_col().child(heading("Built in"));
+        let mut built = div().flex().flex_col().mt(t::S_3 - t::S_2).child(group("Built in"));
         for (i, (id, words)) in MAGIC_DEFS.iter().enumerate() {
             let on = !m.off.iter().any(|o| o == id);
             let shown: Vec<&str> = words
@@ -612,6 +628,7 @@ impl Shell {
             ))));
         }
         card_bare()
+            .gap_0()
             .child(tools)
             .child(mine)
             .child(add)
@@ -707,7 +724,7 @@ fn magic_row() -> gpui::Div {
         .flex()
         .gap(t::S_3)
         .items_center()
-        .py(t::u(2.))
+        .min_h(t::u(53.)) // today's 40 px tile, 6 px around it, and the hairline
         .border_t_1()
         .border_color(rgba(pal().line))
 }
@@ -737,6 +754,9 @@ fn tile(
         .rounded(t::R_MD)
         .bg(rgb(p.deep))
         .text_size(t::FS_2XL)
+        .line_height(gpui::relative(1.))
+        .text_center()
+        .flex_col()
         .hover_ease(move |s| s.bg(rgb(p.row)))
         .child(icon.to_owned())
         .child(
