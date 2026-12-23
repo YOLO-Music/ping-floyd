@@ -104,6 +104,42 @@ pub(in crate::views) fn preview_of(bytes: &[u8]) -> Option<(String, u32, u32)> {
     None
 }
 
+/// A file on its way to the room: its card, with how far it is in the status line.
+pub(super) fn uploading(id: &str, name: &str, size: &str, pct: Option<u8>) -> gpui::Stateful<gpui::Div> {
+    let p = pal();
+    let status = pct.map_or_else(|| "Uploading".to_string(), |n| format!("Uploading {n}%"));
+    let meta = div()
+        .min_w(gpui::px(0.))
+        .flex_1()
+        .text_size(t::FS_SM)
+        .text_color(rgb(p.muted))
+        .child(
+            div()
+                .truncate()
+                .text_size(t::FS_BASE)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(p.text))
+                .child(name.to_owned()),
+        )
+        .child(format!("{size} · {status}"));
+    div()
+        .id(SharedString::from(format!("upload-{id}")))
+        .role(Role::Status)
+        .aria_label(SharedString::from(format!("{status}: {name}")))
+        .flex()
+        .items_center()
+        .gap(t::S_3)
+        .max_w(u(432.))
+        .mb(t::S_2)
+        .py(u(10.))
+        .px(t::S_3)
+        .rounded(t::R_MD)
+        .shadow(t::elev_1())
+        .bg(rgb(p.panel))
+        .child(crate::widgets::icon("file", 30., rgb(p.muted)))
+        .child(meta)
+}
+
 /// A file's card under its message (files.ts `fileCard`): its icon, name and size, a status line, and Download on
 /// others' (friends fetch it from you). A picture with a preview: the preview is the attachment and this its caption,
 /// without the icon. Names come from other people: text only.

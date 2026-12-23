@@ -815,7 +815,7 @@ mod window_tests {
                 s.people = Rc::new(bob_in("a"));
                 s.open_dm(&MemberId(2), cx);
                 s.open_picker(None, window, cx);
-                s.pick_emoji("🎸", window, cx);
+                s.pick_emoji("🎸", None, window, cx);
                 assert_eq!(s.people_ui.dm_box.read(cx).text(), "🎸");
                 assert_eq!(s.message.read(cx).text(), "");
             })

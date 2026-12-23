@@ -28,6 +28,16 @@ pub(crate) fn clock(ts: &Ms) -> String {
     zoned(ts).map_or_else(String::new, |z| z.strftime("%-I:%M %p").to_string())
 }
 
+/// A search hit's "Dec 23, 9:28 PM"; with `year`, a pin's "Dec 23, 2026, 9:28 PM".
+pub(crate) fn dated(ts: &Ms, year: bool) -> String {
+    let form = if year {
+        "%b %-d, %Y, %-I:%M %p"
+    } else {
+        "%b %-d, %-I:%M %p"
+    };
+    zoned(ts).map_or_else(String::new, |z| z.strftime(form).to_string())
+}
+
 /// A date line.
 pub(crate) fn long_date(ts: &Ms) -> String {
     zoned(ts).map_or_else(String::new, |z| z.strftime("%B %-d, %Y").to_string())
@@ -53,6 +63,7 @@ mod tests {
         assert!(clock(&t).ends_with('M'), "{}", clock(&t));
         assert!(!clock(&t).starts_with('0'));
         assert!(long_date(&t).contains("2025"));
+        assert!(dated(&t, true).contains("2025") && !dated(&t, false).contains("2025"));
         assert!(full(&t).contains(" at "));
         assert!(offset_ms().abs() <= 14 * 3_600_000);
     }

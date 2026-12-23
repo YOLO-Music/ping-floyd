@@ -25,7 +25,13 @@ impl Element for EditorElement {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         let ed = self.editor.read(cx);
-        let (text, runs) = (ed.content.clone(), ed.runs(window));
+        // an empty box is as tall as its placeholder, which wraps in a narrow one
+        let (text, runs) = if ed.content.is_empty() {
+            let run = ed.placeholder_run(window.text_style().font());
+            (ed.placeholder.to_string(), vec![run])
+        } else {
+            (ed.content.clone(), ed.runs(window))
+        };
         let mut style = gpui::Style::default();
         style.size.width = relative(1.).into();
         // read here: the measure closure runs outside the box's text style (its height came out 4 px too tall)
