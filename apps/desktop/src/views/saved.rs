@@ -295,6 +295,8 @@ impl Shell {
             s.open_menu("Remind me", e.position(), items, w, cx);
         }));
         let remove = crate::widgets::button::icon_btn(("saved-x", i), "x", "Remove from Saved", None)
+            // a ghost button's height with its padding, as today's
+            .h(t::u(36.))
             .debug_selector(|| "saved-x".into())
             .on_click(cx.listener(move |s, _, _, cx| {
                 if i < s.saved_msgs.len() {
@@ -312,6 +314,8 @@ impl Shell {
             .child(remind)
             .child(
                 div()
+                    // `.saved-ctl` wraps under the picker, its own 8px apart
+                    .mt(t::S_1)
                     .flex()
                     .items_center()
                     .gap(t::S_2)

@@ -79,6 +79,23 @@ struct RowCtx {
     select: select::Sel,
 }
 
+/// Today's `.messages li.notice`: the last line in the chat, 6px under the last message.
+fn chat_note(note: gpui::SharedString) -> impl IntoElement {
+    div()
+        .id("chat-note")
+        .role(Role::Status)
+        .aria_label(note.clone())
+        .mx(t::S_4)
+        .mt(t::u(6.))
+        .py(t::u(2.))
+        .pl(t::u(10.))
+        .border_l_2()
+        .border_color(gpui::rgba(pal().line_2))
+        .text_color(rgb(pal().muted))
+        .text_size(t::FS_MD)
+        .child(note)
+}
+
 /// The list state for a channel's rows: bottom-aligned, following new messages while at the bottom.
 pub(super) fn new_list() -> ListState {
     let l = ListState::new(0, ListAlignment::Top, px(400.));
@@ -576,8 +593,12 @@ impl Shell {
         let room = crate::widgets::gutter(cx);
         let more = |l: &gpui::ListState| l.max_offset_for_scrollbar().y > px(0.);
         let (over, list_state, this) = (more(&self.list), self.list.clone(), cx.weak_entity());
+        let (note, count) = (self.chat_note.clone(), self.rows.len());
         let messages = list(self.list.clone(), move |i, w, cx| {
-            let row = render_row(&ctx, i, w, cx);
+            let mut row = render_row(&ctx, i, w, cx);
+            if let Some(note) = note.clone().filter(|_| i + 1 == count) {
+                row = div().child(row).child(chat_note(note)).into_any_element();
+            }
             if room == 0. {
                 return row;
             }
@@ -624,25 +645,6 @@ impl Shell {
                 .when_some(self.chat_font(), gpui::Styled::font_family)
                 .child(messages),
         );
-        // today's `.messages li.notice`
-        area = area.children(self.chat_note.clone().map(|note| {
-            div()
-                .id("chat-note")
-                .role(Role::Status)
-                .aria_label(note.clone())
-                .flex_none()
-                .mx(t::S_4)
-                // today's is the list's last line: 6px under the last message, the list's bottom padding under it
-                .mt(t::u(-10.))
-                .mb(t::S_4)
-                .py(t::u(2.))
-                .pl(t::u(10.))
-                .border_l_2()
-                .border_color(gpui::rgba(pal().line_2))
-                .text_color(rgb(pal().muted))
-                .text_size(t::FS_MD)
-                .child(note)
-        }));
         let typing = self.chat.channels.get(self.channel).map_or(&[][..], |c| &c.typing);
         if !typing.is_empty() {
             area = area.child(
