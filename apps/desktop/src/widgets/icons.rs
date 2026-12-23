@@ -100,6 +100,8 @@ icons!(
     "calendar",
     "caret-down",
     "volume-2",
+    "bell-ring",
+    "chevrons-up-down",
     "volume-x",
     "x",
 );

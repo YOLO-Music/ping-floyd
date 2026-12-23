@@ -57,11 +57,7 @@ impl Shell {
     ) {
         let mine = my_channel(&self.people).map(str::to_string);
         if let Some(mic) = my_mic(&self.people, &self.voice_ui.feed) {
-            // shortcut: the Notifications switch and jam takes join the rules once their settings land here
-            let rules = BlipRules {
-                in_voice: mine.is_some(),
-                ..BlipRules::default()
-            };
+            let rules = self.blip_rules(mine.is_some(), cx);
             self.voice_ui.cue(dock_cue(a, mic, rules));
         }
         if matches!(a, CallAction::RingJoin(_)) {
@@ -376,10 +372,21 @@ impl Shell {
         window.focus(&field.focus_handle(cx), cx);
     }
 
+    /// What decides whether our own Mute, Deafen or leave blips now: the Sounds switch, and never into a jam take.
+    pub(in crate::views) fn blip_rules(&self, in_voice: bool, cx: &gpui::App) -> BlipRules {
+        BlipRules {
+            off: !self.notify_ui.core.switch(pf_core::notify::Switch::MuteSound),
+            in_voice,
+            taking: self.jam.read(cx).taking(),
+            deafened: false, // `dock_cue` takes it from after the click
+        }
+    }
+
     /// A new roster's knock or door, before it replaces ours (`set_people`), so none waits for a frame.
     pub(in crate::views) fn voice_roster(&mut self, was: &PeopleVm, next: &PeopleVm) {
         let deafened = my_mic(was, &self.voice_ui.feed).is_some_and(|m| m.1);
-        self.voice_ui.cue(roster_cues(was, next, deafened));
+        let knocks = self.notify_ui.core.switch(pf_core::notify::Switch::JoinSound);
+        self.voice_ui.cue(roster_cues(was, next, deafened).filter(|_| knocks));
         if let Some(out) = &self.voice_ui.cue_out
             && crate::views::in_voice(was)
             && !crate::views::in_voice(next)

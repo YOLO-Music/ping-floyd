@@ -82,6 +82,8 @@ pub struct Face {
     pub locked: Option<String>,
     /// One line, as tall and filled as the small controls and fields of a menu.
     pub small: bool,
+    /// Today's `.ui-picker` with this icon in a tinted tile: the settings' own pickers. None: the mixer's small well.
+    pub icon: Option<&'static str>,
 }
 
 /// The button and its list.
@@ -346,6 +348,9 @@ impl Picker {
         let line = |text: &str| div().min_w(px(0.)).truncate().child(text.to_owned());
         let (selector, state) = (f.selector.clone(), f.selector.clone());
         let at = self.button.clone();
+        if let Some(name) = f.icon {
+            return self.settings_face(name, cx);
+        }
         let button = look::well()
             .id("picker-face")
             .debug_selector(move || selector)
@@ -429,6 +434,72 @@ impl Picker {
         let open = self.open;
         let entity = cx.entity();
         disclosure(button, open, move |w, cx| entity.update(cx, |p, cx| p.toggle(w, cx))).into_any_element()
+    }
+
+    /// Today's `button.ui-picker`: the icon in its tile, the choice over a second line, and ⇅.
+    fn settings_face(&mut self, name: &'static str, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (f, p, at) = (&self.content.face, pal(), self.button.clone());
+        let line = |text: &str| {
+            (div().min_w(px(0.)).truncate().line_height(gpui::relative(t::LH_TIGHT))).child(text.to_owned())
+        };
+        let selector = f.selector.clone();
+        let button = div()
+            .id("picker-face")
+            .debug_selector(move || selector)
+            .role(Role::Button)
+            .aria_label(f.label.clone())
+            .focusable()
+            .tab_stop(true)
+            .map(focus_ring)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(t::S_2)
+            .min_h(t::u(36.))
+            .min_w(t::u(150.))
+            .max_w(t::u(280.))
+            .py(t::S_1)
+            .pr(t::S_2)
+            .pl(t::u(6.))
+            .rounded(t::R_MD)
+            .bg(rgb(p.row))
+            .child(
+                div()
+                    .flex_none()
+                    .size(t::u(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(t::R_SM)
+                    .bg(look::tint(p.accent, 0.16))
+                    .child(icon(name, 15., rgb(p.accent))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(
+                        line(&f.lines.0)
+                            .text_size(t::FS_MD)
+                            .font_weight(gpui::FontWeight::SEMIBOLD),
+                    )
+                    .when(!f.lines.1.is_empty(), |d| {
+                        d.child(line(&f.lines.1).text_size(t::FS_XS).text_color(rgb(p.muted)))
+                    }),
+            )
+            .child(icon("chevrons-up-down", 14., rgb(p.muted)))
+            .child(
+                canvas(move |b, _, _| at.set(b), |_, (), _, _| {})
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+            )
+            .hover_ease(move |s| s.bg(rgb(p.raised)));
+        let entity = cx.entity();
+        disclosure(button, self.open, move |w, cx| {
+            entity.update(cx, |p, cx| p.toggle(w, cx));
+        })
+        .into_any_element()
     }
 
     fn row(&self, i: usize, r: &Choice, cx: &mut Context<Self>) -> gpui::Div {

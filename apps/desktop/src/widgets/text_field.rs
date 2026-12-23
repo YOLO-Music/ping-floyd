@@ -842,7 +842,13 @@ impl Render for TextInput {
                     .border_color(if self.focus_handle.is_focused(window) {
                         rgb(crate::palette::current().focus).into()
                     } else {
-                        gpui::transparent_black()
+                        // High contrast: an edge all the time, in its line colour (the fields are black on black)
+                        let p = crate::palette::current();
+                        if p.theme == crate::palette::Theme::Contrast {
+                            gpui::rgba(p.line).into()
+                        } else {
+                            gpui::transparent_black()
+                        }
                     })
                     .bg(rgb(crate::palette::current().deep))
                     .child(TextElement { input: cx.entity() }),

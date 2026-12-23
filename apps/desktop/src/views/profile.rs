@@ -769,6 +769,15 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Show the DAW you're in (opt-in).
+    pub(super) fn toggle_daw(&mut self, cx: &mut Context<Self>) {
+        let st = self.my_status();
+        st.show_daw = !st.show_daw;
+        self.save_me();
+        self.send_status(false);
+        cx.notify();
+    }
+
     fn profile_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let me = self.people_ui.me.me.clone();
         let name = self
@@ -799,13 +808,7 @@ impl Shell {
             "Show the DAW you're in",
             "",
             me.status.show_daw,
-            Box::new(cx.listener(|s, _, _, cx| {
-                let st = s.my_status();
-                st.show_daw = !st.show_daw;
-                s.save_me();
-                s.send_status(false);
-                cx.notify();
-            })),
+            Box::new(cx.listener(|s, _, _, cx| s.toggle_daw(cx))),
         );
         div()
             .id("profile-body")

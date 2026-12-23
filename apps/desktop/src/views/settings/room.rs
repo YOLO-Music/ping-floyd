@@ -8,33 +8,25 @@ use serde_json::json;
 impl Shell {
     #[allow(clippy::too_many_lines)] // one flat element tree
     pub(super) fn channels_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
-        let mut text = card("Text channels");
+        let mut text = div().flex().flex_col();
         for (i, ch) in self.chat.channels.iter().enumerate() {
             let name = ch.name.clone();
-            text = text.child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .gap_2()
-                    .items_center()
-                    .child(format!("# {name}"))
-                    .child(
-                        icon_btn(("del-text", i), "trash-2", format!("Delete {name}"), None).on_click(click(
-                            this,
-                            move |s, cx| {
-                                let n = name.clone();
-                                s.ask(
-                                    format!("Delete # {n}? Its messages go too."),
-                                    "Delete",
-                                    move |s, _| s.admin(AdminReq::DeleteChannel { name: n }),
-                                    cx,
-                                );
-                            },
-                        )),
-                    ),
-            );
+            text = text.child(set_row(format!("# {name}")).child(
+                icon_btn(("del-text", i), "trash-2", format!("Delete {name}"), None).on_click(click(
+                    this,
+                    move |s, cx| {
+                        let n = name.clone();
+                        s.ask(
+                            format!("Delete # {n}? Its messages go too."),
+                            "Delete",
+                            move |s, _| s.admin(AdminReq::DeleteChannel { name: n }),
+                            cx,
+                        );
+                    },
+                )),
+            ));
         }
-        text = text.child(
+        let text = card("Text channels").child(text).child(
             div()
                 .flex()
                 .items_center()
@@ -70,33 +62,31 @@ impl Shell {
     }
 
     pub(super) fn voice_channels_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
-        let mut voice = card("Voice channels");
+        let mut voice = div().flex().flex_col();
         for (i, name) in self.room.voice_channels.iter().enumerate() {
-            let name = name.clone();
-            voice = voice.child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .gap_2()
-                    .items_center()
-                    .child(name.clone())
-                    .child(
-                        icon_btn(("del-voice", i), "trash-2", format!("Delete {name}"), None).on_click(click(
-                            this,
-                            move |s, cx| {
-                                let n = name.clone();
-                                s.ask(
-                                    format!("Delete {n}? Its people leave voice."),
-                                    "Delete",
-                                    move |s, _| s.admin(AdminReq::DeleteVoice { name: n }),
-                                    cx,
-                                );
-                            },
-                        )),
-                    ),
-            );
+            let (name, title) = (name.clone(), pf_core::people::voice_title(name));
+            let shown = div()
+                .flex()
+                .items_center()
+                .gap(t::u(4.))
+                .child(crate::widgets::icon("volume-2", 16., rgb(pal().muted)))
+                .child(title.clone());
+            voice = voice.child(set_row(shown).child(
+                icon_btn(("del-voice", i), "trash-2", format!("Delete {title}"), None).on_click(click(
+                    this,
+                    move |s, cx| {
+                        let n = name.clone();
+                        s.ask(
+                            format!("Delete the voice channel {n}? Its people leave voice."),
+                            "Delete",
+                            move |s, _| s.admin(AdminReq::DeleteVoice { name: n }),
+                            cx,
+                        );
+                    },
+                )),
+            ));
         }
-        voice = voice.child(
+        let voice = card("Voice channels").child(voice).child(
             div()
                 .flex()
                 .items_center()
@@ -460,11 +450,12 @@ impl Shell {
             .flex()
             .items_center()
             .gap_2()
+            .child(heading("Magic words"))
+            .child(div().flex_1())
             .child(info(
                 "magic-help",
                 "A word in chat sets off an animation for everyone. Those with message sounds on hear its sound too. Only admins see this list: finding them is the fun.",
             ))
-            .child(div().flex_1())
             .child(
                 seg_track()
                     .child(choice(
@@ -490,8 +481,7 @@ impl Shell {
                         }),
                     )),
             );
-        let tools = card("Magic words").child(tools);
-        let mut mine = card("This room's");
+        let mut mine = div().flex().flex_col().child(heading("This room's"));
         for (i, c) in m.custom.iter().enumerate() {
             let (word, on) = (c.word.clone(), c.on);
             let (w1, w2) = (word.clone(), word.clone());
@@ -552,9 +542,6 @@ impl Shell {
                     ),
             );
         }
-        if m.custom.is_empty() {
-            mine = mine.child(div().text_color(rgb(p.muted)).child("None yet."));
-        }
         let Some(ui) = &self.settings_ui else {
             return div().into_any_element();
         };
@@ -591,7 +578,8 @@ impl Shell {
             ));
         }
         let editing = ui.magic_was.is_some();
-        let add = card(if editing { "Edit magic word" } else { "Add a magic word" })
+        let add = (div().flex().flex_col().gap_2())
+            .child(heading(if editing { "Edit magic word" } else { "Add a magic word" }))
             .child(ui.magic_word.clone())
             .child(
                 div()
@@ -601,18 +589,18 @@ impl Shell {
             .child(styles)
             .child(ui.magic_emoji.clone())
             .child(sounds)
-            .children(editing.then(|| {
+            .child(
                 quiet("magic-cancel", "Cancel")
                     .self_start()
                     .on_click(click(this, |s, cx| {
                         if let Some(u) = &mut s.settings_ui {
-                            u.magic_was = None;
+                            (u.magic_adding, u.magic_was) = (false, None);
                             u.magic_word.update(cx, |t, cx| t.set_text("", cx));
                             u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
                         }
                         cx.notify();
-                    }))
-            }))
+                    })),
+            )
             .child(
                 quiet("magic-preview", "Preview")
                     .self_start()
@@ -630,7 +618,8 @@ impl Shell {
                     })),
             )
             .child(
-                quiet("magic-add", if editing { "Save magic word" } else { "Add magic word" })
+                quiet("magic-add", if editing { "Save" } else { "Add" })
+                    .aria_label(if editing { "Save magic word" } else { "Add magic word" })
                     .self_start()
                     .on_click(click(this, |s, cx| {
                         let Some(u) = &s.settings_ui else { return };
@@ -664,13 +653,13 @@ impl Shell {
                             sound: Some(sound.into()),
                         }));
                         if let Some(u) = &mut s.settings_ui {
-                            u.magic_was = None;
+                            (u.magic_adding, u.magic_was) = (false, None);
                             u.magic_word.update(cx, |t, cx| t.set_text("", cx));
                             u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
                         }
                     })),
             );
-        let mut built = card("Built in");
+        let mut built = div().flex().flex_col().child(heading("Built in"));
         for (i, (id, words)) in MAGIC_DEFS.iter().enumerate() {
             let on = !m.off.iter().any(|o| o == id);
             let shown: Vec<&str> = words
@@ -697,10 +686,22 @@ impl Shell {
                 }),
             ))));
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
+        let add = if ui.magic_adding || editing {
+            add.into_any_element()
+        } else {
+            quiet("magic-new", "+ Add magic word")
+                .self_start()
+                .mt(t::S_2)
+                .aria_label("Add magic word")
+                .on_click(click(this, |s, cx| {
+                    if let Some(u) = &mut s.settings_ui {
+                        u.magic_adding = true;
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        card_bare()
             .child(tools)
             .child(mine)
             .child(add)

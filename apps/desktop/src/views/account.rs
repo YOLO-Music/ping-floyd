@@ -420,49 +420,59 @@ impl Shell {
                 .ok();
             }),
         );
-        // Server access: who may use a private server
-        if let Some(a) = &s.access {
-            col = col
+        col = col.children(self.server_access(this).map(|list| {
+            (div().flex().flex_col().gap_2())
                 .child(div().font_weight(FontWeight::BOLD).child("Server access"))
-                .child(
-                    div()
-                        .text_color(rgb(p.muted))
-                        .child("Built in: ")
-                        .child(a.built_in.join(", ")),
-                );
-            for (i, (name, _)) in a.added.iter().enumerate() {
-                let (t, n) = (this.clone(), name.clone());
-                col = col.child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .items_center()
-                        .child(div().flex_1().child(name.clone()))
-                        .child(
-                            quiet(("account-acc", i), "Remove")
-                                .aria_label(format!("Remove {name}"))
-                                .on_click(move |_, _, cx| {
-                                    t.update(cx, |sh, _| sh.acct.send(AccountCommand::AccessRemove(n.clone())))
-                                        .ok();
-                                }),
-                        ),
-                );
-            }
-            let t = this.clone();
-            col = col
-                .child(field("Add a Discord username", &u.add))
-                .child(quiet("account-acc-add", "Add").on_click(move |_, _, cx| {
-                    t.update(cx, |sh, cx| {
-                        let n = sh.acct_ui.add.read(cx).text().trim().to_string();
-                        if !n.is_empty() {
-                            sh.acct.send(AccountCommand::AccessAdd(n));
-                            sh.acct_ui.add.update(cx, |t, cx| t.set_text("", cx));
-                        }
-                    })
-                    .ok();
-                }));
-        }
+                .child(list)
+        }));
         col
+    }
+
+    /// Who may use a private server (today's Server access), when this account may say: in the account dialog and
+    /// Settings › Account.
+    #[allow(clippy::many_single_char_names)] // one short card
+    pub(super) fn server_access(&self, this: &WeakEntity<Self>) -> Option<gpui::Div> {
+        let a = self.acct.vm.signed_in.as_ref()?.access.as_ref()?;
+        let (p, u) = (pal(), &self.acct_ui);
+        let mut col = div().flex().flex_col().gap_2();
+        col = col.child(
+            div()
+                .text_color(rgb(p.muted))
+                .child("Built in: ")
+                .child(a.built_in.join(", ")),
+        );
+        for (i, (name, _)) in a.added.iter().enumerate() {
+            let (t, n) = (this.clone(), name.clone());
+            col = col.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().child(name.clone()))
+                    .child(
+                        quiet(("account-acc", i), "Remove")
+                            .aria_label(format!("Remove {name}"))
+                            .on_click(move |_, _, cx| {
+                                t.update(cx, |sh, _| sh.acct.send(AccountCommand::AccessRemove(n.clone())))
+                                    .ok();
+                            }),
+                    ),
+            );
+        }
+        let t = this.clone();
+        col = col
+            .child(field("Add a Discord username", &u.add))
+            .child(quiet("account-acc-add", "Add").on_click(move |_, _, cx| {
+                t.update(cx, |sh, cx| {
+                    let n = sh.acct_ui.add.read(cx).text().trim().to_string();
+                    if !n.is_empty() {
+                        sh.acct.send(AccountCommand::AccessAdd(n));
+                        sh.acct_ui.add.update(cx, |t, cx| t.set_text("", cx));
+                    }
+                })
+                .ok();
+            }));
+        Some(col)
     }
 
     /// What goes under Settings › Account's Discord line: the password form for a guest, the whole account when signed in.

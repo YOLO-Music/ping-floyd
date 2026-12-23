@@ -320,7 +320,7 @@ impl Shell {
     /// Our Mute or Deafen toggled (the dock's buttons, the global hotkeys, the overlay), each only its own flag, with
     /// the dock's blip. Only in voice.
     pub(super) fn toggle_mic(&mut self, deafen: bool, cx: &mut Context<Self>) {
-        use super::call_model::cues::{BlipRules, dock_cue};
+        use super::call_model::cues::dock_cue;
         use super::call_model::{CallAction, my_channel, my_mic};
         if my_channel(self.voice_people()).is_none() {
             return;
@@ -332,10 +332,7 @@ impl Shell {
             muted: muted == deafen,
             deafened: deafened != deafen,
         };
-        let rules = BlipRules {
-            in_voice: true,
-            ..BlipRules::default()
-        };
+        let rules = self.blip_rules(true, cx);
         self.voice_ui.cue(dock_cue(&a, (muted, deafened), rules));
         if let Some(c) = a.command() {
             self.send_command(c);
