@@ -365,7 +365,11 @@ impl Render for Menu {
             .max_h(window.viewport_size().height * 0.8)
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
-        super::scroll_tracked("menu-bar", &self.scroll, menu.enter(Enter::POPOVER, T_2).leaving(self.leaving.get()))
+        super::scroll_tracked(
+            "menu-bar",
+            &self.scroll,
+            menu.enter(Enter::POPOVER, T_2).leaving(self.leaving.get()),
+        )
     }
 }
 

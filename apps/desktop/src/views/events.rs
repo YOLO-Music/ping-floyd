@@ -21,10 +21,10 @@ use pf_proto::Ms;
 
 use super::people::now_ms;
 use super::{Shell, pal};
-use crate::widgets::button::{danger, ghost, quiet};
-use crate::widgets::tokens as t;
 use crate::widgets::TextInput;
 use crate::widgets::a11y::focus_ring;
+use crate::widgets::button::{danger, ghost, quiet};
+use crate::widgets::tokens as t;
 
 /// What the shell keeps: the dialog is wanted (a reminder's click, with no window in hand to open it).
 #[derive(Default)]
@@ -243,11 +243,11 @@ impl Shell {
             chip(("rsvp", i * 3 + k), r.label(), on)
                 .when(on, |c| c.bg(rgb(p.green_fill)))
                 .on_click(cx.listener(move |s, _, _, _| {
-                s.send_command(Command::Schedule(ScheduleCmd::Rsvp {
-                    id: id.clone(),
-                    rsvp: r,
-                }));
-            }))
+                    s.send_command(Command::Schedule(ScheduleCmd::Rsvp {
+                        id: id.clone(),
+                        rsvp: r,
+                    }));
+                }))
         });
         let said = |label: &str| SharedString::from(format!("{label}: {}", e.title));
         let save = {
@@ -256,8 +256,8 @@ impl Shell {
             ghost(("event-ics", i), "Add to calendar")
                 .aria_label(said("Add to calendar"))
                 .on_click(cx.listener(move |_, _, _, cx| {
-                save_ics(&e, &room, &st, cx);
-            }))
+                    save_ics(&e, &room, &st, cx);
+                }))
         };
         let mut tools = div().flex().flex_wrap().gap_1().child(save);
         if e.mine || admin {
@@ -266,30 +266,30 @@ impl Shell {
                 quiet(("event-edit", i), "Edit")
                     .aria_label(said("Edit"))
                     .on_click(cx.listener(move |_, _, w, cx| {
-                    let title = e.title.clone();
-                    let field = cx.new(|cx| TextInput::new("Jam title", "What are you jamming?", cx));
-                    field.update(cx, |t, cx| t.set_text(&title, cx));
-                    w.focus(&field.focus_handle(cx), cx);
-                    st.borrow_mut().form = Some(Form::new(field, e.when.0, Some(e.id.clone()), e.voice.clone()));
-                    cx.notify();
-                }))
+                        let title = e.title.clone();
+                        let field = cx.new(|cx| TextInput::new("Jam title", "What are you jamming?", cx));
+                        field.update(cx, |t, cx| t.set_text(&title, cx));
+                        w.focus(&field.focus_handle(cx), cx);
+                        st.borrow_mut().form = Some(Form::new(field, e.when.0, Some(e.id.clone()), e.voice.clone()));
+                        cx.notify();
+                    }))
             };
             let delete = {
                 let (id, title) = (id.clone(), e.title.clone());
                 danger(("event-delete", i), "Delete")
                     .aria_label(said("Delete"))
                     .on_click(cx.listener(move |s, _, _, cx| {
-                    let id = id.clone();
-                    let then = move |s: &mut Shell, _: &mut Context<Shell>| {
-                        s.send_command(Command::Schedule(ScheduleCmd::Delete { id }));
-                    };
-                    s.ask(
-                        format!("Delete the scheduled jam \"{title}\" for everyone?"),
-                        "Delete",
-                        then,
-                        cx,
-                    );
-                }))
+                        let id = id.clone();
+                        let then = move |s: &mut Shell, _: &mut Context<Shell>| {
+                            s.send_command(Command::Schedule(ScheduleCmd::Delete { id }));
+                        };
+                        s.ask(
+                            format!("Delete the scheduled jam \"{title}\" for everyone?"),
+                            "Delete",
+                            then,
+                            cx,
+                        );
+                    }))
             };
             tools = tools.child(edit).child(delete);
         }

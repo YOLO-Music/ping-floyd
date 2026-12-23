@@ -84,7 +84,9 @@ pub fn switch(
                         .child(help.to_string())
                 })),
         )
-        .child(tween("knob", if on { 1. } else { 0. }, T_2, |v| track(v).into_any_element()))
+        .child(tween("knob", if on { 1. } else { 0. }, T_2, |v| {
+            track(v).into_any_element()
+        }))
 }
 
 /// A setting's name with a "?" holding its longer help (on hover, and as its description).

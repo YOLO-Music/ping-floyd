@@ -18,10 +18,10 @@ use crate::settings_nav::{self, Group, Section};
 use crate::update::update_box;
 use crate::widgets::meter::usage;
 use crate::widgets::motion::{Enter, Motion as _, T_3};
-use crate::widgets::tokens as t;
 use crate::widgets::picker::Picker;
 use crate::widgets::segmented::segment as choice;
 pub(super) use crate::widgets::switch::{info, switch, titled};
+use crate::widgets::tokens as t;
 use crate::widgets::{TextInput, list_picking};
 
 // the room's custom magic words: (key the room keeps, label)
@@ -198,7 +198,13 @@ fn nav_item(id: impl Into<gpui::ElementId>, label: &'static str, on: bool) -> cr
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(rgb(p.text_2))
         .child(label)
-        .hover_ease(move |s| if on { s } else { s.bg(rgba(p.wash_1)).text_color(rgb(p.text)) });
+        .hover_ease(move |s| {
+            if on {
+                s
+            } else {
+                s.bg(rgba(p.wash_1)).text_color(rgb(p.text))
+            }
+        });
     if on {
         item.bg(rgba(p.wash_2)).text_color(rgb(p.text))
     } else {

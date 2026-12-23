@@ -366,7 +366,10 @@ fn theme_mini(side: &Palette, chat: &Palette) -> gpui::Div {
         .h(t::u(60.))
         .flex()
         .rounded(t::R_SM)
-        .shadow(vec![gpui::BoxShadow { color: rgba(0x8080_8040).into(), ..spread(1., 0) }])
+        .shadow(vec![gpui::BoxShadow {
+            color: rgba(0x8080_8040).into(),
+            ..spread(1., 0)
+        }])
         .child(
             div()
                 .w(gpui::relative(0.34))

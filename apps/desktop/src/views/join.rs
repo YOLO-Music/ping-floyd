@@ -6,8 +6,8 @@ use crate::widgets::motion::{Enter, Motion as _, T_2};
 use crate::widgets::tokens as t;
 
 use gpui::{
-    Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, rgb, rgba,
+    Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, rgb, rgba,
 };
 use pf_core::{AccountCommand, Phase};
 
@@ -126,12 +126,10 @@ impl Shell {
         let face = room.and_then(|r| self.saved.pic(&r)).and_then(super::people::pic_image);
         card = card
             .children(face.map(|i| {
-                div().flex().justify_center().child(
-                    gpui::img(i)
-                        .size(t::u(56.))
-                        .flex_none()
-                        .rounded(t::u(14.)),
-                )
+                div()
+                    .flex()
+                    .justify_center()
+                    .child(gpui::img(i).size(t::u(56.)).flex_none().rounded(t::u(14.)))
             }))
             .child(
                 div()
@@ -623,7 +621,12 @@ fn label(text: &'static str) -> impl IntoElement {
 }
 
 pub(super) fn field(name: &'static str, input: &Entity<TextInput>) -> impl IntoElement {
-    div().flex().flex_col().gap(t::u(6.)).child(label(name)).child(input.clone())
+    div()
+        .flex()
+        .flex_col()
+        .gap(t::u(6.))
+        .child(label(name))
+        .child(input.clone())
 }
 
 pub(super) fn error_line(e: String) -> gpui::Stateful<gpui::Div> {

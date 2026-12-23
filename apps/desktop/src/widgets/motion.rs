@@ -17,11 +17,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    A11ySubtreeBuilder, AbsoluteLength, AnyElement, App, Background, Bounds, ContentMask, DefiniteLength, DispatchPhase, Div,
-    Element, ElementId, Fill, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, Instant,
-    InteractiveElement, Interactivity, LayoutId, Length, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Refineable as _, Rgba, Stateful, StatefulInteractiveElement, StyleRefinement, Styled,
-    Window, point, px,
+    A11ySubtreeBuilder, AbsoluteLength, AnyElement, App, Background, Bounds, ContentMask, DefiniteLength,
+    DispatchPhase, Div, Element, ElementId, Fill, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
+    Instant, InteractiveElement, Interactivity, LayoutId, Length, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Refineable as _, Rgba, Stateful, StatefulInteractiveElement, StyleRefinement,
+    Styled, Window, point, px,
 };
 
 pub const T_1: Duration = Duration::from_millis(120);
@@ -477,10 +477,10 @@ impl Eased {
         }
         let moving = look.leaving
             || !(s.hover.done(now)
-            && s.active.done(now)
-            && s.selected.done(now)
-            && s.enter.done(now)
-            && s.leave.done(now));
+                && s.active.done(now)
+                && s.selected.done(now)
+                && s.enter.done(now)
+                && s.leave.done(now));
         drop(s);
         if moving {
             window.request_animation_frame();

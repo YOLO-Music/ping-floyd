@@ -57,6 +57,8 @@ impl Shell {
         // what had focus before the menu takes it, so closing gives it back
         let back = window.focused(cx);
         window.focus(&menu.focus_handle(cx), cx);
+        // a right-click on a focusable row would take the focus back, and Escape with it
+        window.prevent_default();
         let leaving = menu.read(cx).leaving.clone();
         self.left_menu.clear();
         self.menu = Some(OpenMenu {
@@ -130,9 +132,17 @@ impl Shell {
             let outside = !self.modal_typed;
             let close = cx.listener(|s, (): &(), w, cx| s.close_modal(w, cx));
             let width = self.modal_wide.unwrap_or(440.);
-            out.push(modal(d.title, inner, &d.focus, width, outside, closing, move |w, cx| {
-                close(&(), w, cx);
-            }));
+            out.push(modal(
+                d.title,
+                inner,
+                &d.focus,
+                width,
+                outside,
+                closing,
+                move |w, cx| {
+                    close(&(), w, cx);
+                },
+            ));
         } else {
             self.left_modal.clear();
         }
@@ -172,7 +182,11 @@ mod tests {
         h.window
             .update(cx, |s, w, cx| {
                 let body = |_: &mut super::Shell, _: &mut gpui::Window, _: &mut gpui::Context<super::Shell>| {
-                    div().debug_selector(|| "in-it".into()).size(px(20.)).child("x").into_any_element()
+                    div()
+                        .debug_selector(|| "in-it".into())
+                        .size(px(20.))
+                        .child("x")
+                        .into_any_element()
                 };
                 s.open_modal("T", body, w, cx);
             })
@@ -189,6 +203,8 @@ mod tests {
         v.update(|w, _| w.refresh());
         v.run_until_parked();
         assert!(v.debug_bounds("in-it").is_none(), "gone");
-        h.window.update(&mut v, |s, _, cx| assert!(s.left_modal.get(cx).is_none())).unwrap();
+        h.window
+            .update(&mut v, |s, _, cx| assert!(s.left_modal.get(cx).is_none()))
+            .unwrap();
     }
 }

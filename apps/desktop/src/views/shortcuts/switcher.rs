@@ -1,7 +1,7 @@
 //! The quick switcher: every place, found by typing.
+use super::*;
 use crate::widgets::motion::{Enter, Motion as _, T_3};
 use crate::widgets::tokens as t;
-use super::*;
 
 impl Shell {
     pub(super) fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {

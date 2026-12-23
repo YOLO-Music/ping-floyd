@@ -1,10 +1,10 @@
 //! The What's new pill after an update (#960).
+use crate::widgets::motion::{Enter, Motion as _, T_2};
+use crate::widgets::tokens as t;
 use gpui::{
     FontWeight, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, div,
     prelude::FluentBuilder as _, rgb, rgba,
 };
-use crate::widgets::motion::{Enter, Motion as _, T_2};
-use crate::widgets::tokens as t;
 
 use super::{Shell, pal, quiet};
 

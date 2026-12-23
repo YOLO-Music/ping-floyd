@@ -16,13 +16,13 @@ use crate::keys::{
     ptt_released, rank, step_channel,
 };
 use crate::platform::hotkeys::{HotEvent, Hotkeys};
-use crate::widgets::motion::{Enter, Motion as _, T_3};
-use crate::widgets::tokens as t;
 use crate::widgets::TextInput;
 use crate::widgets::button::{icon_btn, quiet, small};
 use crate::widgets::keybind::{self, Capture, Pressed};
 use crate::widgets::modal::{card, scrim};
+use crate::widgets::motion::{Enter, Motion as _, T_3};
 use crate::widgets::picker::{Choice, Content, Face, Picked, Picker, Section};
+use crate::widgets::tokens as t;
 
 #[allow(missing_docs)] // the macro writes the types
 mod acts {
