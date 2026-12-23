@@ -94,7 +94,11 @@ impl AccountUi {
             }),
             current: cx.new(|cx| TextInput::new("Current password", "", cx).flush().secret()),
             next: cx.new(|cx| TextInput::new("New password", "", cx).flush().secret()),
-            phrase: cx.new(|cx| TextInput::new("Account password or passphrase", "", cx).flush().secret()),
+            phrase: cx.new(|cx| {
+                TextInput::new("Account password or passphrase", "", cx)
+                    .flush()
+                    .secret()
+            }),
             add: cx.new(|cx| TextInput::new("Add a Discord username", "their Discord username", cx).flush()),
             recovery: None,
             copied: false,
@@ -250,7 +254,11 @@ impl Shell {
             ("Your recovery code", None, self.account_code(code, &this))
         } else if self.acct.vm.discord_waiting {
             self.modal_typed = true;
-            ("Continue in your browser", None, self.account_wait(&this, cx.reduce_motion()))
+            (
+                "Continue in your browser",
+                None,
+                self.account_wait(&this, cx.reduce_motion()),
+            )
         } else if let Some(user) = signed {
             let sub = format!("Signed in as {user}");
             ("Account", Some(sub.into()), self.account_manage(&this))
@@ -279,14 +287,18 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(discord("acct-discord", "Continue with Discord").w_full().on_click(move |_, _, cx| {
-                    t0.update(cx, |s, cx| {
-                        if !s.acct.vm.busy {
-                            s.discord_start(false, cx);
-                        }
-                    })
-                    .ok();
-                }))
+                .child(
+                    discord("acct-discord", "Continue with Discord")
+                        .w_full()
+                        .on_click(move |_, _, cx| {
+                            t0.update(cx, |s, cx| {
+                                if !s.acct.vm.busy {
+                                    s.discord_start(false, cx);
+                                }
+                            })
+                            .ok();
+                        }),
+                )
                 .child(note("Opens your browser").text_center())
                 .child(
                     div()
@@ -301,14 +313,20 @@ impl Shell {
                         .child(line()),
                 )
         });
-        let pass_label = if mode == Mode::SignIn { "Password" } else { "New password" };
+        let pass_label = if mode == Mode::SignIn {
+            "Password"
+        } else {
+            "New password"
+        };
         let mut pass = div().mt_2().flex().flex_col().gap_2().child(
             (div().flex().justify_between().items_baseline().gap_2())
                 .child(small_label(pass_label))
                 .children((mode == Mode::SignIn).then(|| {
-                    link("account-forgot", "Forgot your password?").text_size(t::FS_MD).on_click(move |_, w, cx| {
-                        t3.update(cx, |s, cx| s.account_switch(Mode::Reset, w, cx)).ok();
-                    })
+                    link("account-forgot", "Forgot your password?")
+                        .text_size(t::FS_MD)
+                        .on_click(move |_, w, cx| {
+                            t3.update(cx, |s, cx| s.account_switch(Mode::Reset, w, cx)).ok();
+                        })
                 })),
         );
         pass = pass.child(u.pass.clone());
@@ -411,7 +429,8 @@ impl Shell {
 
     /// The recovery code (`#acct-code-view`): the warning, the code, Copy, I saved it.
     fn account_code(&self, code: &str, this: &WeakEntity<Self>) -> gpui::Div {
-        const WARN: &str = "Save this code now. It's the only way back in if you forget your password, and it won't be shown again.";
+        const WARN: &str =
+            "Save this code now. It's the only way back in if you forget your password, and it won't be shown again.";
         let p = pal();
         let (t1, t2) = (this.clone(), this.clone());
         let (copy, mark) = if self.acct_ui.copied {
@@ -579,22 +598,25 @@ impl Shell {
                 card("Protect saved room passwords")
                     .child(note(note_text))
                     .child(acct_field(label, &u.phrase))
-                    .child(div().flex().justify_end().child(button("account-unlock", "Sync them").on_click(
-                        move |_, _, cx| {
-                            t.update(cx, |sh, cx| {
-                                let phrase = sh.acct_ui.phrase.read(cx).text().to_string();
-                                if let Some(e) = pass_error(&phrase) {
-                                    sh.acct.error = Some(e.into());
-                                } else {
-                                    sh.acct.error = None;
-                                    sh.acct.send(AccountCommand::Unlock(phrase));
-                                    sh.acct_ui.phrase.update(cx, |t, cx| t.set_text("", cx));
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                        },
-                    ))),
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .child(button("account-unlock", "Sync them").on_click(move |_, _, cx| {
+                                t.update(cx, |sh, cx| {
+                                    let phrase = sh.acct_ui.phrase.read(cx).text().to_string();
+                                    if let Some(e) = pass_error(&phrase) {
+                                        sh.acct.error = Some(e.into());
+                                    } else {
+                                        sh.acct.error = None;
+                                        sh.acct.send(AccountCommand::Unlock(phrase));
+                                        sh.acct_ui.phrase.update(cx, |t, cx| t.set_text("", cx));
+                                    }
+                                    cx.notify();
+                                })
+                                .ok();
+                            })),
+                    ),
             );
         }
         col = col.children(self.server_access(this).map(|list| card("Server access").child(list)));
@@ -757,9 +779,18 @@ fn row(label: &str, help: &str, control: impl gpui::IntoElement) -> gpui::Div {
         .gap(t::S_3)
         .py(t::S_2)
         .child(
-            (div().flex_1().min_w(gpui::px(0.)).line_height(gpui::relative(t::LH_TIGHT)))
-                .child(div().text_size(t::FS_MD).child(label.to_string()))
-                .child(div().mt(t::u(2.)).text_size(t::FS_SM).text_color(rgb(pal().muted)).child(help.to_string())),
+            (div()
+                .flex_1()
+                .min_w(gpui::px(0.))
+                .line_height(gpui::relative(t::LH_TIGHT)))
+            .child(div().text_size(t::FS_MD).child(label.to_string()))
+            .child(
+                div()
+                    .mt(t::u(2.))
+                    .text_size(t::FS_SM)
+                    .text_color(rgb(pal().muted))
+                    .child(help.to_string()),
+            ),
         )
         .child(div().flex_none().child(control))
 }

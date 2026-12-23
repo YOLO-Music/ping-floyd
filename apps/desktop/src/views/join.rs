@@ -336,25 +336,21 @@ impl Shell {
             .gap_x(t::S_2)
             .text_size(t::FS_MD)
             .text_color(rgb(pal().text_2))
-            .child(
-                link("who-user", "Sign in with a username").on_click(move |_, w, cx| {
-                    t2.update(cx, |s, cx| s.account_dialog(w, cx)).ok();
-                }),
-            );
+            .child(link("who-user", "Sign in with a username").on_click(move |_, w, cx| {
+                t2.update(cx, |s, cx| s.account_dialog(w, cx)).ok();
+            }));
         // once the fields are open this device isn't asked again
         if folded {
             more = more
                 .child("·")
-                .child(
-                    link("who-guest", "Join a room another way").on_click(move |_, w, cx| {
-                        t3.update(cx, |s, cx| {
-                            s.set_prefs(|p| p.join_another_way = true, cx);
-                            let name = s.name.focus_handle(cx);
-                            w.focus(&name, cx);
-                        })
-                        .ok();
-                    }),
-                );
+                .child(link("who-guest", "Join a room another way").on_click(move |_, w, cx| {
+                    t3.update(cx, |s, cx| {
+                        s.set_prefs(|p| p.join_another_way = true, cx);
+                        let name = s.name.focus_handle(cx);
+                        w.focus(&name, cx);
+                    })
+                    .ok();
+                }));
         }
         div()
             .flex()
@@ -468,12 +464,7 @@ impl Shell {
         let open = move |_: &gpui::ClickEvent, w: &mut gpui::Window, cx: &mut gpui::App| {
             t0.update(cx, |s, cx| s.account_dialog(w, cx)).ok();
         };
-        let line = div()
-            .flex()
-            .flex_wrap()
-            .justify_center()
-            .items_center()
-            .gap_x(t::S_1);
+        let line = div().flex().flex_wrap().justify_center().items_center().gap_x(t::S_1);
         let Some(s) = &vm.signed_in else {
             if vm.discord_on && vm.private {
                 return None;
@@ -483,16 +474,15 @@ impl Shell {
         };
         let text = format!("Signed in as {} · Manage", s.user);
         let strong = "Signed in as ".len().."Signed in as ".len() + s.user.len();
-        Some(
-            line.child(account_link(text, strong, s.discord).on_click(open))
-                .child(link("sign-out", "Sign out").on_click(move |_, _, cx| {
-                    t1.update(cx, |s, cx| {
-                        s.acct.send(AccountCommand::SignOut { everywhere: false });
-                        cx.notify();
-                    })
-                    .ok();
-                })),
-        )
+        Some(line.child(account_link(text, strong, s.discord).on_click(open)).child(
+            link("sign-out", "Sign out").on_click(move |_, _, cx| {
+                t1.update(cx, |s, cx| {
+                    s.acct.send(AccountCommand::SignOut { everywhere: false });
+                    cx.notify();
+                })
+                .ok();
+            }),
+        ))
     }
 
     /// Your rooms: a row each with the rail's letter icon; a click (or Enter) joins with the name as typed, × forgets.

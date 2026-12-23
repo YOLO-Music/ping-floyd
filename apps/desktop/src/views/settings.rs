@@ -2,6 +2,7 @@
 //! (today's settings-nav.ts). A setting is a row; on/off is a switch, a few choices are segments.
 mod access;
 mod app;
+mod magic;
 mod pick;
 mod room;
 use gpui::{
@@ -28,24 +29,7 @@ pub(super) use crate::widgets::switch::{Look, info, switch, switch_as};
 use crate::widgets::tokens as t;
 use crate::widgets::{TextInput, list_picking};
 
-// the room's custom magic words: (key the room keeps, label)
-const MAGIC_STYLES: [(&str, &str); 8] = [
-    ("rain", "Rain"),
-    ("float", "Float"),
-    ("burst", "Burst"),
-    ("sweep", "Sweep"),
-    ("shake", "Shake"),
-    ("flash", "Flash"),
-    ("stamp", "Stamp"),
-    ("walk", "Walk"),
-];
-const MAGIC_SOUNDS: [(&str, &str); 5] = [
-    ("", "None"),
-    ("whoosh", "Whoosh"),
-    ("pop", "Pop"),
-    ("chime", "Chime"),
-    ("drumroll", "Drum roll"),
-];
+pub(super) use magic::MagicEditor;
 
 /// The settings window's state.
 #[derive(Clone)]
@@ -56,12 +40,6 @@ pub struct SettingsUi {
     /// The chosen picture (a PNG data URL) and its file's name.
     emoji_pic: Option<(String, String)>,
     pub(super) sticker: super::stickers::Form,
-    magic_word: Entity<TextInput>,
-    magic_emoji: Entity<TextInput>,
-    magic_style: usize,
-    magic_sound: usize,
-    /// The custom word being edited (its old name: Save sends `was`).
-    magic_was: Option<String>,
     search: Entity<TextInput>,
     hit: Option<usize>,
     hex: Entity<TextInput>,
@@ -72,8 +50,6 @@ pub struct SettingsUi {
     output: Entity<Picker>,
     /// The other settings' pickers, by [`Pick`].
     pub(in crate::views) picks: [Entity<Picker>; Pick::ALL.len()],
-    /// "+ Add magic word" was pressed: its form is out.
-    magic_adding: bool,
 }
 
 impl SettingsUi {
@@ -94,17 +70,11 @@ impl SettingsUi {
             emoji_name: cx.new(|cx| TextInput::new("New emoji name", "name", cx)),
             emoji_pic: None,
             sticker: super::stickers::Form::new(cx),
-            magic_word: cx.new(|cx| TextInput::new("Magic word", "e.g. purple monkey", cx)),
-            magic_emoji: cx.new(|cx| TextInput::new("Emoji", "one to three, with spaces", cx)),
-            magic_style: 0,
-            magic_sound: 0,
-            magic_was: None,
             search: cx.new(|cx| TextInput::new("Search settings", "Search", cx)),
             hit: None,
             hex: cx.new(|cx| TextInput::new("Custom accent colour", "#rrggbb", cx)),
             custom: false,
             focused: false,
-            magic_adding: false,
             picks: Pick::ALL.map(|which| which.picker(cx)),
             output: {
                 let (to, from) = (cx.weak_entity(), cx.weak_entity());
@@ -732,24 +702,14 @@ mod escape_tests {
             .update(cx, |s, _, cx| {
                 s.entered = true;
                 s.open_settings(Section::Magic, cx);
-                s.settings_ui.as_mut().unwrap().magic_adding = true;
             })
             .unwrap();
         let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
         v.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(2400.)));
         draw(&mut v);
-        for tile in ["magic-play-mine-0", "magic-play-0", "magic-style-1", "magic-preview"] {
+        for tile in ["magic-play-mine-0", "magic-play-0"] {
             let count =
                 |v: &mut gpui::VisualTestContext| h.window.update(v, |s, _, _| s.notify_ui.fx.layers()).unwrap();
-            if tile == "magic-preview" {
-                h.window
-                    .update(&mut v, |s, _, cx| {
-                        let u = s.settings_ui.as_ref().unwrap();
-                        u.magic_emoji.update(cx, |t, cx| t.set_text("🐒", cx));
-                    })
-                    .unwrap();
-                draw(&mut v);
-            }
             let before = count(&mut v);
             let at = v.debug_bounds(tile).expect(tile).center();
             v.simulate_click(at, gpui::Modifiers::none());

@@ -316,6 +316,8 @@ pub struct Shell {
     fading: Option<(String, gpui::Task<()>)>,
     /// The dialog up holds something typed: a click outside leaves it.
     modal_typed: bool,
+    /// Room settings' Add and Edit magic word dialog.
+    magic_editor: Option<settings::MagicEditor>,
     /// The open dialog's line under its title; its body says so as it draws.
     modal_sub: Option<gpui::SharedString>,
     /// A title the body changed its mind about.
