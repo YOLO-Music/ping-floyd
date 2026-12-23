@@ -323,9 +323,7 @@ async function accessPage() {
     await join(p, room, name);
     await p.until(`return !!$('.composer textarea')`, 15000);
   }
-  await click(ann, '[aria-label="More"]');
-  await ann.until(`return $$('.sheet .rows button').some((b) => b.textContent.includes('Room settings'))`, 10000);
-  await clickText(ann, '.sheet .rows button', 'Room settings');
+  await click(ann, '.sidebar [aria-label="Room settings"]');
   await ann.until(`return !!$('[data-section=access]')`);
   await click(ann, '[data-section=access]');
   const list = `($('.rs-list')?.textContent ?? '')`;
@@ -1217,10 +1215,8 @@ async function roomLooks() {
   await sam.join('sam', 'pf-web-test-pw');
   await sam.next('welcome');
   const settings = async (p) => {
-    await p.until(`return !!$('[aria-label="More"]')`, 20000);
-    await click(p, '[aria-label="More"]');
-    await p.until(`return $$('.sheet .rows button').some((b) => b.textContent.includes('Room settings'))`, 10000);
-    await clickText(p, '.sheet .rows button', 'Room settings');
+    await p.until(`return !!$('.sidebar [aria-label="Room settings"]')`, 20000);
+    await click(p, '.sidebar [aria-label="Room settings"]');
     await p.until(`return !!$('[data-section=room]')`);
     await click(p, '[data-section=room]');
   };
@@ -1265,8 +1261,7 @@ async function roomLooks() {
   await settings(r);
   await r.key('Escape');
   await r.until(`return !$('dialog')`);
-  await click(r, '[aria-label="More"]');
-  await clickText(r, '.sheet .rows button', 'Room settings');
+  await click(r, '.sidebar [aria-label="Room settings"]');
   await click(r, '[data-section=people]');
   await r.evaluate(`$$('.people-list li').find((l) => l.textContent.startsWith('sam')).querySelector('.chip').click()`);
   await r.until(`return $$('.people-list li').find((l) => l.textContent.startsWith('sam')).querySelector('.chip').getAttribute('aria-pressed') === 'true'`, 10000);
@@ -1351,8 +1346,7 @@ async function channelAdmin() {
   await type('Channel name', 'ideas', 'Enter');
   check('rename: the open channel, its draft and its mute follow the new name', await r.until(`return $('.top .title').textContent.includes('ideas') && $('.composer textarea').value === 'half a thought' && Object.keys(localStorage).some((k) => k.startsWith('mute:') && k.endsWith(':ideas')) && !Object.keys(localStorage).some((k) => k.startsWith('mute:') && k.endsWith(':random')) && !!$('.sidebar .chan.here.muted')`, 10000), await r.evaluate(`return $('.top .title').textContent + ' | ' + $('.composer textarea').value + ' | ' + localStorage.drafts + ' | ' + Object.keys(localStorage).join()`));
   // two renames in a row by another admin: the view, draft and mute still follow
-  await click(r, '[aria-label="More"]');
-  await clickText(r, '.sheet .rows button', 'Room settings');
+  await click(r, '.sidebar [aria-label="Room settings"]');
   await click(r, '[data-section=people]');
   await r.evaluate(`$$('.people-list li').find((l) => l.textContent.startsWith('sam')).querySelector('.chip').click()`);
   await r.until(`return $$('.people-list li').find((l) => l.textContent.startsWith('sam')).querySelector('.chip').getAttribute('aria-pressed') === 'true'`, 10000);
@@ -2215,9 +2209,7 @@ async function waysOut() {
   await bob.evaluate(`$('.sheet .dialog-buttons button.primary').click()`);
   await bob.until(`return ${live}.includes('video')`, 10000);
   const people = async () => {
-    await ann.evaluate(`$('.top [aria-label="More"]').click()`);
-    await ann.until(`return !!$('.sheet .rows')`);
-    await clickText(ann, '.sheet .rows button', 'Room settings');
+    await ann.evaluate(`$('.sidebar [aria-label="Room settings"]').click()`);
     await ann.until(`return !!$('[data-section=people]')`);
     await click(ann, '[data-section=people]');
   };
@@ -2532,9 +2524,7 @@ try {
   check('cues: Undeafen blips again (three notes)', await a.until(`return __oscn === ${oscMute} + 10`), await a.evaluate(`return __oscn`));
   // Audio quality on B (a computer): Max is the default; High and Data saver set each sender's bitrate
   const bitrate = `const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.getSenders().find((x) => x.track?.kind === 'audio').getParameters().encodings[0].maxBitrate`;
-  await b.evaluate(`$('.top [aria-label="More"]').click()`);
-  await b.until(`return !!$('.sheet')`);
-  await b.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.trim().startsWith('Settings')).click()`);
+  await b.evaluate(`$('.me-row [aria-label="Settings"]').click()`); // a computer has no ⋯ (today's sidebar)
   await section(b, 'voice');
   check('Audio quality: Max, High and Data saver are a segment (no dropdown), Max pressed', await b.until(`const g = $('[aria-label="Audio quality"]'); return !!g && [...g.querySelectorAll('button')].map((x) => x.textContent).join() === 'Max,High,Data saver' && g.querySelector('[aria-pressed=true]').textContent === 'Max'`));
   check('Audio quality Max: speech goes out at 128 kbps', await b.until(`${bitrate} === 128000`), String(await b.evaluate(bitrate)));
@@ -2553,7 +2543,7 @@ try {
   // a computer in a call: the call view (no chat, no member list), the controls docked under 16:9 tiles that all fit
   check('computer in a call: the call view has no chat and no member list, the dock under the tiles', await b.evaluate(`return !$('.composer') && !$('.members') && !!$('.voice-bar.dock') && $('.voice-bar').getBoundingClientRect().top >= $('.call .grid').getBoundingClientRect().bottom - 1`));
   check('call grid: 16:9 tiles, all in view, as big as fit', await b.until(`const g = $('.call .grid').getBoundingClientRect(); const t = $$('.tile').map((x) => x.getBoundingClientRect()); return t.every((r) => Math.abs(r.width / r.height - 16 / 9) < 0.05 && r.width > 200 && r.right <= g.right + 1 && r.bottom <= g.bottom + 1)`), await b.evaluate(`return $$('.tile').map((x) => x.getBoundingClientRect().width + 'x' + x.getBoundingClientRect().height).join()`));
-  check('computer: the call view is titled with the voice channel and Voice connected; Voice channels sit above Jams; your row has your name and Settings', await b.evaluate(`const h = $$('.sidebar h3').map((x) => x.textContent); return $('.top .title').textContent.trim() === 'Lounge' && $('.top .connected')?.textContent === 'Voice connected' && h.indexOf('Voice channels') < h.indexOf('Jams') && !!$('.me-row [aria-label=Settings]') && $('.me-row .me-name').textContent === 'bob'`), await b.evaluate(`return $('.top').textContent + ' | ' + $('.sidebar').textContent`));
+  check('computer: the call view is titled with the voice channel and Voice connected; Voice channels sit above Jams; your row has your name and Settings', await b.evaluate(`const h = $$('.sidebar h3').map((x) => x.textContent); return $('.top .title').textContent.trim() === 'Lounge' && $('.top .connected')?.textContent === 'Voice connected' && h.indexOf('Voice channels') < h.findIndex((x) => x.startsWith('Jams')) && !!$('.me-row [aria-label=Settings]') && $('.me-row .me-name').textContent === 'bob'`), await b.evaluate(`return $('.top').textContent + ' | ' + $('.sidebar').textContent`));
   await b.shot('look-computer-call');
   const chatView = () => b.evaluate(`$('.sidebar .chan').click()`).then(() => b.until(`return !!$('.members')`));
   const callView = () => b.evaluate(`$$('.sidebar .chan').find((c) => c.matches('.voice-chan')).click()`).then(() => b.until(`return !!$('.call')`));

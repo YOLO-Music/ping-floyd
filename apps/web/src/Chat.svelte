@@ -525,16 +525,17 @@
         {#if m.reply}<blockquote class="reply-quote"><strong>{m.reply.name}</strong>{m.reply.text}</blockquote>{/if}
         {#if !row.cont}<Avatar class={m.reply ? 'msg-avatar replied' : 'msg-avatar'} name={m.name} pic={who?.pic} onclick={() => openCard(m.name)} />{/if}
         <div class="msg-head">
-          {#if who?.id != null && !ui.phone}<button type="button" class="who" {...nameOf(who.profile)} onclick={() => openCard(m.name)}>{m.name}</button>{:else}<span class="who" {...nameOf(who?.profile)}>{m.name}</span>{/if}
-          <time datetime={new Date(m.ts).toISOString()} title={new Date(m.ts).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' })}>{timeOf(m.ts)}</time>
-          {#if m.pinned}<span class="tag">pinned</span>{/if}
+          {#if who?.id != null && !ui.phone}<button type="button" class="who" {...nameOf(who.profile)} onclick={() => openCard(m.name)}>{m.name}</button>{:else}<span class="who" {...nameOf(who?.profile)}>{m.name}</span>{/if}<time datetime={new Date(m.ts).toISOString()} title={new Date(m.ts).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' })}>{timeOf(m.ts)}</time>
+          {#if m.edited && !row.cont}<span class="edited">(edited)</span>{/if}
+          {#if m.pinned}<span class="pinned-mark" role="img" aria-label="pinned" title="Pinned"><Icon name="pin" /></span>{/if}
         </div>
+        {#if m.edited && row.cont}<div><span class="edited">(edited)</span></div>{/if}
         {#if m.fwd}<p class="fwd">Forwarded from {m.fwd.name}</p>{/if}
         {#if sticker}
           <Sticker {sticker} />
         {:else if g}
           <img class="pic gif" src={g.src} width={g.w} height={g.h} alt={g.q ? `GIF: ${g.q}` : 'GIF'} loading="lazy" referrerpolicy="no-referrer" />
-        {:else if m.text && !m.poll && !m.file && (!m.riff || m.edited)}<div class="text"><Rich text={m.text} />{#if m.edited}<span class="edited"> (edited)</span>{/if}</div>{/if}
+        {:else if m.text && !m.poll && !m.file && (!m.riff || m.edited)}<div class="text"><Rich text={m.text} /></div>{/if}
         {#if m.image && /^data:image\/(jpeg|gif);/.test(m.image.src)}
           <img class="pic" src={m.image.src} width={m.image.w} height={m.image.h} alt="" />
         {/if}
@@ -752,7 +753,7 @@
   .clip-btn:hover, .gif-btn:hover, .send:hover { color: var(--text); background: var(--line-2); filter: none; }
   .gif-btn { color: var(--muted-2); font-size: var(--fs-sm); font-weight: 700; letter-spacing: .5px; }
   .send { color: var(--accent-text); }
-  .clip-btn svg, .file-get svg, .send svg { width: 20px; height: 20px; }
+  .clip-btn :global(svg), .file-get :global(svg), .send :global(svg) { width: 20px; height: 20px; }
   @media (pointer: coarse) { .clip-btn, .gif-btn, .send { min-width: 44px; height: 44px; margin: 0; } }
   /* today's file card */
   .file-card { display: flex; align-items: center; gap: var(--s-3); max-width: 432px; margin-top: 4px; padding: 10px var(--s-2) 10px var(--s-3); background: var(--surface); border-radius: var(--r-md); box-shadow: var(--elev-1); }

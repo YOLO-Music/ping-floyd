@@ -25,14 +25,14 @@
   });
 </script>
 
-<Sheet label="Emoji" {onclose}>
-  <header class="settings-head">
+<Sheet label="Emoji" kind="w-emoji" {onclose}>
+  <header class="sheet-head">
     <h2 class="sheet-title">Emoji</h2>
     <button type="button" class="icon" title="Close" aria-label="Close emoji" onclick={onclose}><Icon name="x" /></button>
   </header>
   <!-- as today: a mouse starts in the search (a phone keeps the keyboard off the grid), Enter picks the first found -->
   <!-- svelte-ignore a11y_autofocus -->
-  <input bind:value={q} placeholder="Search emoji" aria-label="Search emoji" enterkeyhint="search" autofocus={matchMedia('(pointer: fine)').matches} onkeydown={(e) => e.key === 'Enter' && found?.length && (e.preventDefault(), onpick(found[0].e))} />
+  <div class="search-field"><Icon name="search" /><input bind:value={q} placeholder="Search emoji" aria-label="Search emoji" enterkeyhint="search" autofocus={matchMedia('(pointer: fine)').matches} onkeydown={(e) => e.key === 'Enter' && found?.length && (e.preventDefault(), onpick(found[0].e))} /></div>
   {#if found && !found.length}<p class="empty">No emoji found.</p>{/if}
   <div class="emoji-grid">
     {#snippet pick(x)}

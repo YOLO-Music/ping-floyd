@@ -77,8 +77,9 @@
 
 <style>
   /* today's text blocks (renderer/style.css: code, .code-block, blockquote, .spoiler, .mention) */
-  .para, .head { margin: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .head { font-size: 1.1em; }
+  .para, .head { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; } /* today's lines are one <p> */
+  .head { margin: 6px 0 2px; padding: 0; line-height: 1.3; font-weight: 700; letter-spacing: normal; text-transform: none; color: inherit; } /* not the app's h3 */
+  h3.head { font-size: 1.5em; } h4.head { font-size: 1.25em; } h5.head { font-size: 1.1em; }
   ul, ol { margin: 2px 0; padding-left: 24px; }
   ul { list-style: disc; } ol { list-style: decimal; }
   blockquote { margin: 2px 0; padding: 0 0 0 var(--s-3); box-shadow: inset 4px 0 var(--secondary); border-radius: var(--r-2xs); }
@@ -97,7 +98,7 @@
   .spoiler:global(.open), .spoiler:global(.open) :global(*) { background: var(--line); color: inherit; }
   .mention { background: rgba(88, 101, 242, .3); color: var(--mention-text); border-radius: var(--r-xs); padding: 0 2px; font-weight: 600; }
   :global([data-scheme="light"]) .mention { color: var(--accent-text); }
-  .emoji { height: 1.4em; width: 1.4em; vertical-align: -0.3em; }
+  .emoji { height: 1.375em; width: 1.375em; object-fit: contain; vertical-align: -0.3em; }
   .chip-note { color: var(--muted); font-size: var(--fs-sm); }
   a { color: var(--link); }
 </style>

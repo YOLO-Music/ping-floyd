@@ -71,7 +71,7 @@
 </script>
 
 {#if card}
-  <Sheet label={card.name} onclose={close}>
+  <Sheet label={card.name} kind="w-person" onclose={close}>
     <div class="person-card" style:--band={colorOf(card.name, card.profile?.color)}>
       <Avatar class="big" name={card.name} pic={card.pic} presence={badgeOf(card.presence)} />
       <button type="button" class="icon card-x" title="Close" aria-label="Close" onclick={close}><Icon name="x" /></button>
@@ -96,7 +96,7 @@
       {#if inVoice}
         <div class="chips-row"><Delay id={live.callId} /></div>
         <DelayGraph id={live.callId} />
-        <Faders friend={live} />
+        {#if ui.phone}<Faders friend={live} />{/if}
       {/if}
       {#if hasCamera}
         <video class="cam-video" autoplay muted playsinline aria-label={`${card.name}'s camera`} bind:this={video} {@attach (v) => { camera.rev; v.srcObject = cameraOf(live.callId) ?? null; }}></video>
@@ -104,6 +104,7 @@
       {/if}
       <div class="card-buttons">
         {#if !card.isMe}<button class="primary" onclick={() => message(card)}><Icon name="message-circle" />Message</button>{/if}
+        {#if inVoice && !ui.phone}<div class="card-vol"><Faders friend={live} /></div>{/if}
         {#if canRing}<button class="ring-btn" disabled={waiting} onclick={ring}><Icon name="bell" /> {waiting ? 'Ringing…' : 'Ring'}</button>{/if}
         {#if me()?.admin && inVoice}<button onclick={() => (send('admin', { do: 'disconnect', id: live.callId }), close())}>Disconnect from voice</button>{/if}
         {#if isBlocked(live.who)}<button onclick={() => setBlocked(live.who, live.name, false)}>Unblock</button>{/if}
@@ -151,7 +152,16 @@
   .also-in, .invite-to { align-items: center; justify-content: center; }
   .invite-to .hint { padding: 0; }
   .person-card { position: relative; }
-  .card-x { position: absolute; top: var(--s-2); right: var(--s-2); }
+  .card-x { position: absolute; top: var(--s-3); right: var(--s-3); color: var(--text); }
+  :global(.sheet.w-person) { width: min(440px, 94vw); }
+  /* today's card: your volume of them in the row with Message and ⋯ */
+  .card-vol { flex: none; }
+  .card-vol :global(.ears) { padding: 0; gap: 2px; }
+  .card-vol :global(.ear) { display: flex; }
+  .card-vol :global(:is(.ear > span, .ear-meter, .ears-hint)) { display: none; }
+  .card-vol :global(.ear button) { order: -1; min-height: 0; min-width: 0; padding: 2px; }
+  .card-vol :global(.ear input) { width: 120px; }
+  .card-vol :global(.ear output) { order: 1; font-size: var(--fs-xs); color: var(--text-2); min-width: 40px; text-align: right; }
   .tags { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s-1); }
   .tags:empty { display: none; }
   .tags span { --lc: var(--text-2); --lt: var(--text); display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: var(--r-pill); background: color-mix(in srgb, var(--lc) 20%, var(--surface)); color: var(--lt); font-size: var(--fs-xs); font-weight: 700; letter-spacing: .04em; white-space: nowrap; }
