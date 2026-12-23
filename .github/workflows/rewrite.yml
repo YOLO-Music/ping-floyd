@@ -308,7 +308,7 @@ jobs:
           APP: ${{ github.workspace }}/target/release/pf-desktop.exe
         run: |
           bad=0
-          for c in magic chat-text chat-cards chat-people settings-user settings-magic; do
+          for c in magic chat-text chat-cards chat-people settings-user settings-magic people-room people-menus; do
             node tools/side-by-side/side.mjs tools/side-by-side/$c.mjs --out pictures/$c || bad=1
           done
           exit $bad
