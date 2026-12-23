@@ -175,7 +175,6 @@ pub(in crate::views) fn rainbow() -> gpui::Div {
         }))
 }
 
-/// The line over a reply: a hook, who was answered, and one line of what they said.
 /// What a reply's quote says: the original as it is now while it's loaded, else what was sent with the reply.
 fn quoted(chat: &ChatVm, key: &str, r: &pf_proto::Reply) -> String {
     let ch = chat.channels.iter().find(|c| c.messages.iter().any(|m| m.key == key));
@@ -195,6 +194,7 @@ fn quoted(chat: &ChatVm, key: &str, r: &pf_proto::Reply) -> String {
     text.replace('\n', " ")
 }
 
+/// The line over a reply: a hook, who was answered, and one line of what they said.
 fn reply_quote(key: &str, r: &pf_proto::Reply, text: String, at: At, this: WeakEntity<Shell>) -> impl IntoElement {
     let p = pal();
     let id = r.id.clone();
