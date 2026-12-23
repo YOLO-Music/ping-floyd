@@ -248,7 +248,7 @@ fn ring(t: &TileVm) -> impl IntoElement {
 }
 
 /// `strip`: under a share, small: no delay, a smaller name.
-fn tile(t: &TileVm, w: f32, strip: bool, extras: &mut Extras, on: &OnAction, leaving: bool) -> Eased {
+fn tile(t: &TileVm, w: f32, strip: bool, extras: &mut Extras, on: &OnAction, stay: Stay) -> Eased {
     let h = w / extras.aspect();
     let base = tint(t.color, pal().panel);
     let face = match extras.cameras.get(&t.id) {
@@ -326,20 +326,35 @@ fn tile(t: &TileVm, w: f32, strip: bool, extras: &mut Extras, on: &OnAction, lea
                 .hover_ease(|s| s.bg(rgba(0xffff_ff0a)))
         }))
         .child(ring(t));
-    opens_ears(el, t, on).enter(Enter::Pop, T_3).leaving(leaving)
+    let el = opens_ears(el, t, on).leaving(stay == Stay::Leaving);
+    if stay == Stay::New {
+        el.enter(Enter::Pop, T_3)
+    } else {
+        el
+    }
 }
 
-/// Tiles that just left the call, kept in their places while they fade (today's `.ptile.leaving`).
+/// Where a tile is in its stay. Only a new one fades in (today's `.ptile.arrive`): a share starting or stopping moves the
+/// tiles between the grid and the strip, and the call would go dark each time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stay {
+    New,
+    Here,
+    Leaving,
+}
+
+/// Who is in the call and since when; those who just left, kept in their places while they fade (today's
+/// `.ptile.leaving`).
 #[derive(Default)]
 pub struct Left {
     channel: String,
-    now: Vec<TileVm>,
+    now: Vec<(TileVm, Instant)>,
     gone: Vec<(usize, TileVm, Instant)>,
 }
 
 impl Left {
-    /// Takes this frame's tiles; gives back what to draw, each with whether it is on its way out.
-    fn merge(&mut self, channel: &str, tiles: &[TileVm], at: Instant) -> Vec<(TileVm, bool)> {
+    /// Takes this frame's tiles; gives back what to draw, each with where it is in its stay.
+    fn merge(&mut self, channel: &str, tiles: &[TileVm], at: Instant) -> Vec<(TileVm, Stay)> {
         if self.channel != channel {
             *self = Self {
                 channel: channel.to_owned(),
@@ -349,15 +364,23 @@ impl Left {
         let here = |id: &MemberId| tiles.iter().any(|t| t.id == *id);
         self.gone
             .retain(|(_, t, since)| at.duration_since(*since) < T_OUT && !here(&t.id));
-        for (i, t) in self.now.iter().enumerate() {
+        for (i, (t, _)) in self.now.iter().enumerate() {
             if !here(&t.id) {
                 self.gone.push((i, t.clone(), at));
             }
         }
-        self.now = tiles.to_vec();
-        let mut out: Vec<_> = tiles.iter().map(|t| (t.clone(), false)).collect();
+        let since = |id: &MemberId| (self.now.iter().find(|(t, _)| t.id == *id)).map_or(at, |(_, since)| *since);
+        self.now = tiles.iter().map(|t| (t.clone(), since(&t.id))).collect();
+        let stay = |since: &Instant| {
+            if at.duration_since(*since) < T_3 {
+                Stay::New
+            } else {
+                Stay::Here
+            }
+        };
+        let mut out: Vec<_> = self.now.iter().map(|(t, at)| (t.clone(), stay(at))).collect();
         for (i, t, _) in &self.gone {
-            out.insert((*i).min(out.len()), (t.clone(), true));
+            out.insert((*i).min(out.len()), (t.clone(), Stay::Leaving));
         }
         out
     }
@@ -595,9 +618,9 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
             .flex()
             .gap_2()
             .overflow_x_scroll();
-        for (t, leaving) in &tiles {
+        for (t, stay) in &tiles {
             let w = x.zoom * if x.phone { PHONE_STRIP_W } else { STRIP_W };
-            strip = strip.child(tile(t, w, true, &mut x, on, *leaving));
+            strip = strip.child(tile(t, w, true, &mut x, on, *stay));
         }
         return area
             .child(div().w_full().flex_1().min_h(px(0.)).flex().child(stage))
@@ -611,11 +634,11 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
     // a short last row starts at the left, as today's grid
     // `px`, not `gap_2`: the fit counts GAP, and a zoomed rem gap wrapped every row early (one tile under another)
     let mut grid = div().w(px(grid_w)).flex().flex_wrap().gap(px(GAP));
-    for (t, leaving) in &tiles {
+    for (t, stay) in &tiles {
         grid = grid.child(glide(
             ("glide", t.id.0),
             (width, height),
-            tile(t, w, false, &mut x, on, *leaving),
+            tile(t, w, false, &mut x, on, *stay),
         ));
     }
     let m = measured.clone();
@@ -934,10 +957,14 @@ mod tests {
         let after = left.merge("lounge", &all[1..], at);
         assert_eq!(
             after.iter().map(|t| (t.0.id.clone(), t.1)).next(),
-            Some((all[0].id.clone(), true))
+            Some((all[0].id.clone(), Stay::Leaving))
         );
         assert_eq!(after.len(), all.len());
         assert_eq!(left.merge("lounge", &all[1..], at + T_OUT).len(), all.len() - 1);
+        // only a new tile fades in: the others are there already when a share moves them
+        let later = left.merge("lounge", &all, at + T_3);
+        assert_eq!(later[0].1, Stay::New);
+        assert!(later[1..].iter().all(|t| t.1 == Stay::Here));
         // another channel starts clean
         assert_eq!(left.merge("studio", &[], at).len(), 0);
     }
