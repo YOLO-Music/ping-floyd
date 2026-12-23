@@ -46,7 +46,6 @@ use crate::widgets::{MenuItem, TextInput};
 /// Runs a voice UI action; the shell turns it into a `Command`.
 pub type OnAction = Rc<dyn Fn(CallAction, &mut Window, &mut App)>;
 
-pub(super) const TILE: u32 = 0x0018_1825; // shortcut: a fixed dark tile under the person's tint, as the shares' black; theme it with the call area
 // the call's own colours; the rest are the theme's (its contrast test covers those, ours is below)
 pub(super) const GREEN: u32 = 0x00a6_e3a1;
 const ON_TILE_MUTED: u32 = 0x00b5_bac1;
@@ -906,9 +905,9 @@ mod tests {
 
     #[test]
     fn a_tint_is_twelve_percent_of_the_colour() {
-        assert_eq!(tint(TILE, TILE), TILE);
+        assert_eq!(tint(GREEN, GREEN), GREEN);
         // white over 0x181825: 12% of the way, 0x34, and 0x3f for the blue
-        assert_eq!(tint(0x00ff_ffff, TILE), 0x0034_343f);
+        assert_eq!(tint(0x00ff_ffff, 0x0018_1825), 0x0034_343f);
     }
 
     #[test]
