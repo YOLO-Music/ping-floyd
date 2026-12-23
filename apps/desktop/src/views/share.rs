@@ -359,6 +359,7 @@ impl Shell {
         });
         Extras {
             now: Some(crate::widgets::motion::now(cx)),
+            phone: self.phone.narrow,
             stage: self.stage(true, window, cx).map(IntoElement::into_any_element),
             cameras,
             live,

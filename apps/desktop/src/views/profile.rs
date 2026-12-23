@@ -18,7 +18,7 @@ use super::people::{avatar, avatar_on, days_ago, font_family, next_midnight, now
 use crate::me::avatar_from;
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
-use crate::widgets::button::icon_btn;
+use crate::widgets::button::face_btn;
 use crate::widgets::button::pick;
 use crate::widgets::motion::T_3;
 use crate::widgets::{EmojiGrid, emoji_grid};
@@ -71,7 +71,7 @@ fn card_body(name: &str, pic: Option<&str>, shown: Shown, profile: Option<&Profi
         .child(ring)
         .child(
             styled_name(name, profile)
-                .pt(t::u(2.))
+                .pt(t::S_3) // today's .person-id
                 .text_size(t::FS_XL)
                 .line_height(gpui::relative(t::LH_TIGHT))
                 .font_weight(gpui::FontWeight::BOLD),
@@ -492,7 +492,9 @@ impl Shell {
         let chip_row = chips(&p).into_iter().map(chip);
         let line = people::shown_line(&p);
         let (id1, p2) = (p.id.clone(), p.clone());
-        let more = icon_btn("card-more", "ellipsis", format!("More for {}", p.name), None)
+        // today's card buttons are drawn in --text, not the icon buttons' muted
+        let more = face_btn("card-more", format!("More for {}", p.name), false)
+            .child(icon("ellipsis", 16., rgb(pal().text)))
             .bg(rgb(pal().secondary))
             .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
                 let items = s.shared_items(&p2, false, cx);
@@ -580,7 +582,8 @@ impl Shell {
             )
             .child(body)
             .child(
-                icon_btn("card-close", "x", "Close", None)
+                face_btn("card-close", "Close", false)
+                    .child(icon("x", 20., rgb(pal().text)))
                     .absolute()
                     .top(t::S_3)
                     .right(t::S_3)
@@ -588,8 +591,7 @@ impl Shell {
             )
             .enter(Enter::RISE, T_3)
             .leaving(closing);
-        crate::widgets::modal::scrim()
-            .id("card-scrim")
+        crate::widgets::modal::fading_scrim("card-scrim", closing)
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
@@ -599,8 +601,6 @@ impl Shell {
                 }),
             )
             .child(card)
-            .enter(Enter::FADE, T_3)
-            .leaving(closing)
             .into_any_element()
     }
 

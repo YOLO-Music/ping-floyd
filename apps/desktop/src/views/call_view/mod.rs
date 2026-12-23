@@ -63,7 +63,7 @@ fn tint(color: u32, base: u32) -> u32 {
 }
 
 /// A voice row's or a tile's picture, its status dot ringed in `ring`.
-fn avatar(t: &TileVm, size: f32, ring: u32, dot: bool) -> gpui::Div {
+pub(in crate::views) fn avatar(t: &TileVm, size: f32, ring: u32, dot: bool) -> gpui::Div {
     let status = dot.then(|| super::people::status_dot(t.shown, size, ring));
     let face = div().relative().flex_none().size(u(size));
     // baby talk: a baby here too, as every picture is
@@ -127,6 +127,14 @@ pub struct Extras {
     pub live: BTreeSet<MemberId>,
     /// Flip, on your own tile while your camera is on.
     pub flip: Option<AnyElement>,
+    /// Today's phone layout: square tiles, and no title over them (the top bar has it).
+    pub phone: bool,
+}
+
+impl Extras {
+    fn aspect(&self) -> f32 {
+        if self.phone { 1. } else { ASPECT }
+    }
 }
 
 /// The strip's tile width while a share fills the area.
@@ -233,7 +241,7 @@ fn ring(t: &TileVm) -> impl IntoElement {
 }
 
 fn tile(t: &TileVm, w: f32, extras: &mut Extras, on: &OnAction, leaving: bool) -> Eased {
-    let h = w / ASPECT;
+    let h = w / extras.aspect();
     let base = tint(t.color, pal().panel);
     let face = match extras.cameras.get(&t.id) {
         // a camera fills its tile (cover), as today
@@ -414,7 +422,7 @@ fn dock_button(b: &DockButton, on: &OnAction) -> Eased {
 }
 
 /// The dock: the call's controls, Deafen with its output arrow and right-click.
-fn call_dock(s: &CallScreen, on: &OnAction) -> Eased {
+pub(in crate::views) fn call_dock(s: &CallScreen, on: &OnAction) -> Eased {
     div()
         .id("call-dock")
         .role(Role::Toolbar)
@@ -471,7 +479,7 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
         .gap_2()
         .bg(rgb(pal().well))
         .text_color(rgb(pal().text))
-        .child(head);
+        .children((!x.phone).then_some(head));
     let tiles = left.merge(&s.channel, &s.tiles, x.now.unwrap_or_else(Instant::now));
     if let Some(stage) = x.stage.take() {
         let mut strip = div()
@@ -492,7 +500,7 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
             .child(dock);
     }
     let (width, height) = measured.get();
-    let (cols, w) = fit_grid(tiles.len(), width - 2. * GAP, height, ASPECT, GAP);
+    let (cols, w) = fit_grid(tiles.len(), width - 2. * GAP, height, x.aspect(), GAP);
     // the grid's own width, so the tiles wrap after `cols` of them
     let grid_w = cols as f32 * w + (cols - 1) as f32 * GAP;
     // a short last row starts at the left, as today's grid

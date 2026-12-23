@@ -440,11 +440,12 @@ impl Shell {
                 .flex()
                 .justify_center()
                 .items_center()
-                .bg(rgb(crate::palette::mix(bg, green, f64::from(v))))
+                // the colours change at once, only the corner eases (today's `.rail-add` transition)
+                .bg(rgb(if plus { green } else { bg }))
                 .child(crate::widgets::icon(
                     "plus",
                     24.,
-                    rgb(crate::palette::mix(pal().green, white, f64::from(v))),
+                    rgb(if plus { white } else { pal().green }),
                 ))
                 .on_hover(move |over, _, cx| {
                     t0.update(cx, |s, cx| s.rail_hover(usize::MAX, *over, cx)).ok();
