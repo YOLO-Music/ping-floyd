@@ -359,20 +359,7 @@ impl Rich {
         }
         // a selected piece of a hidden spoiler shows its letters, as the browser paints them over the bar
         if let Some(sel) = select.and_then(|(at, seg)| at.selected(seg, f.text.len())) {
-            let shown = hidden.iter().filter_map(|(r, _)| {
-                let r = r.start.max(sel.start)..r.end.min(sel.end);
-                let color = Some(gpui::black());
-                (!r.is_empty()).then(|| {
-                    (
-                        r,
-                        HighlightStyle {
-                            color,
-                            ..HighlightStyle::default()
-                        },
-                    )
-                })
-            });
-            runs = gpui::combine_highlights(runs, shown).collect();
+            runs = shown_through(runs, &hidden, &sel);
         }
         let styled = StyledText::new(f.text.clone())
             .with_highlights(runs)
@@ -757,6 +744,30 @@ impl Flat {
     }
 }
 
+/// `runs` with what's both selected and hidden written in black: each cut where the selection starts and ends.
+fn shown_through(
+    runs: Vec<(Range<usize>, HighlightStyle)>,
+    hidden: &[(Range<usize>, usize)],
+    sel: &Range<usize>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut out = Vec::with_capacity(runs.len() + 2);
+    for (r, style) in runs {
+        let a = sel.start.clamp(r.start, r.end);
+        let b = sel.end.clamp(a, r.end);
+        if a == b || !hidden.iter().any(|(h, _)| h.start <= r.start && r.end <= h.end) {
+            out.push((r, style));
+            continue;
+        }
+        let black = HighlightStyle {
+            color: Some(gpui::black()),
+            ..style
+        };
+        let cut = [(r.start..a, style), (a..b, black), (b..r.end, style)];
+        out.extend(cut.into_iter().filter(|(r, _)| !r.is_empty()));
+    }
+    out
+}
+
 /// Links outside hidden spoilers: a click that reveals one must not also open what it hides (GPUI calls every range
 /// the click is in).
 fn visible_links(links: Vec<(Range<usize>, Target)>, hidden: &[(Range<usize>, usize)]) -> Vec<(Range<usize>, Target)> {
@@ -1035,6 +1046,15 @@ mod tests {
             vec![(5 + HOLE.len()..v.text.len(), Target::Voice("band_room".into()))],
             "a voice link joins"
         );
+    }
+
+    #[test]
+    fn what_is_selected_of_a_hidden_spoiler_is_written_in_black() {
+        let f = flat_of("x ||secret|| y", &|_| false);
+        let cut = shown_through(f.runs, &f.spoilers, &(0..5));
+        let black = |c: &HighlightStyle| c.color == Some(gpui::black());
+        let got: Vec<_> = cut.iter().map(|(r, s)| (r.clone(), black(s))).collect();
+        assert_eq!(got, [(2..5, true), (5..8, false)], "only the selected letters");
     }
 
     #[test]
