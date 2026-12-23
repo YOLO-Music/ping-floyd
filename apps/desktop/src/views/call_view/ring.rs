@@ -53,7 +53,7 @@ fn dialog(vm: &RingVm, on: &OnAction, first: &gpui::FocusHandle) -> gpui::Statef
     let channel = vm.channel.clone();
     let button =
         |id: &'static str, label: &'static str, primary: bool| crate::widgets::button::pick(id, label, primary);
-    crate::widgets::modal::card(360.0)
+    crate::widgets::modal::card(400.0)
         .id("ring-dialog")
         .role(Role::AlertDialog)
         .aria_label(vm.title.clone())

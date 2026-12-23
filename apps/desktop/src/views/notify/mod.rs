@@ -408,7 +408,7 @@ impl Shell {
         ]
     }
 
-    fn bell_menu(&mut self, e: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::views) fn bell_menu(&mut self, e: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(channel) = self.chat.channels.get(self.channel).map(|c| c.name.clone()) else {
             return;
         };
@@ -640,7 +640,7 @@ impl Shell {
 
     /// The mentions inbox: a search for @you, every message that mentioned you, the new ones lit; a click opens its
     /// channel.
-    fn inbox_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::views) fn inbox_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(name), Some(url)) = (self.my_name(), self.here_url()) else {
             return;
         };

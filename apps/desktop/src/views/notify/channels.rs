@@ -1,5 +1,6 @@
 //! The channel list, a row's menu and the header's tools.
 use super::*;
+use crate::widgets::button::face_btn;
 
 impl Shell {
     /// The channel list: each row bold and bright with a pill when unread, its @mention count, dimmed with a bell-off
@@ -302,6 +303,33 @@ impl Shell {
             (None, Level::All) => ("bell", "All messages".to_owned()),
         };
         let bell = format!("Notifications: {says}{}", if dnd { ", Do Not Disturb" } else { "" });
+        // a phone keeps Search and puts the rest behind ⋯, as today
+        if self.phone.narrow {
+            let amber = muted.is_some();
+            return div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .child(
+                    icon_btn("search-btn", "search", "Search", None)
+                        .on_click(cx.listener(|s, _, w, cx| s.search_dialog(w, cx))),
+                )
+                .child(
+                    face_btn("head-more", "Pins, mentions, saved and notifications", false)
+                        .child(crate::widgets::icon(
+                            "ellipsis",
+                            20.,
+                            rgb(if amber { crate::palette::AMBER } else { pal().muted }),
+                        ))
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            let focus = cx.focus_handle();
+                            w.focus(&focus, cx);
+                            s.phone.sheet = Some(focus);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element();
+        }
         div()
             .flex()
             .flex_none()
@@ -356,6 +384,14 @@ impl Shell {
                 icon_btn("search-btn", "search", "Search", None)
                     .on_click(cx.listener(|s, _, w, cx| s.search_dialog(w, cx))),
             )
+            .into_any_element()
+    }
+
+    /// The current channel's notification level, as words.
+    pub(in crate::views) fn level_name(&self) -> &'static str {
+        let url = self.here_url().unwrap_or_default();
+        let channel = self.chat.channels.get(self.channel).map_or("", |c| c.name.as_str());
+        self.notify_ui.core.level_of(&url, channel).name()
     }
 }
 
