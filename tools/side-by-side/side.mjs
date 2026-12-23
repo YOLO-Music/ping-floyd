@@ -1,0 +1,168 @@
+// Today's app and Next in the same local room, side by side (#1622): the same people and messages, one picture each and a
+// sheet. Today's page runs in headless Chrome (its computer layout), Next as a muted copy with its own data folder.
+//   node tools/side-by-side/side.mjs [case.mjs] [--out dir] [--theme dark] [--zoom 100] [--size 1280x800] [--port 9900]
+// Next: a `--features pf-desktop/smoke` build in $CARGO_TARGET_DIR/debug (or ./target/debug). Today's page: `npm run build`.
+// Dependencies: node_modules here or in the main checkout (NODE_MODULES=<dir with node_modules and server/node_modules>).
+// A case: export default { room?(bots, sleep), today?: async (page, sleep) => {}, next?: [smoke steps], shots?: ['a', 'b'] }.
+// page.run(js) evaluates in today's page, page.shot(name) saves today-<name>.png; Next's steps use {"do":"shot","path":"SHOT/<name>.png"}.
+import { spawn, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+
+const ROOT = path.resolve(import.meta.dirname, '../..');
+const argv = process.argv.slice(2);
+const opt = (name, or) => (argv.includes(`--${name}`) ? argv.splice(argv.indexOf(`--${name}`), 2)[1] : or);
+const [theme, zoom, size, port] = [opt('theme', 'dark'), Number(opt('zoom', 100)), opt('size', '1280x800'), Number(opt('port', 9900))];
+const out = path.resolve(opt('out', fs.mkdtempSync(path.join(os.tmpdir(), 'pf-side-'))));
+const [w, h] = size.split('x').map(Number);
+const scene = argv[0] ? (await import(pathToFileURL(path.resolve(argv[0])))).default : {};
+const deps = process.env.NODE_MODULES ?? ROOT;
+const { client } = createRequire(path.join(deps, 'server/x.js'))('./test-client.js');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let stage = 'the room server';
+setTimeout(() => (console.error(`gave up after 80 s, at: ${stage}`), process.exit(1)), 80000).unref();
+fs.mkdirSync(out, { recursive: true });
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-side-run-'));
+const kids = [];
+const run = (cmd, args, o = {}) => (kids.push(spawn(cmd, args, { detached: true, stdio: 'ignore', ...o })), kids.at(-1));
+process.on('exit', () => {
+  for (const k of kids)
+    try {
+      process.kill(-k.pid); // each its own group: wrangler's workerd, Chrome's helpers
+    } catch {}
+  try {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); // the killed ones may still be writing
+  } catch {}
+});
+for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(130));
+
+// the room server with today's page on it
+const site = `http://127.0.0.1:${port}`;
+run(process.execPath, [path.join(deps, 'server/node_modules/wrangler/bin/wrangler.js'), 'dev', '--local', '--ip', '127.0.0.1', '--port', `${port}`, '--inspector-port', `${port + 1}`,
+  '--persist-to', path.join(tmp, 'state'), '--assets', process.env.TODAY ?? path.join(deps, 'out/renderer'), '--var', 'JOIN_LIMIT:60'], { cwd: path.join(deps, 'server') }); // where its packages are
+const up = async (url) => {
+  for (let i = 0; i < 200; i++, await sleep(200)) if (await fetch(url, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false)) return;
+  throw new Error(`${url} did not start`);
+};
+await up(site);
+
+// three friends: a picture, a colour and font, a status; Robin was first, so is the admin
+const pic = (a, b) => `data:image/png;base64,${png(a, b)}`;
+function png(a, b) {
+  const f = path.join(tmp, 'p.svg');
+  fs.writeFileSync(f, `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128" fill="${a}"/><circle cx="64" cy="52" r="26" fill="${b}"/><ellipse cx="64" cy="122" rx="44" ry="36" fill="${b}"/></svg>`);
+  execFileSync('sips', ['-s', 'format', 'png', f, '--out', `${f}.png`], { stdio: 'ignore' }); // shortcut: Mac only, as Next's smoke input is
+  return fs.readFileSync(`${f}.png`).toString('base64');
+}
+const room = 'demo';
+const join = async (name, more = []) => {
+  const c = client(room, { port });
+  await c.join(name, 'pw-side');
+  c.welcome = await c.next('welcome', 8000);
+  if (!c.welcome) throw new Error(`${name} could not join`);
+  for (const m of more) await c.send(m);
+  return c;
+};
+const robin = await join('Robin', [{ t: 'avatar', pic: pic('#7c3aed', '#fde68a') }, { t: 'profile', profile: { color: '#4ade80', about: 'Bass and bad jokes' } }]);
+const sam = await join('Sam Rivers', [{ t: 'profile', profile: { color: '#c084fc', font: 'hand' } }, { t: 'status', status: 'Restringing', emoji: '🎸', presence: 'dnd' }]);
+const jo = await join('Jo', [{ t: 'status', presence: 'idle' }]);
+const bots = { robin, sam, jo, join };
+const say = (c, text, more = {}) => c.send({ t: 'chat', channel: 'general', text, ...more });
+if (scene.room) await scene.room(bots, sleep, say);
+else {
+  await say(robin, 'Rehearsal moved to **8 pm**, bring the _new_ strings');
+  await say(robin, 'and the `capo`');
+  await say(sam, 'On it! See https://example.com/setlist :guitar:');
+  await say(jo, 'I can bring the small amp too, it fits in the car and is a lot easier to carry up those stairs than the big one was last time');
+  await say(jo, 'Which song first?', { poll: { question: 'Which song first?', options: ['Harbour lights', 'Slow fade'] } });
+  await sleep(300);
+  const id = (await robin.next('chat', 1000))?.id;
+  if (id) await sam.send({ t: 'react', channel: 'general', id, emoji: '👍' });
+}
+await sleep(400);
+
+// today's page: the computer layout
+stage = "today's page";
+const chromePort = port + 2;
+run(process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['--headless=new', `--remote-debugging-port=${chromePort}`, `--user-data-dir=${tmp}/chrome`, '--mute-audio', '--no-first-run',
+  '--no-default-browser-check', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2', 'about:blank']);
+await up(`http://127.0.0.1:${chromePort}/json/version`);
+const target = (await (await fetch(`http://127.0.0.1:${chromePort}/json`)).json()).find((t) => t.type === 'page');
+const ws = new WebSocket(target.webSocketDebuggerUrl);
+await new Promise((r) => (ws.onopen = r));
+let n = 0;
+const cdp = (method, params = {}) => new Promise((r, j) => {
+  const k = ++n;
+  const on = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.id !== k) return;
+    ws.removeEventListener('message', on);
+    m.error ? j(new Error(`${method}: ${m.error.message}`)) : r(m.result);
+  };
+  ws.addEventListener('message', on);
+  ws.send(JSON.stringify({ id: k, method, params }));
+});
+const page = {
+  cdp,
+  async run(js) {
+    const r = await cdp('Runtime.evaluate', { expression: `(async () => { const $ = (s) => document.querySelector(s), $$ = (s) => [...document.querySelectorAll(s)]; ${js} })()`, awaitPromise: true, returnByValue: true, userGesture: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+    return r.result.value;
+  },
+  async until(js, ms = 8000) {
+    for (const t = Date.now(); Date.now() - t < ms; await sleep(100)) if (await page.run(js).catch(() => 0)) return;
+    throw new Error(`today's page never had: ${js}`);
+  },
+  async shot(name) {
+    fs.writeFileSync(path.join(out, `today-${name}.png`), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  },
+  // a real pointer: hover states and presses (CSS px)
+  move: (x, y) => cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }),
+  async click(x, y, button = 'left') {
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, x, y, button, clickCount: 1 });
+  }
+};
+// zoom is the page zoom: fewer CSS px at a higher density
+await cdp('Emulation.setDeviceMetricsOverride', { width: Math.round((w * 100) / zoom), height: Math.round((h * 100) / zoom), deviceScaleFactor: (2 * zoom) / 100, mobile: false });
+await cdp('Page.navigate', { url: site });
+await page.until(`return document.readyState === 'complete' && !!$('#connect-form')`);
+await page.run(`localStorage.signinHinted = '1'; localStorage.name = 'Alex'; ${theme === 'dark' ? '' : `localStorage.theme = '${theme}';`}`);
+await cdp('Page.reload');
+await sleep(500);
+await page.until(`return document.readyState === 'complete' && !!$('#connect-form')`);
+await page.run(`$('#name').value = 'Alex'; $('#address').value = '${room}'; $('#password').value = 'pw-side'; $('#connect-form').requestSubmit();`);
+await page.until(`return $$('#messages li[data-id]').length > 0`);
+await sleep(700);
+if (scene.today) await scene.today(page, sleep, bots);
+else await page.shot('room');
+await cdp('Page.navigate', { url: 'about:blank' }); // out of the room: Next joins under the same name
+await sleep(500);
+
+// Next
+stage = 'Next';
+const home = path.join(tmp, 'home');
+const data = path.join(home, 'Library/Application Support/Ping Floyd Next');
+fs.mkdirSync(data, { recursive: true });
+fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ theme, zoom, signin_hint_off: true }));
+const steps = JSON.stringify([
+  { do: 'tap', label: 'Your name', for: 15000 }, { do: 'type', text: 'Alex' },
+  { do: 'tap', label: 'Room' }, { do: 'key', key: 'cmd-a' }, { do: 'type', text: room },
+  { do: 'tap', label: 'Room password' }, { do: 'type', text: 'pw-side' }, { do: 'key', key: 'enter' },
+  { do: 'wait', label: 'Messages', for: 15000 }, { do: 'wait', label: 'Messages', at: 4500 },
+  ...(scene.next ?? [{ do: 'shot', path: 'SHOT/room.png' }]), { do: 'quit' }
+]).replaceAll('SHOT/', `${out}/next-`);
+fs.writeFileSync(path.join(tmp, 'steps.json'), steps);
+const app = path.join(process.env.CARGO_TARGET_DIR ?? path.join(ROOT, 'target'), 'debug/pf-desktop');
+const log = fs.openSync(path.join(out, 'next.log'), 'w');
+const next = run(app, ['--mute-audio', '--server', `ws://127.0.0.1:${port}`, '--smoke', path.join(tmp, 'steps.json')], { env: { ...process.env, HOME: home }, stdio: ['ignore', log, log] });
+const code = await Promise.race([new Promise((r) => next.once('exit', r)), sleep(45000).then(() => 'timeout')]);
+console.log(fs.readFileSync(path.join(out, 'next.log'), 'utf8').split('\n').filter((l) => l.startsWith('smoke:')).join('\n') || `Next: exit ${code}, see ${out}/next.log`);
+
+// the sheet: each name's two pictures, today's on the left
+const names = [...new Set(fs.readdirSync(out).map((f) => f.match(/^(?:today|next)-(.+)\.png$/)?.[1]).filter(Boolean))];
+fs.writeFileSync(path.join(out, 'sheet.html'), `<meta charset="utf-8"><style>body{background:#888;margin:8px;font:14px sans-serif}img{width:49.5%;vertical-align:top}</style>${names.map((x) => `<h3>${x}: today, Next</h3><img src="today-${x}.png"> <img src="next-${x}.png">`).join('')}`);
+console.log(`${out}: ${names.join(', ')}`);
+process.exit(code === 0 ? 0 : 1);
