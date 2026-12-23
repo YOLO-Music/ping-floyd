@@ -479,6 +479,7 @@ impl Shell {
 
     /// Leave room: during a call elsewhere that is back to the call.
     pub(super) fn leave_view(&mut self, cx: &mut Context<Self>) {
+        self.chat_note = None;
         self.send_command(Command::Leave);
         self.back_to_voice(cx);
         cx.notify();

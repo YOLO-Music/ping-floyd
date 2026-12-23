@@ -433,8 +433,12 @@ impl Shell {
                     // each hit's section under it
                     move |i, row| {
                         let of = sections_of[i].label();
+                        // two lines: not the list row's fixed height
                         row.flex_col()
                             .items_start()
+                            .justify_center()
+                            .h_auto()
+                            .py(t::S_1)
                             .child(div().text_size(t::FS_XS).text_color(rgb(p.muted)).child(of))
                     },
                 ));

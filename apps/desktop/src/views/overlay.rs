@@ -50,6 +50,7 @@ impl Shell {
             this.update(cx, |s, cx| s.close_menu(w, cx)).ok();
         };
         let label = label.into();
+        let (at, above) = crate::widgets::menu_place(at, items.len(), window, cx);
         let menu = cx.new(|cx| Menu::new(label, items, close, cx));
         if std::mem::take(&mut self.menu_by_key) {
             menu.update(cx, |m, _| m.light_first());
@@ -63,7 +64,7 @@ impl Shell {
         self.left_menu.clear();
         self.menu = Some(OpenMenu {
             at,
-            above: false,
+            above,
             menu,
             leaving,
             back,

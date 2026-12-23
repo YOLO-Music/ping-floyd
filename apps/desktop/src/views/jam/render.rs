@@ -19,8 +19,8 @@ use crate::views::{FocusNext, FocusPrev};
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::motion::{T_2, T_3};
 use gpui::{
-    Context, ExternalPaths, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, point, prelude::*, rgb,
+    Anchor, Context, ExternalPaths, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, point, prelude::*, rgb,
 };
 use pf_core::jam::state::JamCmd;
 use serde_json::Value;
@@ -344,10 +344,11 @@ impl Render for JamView {
             )
             .with_priority(1)
         });
-        let menu = self
-            .menu
-            .as_ref()
-            .map(|m| deferred(anchored().position(m.at).snap_to_window().child(m.menu.clone())).with_priority(2));
+        let menu = self.menu.as_ref().map(|m| {
+            let corner = if m.above { Anchor::BottomLeft } else { Anchor::TopLeft };
+            let at = anchored().anchor(corner).position(m.at).snap_to_window();
+            deferred(at.child(m.menu.clone())).with_priority(2)
+        });
         self.follow_selection();
         self.keyboard_follow();
         let inspector = self.inspector.then(|| self.render_inspector(&shown, window, cx));

@@ -637,7 +637,6 @@ fn system_mini() -> gpui::Div {
         mini(&dark, &dark),
         mini(&light, &light),
     );
-    div()
-        .h(t::u(60.))
-        .child(svg_img(svg).size_full().object_fit(gpui::ObjectFit::Fill))
+    // the height on the picture itself: left to its box it kept the SVG's 2:1 and grew past a wide card
+    div().child(svg_img(svg).w_full().h(t::u(60.)).object_fit(gpui::ObjectFit::Fill))
 }

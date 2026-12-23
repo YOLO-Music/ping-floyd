@@ -312,6 +312,8 @@ pub struct Shell {
     fading: Option<(String, gpui::Task<()>)>,
     /// The dialog up holds something typed: a click outside leaves it.
     modal_typed: bool,
+    /// A line of the app's own at the foot of the open channel (today's `li.notice`), gone with the channel.
+    chat_note: Option<gpui::SharedString>,
     /// The open dialog is one today closes on a click outside.
     modal_light: bool,
     /// The dialog up asks for more than the usual width.

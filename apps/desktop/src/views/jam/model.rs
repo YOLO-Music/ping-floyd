@@ -6,8 +6,8 @@ mod drag;
 mod ops;
 pub use drag::{Drag, Hit, Part, drag_at, hit, marquee, onto, ops_of, preview, row_at};
 pub use ops::{
-    delete_ops, dellane_op, fade_ops, gain_ops, join_ops, lane_mine, lane_op, mute_op, nudge_ops, pan_op, pan_text,
-    pasted, picked, split_ops, track_raw, volume_db, volume_op,
+    delete_ops, dellane_op, fade_ops, gain_ops, join_ops, lane_mine, lane_op, move_ops, mute_op, nudge_ops, pan_op,
+    pan_text, pasted, picked, split_ops, track_raw, trim_ops, volume_db, volume_op,
 };
 
 use super::groups::{HEAD_H, TrackGroup, groups_of};
@@ -1005,6 +1005,11 @@ mod tests {
         );
         assert!(gain_ops(&s, &one, None).is_empty(), "already at 0 dB");
         assert_eq!(fade_ops(&s, &one, true, 4800.0)[0]["fadeOut"], json!(4800.0));
+        // today's "Trim … to the playhead" and "Move to the playhead"
+        let end = &trim_ops(&s, &one, Edge::End, 120_000.0)[0];
+        assert_eq!((&end["start"], &end["length"]), (&json!(96000.0), &json!(24000.0)));
+        assert!(trim_ops(&s, &one, Edge::Start, 96000.0).is_empty(), "nothing to cut");
+        assert_eq!(move_ops(&s, &one, 0.0)[0]["start"], json!(0.0));
         assert_eq!(delete_ops(&s, &sel(&["10", "20"])).len(), 2);
         assert_eq!(mute_op(&s.tracks[0]), json!({"do": "track", "track": 1, "mute": true}));
     }

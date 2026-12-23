@@ -1,4 +1,5 @@
 //! What is under the pointer, and what a drag from there would do.
+use super::ops::trim_op;
 use super::ops::{fields, op, pick, picked};
 use super::{
     CYCLE_H, CycleMode, EDGE, FADE_GRAB, Geo, LANE_H, NAME_H, PUNCH_H, RULER_H, Row, Song, TRIM_MIN, Track, snap,
@@ -269,20 +270,7 @@ pub fn ops_of(song: &Song, d: &Drag, free: bool) -> Result<Vec<Value>, String> {
         }
         Drag::Trim { t, c, edge, to } => {
             let (tr, cl) = pick(song, *t, *c)?;
-            let p = trimmed(&cl.raw, *edge, snap(song, *to, free), TRIM_MIN);
-            if p.start == cl.start && p.length == cl.length {
-                return Ok(Vec::new());
-            }
-            vec![op(
-                "clip",
-                tr,
-                cl,
-                fields(&[
-                    ("start", json!(p.start)),
-                    ("in", json!(p.at)),
-                    ("length", json!(p.length)),
-                ]),
-            )]
+            trim_op(tr, cl, *edge, snap(song, *to, free)).into_iter().collect()
         }
         Drag::Fade { t, c, out, to } => {
             let (tr, cl) = pick(song, *t, *c)?;

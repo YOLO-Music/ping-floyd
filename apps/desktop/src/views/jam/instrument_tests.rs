@@ -97,8 +97,8 @@ fn add_track_lists_instruments_and_a_slot_lists_effects(cx: &mut TestAppContext)
     assert_eq!(
         add,
         [
-            text("Audio", &["Audio track"]),
-            text("Built-in instruments", &["Keys", "Bass", "Pad", "Drums"]),
+            text("Audio track", &["Audio track"]),
+            text("Instrument", &["Keys", "Bass", "Pad", "Drums"]),
             text("Acme", &["Glass"]),
         ]
     );

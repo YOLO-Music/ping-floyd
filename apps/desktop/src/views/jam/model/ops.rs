@@ -1,5 +1,6 @@
 //! The edits the keys and menus send, as the room takes them.
-use super::{Clip, Song, Track, arr, f};
+use super::{Clip, Song, TRIM_MIN, Track, arr, f};
+use pf_core::jam::edit::{Edge, trimmed};
 use pf_core::jam::rules::GAIN_MAX;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -106,6 +107,36 @@ pub fn nudge_ops(song: &Song, sel: &BTreeSet<String>, by: f64) -> Vec<Value> {
     all.into_iter()
         .map(|(t, c)| op("clip", t, c, fields(&[("start", json!((c.start + by).round()))])))
         .collect()
+}
+
+/// One region's edge trimmed to `to` (the take under it stays put); nothing when that changes nothing.
+pub(super) fn trim_op(t: &Track, c: &Clip, edge: Edge, to: f64) -> Option<Value> {
+    let p = trimmed(&c.raw, edge, to, TRIM_MIN);
+    (p.start != c.start || p.length != c.length).then(|| {
+        let more = fields(&[
+            ("start", json!(p.start)),
+            ("in", json!(p.at)),
+            ("length", json!(p.length)),
+        ]);
+        op("clip", t, c, more)
+    })
+}
+
+/// "Trim start / end to the playhead", on the selection.
+pub fn trim_ops(song: &Song, sel: &BTreeSet<String>, edge: Edge, at: f64) -> Vec<Value> {
+    picked(song, sel)
+        .into_iter()
+        .filter_map(|(t, c)| trim_op(t, c, edge, at.round()))
+        .collect()
+}
+
+/// "Move to the playhead": the selection's first region to `at`, the others as far after it as they were.
+pub fn move_ops(song: &Song, sel: &BTreeSet<String>, at: f64) -> Vec<Value> {
+    let low = picked(song, sel)
+        .iter()
+        .map(|(_, c)| c.start)
+        .fold(f64::INFINITY, f64::min);
+    nudge_ops(song, sel, at - low)
 }
 
 /// The selection's gain moved by `db` (none: back to 0 dB), within the room's −60…+12 dB.

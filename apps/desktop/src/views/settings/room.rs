@@ -379,13 +379,13 @@ impl Shell {
         let linkable = self.room.file_max.is_some() && !d.space.unset;
         let state = if d.linked {
             format!(
-                "Linked{}",
+                "Linked{}: new takes and kept files go to its \"Ping Floyd: <room>\" folder.",
                 d.email.as_ref().map_or_else(String::new, |e| format!(" to {e}"))
             )
         } else if d.linking {
             "Waiting for you to finish in your browser…".into()
         } else if linkable {
-            "Not linked: takes and kept files go to the room's own storage (50 MB a file).".into()
+            "Not linked: takes and kept files use the room server's storage (200 MB).".into()
         } else if self.room.file_max.is_some() {
             "This server isn't set up for Google Drive.".into()
         } else {

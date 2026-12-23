@@ -215,11 +215,8 @@ impl Shell {
             notes.push(vm.devices_text.unwrap_or_else(|| "No output device".into()).into());
         }
         notes.extend(vm.output_problem.map(Into::into));
-        // above the dock: the click was inside a button, so clear its height too
-        let at = gpui::point(at.x, at.y - window.rem_size() * 1.75);
         self.open_menu("Output device", at, items, window, cx);
         if let Some(m) = &mut self.menu {
-            m.above = true;
             m.menu.update(cx, |m, _| m.notes = notes);
         }
     }

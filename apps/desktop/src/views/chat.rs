@@ -189,6 +189,7 @@ impl Shell {
     /// Shows channel `i`: its New line over what came since it was last read, then marks it read.
     pub(super) fn open_channel(&mut self, i: usize, cx: &mut Context<Self>) {
         self.channel = i;
+        self.chat_note = None;
         self.unread_held = None;
         self.tell_jam_channel(cx);
         self.selected_key = None;
@@ -599,6 +600,23 @@ impl Shell {
                 .min_h(px(0.))
                 .child(messages),
         );
+        // today's `.messages li.notice`
+        area = area.children(self.chat_note.clone().map(|note| {
+            div()
+                .id("chat-note")
+                .role(Role::Status)
+                .aria_label(note.clone())
+                .flex_none()
+                .mx(t::S_4)
+                .my(t::u(6.))
+                .py(t::u(2.))
+                .pl(t::u(10.))
+                .border_l_2()
+                .border_color(gpui::rgba(pal().line_2))
+                .text_color(rgb(pal().muted))
+                .text_size(t::FS_MD)
+                .child(note)
+        }));
         let typing = self.chat.channels.get(self.channel).map_or(&[][..], |c| &c.typing);
         if !typing.is_empty() {
             area = area.child(

@@ -262,7 +262,7 @@ impl Shell {
             }));
         Some(
             card("Stickers")
-                .child(rows)
+                .children((!list.is_empty()).then_some(rows))
                 .child(add_row(div().children(form.map(|f| f.name.clone())), pick, add))
                 .child(set_hint(
                     "A PNG, WebP or GIF (or JPEG), made at most 320 px and 256 KB. Up to 30.",

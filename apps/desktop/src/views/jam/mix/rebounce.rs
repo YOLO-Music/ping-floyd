@@ -143,6 +143,11 @@ impl JamView {
     }
 
     /// Rebounce on the region bar: one audio region with a dry copy here, while Mix is on; off on a Wet one.
+    /// Whether "Rebounce through the rack" is on region `c`'s menu (today's: Mix, flipped to Dry, none running).
+    pub(in crate::views::jam) fn offers_rebounce(&self, c: &super::super::model::Clip) -> bool {
+        self.mix.on && !c.midi && self.has_dry(c) && self.mix.dry.contains(&c.id) && self.mix.rebouncing.is_none()
+    }
+
     pub(in crate::views::jam) fn rebounce_button(
         &self,
         t: &super::super::model::Track,

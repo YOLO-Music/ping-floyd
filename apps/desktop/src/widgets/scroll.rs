@@ -167,6 +167,7 @@ pub struct Scrollbar {
 
 impl Scrollbar {
     /// [`scroll`] on a handle the caller keeps, to read how far it has scrolled.
+    #[must_use]
     pub fn on(mut self, handle: &ScrollHandle) -> Self {
         self.of = Some(Scrolled::Handle(handle.clone()));
         self
