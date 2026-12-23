@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use super::art::{Picture, SPACE};
-use super::scene::Draw;
+use super::scene::{Draw, WIDE};
 
 const RAINBOW: [u32; 6] = [0xe4_0303, 0xff_8c00, 0xff_ed00, 0x00_8026, 0x00_4dff, 0x75_0787];
 const PASTEL: [u32; 5] = [0xa7_d8ff, 0xff_b3c7, 0xff_e08a, 0xc3_f0ca, 0xd7_c4ff];
@@ -203,7 +203,7 @@ pub(super) fn most(baby: bool, rattles: bool, view: f32) -> f32 {
     if !baby {
         return f32::INFINITY;
     }
-    (view * 0.9 - 56.0) / font_size(baby, view) - if rattles { 2.0 * (1.0 + SPACE) } else { 0.0 }
+    (view * 0.9 - 56.0) / font_size(baby, view) - if rattles { 2.0 * (WIDE + SPACE) } else { 0.0 }
 }
 
 /// The dark pill with a many-coloured border (`.beth-banner`, `.baby-banner`), its words centred.
@@ -216,7 +216,7 @@ fn banner(b: &Banner<'_>, window: &mut Window) {
     let (pad_x, pad_y, edge) = (24.0 * k, 12.0 * k, 4.0 * k);
     let line_h = font_px * 1.4;
     let rattles = if b.rattle.is_some() {
-        2.0 * (1.0 + SPACE) * font_px
+        2.0 * (WIDE + SPACE) * font_px
     } else {
         0.0
     };
@@ -301,7 +301,10 @@ fn banner(b: &Banner<'_>, window: &mut Window) {
     }
     if let Some(p) = b.rattle {
         let y = y + h / 2.0;
-        for x in [x + edge + pad_x + font_px / 2.0, x + w - edge - pad_x - font_px / 2.0] {
+        for x in [
+            x + edge + pad_x + WIDE * font_px / 2.0,
+            x + w - edge - pad_x - WIDE * font_px / 2.0,
+        ] {
             image(p, x, y, font_px, font_px, window);
         }
     }

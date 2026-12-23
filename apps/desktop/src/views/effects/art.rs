@@ -16,7 +16,7 @@ use gpui::{App, ImageFrame, RenderImage, SvgSize, Window};
 use image::RgbaImage;
 use image::imageops::{FilterType, flip_horizontal, resize, thumbnail};
 
-use super::scene::{self, Art};
+use super::scene::{self, Art, WIDE};
 
 /// The most pictures kept while something plays; past it they're all made again.
 const KEEP: usize = 1500;
@@ -560,7 +560,7 @@ fn wide(text: &str, window: &mut Window) -> f32 {
 }
 
 /// A space in that type, em.
-pub(super) const SPACE: f32 = 0.204;
+pub(super) const SPACE: f32 = if cfg!(windows) { 0.274 } else { 0.204 };
 
 fn is_emoji(word: &str) -> bool {
     word.chars()
@@ -573,7 +573,7 @@ pub(super) fn lines(text: &str, most: f32, window: &mut Window) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut x = 0.0;
     for word in text.split_whitespace() {
-        let w = if is_emoji(word) { 1.0 } else { wide(word, window) };
+        let w = if is_emoji(word) { WIDE } else { wide(word, window) };
         match lines.last_mut() {
             Some(line) if x + SPACE + w <= most => {
                 x += SPACE + w;
@@ -589,7 +589,7 @@ pub(super) fn lines(text: &str, most: f32, window: &mut Window) -> Vec<String> {
     lines
 }
 
-/// One line of a banner (`font-weight: 800`, white) at twice 44 px: the words, and its emoji in boxes an em wide.
+/// One line of a banner (`font-weight: 800`, white) at twice 44 px: the words, and its emoji in their boxes.
 fn words(text: &str, window: &mut Window, cx: &mut App) -> Option<Base> {
     const F: u32 = 88;
     let f = F as f32;
@@ -606,7 +606,7 @@ fn words(text: &str, window: &mut Window, cx: &mut App) -> Option<Base> {
     }
     let parts: Vec<_> = parts
         .into_iter()
-        .map(|(pic, t)| (pic, if pic { f } else { wide(&t, window) * f }, t))
+        .map(|(pic, t)| (pic, if pic { WIDE * f } else { wide(&t, window) * f }, t))
         .collect();
     let gaps = parts.len().saturating_sub(1) as f32 * SPACE * f;
     let width = parts.iter().map(|p| p.1).sum::<f32>() + gaps;
