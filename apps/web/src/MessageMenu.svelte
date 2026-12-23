@@ -8,7 +8,7 @@
   const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🎉'];
 
   let { m, channel = null, saved = false, onclose, onunread, onreact, onpick, onreply, onforward, other = null, onmessage, onpin, onsave, onedit, ondelete } = $props();
-  const song = $derived(!!channel?.startsWith('jam:')); // a song's chat has no links and no read mark (today's menu)
+  const song = $derived(!!channel?.startsWith('jam:')); // a song's chat has no message links (today's menu)
   const there = $derived(!!channel && m.id != null);
   function act(f) {
     const was = m; // `m` is gone once closed
@@ -39,7 +39,7 @@
     <button onclick={() => act((m) => navigator.clipboard?.writeText(m.text))}><Icon name="copy" />Copy text</button>
     {#if there}
       {#if !song}<button onclick={() => act((m) => navigator.clipboard?.writeText(`pf:${channel}/${m.id}`))}><Icon name="link" />Copy link</button>{/if}
-      {#if !song}<button onclick={() => act(unread)}><Icon name="message-square" />Mark unread</button>{/if}
+      <button onclick={() => act(unread)}><Icon name="message-square" />Mark unread</button>
       {#if other}<button onclick={() => message(other)}><Icon name="message-square" />Message {other.name}</button>{/if}
       {#if onpin}<button onclick={() => act(onpin)}><Icon name="pin" />{m.pinned ? 'Unpin' : 'Pin'}</button>{/if}
       {#if onsave}<button onclick={() => act(onsave)}><Icon name="bookmark" />{saved ? 'Remove from Saved' : 'Save for later'}</button>{/if}
