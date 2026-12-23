@@ -6,6 +6,9 @@
 // Dependencies: node_modules here or in the main checkout (NODE_MODULES=<dir with node_modules and server/node_modules>).
 // A case: export default { room?(bots, sleep), today?: async (page, sleep) => {}, next?: [smoke steps], shots?: ['a', 'b'] }.
 // page.run(js) evaluates in today's page, page.shot(name) saves today-<name>.png; Next's steps use {"do":"shot","path":"SHOT/<name>.png"}.
+// A case may give the server more vars: `vars: ['KLIPY_API_KEY:test', 'KLIPY_API:http://127.0.0.1:…/v2']` (a fake it starts itself).
+// A case may give the server more vars: `vars: ['KLIPY_API_KEY:test', 'KLIPY_API:http://127.0.0.1:…/v2']` (a fake it starts itself).
+// Motion: page.frames(name, [0, 80], act) and, after the step that starts it, {"do":"frames","path":"SHOT/<name>","at":[0,80]}.
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,7 +18,6 @@ import { pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const win = process.platform === 'win32';
-const slow = win ? 4 : 1; // a CI runner draws in software
 const argv = process.argv.slice(2);
 const opt = (name, or) => (argv.includes(`--${name}`) ? argv.splice(argv.indexOf(`--${name}`), 2)[1] : or);
 const [theme, zoom, size, port] = [opt('theme', 'dark'), Number(opt('zoom', 100)), opt('size', '1280x800'), Number(opt('port', 9900))];
@@ -24,6 +26,8 @@ const [w, h] = size.split('x').map(Number);
 const scene = argv[0] ? (await import(pathToFileURL(path.resolve(argv[0])))).default : {};
 const deps = process.env.NODE_MODULES ?? ROOT;
 const { client } = createRequire(path.join(deps, 'server/x.js'))('./test-client.js');
+// a CI runner draws in software; a case with `frames` steps takes many pictures
+const slow = win || scene.next?.some((s) => s.do === 'frames') ? 4 : 1;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let stage = 'the room server';
 setTimeout(() => (console.error(`gave up after ${80 * slow} s, at: ${stage}`), process.exit(1)), 80000 * slow).unref();
@@ -46,7 +50,7 @@ for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(130));
 // the room server with today's page on it
 const site = `http://127.0.0.1:${port}`;
 run(process.execPath, [path.join(deps, 'server/node_modules/wrangler/bin/wrangler.js'), 'dev', '--local', '--ip', '127.0.0.1', '--port', `${port}`, '--inspector-port', `${port + 1}`,
-  '--persist-to', path.join(tmp, 'state'), '--assets', process.env.TODAY ?? path.join(deps, 'out/renderer'), '--var', 'JOIN_LIMIT:60'], { cwd: path.join(deps, 'server') }); // where its packages are
+  '--persist-to', path.join(tmp, 'state'), '--assets', process.env.TODAY ?? path.join(deps, 'out/renderer'), '--var', 'JOIN_LIMIT:60', ...(scene.vars ?? []).flatMap((v) => ['--var', v]), ...(scene.vars ?? []).flatMap((v) => ['--var', v])], { cwd: path.join(deps, 'server') }); // where its packages are
 const up = async (url) => {
   for (let i = 0; i < 200; i++, await sleep(200)) if (await fetch(url, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false)) return;
   throw new Error(`${url} did not start`);
@@ -120,6 +124,20 @@ const page = {
   },
   async shot(name) {
     fs.writeFileSync(path.join(out, `today-${name}.png`), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  },
+  // Next's `frames` step: `act` starts the motion with every animation held, then one picture per ms (today-<name>-<ms>.png).
+  // What script timers drive isn't held.
+  async frames(name, at, act) {
+    await cdp('Animation.enable');
+    await cdp('Animation.setPlaybackRate', { playbackRate: 0 });
+    if (act) await act();
+    await sleep(100);
+    for (const t of at) {
+      await page.run(`for (const a of document.getAnimations()) { a.pause(); a.currentTime = ${t}; }`);
+      await page.shot(`${name}-${t}`);
+    }
+    await cdp('Animation.setPlaybackRate', { playbackRate: 1 });
+    await page.run(`for (const a of document.getAnimations()) a.play()`);
   },
   // a real pointer: hover states and presses (CSS px)
   move: (x, y) => cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }),

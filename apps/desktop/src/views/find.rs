@@ -7,14 +7,15 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, rgb,
 };
 use pf_core::Command;
-use pf_proto::Search;
+use pf_proto::{Search, SearchHit};
 
-use super::stickers::{SendInto, link_picture, picker_tabs, send_tile};
+use super::stickers::{PICK, SendInto, link_picture, pick_grid, picker_tabs, send_tile};
 use super::{Shell, pal};
 use crate::widgets::TextInput;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::motion::Motion as _;
 use crate::widgets::tokens as t;
+use gpui::prelude::FluentBuilder as _;
 
 /// `s` as a URL query value.
 fn encode(s: &str) -> String {
@@ -139,20 +140,12 @@ impl Shell {
                 let rows = found.hits.iter().enumerate().map(|(i, h)| {
                     let label = format!("{} in #{}: {}", h.name, h.channel, h.text);
                     let channel = h.channel.clone();
-                    focus_ring(super::chat::card_row(("hit", i), label))
-                        .child(
-                            div()
-                                .text_size(t::FS_SM)
-                                .text_color(rgb(pal().muted))
-                                .child(format!("#{} · {}", h.channel, h.name)),
-                        )
-                        .child(div().mt(t::S_1).child(h.text.clone()))
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.close_modal(w, cx);
-                            if let Some(c) = s.chat.channels.iter().position(|c| c.name == channel) {
-                                s.show_channel(c, cx);
-                            }
-                        }))
+                    hit_row(("hit", i), label, h, false).on_click(cx.listener(move |s, _, w, cx| {
+                        s.close_modal(w, cx);
+                        if let Some(c) = s.chat.channels.iter().position(|c| c.name == channel) {
+                            s.show_channel(c, cx);
+                        }
+                    }))
                 });
                 col.children(rows).into_any_element()
             },
@@ -184,8 +177,9 @@ impl Shell {
         let input = Self::ask_box(what, what, if stickers { ask_stickers } else { ask_gifs }, cx);
         let field = input.clone();
         self.open_modal(
-            if stickers { "Stickers" } else { "GIFs" },
+            if stickers { "Send a sticker" } else { "Send a GIF" },
             move |s, _, cx| {
+                s.modal_wide = Some(560.);
                 let mut col = div()
                     .flex()
                     .flex_col()
@@ -230,7 +224,7 @@ impl Shell {
                         .into_any_element();
                 }
                 let rich = s.compose.rich.clone();
-                let mut grid = div().flex().flex_wrap().gap_2();
+                let mut grid = pick_grid();
                 for (i, r) in g.results.iter().enumerate() {
                     let (text, to) = (gif_text(&r.url, r.w, r.h, &g.q), into.clone());
                     if stickers {
@@ -239,7 +233,7 @@ impl Shell {
                         grid = grid.child(send_tile(("gif", i), label, picture, to, as_sticker(&text), cx));
                         continue;
                     }
-                    let thumb = rich.update(cx, |rich, cx| rich.thumb(&r.preview, 128., 96., cx));
+                    let thumb = rich.update(cx, |rich, cx| rich.thumb(&r.preview, PICK, PICK, cx));
                     grid = grid.child(
                         focus_ring(
                             div()
@@ -249,8 +243,7 @@ impl Shell {
                                 .focusable()
                                 .tab_stop(true),
                         )
-                        .w(t::u(128.))
-                        .h(t::u(96.))
+                        .size(t::u(PICK))
                         .rounded(t::R_MD)
                         .bg(rgb(pal().raised))
                         .overflow_hidden()
@@ -262,13 +255,40 @@ impl Shell {
                         .lift(-1.),
                     );
                 }
-                col.child(grid).into_any_element()
+                // KLIPY's terms: its name under its results (`.powered`)
+                let by = div()
+                    .flex()
+                    .justify_end()
+                    .text_size(t::FS_SM)
+                    .text_color(rgb(pal().muted))
+                    .child("Powered by KLIPY");
+                col.child(grid).child(by).into_any_element()
             },
             window,
             cx,
         );
         window.focus(&input.focus_handle(cx), cx);
     }
+}
+
+/// Today's `.search-results li`, for search and the mentions inbox; a mention you hadn't seen is tinted.
+pub(super) fn hit_row(
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    h: &SearchHit,
+    new: bool,
+) -> gpui::Stateful<gpui::Div> {
+    focus_ring(super::chat::card_row(id, label))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .when(new, |d| d.border_color(rgb(pal().accent)).bg(rgb(pal().raised)))
+        .child(div().text_size(t::FS_SM).text_color(rgb(pal().muted)).child(format!(
+            "# {} · {} · {}",
+            h.channel,
+            h.name,
+            super::time::dated(&h.ts, false)
+        )))
+        .child(div().mt(t::S_1).child(h.text.clone()))
 }
 
 #[cfg(test)]

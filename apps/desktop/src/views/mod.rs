@@ -14,6 +14,8 @@ mod frame;
 #[cfg(test)]
 pub(crate) mod harness;
 mod host;
+#[cfg(test)]
+mod idle_tests;
 mod inbox;
 mod inviting;
 pub mod jam;
@@ -558,7 +560,7 @@ impl Shell {
             self.open_channel(i, cx);
             return;
         }
-        self.relayout(true);
+        self.relayout(true, cx);
         self.mark_read();
         cx.notify();
     }

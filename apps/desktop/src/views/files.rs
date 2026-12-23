@@ -54,6 +54,8 @@ const KEEP_MAX: u64 = 100_000_000;
 struct Upload {
     id: String,
     name: String,
+    /// As its card says it ("3.2 MB").
+    size: String,
     /// The room it's for.
     room: Option<String>,
     /// Percent sent, once the bytes are going.
@@ -157,16 +159,9 @@ impl Shell {
         }
     }
 
-    /// What is uploading, for the line above the message box: each file's name and how far.
-    pub(super) fn upload_lines(&self) -> Vec<String> {
-        self.files_ui
-            .uploads
-            .iter()
-            .map(|u| match u.pct {
-                Some(p) => format!("Uploading {} {p}%", u.name),
-                None => format!("Uploading {}", u.name),
-            })
-            .collect()
+    /// What is uploading, over the message box: today's pending file card, one per file.
+    pub(super) fn upload_cards(&self) -> impl Iterator<Item = gpui::Stateful<gpui::Div>> {
+        (self.files_ui.uploads.iter()).map(|u| card::uploading(&u.id, &u.name, &u.size, u.pct))
     }
 
     /// The room's answer to a file asked to be stored: its ticket (the bytes go over HTTP, the room then posts the
@@ -479,6 +474,7 @@ impl Shell {
                         s.files_ui.uploads.push(Upload {
                             id: id.clone(),
                             name: name.clone(),
+                            size: rules::file_size(size),
                             room: s.current_url.clone(),
                             pct: None,
                             fallback: direct,

@@ -24,6 +24,7 @@ use gpui::{ScaledPixels, Size};
 use super::Shell;
 use super::jam::popout::JamWindow;
 use crate::widgets::SCROLLS;
+use crate::widgets::motion::HELD;
 
 thread_local! {
     /// Every (window, label) seen in this run, (window, "") for the window: `gone` means something was there.
@@ -126,6 +127,7 @@ pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
             }
         }
         "shot" => shot(st, cx).await?,
+        "frames" => motion_frames(st, cx).await?,
         "fx" => fx(st, cx).await?,
         other => return Err(format!("unknown step {other}")),
     }
@@ -175,6 +177,7 @@ async fn shot(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
 fn save(win: AnyWindowHandle, path: &str, cx: &mut AsyncApp) -> Result<(), String> {
     let image = cx
         .update_window(win, |_, window, cx| {
+            window.refresh(); // cached views too: the motion clock may have moved
             window.draw(cx).clear(cx);
             window.render_to_image()
         })
@@ -186,6 +189,42 @@ fn save(win: AnyWindowHandle, path: &str, cx: &mut AsyncApp) -> Result<(), Strin
     let mut rgba = image::RgbaImage::from_raw(w, h, image.into_bytes()).ok_or("an odd picture")?;
     rgba.pixels_mut().for_each(|p| p.0.swap(0, 2));
     rgba.save(path).map_err(|e| format!("{path}: {e}"))
+}
+
+/// Holds the motion clock where it is (a `frames` step's `at` counts from here).
+pub(super) fn hold(cx: &mut AsyncApp) {
+    if HELD.get().is_none() {
+        HELD.set(Some(cx.background_executor().now()));
+    }
+}
+
+/// Pictures of the motion the step before set off, at each `at` ms of the held clock (`{path}-{ms}.png`), display or
+/// no display. Then the clock runs again, and a second later it says how many frames the window still asks for.
+async fn motion_frames(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
+    let path = st["path"].as_str().ok_or("frames needs `path`")?;
+    let at = st["at"].as_array().ok_or("frames needs `at`: [ms, ..]")?;
+    let win = window(st, cx)?;
+    hold(cx);
+    let from = HELD.get().ok_or("no clock")?;
+    for ms in at.iter().filter_map(Value::as_u64) {
+        HELD.set(Some(from + Duration::from_millis(ms)));
+        save(win, &format!("{path}-{ms}.png"), cx)?;
+    }
+    HELD.set(None);
+    pause(cx, 1000).await;
+    let asked = cx
+        .update_window(win, |_, window, cx| {
+            // the first draw settles what was due, the second is what it asks for when nothing is
+            for _ in 0..2 {
+                window.simulate_next_frame(cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            }
+            window.simulate_next_frame(cx)
+        })
+        .map_err(|e| e.to_string())?;
+    eprintln!("smoke: {path}: {asked} frames asked for 1 s after");
+    Ok(())
 }
 
 /// The chat effects held at a moment (`effects/stage.rs`); `each` is a list of them, each saved to its `path` at once

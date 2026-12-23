@@ -1,145 +1,143 @@
-//! The one emoji picker's body (ADR-027, #1452): the groups as tabs, or what the owner's search box finds. The owner
-//! keeps the search box and which tab is open.
+//! The one emoji picker's body (ADR-027, #1452): today's one long list under group headings, or what the owner's search
+//! box finds. The owner keeps the search box.
 use super::tokens as t;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rgb,
+    AnyElement, App, InteractiveElement as _, IntoElement as _, ListAlignment, ListState, ParentElement as _, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, list, prelude::FluentBuilder as _, px,
+    rgb, rgba,
 };
 use pf_core::chat::emoji::{self, Emoji};
 
 use super::a11y::focus_ring;
 use crate::palette::current as pal;
 
-/// The most a search shows.
-const FOUND_MAX: usize = 160;
-/// Each Unicode group's tab.
-const TABS: [(&str, &str); 9] = [
-    ("Smileys & Emotion", "😀"),
-    ("People & Body", "👋"),
-    ("Animals & Nature", "🐻"),
-    ("Food & Drink", "🍔"),
-    ("Travel & Places", "🚗"),
-    ("Activities", "⚽"),
-    ("Objects", "💡"),
-    ("Symbols", "❤️"),
-    ("Flags", "🏁"),
-];
-/// The room's own emoji, first when it has any.
-const ROOM: (&str, &str) = ("This room", "⭐");
+/// Cells in a row: what today's `auto-fill minmax(40px, 1fr)` makes of its 420 px dialog.
+const COLS: usize = 9;
+/// A row of cells and a group's heading, CSS px.
+const ROW: f32 = 40.;
+const HEAD: f32 = 28.;
 
-type OnTab = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type OnPick = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+/// Draws a room emoji's picture.
+pub type Face = Rc<dyn Fn(&Emoji, &mut App) -> Option<AnyElement>>;
 
 /// What to draw it from.
 pub struct EmojiGrid<'a> {
     /// The search box's text.
     pub search: &'a str,
-    /// The room's own emoji.
+    /// The room's own emoji, first.
     pub room: &'a [Emoji],
-    /// The open tab.
-    pub tab: usize,
     /// The one in use, marked.
     pub picked: &'a str,
-    /// A tab was pressed.
-    pub on_tab: OnTab,
-    /// An emoji was.
+    /// An emoji was pressed.
     pub on_pick: OnPick,
 }
 
-/// The tabs there are.
-fn tabs(room: &[Emoji]) -> Vec<(&'static str, &'static str)> {
-    let own = (!room.is_empty()).then_some(ROOM);
-    own.into_iter().chain(TABS).collect()
+#[derive(Debug)]
+enum Line {
+    Head(String),
+    /// The first one's place in the list, then up to [`COLS`].
+    Cells(usize, Vec<Emoji>),
 }
 
-/// What the grid lists: the search's finds, else the tab's group.
-fn listed<'a>(search: &str, room: &'a [Emoji], tab: usize) -> Vec<&'a Emoji> {
+/// Every emoji under its group's heading, or a search's finds with none.
+fn lines(search: &str, room: &[Emoji]) -> Vec<Line> {
     let q = emoji::query_of(search);
-    if !q.is_empty() {
-        let mut found = emoji::find(&q, room, emoji::all());
-        found.truncate(FOUND_MAX);
-        return found;
+    let found: Vec<&Emoji> = if q.is_empty() {
+        room.iter().chain(emoji::all()).collect()
+    } else {
+        emoji::find(&q, room, emoji::all())
+    };
+    let mut out = Vec::new();
+    let mut at = 0;
+    for group in found.chunk_by(|a, b| !q.is_empty() || a.group == b.group) {
+        if q.is_empty() {
+            out.push(Line::Head(group[0].group.clone()));
+        }
+        for row in group.chunks(COLS) {
+            out.push(Line::Cells(at, row.iter().map(|e| (*e).clone()).collect()));
+            at += row.len();
+        }
     }
-    let tabs = tabs(room);
-    let group = tabs[tab.min(tabs.len() - 1)].0;
-    room.iter().chain(emoji::all()).filter(|e| e.group == group).collect()
+    out
 }
 
-fn cell(id: (&'static str, usize), label: SharedString, on: bool) -> gpui::Stateful<gpui::Div> {
-    focus_ring(div().id(id))
+/// The list as last built, and what it was built from.
+struct Built {
+    from: Option<(String, Vec<Emoji>)>,
+    lines: Rc<Vec<Line>>,
+    list: ListState,
+}
+
+fn cell(i: usize, e: &Emoji, on: bool, pick: OnPick, face: &Face, cx: &mut App) -> gpui::Stateful<gpui::Div> {
+    let art = face(e, cx).unwrap_or_else(|| div().child(e.e.clone()).into_any_element());
+    let value = e.e.clone();
+    focus_ring(div().id(("emoji", i)))
         .role(Role::Button)
-        .aria_label(label)
+        .aria_label(SharedString::from(e.name.clone()))
         .aria_selected(on)
         .focusable()
         .tab_stop(true)
-        .size(t::u(40.))
-        .flex_none()
+        .h(t::u(ROW))
         .flex()
         .items_center()
         .justify_center()
-        .text_size(t::u(24.))
+        .text_size(t::FS_2XL)
         .rounded(t::R_SM)
         .when(on, |d| d.bg(rgb(pal().accent)))
-        .hover(|d| d.bg(rgb(pal().row)))
+        .hover(|d| d.bg(rgba(pal().wash_1)))
+        .on_click(move |_, w, cx| pick(&value, w, cx))
+        .child(art)
 }
 
-/// The tabs (none while searching) over the grid; `face` draws a room emoji's picture.
-pub fn emoji_grid(at: &EmojiGrid<'_>, mut face: impl FnMut(&Emoji) -> Option<AnyElement>) -> gpui::Div {
-    let searching = !emoji::query_of(at.search).is_empty();
-    let tabs = tabs(at.room);
-    let open = at.tab.min(tabs.len() - 1);
-    let row = (!searching).then(|| {
-        div()
-            .flex()
-            .justify_between()
-            .children(tabs.iter().enumerate().map(|(i, (name, icon))| {
-                let go = at.on_tab.clone();
-                cell(("emoji-tab", i), (*name).into(), i == open)
-                    .child(*icon)
-                    .on_click(move |_, w, cx| go(i, w, cx))
-            }))
+/// The list, at most half the window tall; `face` draws a room emoji's picture.
+pub fn emoji_grid(at: &EmojiGrid<'_>, face: Face, window: &mut Window, cx: &mut App) -> gpui::Div {
+    let built = window.use_keyed_state("emoji-list", cx, |_, _| Built {
+        from: None,
+        lines: Rc::default(),
+        list: ListState::new(0, ListAlignment::Top, px(200.)),
     });
-    let found = listed(at.search, at.room, at.tab);
-    let cells: Vec<_> = (found.iter().enumerate())
-        .map(|(i, e)| {
-            let art = face(e).unwrap_or_else(|| div().child(e.e.clone()).into_any_element());
-            let (pick, go) = (e.e.clone(), at.on_pick.clone());
-            cell(("emoji", i), e.name.clone().into(), e.e == at.picked)
-                .child(art)
-                .on_click(move |_, w, cx| go(&pick, w, cx))
-        })
-        .collect();
-    let body = if cells.is_empty() {
-        div()
+    let from = (emoji::query_of(at.search), at.room.to_vec());
+    let (lines, state) = built.update(cx, |b, _| {
+        if b.from.as_ref() != Some(&from) {
+            b.lines = Rc::new(lines(at.search, at.room));
+            b.list.reset(b.lines.len());
+            b.from = Some(from);
+        }
+        (b.lines.clone(), b.list.clone())
+    });
+    if lines.is_empty() {
+        return div()
+            .min_h(t::u(120.))
             .text_color(rgb(pal().muted))
-            .child("No emoji found")
-            .into_any_element()
-    } else {
-        let grid = div()
-            .id("emoji-grid")
-            .flex()
-            .flex_wrap()
-            .max_h(t::u(240.))
-            .overflow_y_scroll()
-            .children(cells);
-        super::scroll("emoji-bar", grid).into_any_element()
-    };
-    let heading = if searching { "Search results" } else { tabs[open].0 };
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .children(row)
-        .child(
-            div()
-                .mt(t::S_2)
-                .text_size(t::FS_SM)
-                .text_color(rgb(pal().muted))
-                .child(heading),
-        )
-        .child(body)
+            .child("No emoji found");
+    }
+    let tall: f32 = lines
+        .iter()
+        .map(|l| if matches!(l, Line::Head(_)) { HEAD } else { ROW })
+        .sum();
+    let half = window.viewport_size().height * 0.5;
+    let tall = t::u(tall.max(120.)).to_pixels(window.rem_size()).min(half);
+    let (pick, picked) = (at.on_pick.clone(), at.picked.to_owned());
+    let rows = list(state.clone(), move |i, _, cx| match &lines[i] {
+        Line::Head(name) => div()
+            .h(t::u(HEAD))
+            .pt(t::S_2)
+            .text_size(t::FS_SM)
+            .text_color(rgb(pal().muted))
+            .child(name.clone())
+            .into_any_element(),
+        Line::Cells(first, row) => div()
+            .w_full()
+            .grid()
+            .grid_cols(COLS as u16)
+            .children((row.iter().enumerate()).map(|(j, e)| cell(first + j, e, e.e == picked, pick.clone(), &face, cx)))
+            .into_any_element(),
+    })
+    .size_full();
+    div().child(div().h(tall).child(super::scroll_list("emoji-bar", &state, rows)))
 }
 
 #[cfg(test)]
@@ -147,17 +145,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_tab_lists_its_group_and_a_search_looks_through_all_of_them() {
+    fn one_list_under_group_headings_and_a_search_without_them() {
         let room = emoji::room_emoji(&[("riff".into(), "data:".into())]);
-        assert_eq!(tabs(&room)[0], ROOM);
-        assert_eq!(tabs(&[]).len(), TABS.len());
-        assert_eq!(listed("", &room, 0).len(), 1);
-        for (i, (group, _)) in TABS.iter().enumerate() {
-            let list = listed("", &[], i);
-            assert!(!list.is_empty() && list.iter().all(|e| e.group == *group), "{group}");
-        }
-        // a tab past the end (the room's emoji went) is the last one
-        assert_eq!(listed("", &[], 99)[0].group, "Flags");
-        assert!(listed("guitar", &room, 0).iter().any(|e| e.e == "🎸"));
+        let all = lines("", &room);
+        assert!(matches!(&all[0], Line::Head(g) if g == "This room"));
+        assert!(matches!(&all[1], Line::Cells(0, row) if row.len() == 1));
+        assert!(matches!(&all[2], Line::Head(g) if g == "Smileys & Emotion"));
+        assert!(matches!(&all[3], Line::Cells(1, row) if row.len() == COLS));
+        let found = lines("guitar", &room);
+        assert!(matches!(&found[0], Line::Cells(0, row) if row.iter().any(|e| e.e == "🎸")));
     }
 }

@@ -10,7 +10,7 @@ pub mod a11y;
 pub mod banner;
 pub mod button;
 pub mod chip;
-mod emoji_grid;
+pub mod emoji_grid;
 pub mod icons;
 pub mod keybind;
 pub mod knob;

@@ -27,6 +27,13 @@ use crate::widgets::tokens::{self as t, u};
 /// A sticker in the chat, and a tile of one in the picker.
 const SHOWN: f32 = 160.;
 const TILE: f32 = 96.;
+/// A picker's square: today's four across its 560 px dialog, 6 px apart.
+pub(super) const PICK: f32 = 125.;
+
+/// The picker's grid (`.gif-results`).
+pub(super) fn pick_grid() -> gpui::Div {
+    div().grid().grid_cols(4).gap(u(6.))
+}
 /// What a room takes (`shared/stickers.ts`).
 const SIDE: u32 = 320;
 const BYTES: usize = 256 * 1024;
@@ -137,7 +144,7 @@ pub(super) fn send_tile(
             .focusable()
             .tab_stop(true),
     )
-    .size(u(TILE))
+    .size(u(PICK))
     .rounded(t::R_MD)
     .overflow_hidden()
     .bg(rgb(pal().raised))
@@ -146,12 +153,12 @@ pub(super) fn send_tile(
     .lift(-1.)
 }
 
-pub(super) fn sticker_picture(rich: &Entity<Rich>, s: &StickerVm, cx: &mut App) -> Option<AnyElement> {
-    rich.update(cx, |r, cx| r.room_sticker(s, TILE, cx))
+fn sticker_picture(rich: &Entity<Rich>, s: &StickerVm, size: f32, cx: &mut App) -> Option<AnyElement> {
+    rich.update(cx, |r, cx| r.room_sticker(s, size, cx))
 }
 
 pub(super) fn link_picture(rich: &Entity<Rich>, src: &str, cx: &mut App) -> Option<AnyElement> {
-    rich.update(cx, |r, cx| r.whole(src, TILE, cx))
+    rich.update(cx, |r, cx| r.whole(src, PICK, cx))
 }
 
 /// Room settings' "Add a sticker" form.
@@ -186,9 +193,9 @@ impl Shell {
         if found.is_empty() {
             return None;
         }
-        let mut grid = div().flex().flex_wrap().gap_2();
+        let mut grid = pick_grid();
         for (i, s) in found.iter().enumerate() {
-            let picture = sticker_picture(&rich, s, cx);
+            let picture = sticker_picture(&rich, s, PICK, cx);
             let text = format!("[sticker: {}]", s.name);
             let label = format!("Send sticker: {}", s.name);
             grid = grid.child(send_tile(("room-sticker", i), label, picture, to.clone(), text, cx));
@@ -204,7 +211,7 @@ impl Shell {
         let mut c = card("Stickers");
         for (i, sticker) in list.iter().enumerate() {
             let name = sticker.name.clone();
-            let picture = sticker_picture(&rich, sticker, cx);
+            let picture = sticker_picture(&rich, sticker, TILE, cx);
             c = c.child(
                 set_row(
                     div()

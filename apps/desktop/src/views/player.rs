@@ -550,7 +550,9 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
         .h(u(32.))
         .w(u(200.))
         .flex_shrink_1()
-        .min_w(u(40.));
+        .min_w(u(40.))
+        // `.riff-wave`: a narrow column squeezes the bars rather than pushing the time out
+        .overflow_hidden();
     // the unplayed part: --muted at 55% (45% of a darker grey on light)
     let unplayed = if pal().light() { 0x5c5e_6673 } else { 0x949b_a48c };
     for (i, p) in r.peaks.iter().enumerate() {
@@ -561,6 +563,7 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
                 .id(SharedString::from(format!("riff-{key}-{i}")))
                 .cursor_pointer()
                 .flex_1()
+                .min_w(gpui::px(0.))
                 .h_full()
                 .flex()
                 .items_center()
