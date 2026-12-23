@@ -200,7 +200,10 @@ jobs:
       # a release tag packs its own version (next-v0.N.M), any other run 0.0.<run number>
       - run: |
           v=0.0.${{ github.run_number }}
-          case $GITHUB_REF in refs/tags/next-v*) v=${GITHUB_REF_NAME#next-v} ;; esac
+          case $GITHUB_REF in
+            refs/tags/next-v*) v=${GITHUB_REF_NAME#next-v} ;;
+            *) export PF_NEXT_SERVER=wss://next.shittydev.com ;; # a build for trying Next out opens on the test site
+          esac
           apps/desktop/packaging/mac/build.sh "$v"
         env:
           MAC_SIGN_P12: ${{ secrets.MAC_SIGN_P12 }}
@@ -235,7 +238,10 @@ jobs:
       - shell: bash
         run: |
           v=0.0.${{ github.run_number }} # a release tag packs its own version, as package-mac does
-          case $GITHUB_REF in refs/tags/next-v*) v=${GITHUB_REF_NAME#next-v} ;; esac
+          case $GITHUB_REF in
+            refs/tags/next-v*) v=${GITHUB_REF_NAME#next-v} ;;
+            *) export PF_NEXT_SERVER=wss://next.shittydev.com ;; # a build for trying Next out opens on the test site
+          esac
           apps/desktop/packaging/win/build.sh "$v"
       # install.ps1 (#964) in Windows PowerShell 5.1 against a local copy of this release: installs, then refuses a tampered Setup
       - shell: powershell
