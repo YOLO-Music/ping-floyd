@@ -156,7 +156,7 @@ impl Shell {
         };
         let sounds = e.sounds();
         e.sound.update(cx, |p, _| p.set(sounds));
-        let styles = self.magic_tiles(&mut e, window, cx);
+        let styles = Self::magic_tiles(&mut e, window, cx);
         let mut chips = div().flex().flex_wrap().items_center().gap_2();
         for (i, emoji) in e.emoji.iter().enumerate() {
             chips = chips.child(
@@ -241,12 +241,7 @@ impl Shell {
     }
 
     /// The eight styles, each playing the chosen emoji (today's radio tiles).
-    fn magic_tiles(
-        &mut self,
-        e: &mut MagicEditor,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    fn magic_tiles(e: &mut MagicEditor, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let p = pal();
         let emoji = if e.emoji.is_empty() {
             vec!["✨".to_owned()]
@@ -345,12 +340,7 @@ impl Shell {
     }
 
     fn save_magic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let custom = self
-            .room
-            .magic
-            .as_ref()
-            .map(|m| m.custom.as_slice())
-            .unwrap_or_default();
+        let custom = self.room.magic.as_ref().map_or(&[][..], |m| m.custom.as_slice());
         let Some(e) = &mut self.magic_editor else { return };
         let word = spelled(e.word.read(cx).text());
         e.error = None;

@@ -250,10 +250,8 @@ impl Shell {
         let this = cx.weak_entity();
         let signed = self.acct.vm.signed_in.as_ref().map(|s| s.user.clone());
         let (title, sub, body) = if let Some(code) = &self.acct_ui.recovery {
-            self.modal_typed = true;
             ("Your recovery code", None, self.account_code(code, &this))
         } else if self.acct.vm.discord_waiting {
-            self.modal_typed = true;
             (
                 "Continue in your browser",
                 None,
@@ -267,10 +265,12 @@ impl Shell {
             (title, Some(sub.into()), self.account_form(&this, cx.reduce_motion()))
         };
         (self.modal_title, self.modal_sub) = (Some(title.into()), sub);
+        self.modal_light = true; // today's `closedby="any"`; a recovery code still asks first
         body.into_any_element()
     }
 
     /// The signed-out form: Sign in, Create an account, or Reset your password.
+    #[allow(clippy::too_many_lines)] // one flat form
     fn account_form(&self, this: &WeakEntity<Self>, still: bool) -> gpui::Div {
         let mode = self.acct_ui.mode;
         let (p, u) = (pal(), &self.acct_ui);

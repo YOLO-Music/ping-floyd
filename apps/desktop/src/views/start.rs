@@ -271,6 +271,8 @@ impl Shell {
             fading: None,
             modal_typed: false,
             magic_editor: None,
+            chat_note: None,
+            modal_light: false,
             modal_sub: None,
             modal_title: None,
             modal_wide: None,

@@ -109,7 +109,14 @@ impl Shell {
         } else {
             format!("Invite link to {name} copied (address: {}).", room_id(address))
         };
-        self.notice = Some(format!("{what}{how}")); // a room doesn't show `info`
+        let said = format!("{what}{how}");
+        // today's `notice()`: a line at the foot of the chat; with another view up, the toast
+        if self.current.as_deref() == Some(address) && !self.inbox.shown && self.pane != super::Pane::Jam {
+            self.announcer.say(&said);
+            self.chat_note = Some(said.into());
+        } else {
+            self.notice = Some(said); // a room doesn't show `info`
+        }
     }
 }
 
@@ -184,7 +191,7 @@ mod tests {
                 s.saved.remember("den", "s3cret", "Cara", 1).unwrap();
                 s.current = Some("den".into());
                 s.copy_invite("den", cx);
-                assert!(s.notice.as_deref().unwrap().contains("carries the room password"));
+                assert!(s.chat_note.as_deref().unwrap().contains("carries the room password"));
             })
             .unwrap();
         assert!(clip(cx).unwrap().ends_with("/#join=den&pw=s3cret"));
@@ -204,7 +211,7 @@ mod tests {
             .update(cx, |s, _, cx| {
                 s.room_event(None, Event::InviteLink(LINK.into()), cx);
                 assert_eq!(
-                    s.notice.as_deref(),
+                    s.chat_note.as_deref(),
                     Some("Invite link copied. It works once, for a week.")
                 );
             })

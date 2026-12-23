@@ -1,4 +1,5 @@
-//! A dialog over a scrim: a title, a close button and a scrolling body. Escape or a click outside closes it.
+//! A dialog over a scrim: a title, a close button and a scrolling body. Escape closes it, and a click outside when its
+//! owner says so.
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -183,7 +184,7 @@ pub fn question(
             }
         })
         .child(
-            card(420.)
+            card(400.)
                 .id("confirm-card")
                 .enter(Enter::RISE, T_3)
                 .leaving(closing)
@@ -194,6 +195,8 @@ pub fn question(
                         .flex()
                         .justify_end()
                         .gap_2()
+                        // today's 20 px over the buttons (the card's gap is 12)
+                        .mt(t::S_2)
                         .child(
                             quiet("confirm-no", no)
                                 .debug_selector(|| "confirm-no".into())

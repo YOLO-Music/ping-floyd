@@ -196,7 +196,6 @@ impl Shell {
                 );
                 if let Some(c) = self.confirm.as_mut() {
                     c.no = "Keep them here";
-                    c.calm = true;
                 }
             }
             AccountEvent::AskRemoveSecrets {

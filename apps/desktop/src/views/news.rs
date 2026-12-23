@@ -99,6 +99,7 @@ impl Shell {
         let all: Vec<Release> = serde_json::from_str(NOTES).unwrap_or_default();
         let body = move |s: &mut Shell, _: &mut Window, _: &mut Context<Shell>| {
             s.modal_wide = Some(520.);
+            s.modal_light = true; // today's `closedby="any"`
             notes(&since(&all, mine.as_ref(), from.as_ref()))
         };
         self.open_modal("What's new", body, window, cx);

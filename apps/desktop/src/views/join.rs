@@ -233,7 +233,7 @@ impl Shell {
             card = card.child(self.who(cx));
         }
         if let Some(name) = &self.acct.not_listed {
-            card = card.child(self.not_listed(name, cx));
+            card = card.child(Self::not_listed(name, cx));
         }
         if vm.signed_in.as_ref().is_some_and(|s| s.relink) {
             let t = this.clone();
@@ -378,7 +378,7 @@ impl Shell {
     }
 
     /// A Discord sign-in this private server refused: who to ask, or host your own.
-    fn not_listed(&self, name: &str, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn not_listed(name: &str, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.weak_entity();
         let text = format!("You're not on this server's list. Ask an admin to add {name}, or host your own room.");
         let at = text.find(" add ").map_or(0, |i| i + 5);

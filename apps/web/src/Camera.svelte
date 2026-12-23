@@ -1,7 +1,7 @@
 <script>
   import Segments from './ui/Segments.svelte';
-  // The camera dialog: a live preview ("Starting camera…" while it opens), the resolution as chips, Front or Back on a
-  // phone (a camera by name on a computer), and Turn on, which sends the preview (the camera opens once). Live, a choice
+  // The camera dialog (today's): a live preview ("Starting camera…" while it opens), Camera and Quality, Front or Back on a
+  // phone, and Turn on, which sends the preview (the camera opens once). Live, a choice
   // switches the camera in place (friends keep the tile) and a refusal puts the last one back.
   import { camera, myVoice, openCameraStream, sendCamera, switchCamera, stopCamera, setCameraChoice, myCamera, phoneCamera, CAM_SIZES, notice } from './core.svelte.js';
   import Sheet from './ui/Sheet.svelte';
@@ -67,43 +67,45 @@
   const mirrored = $derived(camera.facing === 'user' || !phoneCamera);
 </script>
 
-<Sheet label="Camera" title={camera.on ? 'Camera' : 'Turn on your camera'} {onclose}>
+<Sheet label="Camera" title={camera.on ? 'Camera' : 'Turn on your camera'} kind="w-camera centred" {onclose}>
   <div class="cam-preview">
     {#if shown}
       <video class="cam-video" class:mine={mirrored} autoplay muted playsinline aria-label="Camera preview" {@attach (v) => { v.srcObject = shown; }}></video>
     {/if}
     {#if starting}<p class="empty cam-starting" role="status">Starting camera…</p>{/if}
   </div>
-  {#if phoneCamera}
-    <Segments label="Camera" options={FACING} value={camera.device ? '' : camera.facing} disabled={busy} pick={(k) => choose({ facing: k, device: '' })} />
-  {:else if devices.length > 1}
-    <div class="chips-row" role="group" aria-label="Camera">
-      {#each devices as d, i (d.deviceId)}
-        <button class="chip" aria-pressed={camera.device === d.deviceId || (!camera.device && i === 0)} disabled={busy} onclick={() => choose({ device: d.deviceId })}>{d.label || `Camera ${i + 1}`}</button>
-      {/each}
-    </div>
-  {/if}
-  <div class="chips-row" role="group" aria-label="Resolution">
-    {#each Object.keys(CAM_SIZES) as r (r)}
-      <button class="chip" aria-pressed={camera.res === r} disabled={busy} onclick={() => choose({ res: r })}>{r}p</button>
-    {/each}
+  <div class="fields">
+    {#if phoneCamera}
+      <div><span aria-hidden="true">Camera</span><Segments label="Camera" options={FACING} value={camera.device ? '' : camera.facing} disabled={busy} pick={(k) => choose({ facing: k, device: '' })} /></div>
+    {:else}
+      <label>Camera
+        <select aria-label="Camera" disabled={busy} value={camera.device || devices[0]?.deviceId} onchange={(e) => choose({ device: e.currentTarget.value })}>
+          {#each devices as d, i (d.deviceId)}<option value={d.deviceId}>{d.label || `Camera ${i + 1}`}</option>{/each}
+        </select>
+      </label>
+    {/if}
+    <label>Quality
+      <select aria-label="Quality" disabled={busy} value={camera.res} onchange={(e) => choose({ res: e.currentTarget.value })}>
+        {#each Object.keys(CAM_SIZES) as r (r)}<option value={r}>{r}p</option>{/each}
+      </select>
+    </label>
   </div>
-  <div class="card-buttons">
+  <div class="dialog-buttons">
     {#if camera.on}
       {#if phoneCamera}
-        <button disabled={busy} onclick={() => choose({ facing: camera.facing === 'user' ? 'environment' : 'user', device: '' })}><Icon name="switch-camera" /> Flip</button>
+        <button class="secondary" disabled={busy} onclick={() => choose({ facing: camera.facing === 'user' ? 'environment' : 'user', device: '' })}><Icon name="switch-camera" /> Flip</button>
       {/if}
       <button class="stop" onclick={() => (stopCamera(), onclose())}><Icon name="video-off" /> Turn off</button>
     {:else}
-      <button class="primary" disabled={!stream || !myVoice()} onclick={turnOn}><Icon name="video" /> Turn on</button>
+      <button class="secondary" onclick={onclose}>Cancel</button>
+      <button class="primary" disabled={!stream || !myVoice()} onclick={turnOn}>Turn on</button>
     {/if}
   </div>
 </Sheet>
 
 <style>
-  .cam-preview { position: relative; padding: 0 8px 8px; }
+  .cam-preview { position: relative; }
+  .cam-preview video { width: 100%; aspect-ratio: 16/9; max-height: 50vh; object-fit: contain; background: var(--video-bg); }
   .cam-starting { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; }
-  .card-buttons { padding: 0 8px 8px; }
-  .stop { background: var(--red); color: #fff; }
-  .card-buttons :global(svg) { width: 18px; height: 18px; vertical-align: -4px; }
+  .dialog-buttons :global(svg) { width: 18px; height: 18px; vertical-align: -4px; }
 </style>

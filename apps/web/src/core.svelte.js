@@ -64,18 +64,52 @@ export function setBoardSounds(on) {
   put('boardSounds', on ? 'on' : 'off');
 }
 const playing = [];
+export const sounding = $state({ urls: [] });
+/** The soundboard's volume, only for you (this device). */
+export const boardVolume = $state({ v: Number.isFinite(+localStorage.soundVolume) ? Math.min(1, Math.max(0, +localStorage.soundVolume)) : 1 });
+export function setBoardVolume(v) {
+  boardVolume.v = v;
+  put('soundVolume', String(v));
+  for (const a of playing) a.volume = v;
+}
+function stopSound(a) {
+  const i = playing.indexOf(a);
+  if (i >= 0) playing.splice(i, 1);
+  a.pause();
+  sounding.urls = playing.map((p) => p.url);
+}
 export function stopSounds() {
-  for (const a of playing.splice(0)) a.pause();
+  for (const a of [...playing]) stopSound(a);
+}
+function play(url) {
+  if (!url.startsWith('https://')) return;
+  while (playing.length >= 3) stopSound(playing[0]);
+  const a = Object.assign(new Audio(), { volume: boardVolume.v });
+  a.src = url;
+  a.url = url; // .src may be normalized
+  playing.push(a);
+  a.onended = a.onerror = () => stopSound(a);
+  setTimeout(() => stopSound(a), 15000);
+  a.play().catch(() => stopSound(a));
+  sounding.urls = playing.map((p) => p.url);
+}
+/** ▶ in Add sounds: only you hear it; again stops it. */
+export function previewSound(url) {
+  const on = playing.filter((a) => a.url === url);
+  on.length ? on.forEach(stopSound) : play(url);
 }
 function playSound(from, url) {
-  if (!url.startsWith('https://') || (from !== core.room.me && !boardSounds.on)) return;
-  while (playing.length >= 3) playing.shift().pause();
-  const a = new Audio(url);
-  playing.push(a);
-  const done = () => playing.includes(a) && playing.splice(playing.indexOf(a), 1);
-  a.onended = a.onerror = done;
-  setTimeout(() => (a.pause(), done()), 15000);
-  a.play().catch(done);
+  if (from === core.room.me || boardSounds.on) play(url);
+}
+
+/** The mic picker (Settings and the mixer): kept per device; gives back the id in use (the old one if refused). */
+export async function pickMic(id) {
+  const was = localStorage.micId ?? '';
+  const keep = (v) => (v ? put('micId', v) : localStorage.removeItem('micId'));
+  keep(id);
+  if (await setInputDevice(id)) return id;
+  keep(was);
+  return was;
 }
 
 /** A friend's ring (`{from, channel}`), for Ring.svelte to take. */

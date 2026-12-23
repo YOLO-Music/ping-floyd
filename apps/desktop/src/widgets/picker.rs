@@ -472,17 +472,20 @@ impl Picker {
             .pr(t::S_2)
             .pl(t::u(6.))
             .rounded(t::R_MD)
-            .bg(rgb(p.row))
-            // `.ui-picker[aria-expanded="true"]`: an accent edge while open
-            .when(self.open, |d| {
-                d.shadow(vec![gpui::BoxShadow {
+            .bg(rgb(p.raised))
+            // `.ui-picker[aria-expanded="true"]`: an accent edge while open, over the same lift
+            .shadow(
+                (self.open.then(|| gpui::BoxShadow {
                     color: rgb(p.accent).into(),
                     offset: point(px(0.), px(0.)),
                     blur_radius: px(0.),
                     spread_radius: px(1.),
                     inset: false,
-                }])
-            })
+                }))
+                .into_iter()
+                .chain(t::elev_1())
+                .collect(),
+            )
             .child(
                 div()
                     .flex_none()
@@ -514,7 +517,7 @@ impl Picker {
                     .inset_0()
                     .size_full(),
             )
-            .hover_ease(move |s| s.bg(rgb(p.raised)));
+            .hover_ease(move |s| s.bg(rgb(p.raised_hover)));
         let entity = cx.entity();
         disclosure(button, self.open, move |w, cx| {
             entity.update(cx, |p, cx| p.toggle(w, cx));

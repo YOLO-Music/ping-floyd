@@ -253,8 +253,6 @@ struct Confirm {
     yes: &'static str,
     /// The other button (Cancel unless the question is a choice between two things to do).
     no: &'static str,
-    /// Its "yes" loses nothing: not red.
-    calm: bool,
     then: Then,
     focus: FocusHandle,
     focused: bool,
@@ -318,6 +316,10 @@ pub struct Shell {
     modal_typed: bool,
     /// Room settings' Add and Edit magic word dialog.
     magic_editor: Option<settings::MagicEditor>,
+    /// A line of the app's own at the foot of the open channel (today's `li.notice`), gone with the channel.
+    chat_note: Option<gpui::SharedString>,
+    /// The open dialog is one today closes on a click outside.
+    modal_light: bool,
     /// The open dialog's line under its title; its body says so as it draws.
     modal_sub: Option<gpui::SharedString>,
     /// A title the body changed its mind about.
