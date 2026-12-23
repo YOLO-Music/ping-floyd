@@ -87,7 +87,8 @@ pub fn fader_row(
     let id = SharedString::from(format!("{key}-{:?}", f.track));
     let (track, name) = (f.track, name.to_string());
     let (b, n2) = (on.clone(), name.clone());
-    let fader = fader(id.clone(), f, name, ears, on, window, cx).w_full();
+    // today's `.fader-box`: a 120 px row fader and its 48 px value, whatever the card's width
+    let fader = fader(id.clone(), f, name, ears, on, window, cx).w(u(120.));
     let mute = lamp(
         SharedString::from(format!("{id}-mute")),
         f.mute_label.clone(),
@@ -135,25 +136,22 @@ pub fn fader_row(
                 .child(mute),
         )
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(u(6.))
-                .child(div().flex_1().min_w(px(0.)).child(fader))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(FS_SM)
-                        .text_color(rgb(pal().text_2))
-                        .child(f.value.clone()),
-                ),
+            div().flex().items_center().child(fader).child(
+                div()
+                    .flex_none()
+                    .w(u(48.))
+                    .text_right()
+                    .text_size(FS_SM)
+                    .text_color(rgb(pal().text_2))
+                    .child(f.value.clone()),
+            ),
         )
         // the hairline meter: what they send, before our fader (the card has none)
         .when(level_db.is_some(), |d| {
             d.child(
                 div()
-                    .w_full()
-                    .h(u(3.))
+                    .w(u(120.))
+                    .h(u(2.))
                     .bg(rgb(pal().row))
                     .child(div().h_full().w(gpui::relative(level)).bg(rgb(GREEN))),
             )

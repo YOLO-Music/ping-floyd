@@ -196,6 +196,18 @@ impl Shell {
         self.modal.as_ref().is_some_and(|m| m.title == DIALOG)
     }
 
+    /// The account dialog is on screen, leaving included.
+    pub(super) fn account_drawn(&self, cx: &gpui::App) -> bool {
+        self.account_is_open() || self.left_modal.get(cx).is_some_and(|(m, _)| m.title == DIALOG)
+    }
+
+    /// What happens next is behind the dialog: closes it, unless a recovery code is up (it isn't shown again).
+    pub(super) fn account_done(&mut self) {
+        if self.acct_ui.recovery.is_none() {
+            self.acct_ui.pending = Some(false);
+        }
+    }
+
     /// What a new recovery code or its "Close" asked for, done here where there is a window.
     pub(super) fn account_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.acct_ui.pending.take() {
@@ -264,9 +276,18 @@ impl Shell {
             let (title, sub) = self.acct_ui.mode.head();
             (title, Some(sub.into()), self.account_form(&this, cx.reduce_motion()))
         };
-        (self.modal_title, self.modal_sub) = (Some(title.into()), sub);
+        self.modal_title = Some(title.into());
         self.modal_light = true; // today's `closedby="any"`; a recovery code still asks first
-        body.into_any_element()
+        // today's `.acct-sub`: the dialog's full width, not the header's `.dialog-sub`
+        let sub = sub.map(|s: gpui::SharedString| {
+            div()
+                .mt(t::u(-6.)) // the close button makes the header taller than its title
+                .mb(t::u(20.))
+                .text_size(t::FS_MD)
+                .text_color(rgb(pal().text_2))
+                .child(s)
+        });
+        div().flex().flex_col().children(sub).child(body).into_any_element()
     }
 
     /// The signed-out form: Sign in, Create an account, or Reset your password.

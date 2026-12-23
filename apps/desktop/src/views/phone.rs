@@ -22,9 +22,6 @@ pub(super) enum Tab {
     People,
 }
 
-/// What a move shows: the channel, the pane, the inbox, whether we're in voice.
-type Place = (usize, Pane, bool, bool);
-
 #[derive(Default)]
 pub(super) struct Phone {
     /// Set by each draw of the window.
@@ -35,7 +32,9 @@ pub(super) struct Phone {
     slide: (bool, Option<std::time::Instant>),
     /// The header's ⋯ is open, with the focus that takes its Escape.
     pub sheet: Option<gpui::FocusHandle>,
-    at: Option<Place>,
+    was_in_voice: bool,
+    /// A voice channel tapped in the drawer out of a call: its card on the Voice tab is ringed and its Join focused.
+    picked: Option<(String, gpui::FocusHandle)>,
 }
 
 impl Phone {
@@ -44,18 +43,33 @@ impl Phone {
         (self.tab, self.drawer) = (Tab::Voice, false);
     }
 
+    /// Rings `channel`'s card and puts the focus on its Join.
+    pub(super) fn pick(&mut self, channel: String, window: &mut Window, cx: &mut gpui::App) {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.picked = Some((channel, focus));
+    }
+
     pub(super) fn drawer_open(&self) -> bool {
         self.drawer
     }
 
-    /// Going somewhere (from the drawer, the Jams tab, anywhere) closes the drawer and shows it; joining voice shows Voice.
-    fn follow(&mut self, now: Place) {
-        let Some(was) = self.at.replace(now) else { return };
-        if now.3 && !was.3 {
-            (self.tab, self.drawer) = (Tab::Voice, false);
-        } else if (now.0, now.1, now.2) != (was.0, was.1, was.2) {
-            (self.tab, self.drawer) = (Tab::Chat, false);
+    /// A click opened a channel, a song or a conversation, the one already shown too (today's `showTab('chat')`).
+    pub(super) fn went(&mut self) {
+        (self.tab, self.drawer) = (Tab::Chat, false);
+    }
+
+    /// Joining voice, however it came about, shows Voice.
+    fn follow(&mut self, in_voice: bool) {
+        if in_voice && !std::mem::replace(&mut self.was_in_voice, in_voice) {
+            self.show_call();
         }
+        self.was_in_voice = in_voice;
+    }
+
+    /// Escape with the drawer open closes it (app.ts).
+    pub(super) fn escape(&mut self) -> bool {
+        self.narrow && std::mem::take(&mut self.drawer)
     }
 }
 
@@ -263,6 +277,10 @@ impl Shell {
                 .rounded(t::R_MD)
                 .bg(rgb(p.panel))
                 .text_color(rgb(p.text))
+                // today's `.voice-card.picked`
+                .when(self.phone.picked.as_ref().is_some_and(|x| x.0 == c.name), |d| {
+                    d.border_2().border_color(rgb(p.accent))
+                })
                 .child(icon("volume-2", 18., rgb(p.muted)))
                 .child(
                     div()
@@ -282,6 +300,9 @@ impl Shell {
                 )
                 .child(
                     focus_ring(div().id(("voice-join", i)))
+                        .when_some(self.phone.picked.as_ref().filter(|p| p.0 == c.name), |d, p| {
+                            d.track_focus(&p.1)
+                        })
                         .role(Role::Button)
                         .aria_label(format!("Join {shown}"))
                         .focusable()
@@ -484,8 +505,7 @@ impl Shell {
     /// Before anything is drawn: which layout this window gets, and (phone) where a move since the last draw took us.
     pub(super) fn phone_frame(&mut self, window: &Window) {
         self.phone.narrow = window.viewport_size().width < window.rem_size() * (700. / 16.);
-        let now = (self.channel, self.pane, self.inbox.shown, self.me_in_voice().is_some());
-        self.phone.follow(now);
+        self.phone.follow(self.me_in_voice().is_some());
     }
 }
 
@@ -496,22 +516,70 @@ fn red_dot(size: f32) -> gpui::Div {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{VisualTestContext, size};
+    use pf_core::Command;
+
     use super::*;
+    use crate::views::harness::shell;
+
+    #[gpui::test]
+    fn a_phone_says_reconnecting_and_a_tapped_voice_channel_is_only_previewed(cx: &mut gpui::TestAppContext) {
+        let mut h = shell("phone-pill", false, cx);
+        cx.run_until_parked();
+        h.room.send_modify(|r| {
+            r.phase = pf_core::Phase::Joined;
+            r.voice_channels = vec!["lounge".into()];
+        });
+        cx.run_until_parked();
+        let mut v = VisualTestContext::from_window(h.window.into(), cx);
+        v.simulate_resize(size(px(400.), px(700.)));
+        v.run_until_parked();
+        while h.commands.try_recv().is_ok() {}
+        h.window
+            .update(&mut v, |s, window, cx| {
+                s.phone.drawer = true;
+                let tap = CallAction::TapVoice("lounge".into());
+                s.voice_action(&tap, gpui::Point::default(), window, cx);
+                assert!(!s.phone.drawer && s.phone.tab == Tab::Voice);
+            })
+            .unwrap();
+        v.run_until_parked();
+        let opened = std::iter::from_fn(|| h.commands.try_recv().ok()).any(|c| matches!(c, Command::SetVoice(_)));
+        assert!(!opened, "the mic stays shut");
+        h.room
+            .send_modify(|r| r.phase = pf_core::Phase::Reconnecting { attempt: 1 });
+        v.run_until_parked();
+        assert!(v.debug_bounds("reconnecting").is_some());
+        h.window
+            .update(&mut v, |s, _, cx| {
+                s.switching = Some("b".into());
+                cx.notify();
+            })
+            .unwrap();
+        v.run_until_parked();
+        assert!(
+            v.debug_bounds("reconnecting").is_none(),
+            "\"Connecting to\" says it then"
+        );
+    }
 
     #[test]
-    fn a_move_closes_the_drawer_and_shows_where_it_went() {
+    fn a_pick_closes_the_drawer_even_where_we_already_are_and_joining_shows_voice() {
         let mut p = Phone {
+            narrow: true,
             drawer: true,
             tab: Tab::Jams,
             ..Phone::default()
         };
-        p.follow((0, Pane::Chat, false, false));
-        assert!(p.drawer, "nothing moved");
-        p.follow((1, Pane::Chat, false, false));
+        p.follow(false);
+        assert!(p.drawer && p.tab == Tab::Jams, "a redraw moves nothing");
+        p.went();
         assert!(!p.drawer && p.tab == Tab::Chat);
-        p.follow((1, Pane::Chat, false, true));
+        p.follow(true);
         assert_eq!(p.tab, Tab::Voice);
-        p.follow((1, Pane::Chat, false, false));
+        p.follow(false);
         assert_eq!(p.tab, Tab::Voice, "leaving voice stays");
+        p.drawer = true;
+        assert!(p.escape() && !p.drawer && !p.escape());
     }
 }

@@ -254,6 +254,7 @@ impl Shell {
     }
 
     pub(super) fn open_conversation(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        self.phone.went();
         self.close_card(cx);
         self.inbox.core.pull();
         self.inbox.shown = true;
@@ -921,6 +922,45 @@ mod window_tests {
                 assert!(dms.is_empty(), "nothing else in the app sees a blocked person's DMs");
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn an_open_dm_in_the_front_window_is_read_as_it_arrives(cx: &mut TestAppContext) {
+        let mut h = shell("inbox-read", false, cx);
+        cx.run_until_parked();
+        let here = bob_in("a");
+        h.room.send_modify(|r| r.phase = Phase::Joined);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, window, cx| {
+                window.activate_window();
+                s.entered = true;
+                s.current = Some("a".into());
+                s.people = Rc::new(here.clone());
+                s.open_dm(&MemberId(2), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                let dm = DmVm {
+                    with: MemberId(2),
+                    name: "bob".into(),
+                    messages: Vec::new(),
+                    unread: 1,
+                    gone: false,
+                };
+                s.chat = Rc::new(ChatVm {
+                    dms: vec![dm],
+                    ..ChatVm::default()
+                });
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let read = std::iter::from_fn(|| h.commands.try_recv().ok())
+            .any(|c| matches!(c, Command::ReadDm { with } if with == MemberId(2)));
+        assert!(read);
     }
 
     #[gpui::test]

@@ -605,7 +605,7 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
             .child(dock);
     }
     let (width, height) = measured.get();
-    let (cols, w) = fit_grid(tiles.len(), width - 2. * GAP, height, x.aspect(), GAP);
+    let (cols, w) = fit_grid(tiles.len().max(1), width - 2. * GAP, height, x.aspect(), GAP);
     // the grid's own width, so the tiles wrap after `cols` of them
     let grid_w = cols as f32 * w + (cols - 1) as f32 * GAP;
     // a short last row starts at the left, as today's grid
@@ -645,6 +645,10 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
         .justify_center()
         .gap_2()
         .child(grid);
+    // no tiles until the roster has us: the grid is measured already when they come
+    if tiles.is_empty() {
+        middle = middle.child(div().text_color(rgb(pal().muted)).child("Joining…"));
+    }
     if s.alone {
         let words = div().text_size(FS_MD).text_color(rgb(pal().muted));
         middle = middle.child(words.child("Waiting for friends to join…"));
@@ -803,7 +807,7 @@ pub fn voice_list(
                 .focusable()
                 .tab_stop(true)
                 .text_color(rgb(if c.here { pal().text } else { pal().channel_name() }))
-                .on_click(move |_, w, cx| a(CallAction::JoinVoice(name.clone()), w, cx))
+                .on_click(move |_, w, cx| a(CallAction::TapVoice(name.clone()), w, cx))
                 .on_mouse_down(MouseButton::Right, move |_, w, cx| {
                     m(CallAction::ChannelMenu(menu_name.clone()), w, cx);
                 })
