@@ -107,7 +107,8 @@ pub(super) fn typing_line(names: &[String]) -> gpui::Stateful<gpui::Div> {
                 // .6 s each way (`alternate`)
                 |d, x| {
                     let x = motion::held_loop(x, Duration::from_millis(1200));
-                    d.opacity(gpui::ease_in_out(1. - (2. * x - 1.).abs()))
+                    // CSS `ease-in-out`
+                    d.opacity(motion::Ease::css(0.42, 0., 0.58, 1.).at(1. - (2. * x - 1.).abs()))
                 },
             );
             // the names stand out; "Several people" is not a name

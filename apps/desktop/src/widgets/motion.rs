@@ -170,7 +170,8 @@ impl Enter {
 
     fn ease(self) -> Ease {
         match self {
-            Self::Slide(0.0) | Self::Settle => EASE,
+            // popovers and menus too: only dialogs and toasts come in on the emphasized curve
+            Self::Slide(0.0 | -4.0) | Self::Settle => EASE,
             _ => EASE_EMPH,
         }
     }
