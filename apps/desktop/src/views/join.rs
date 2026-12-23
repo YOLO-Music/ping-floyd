@@ -51,20 +51,19 @@ impl Shell {
         vm.signed_in.is_none() && vm.discord_on && vm.private && !self.prefs.join_another_way
     }
 
-    /// The installed version (vpk stamps it, not Cargo); the crate's in a build that isn't installed.
-    pub(super) fn version_text(&self) -> String {
-        let version = self.updater.version();
-        format!("Version {}", version.as_deref().unwrap_or(env!("CARGO_PKG_VERSION")))
-    }
-
     /// The app's version, small, under the card (today shows it on the join card).
-    fn version_line(&self) -> impl IntoElement + use<> {
-        div()
-            .id("join-version")
-            .text_center()
-            .text_size(gpui::rems(12. / 16.))
-            .text_color(rgb(pal().muted))
-            .child(self.version_text())
+    /// Today's `.version-line`: the version, then the update button (and its words).
+    fn version_line(&self, update: gpui::Div) -> gpui::Div {
+        let version = self.updater.version();
+        (div().flex().flex_wrap().justify_center().items_center().gap(t::S_1))
+            .child(
+                div()
+                    .id("join-version")
+                    .text_size(t::FS_XS)
+                    .text_color(rgb(pal().muted))
+                    .child(format!("v{}", version.as_deref().unwrap_or(env!("CARGO_PKG_VERSION")))),
+            )
+            .child(update)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -184,8 +183,7 @@ impl Shell {
                             t.update(cx, Shell::cancel_join).ok();
                         }),
                 )
-                .child(update)
-                .child(self.version_line());
+                .child(self.version_line(update));
             return page(card);
         }
 
@@ -222,8 +220,7 @@ impl Shell {
                         })),
                 )
                 .children(self.acct.error.clone().map(error_line))
-                .child(update)
-                .child(self.version_line());
+                .child(self.version_line(update));
             return page(card);
         }
 
@@ -323,10 +320,7 @@ impl Shell {
         if let Some(e) = error {
             card = card.child(error_line(e).id("join-error"));
         }
-        let foot = (div().flex().flex_wrap().justify_center().items_center().gap_3())
-            .child(update)
-            .child(self.version_line());
-        page(card.child(foot))
+        page(card.child(self.version_line(update)))
     }
 
     /// A private server's way in (`#who`): Sign in with Discord leads, then the two other ways.
@@ -472,7 +466,14 @@ impl Shell {
         let open = move |_: &gpui::ClickEvent, w: &mut gpui::Window, cx: &mut gpui::App| {
             t0.update(cx, |s, cx| s.account_dialog(w, cx)).ok();
         };
-        let line = div().flex().flex_wrap().justify_center().items_center().gap_x(t::S_1);
+        // today's button keeps its side padding, so a long line wraps where today's does
+        let line = div()
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .items_center()
+            .gap_x(t::S_1)
+            .px(t::S_1);
         let Some(s) = &vm.signed_in else {
             if vm.discord_on && vm.private {
                 return None;
@@ -666,6 +667,8 @@ fn account_link(label: String, strong: std::ops::Range<usize>, mark: bool) -> gp
         .tab_stop(true)
         .flex()
         .items_center()
+        .min_w(t::u(0.))
+        .max_w_full()
         .gap(t::u(6.))
         .py(t::u(6.))
         .px(t::u(10.))
@@ -675,7 +678,11 @@ fn account_link(label: String, strong: std::ops::Range<usize>, mark: bool) -> gp
         .cursor_pointer()
         .hover(gpui::Styled::underline)
         .children(mark.then(|| crate::widgets::icon("discord", 16., rgb(p.discord))))
-        .child(StyledText::new(label).with_highlights([(strong, bold)]))
+        .child(
+            div()
+                .min_w(t::u(0.))
+                .child(StyledText::new(label).with_highlights([(strong, bold)])),
+        )
 }
 
 fn label(text: &'static str) -> impl IntoElement {
