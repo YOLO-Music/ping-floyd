@@ -372,9 +372,20 @@ impl Rich {
                 }),
             };
         }
+        // the padding keeps its width in every chat font (a monospaced one's spaces are as wide as its letters); each a
+        // run of its own, as GPUI changes the font of whole runs only
+        let mut fonts: Vec<_> = f.mono.into_iter().map(|r| (r, MONO)).collect();
+        for (i, c) in f.text.match_indices(['\u{202f}', '\u{2007}']) {
+            if !runs.iter().any(|(r, _)| r.contains(&i)) {
+                runs.push((i..i + c.len(), HighlightStyle::default()));
+                fonts.push((i..i + c.len(), ".SystemUIFont"));
+            }
+        }
+        runs.sort_by_key(|(r, _)| r.start);
+        fonts.sort_by_key(|(r, _)| r.start);
         let styled = StyledText::new(f.text.clone())
             .with_highlights(runs)
-            .with_font_family_overrides(f.mono.into_iter().map(|r| (r, SharedString::new_static(MONO))));
+            .with_font_family_overrides(fonts.into_iter().map(|(r, name)| (r, SharedString::new_static(name))));
         let links = visible_links(f.links, &hidden);
         let mut ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
         ranges.extend(hidden.iter().map(|(r, _)| r.clone()));

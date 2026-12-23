@@ -136,7 +136,7 @@ pub(super) fn uploading(id: &str, name: &str, size: &str, pct: Option<u8>) -> gp
         .rounded(t::R_MD)
         .shadow(t::elev_1())
         .bg(rgb(p.panel))
-        .child(crate::widgets::icon("file", 30., rgb(p.muted)))
+        .child(crate::widgets::icon("file-card", 30., rgb(p.muted)))
         .child(meta)
 }
 
@@ -276,12 +276,13 @@ pub(in crate::views) fn file_card(
                     .shadow(t::elev_1())
                     .bg(rgb(p.panel))
                     .child(crate::widgets::icon(
+                        // `.file-card > .icon { stroke-width: 1.5 }`
                         if audio {
-                            "file-audio"
+                            "file-audio-card"
                         } else if video {
-                            "video"
+                            "video-card"
                         } else {
-                            "file"
+                            "file-card"
                         },
                         30.,
                         rgb(p.muted),
@@ -336,7 +337,10 @@ pub(in crate::views) fn file_card(
             }),
         );
     }
-    // `.file-card > .riff` and `> video`: the player is the card's second row
+    // `.file-card > .riff` and `> video`: the player is the card's second row, 8px under (12px between columns)
+    if audio || shown.is_some() {
+        card = card.gap_y(t::S_2);
+    }
     if audio {
         card = card.flex_wrap().child(audio_player(m, f, cards, this));
     }

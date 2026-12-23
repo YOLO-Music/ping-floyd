@@ -172,7 +172,7 @@ await robin.send({ t: 'avatar', pic: await page.run(`const c = Object.assign(doc
 await cdp('Emulation.setDeviceMetricsOverride', { width: Math.round((w * 100) / zoom), height: Math.round((h * 100) / zoom), deviceScaleFactor: scale, mobile: false });
 await cdp('Page.navigate', { url: site });
 await page.until(`return document.readyState === 'complete' && !!$('#connect-form')`);
-await page.run(`localStorage.signinHinted = '1'; localStorage.name = 'Alex'; ${theme === 'dark' ? '' : `localStorage.theme = '${theme}';`} ${scene.saved ? `localStorage.rooms = ${JSON.stringify(JSON.stringify(scene.saved))};` : ''}`);
+await page.run(`localStorage.signinHinted = '1'; localStorage.name = 'Alex'; ${theme === 'dark' ? '' : `localStorage.theme = '${theme}';`} ${scene.saved ? `localStorage.rooms = ${JSON.stringify(JSON.stringify(scene.saved))};` : ''} ${scene.font ? `localStorage.chatFont = '${scene.font}';` : ''}`);
 await cdp('Page.reload');
 await sleep(500);
 await page.until(`return document.readyState === 'complete' && !!$('#connect-form')`);
@@ -192,6 +192,8 @@ const data = path.join(home, win ? 'Ping Floyd Next' : 'Library/Application Supp
 fs.mkdirSync(data, { recursive: true });
 fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ theme, zoom, signin_hint_off: true }));
 if (scene.saved) fs.writeFileSync(path.join(data, 'rooms.json'), JSON.stringify(scene.saved));
+// a case's chat font (today's localStorage.chatFont)
+if (scene.font) fs.writeFileSync(path.join(data, 'me.json'), JSON.stringify({ chat_font: scene.font }));
 const steps = JSON.stringify([
   { do: 'wait', label: 'Your name', for: 15000 },
   ...(scene.before?.next ?? []),

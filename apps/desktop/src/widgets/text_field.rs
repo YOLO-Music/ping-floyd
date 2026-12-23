@@ -948,7 +948,29 @@ impl Render for TextInput {
                                             .top(gpui::rems(10. / 16.)),
                                     )
                             })
-                            .child(TextElement { input: cx.entity() }),
+                            .child(TextElement { input: cx.entity() })
+                            // Chrome's `type=search` clear button: the pointer's only, as there
+                            .when(self.search && !self.content.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .id("search-clear")
+                                        .role(gpui::Role::Button)
+                                        .aria_label("Clear search")
+                                        .debug_selector(|| "search-clear".into())
+                                        .flex_none()
+                                        .ml(gpui::rems(4. / 16.))
+                                        .cursor_pointer()
+                                        .child(crate::widgets::icon("x", 16., rgb(p.text)))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|s, _, w, cx| {
+                                                cx.stop_propagation();
+                                                w.prevent_default();
+                                                s.set_value("", w, cx);
+                                            }),
+                                        ),
+                                )
+                            }),
                     )
                     // `:focus-visible` (a text field has it however it was focused): 2 px, 2 px off the box
                     .children(self.focus_handle.is_focused(window).then(|| {

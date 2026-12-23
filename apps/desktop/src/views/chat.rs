@@ -79,6 +79,23 @@ struct RowCtx {
     select: select::Sel,
 }
 
+/// Today's `.messages li.notice`: the last line in the chat, 6px under the last message.
+fn chat_note(note: gpui::SharedString) -> impl IntoElement {
+    div()
+        .id("chat-note")
+        .role(Role::Status)
+        .aria_label(note.clone())
+        .mx(t::S_4)
+        .mt(t::u(6.))
+        .py(t::u(2.))
+        .pl(t::u(10.))
+        .border_l_2()
+        .border_color(gpui::rgba(pal().line_2))
+        .text_color(rgb(pal().muted))
+        .text_size(t::FS_MD)
+        .child(note)
+}
+
 /// The list state for a channel's rows: bottom-aligned, following new messages while at the bottom.
 pub(super) fn new_list() -> ListState {
     let l = ListState::new(0, ListAlignment::Top, px(400.));
@@ -107,7 +124,8 @@ pub(super) fn typing_line(names: &[String]) -> gpui::Stateful<gpui::Div> {
                 // .6 s each way (`alternate`)
                 |d, x| {
                     let x = motion::held_loop(x, Duration::from_millis(1200));
-                    d.opacity(gpui::ease_in_out(1. - (2. * x - 1.).abs()))
+                    // CSS `ease-in-out`
+                    d.opacity(motion::Ease::css(0.42, 0., 0.58, 1.).at(1. - (2. * x - 1.).abs()))
                 },
             );
             // the names stand out; "Several people" is not a name
@@ -575,8 +593,12 @@ impl Shell {
         let room = crate::widgets::gutter(cx);
         let more = |l: &gpui::ListState| l.max_offset_for_scrollbar().y > px(0.);
         let (over, list_state, this) = (more(&self.list), self.list.clone(), cx.weak_entity());
+        let (note, count) = (self.chat_note.clone(), self.rows.len());
         let messages = list(self.list.clone(), move |i, w, cx| {
-            let row = render_row(&ctx, i, w, cx);
+            let mut row = render_row(&ctx, i, w, cx);
+            if let Some(note) = note.clone().filter(|_| i + 1 == count) {
+                row = div().child(row).child(chat_note(note)).into_any_element();
+            }
             if room == 0. {
                 return row;
             }
@@ -592,7 +614,6 @@ impl Shell {
         .size_full()
         .pt(t::S_2)
         .pb(t::S_4)
-        .when_some(self.chat_font(), gpui::Styled::font_family)
         .into_any_element();
         let messages = crate::widgets::scroll_list("chat-bar", &self.list, messages);
         let (chat, channel, scroll) = (self.chat.clone(), self.channel, self.list.clone());
@@ -620,25 +641,10 @@ impl Shell {
                 .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| s.message_key(e, w, cx)))
                 .flex_1()
                 .min_h(px(0.))
+                // on a parent of the list: its own text style never reaches its rows
+                .when_some(self.chat_font(), gpui::Styled::font_family)
                 .child(messages),
         );
-        // today's `.messages li.notice`
-        area = area.children(self.chat_note.clone().map(|note| {
-            div()
-                .id("chat-note")
-                .role(Role::Status)
-                .aria_label(note.clone())
-                .flex_none()
-                .mx(t::S_4)
-                .my(t::u(6.))
-                .py(t::u(2.))
-                .pl(t::u(10.))
-                .border_l_2()
-                .border_color(gpui::rgba(pal().line_2))
-                .text_color(rgb(pal().muted))
-                .text_size(t::FS_MD)
-                .child(note)
-        }));
         let typing = self.chat.channels.get(self.channel).map_or(&[][..], |c| &c.typing);
         if !typing.is_empty() {
             area = area.child(
