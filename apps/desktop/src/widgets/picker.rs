@@ -52,6 +52,8 @@ pub struct Choice {
     pub disabled: Option<String>,
     /// Today's `.ui-ic` before its name (`icons.rs`).
     pub icon: Option<&'static str>,
+    /// `icon` in this colour (0xRRGGBB), also on the lit row.
+    pub tint: Option<u32>,
     /// Shown under the picked row.
     pub chips: Vec<Chip>,
 }
@@ -86,6 +88,8 @@ pub struct Face {
     pub small: bool,
     /// Today's `.ui-picker` with this icon in a tinted tile: the settings' own pickers. None: the mixer's small well.
     pub icon: Option<&'static str>,
+    /// `icon` in this colour (0xRRGGBB) instead of the accent's.
+    pub tint: Option<u32>,
 }
 
 /// The button and its list.
@@ -488,7 +492,7 @@ impl Picker {
                     .justify_center()
                     .rounded(t::R_SM)
                     .bg(look::tint(p.accent, 0.16))
-                    .child(icon(name, 15., rgb(p.accent))),
+                    .child(icon(name, 15., rgb(f.tint.unwrap_or(p.accent)))),
             )
             .child(
                 div()
@@ -549,10 +553,10 @@ impl Picker {
             .px(t::u(10.))
             .rounded(t::R_SM)
             .when(lit, |d| d.bg(rgb(on.accent)).text_color(rgb(on.on_accent)))
-            .children(
-                r.icon
-                    .map(|n| icon(n, 16., rgb(if lit { on.on_accent } else { on.text_2 }))),
-            )
+            .children((r.icon).map(|n| {
+                let own = if lit { on.on_accent } else { on.text_2 };
+                icon(n, 16., rgb(r.tint.unwrap_or(own)))
+            }))
             .child(
                 div()
                     .flex_1()

@@ -43,6 +43,7 @@ mod toast;
 mod voice;
 mod voice_room;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
+mod board;
 mod composer;
 mod effects;
 mod events;
@@ -51,6 +52,7 @@ mod find;
 mod ingame;
 mod news;
 mod notify;
+mod own_dialogs;
 pub(crate) mod people;
 mod player;
 mod profile;
@@ -314,6 +316,8 @@ pub struct Shell {
     fading: Option<(String, gpui::Task<()>)>,
     /// The dialog up holds something typed: a click outside leaves it.
     modal_typed: bool,
+    /// The open dialog's line under its title; its body says so as it draws.
+    modal_sub: Option<&'static str>,
     /// The dialog up asks for more than the usual width.
     modal_wide: Option<f32>,
     /// Who we rang last and until when their card says so.

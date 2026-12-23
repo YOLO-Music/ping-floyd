@@ -410,7 +410,7 @@ impl Shell {
                 "Online, Idle, Do Not Disturb or Invisible, and a custom status",
                 quiet("us-status", "Set status").on_click(click_in(this, |s, w, cx| {
                     s.close_settings(cx);
-                    s.open_status_dialog(w, cx);
+                    s.status_menu_at_me(w, cx);
                 })),
             )
             .into_any_element(),

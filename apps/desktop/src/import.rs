@@ -43,7 +43,7 @@ const DONE: &str = "imported.json";
 const ORIGIN: &[u8] = b"_file://\x00";
 /// Today's keys (one ending in `:` is a prefix) with no place in Next, and why. Two are in no key: the message sound's own
 /// file (Chromium's `IndexedDB`) and Start with the computer (the system's list, by app).
-const NOT_BROUGHT: [(&str, &str); 27] = [
+const NOT_BROUGHT: [(&str, &str); 26] = [
     ("account", "Next signs in on its own"),
     ("accountKey", "Next signs in on its own"),
     ("accountKsalt", "Next signs in on its own"),
@@ -66,7 +66,6 @@ const NOT_BROUGHT: [(&str, &str); 27] = [
     ),
     ("speaker", "iPhone only"),
     ("notifyAsked", "browsers only"),
-    ("soundVolume", "Next's soundboard has no volume of its own"),
     ("clipMinutes", "Next has no Clip that"),
     ("clipLen", "Next has no Clip that"),
     ("safeHint", "a limit of today's sound engine"),
@@ -439,6 +438,10 @@ fn settings_files(from: &Path, to: &Path, local: &BTreeMap<String, String>, note
                 _ => AudioQuality::Max,
             },
             max_all: on("audioMaxAll"),
+            sound_volume: get("soundVolume")
+                .and_then(|v| v.parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .map_or(d.sound_volume, |v| v.clamp(0., 1.)),
             voice_buffer: if get("voiceBuffer") == Some("smooth") {
                 VoiceBuffer::Smoothest
             } else {
