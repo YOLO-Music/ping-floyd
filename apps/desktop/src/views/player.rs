@@ -2,6 +2,7 @@
 //! voices (`call::Cues`): a riff is `Kind::Riff` (one at a time), a board sound `Kind::Board` (3 at once, a fourth stops
 //! the oldest). Audio downloads and decodes off the UI thread into `settings/player/`; the pure rules are at the top
 //! and tested without ever playing a sound.
+use crate::widgets::motion::Eased;
 use crate::widgets::{Motion as _, tokens as t};
 use std::collections::HashMap;
 use std::sync::Arc;

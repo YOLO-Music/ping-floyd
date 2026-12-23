@@ -123,8 +123,8 @@ impl Render for Shell {
             .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.zoom(Some(true), cx)))
             .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.zoom(Some(false), cx)))
             .on_action(cx.listener(|s, _: &ZoomReset, _, cx| s.zoom(None, cx)))
-            .on_action(cx.listener(|_, _: &FocusNext, w, cx| crate::widgets::a11y::tab(false, w, cx)))
-            .on_action(cx.listener(|_, _: &FocusPrev, w, cx| crate::widgets::a11y::tab(true, w, cx)))
+            .on_action(cx.listener(|s, _: &FocusNext, w, cx| s.tab(false, w, cx)))
+            .on_action(cx.listener(|s, _: &FocusPrev, w, cx| s.tab(true, w, cx)))
             // any input ends auto idle
             .capture_key_down(cx.listener(|s, e, w, cx| {
                 s.people_input();

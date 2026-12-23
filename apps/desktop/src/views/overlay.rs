@@ -114,6 +114,33 @@ impl Shell {
         cx.notify();
     }
 
+    /// Tab and Shift+Tab; inside a dialog they go round in it (today's modal `<dialog>`).
+    pub(super) fn tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let inside = (self.modal.as_ref().map(|m| m.focus.clone())).filter(|f| f.contains_focused(window, cx));
+        crate::widgets::a11y::tab(back, window, cx);
+        let Some(dialog) = inside.filter(|f| !f.contains_focused(window, cx)) else {
+            return;
+        };
+        window.focus(&dialog, cx);
+        crate::widgets::a11y::tab(false, window, cx);
+        if back {
+            // the dialog's last control: forward until the next step leaves it
+            let mut last = window.focused(cx);
+            for _ in 0..500 {
+                window.focus_next(cx);
+                let now = window.focused(cx);
+                if !dialog.contains_focused(window, cx) {
+                    break;
+                }
+                last = now;
+            }
+            if let Some(f) = last {
+                window.focus(&f, cx);
+                window.dispatch_action(Box::new(crate::widgets::a11y::Reveal), cx);
+            }
+        }
+    }
+
     /// For a body whose focused control just went away: Escape still reaches the dialog.
     pub(super) fn focus_modal(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(d) = &self.modal {
@@ -241,6 +268,29 @@ mod tests {
                 }
             }
             assert_eq!(*picked.borrow(), ["Beta"], "rest {rest}");
+        }
+    }
+
+    /// today's modal dialog keeps Tab inside itself, both ways
+    #[gpui::test]
+    fn tab_goes_round_inside_a_dialog(cx: &mut gpui::TestAppContext) {
+        let h = shell("tab-trap", false, cx);
+        cx.run_until_parked();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        h.window.update(&mut v, |s, w, cx| s.open_board(w, cx)).unwrap();
+        v.run_until_parked();
+        for back in [false, true] {
+            for n in 0..20 {
+                h.window.update(&mut v, |s, w, cx| s.tab(back, w, cx)).unwrap();
+                v.run_until_parked();
+                let inside = h
+                    .window
+                    .update(&mut v, |s, w, cx| {
+                        s.modal.as_ref().unwrap().focus.contains_focused(w, cx)
+                    })
+                    .unwrap();
+                assert!(inside, "back {back}, step {n}");
+            }
         }
     }
 }

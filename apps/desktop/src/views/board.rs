@@ -465,11 +465,10 @@ fn result(s: &Shell, i: usize, snd: &Sound, cx: &mut Context<Shell>) -> gpui::St
         .items_center()
         .justify_center()
         .bg(rgb(if previewing { p.accent } else { p.secondary }))
-        .child(icon(
-            if previewing { "square" } else { "play" },
-            13.,
-            rgb(if previewing { p.on_accent } else { p.text }),
-        ))
+        // today's glyphs
+        .text_size(t::FS_SM)
+        .text_color(rgb(if previewing { p.on_accent } else { p.text }))
+        .child(if previewing { "■" } else { "▶" })
         .on_click(cx.listener(move |s, _, _, cx| s.board_preview(url.clone(), cx)));
     let label = format!("Add {} to the board", snd.name);
     let add = if added {

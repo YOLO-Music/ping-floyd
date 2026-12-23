@@ -63,7 +63,7 @@ pub fn is_menu_key(e: &gpui::KeyDownEvent) -> bool {
 mod reveal {
     gpui::actions!(a11y, [Reveal]);
 }
-pub(super) use reveal::Reveal;
+pub(crate) use reveal::Reveal;
 
 /// Where the control being revealed was drawn, on its way up to the scrolls around it.
 pub(super) struct Revealing(pub Bounds<Pixels>);
