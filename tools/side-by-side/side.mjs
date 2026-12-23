@@ -2,6 +2,7 @@
 // sheet. Today's page runs in headless Chrome (its computer layout), Next as a muted copy with its own data folder.
 //   node tools/side-by-side/side.mjs [case.mjs] [--out dir] [--theme dark] [--zoom 100] [--size 1280x800] [--port 9900]
 // Next: a `--features pf-desktop/smoke` build in $CARGO_TARGET_DIR/debug (or ./target/debug). Today's page: `npm run build`.
+// APP=<exe> for another build; CHROME=<exe> for another Chrome. Runs on a Mac and on Windows.
 // Dependencies: node_modules here or in the main checkout (NODE_MODULES=<dir with node_modules and server/node_modules>).
 // A case: export default { room?(bots, sleep), today?: async (page, sleep) => {}, next?: [smoke steps], shots?: ['a', 'b'] }.
 // page.run(js) evaluates in today's page, page.shot(name) saves today-<name>.png; Next's steps use {"do":"shot","path":"SHOT/<name>.png"}.
@@ -11,8 +12,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import zlib from 'node:zlib';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
+const win = process.platform === 'win32';
+const slow = win ? 4 : 1; // a CI runner draws in software
 const argv = process.argv.slice(2);
 const opt = (name, or) => (argv.includes(`--${name}`) ? argv.splice(argv.indexOf(`--${name}`), 2)[1] : or);
 const [theme, zoom, size, port] = [opt('theme', 'dark'), Number(opt('zoom', 100)), opt('size', '1280x800'), Number(opt('port', 9900))];
@@ -23,15 +27,16 @@ const deps = process.env.NODE_MODULES ?? ROOT;
 const { client } = createRequire(path.join(deps, 'server/x.js'))('./test-client.js');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let stage = 'the room server';
-setTimeout(() => (console.error(`gave up after 80 s, at: ${stage}`), process.exit(1)), 80000).unref();
+setTimeout(() => (console.error(`gave up after ${80 * slow} s, at: ${stage}`), process.exit(1)), 80000 * slow).unref();
 fs.mkdirSync(out, { recursive: true });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-side-run-'));
 const kids = [];
-const run = (cmd, args, o = {}) => (kids.push(spawn(cmd, args, { detached: true, stdio: 'ignore', ...o })), kids.at(-1));
+const run = (cmd, args, o = {}) => (kids.push(spawn(cmd, args, { detached: !win, stdio: 'ignore', ...o })), kids.at(-1));
 process.on('exit', () => {
   for (const k of kids)
     try {
-      process.kill(-k.pid); // each its own group: wrangler's workerd, Chrome's helpers
+      if (win) execFileSync('taskkill', ['/T', '/F', '/PID', `${k.pid}`], { stdio: 'ignore' });
+      else process.kill(-k.pid); // each its own group: wrangler's workerd, Chrome's helpers
     } catch {}
   try {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); // the killed ones may still be writing
@@ -51,11 +56,26 @@ await up(site);
 
 // three friends: a picture, a colour and font, a status; Robin was first, so is the admin
 const pic = (a, b) => `data:image/png;base64,${png(a, b)}`;
+// a head and shoulders in `b` on `a`, 128 px
 function png(a, b) {
-  const f = path.join(tmp, 'p.svg');
-  fs.writeFileSync(f, `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128" fill="${a}"/><circle cx="64" cy="52" r="26" fill="${b}"/><ellipse cx="64" cy="122" rx="44" ry="36" fill="${b}"/></svg>`);
-  execFileSync('sips', ['-s', 'format', 'png', f, '--out', `${f}.png`], { stdio: 'ignore' }); // shortcut: Mac only, as Next's smoke input is
-  return fs.readFileSync(`${f}.png`).toString('base64');
+  const rgb = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+  const [bg, fg] = [rgb(a), rgb(b)];
+  const rows = Buffer.alloc(128 * 385);
+  for (let y = 0; y < 128; y++)
+    for (let x = 0; x < 128; x++) {
+      const head = (x - 64) ** 2 + (y - 52) ** 2 < 676 || ((x - 64) / 44) ** 2 + ((y - 122) / 36) ** 2 < 1;
+      rows.set(head ? fg : bg, y * 385 + 1 + x * 3);
+    }
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(zlib.crc32(body), body.length + 4);
+    return out;
+  };
+  const head = Buffer.from([0, 0, 0, 128, 0, 0, 0, 128, 8, 2, 0, 0, 0]);
+  return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]).toString('base64');
 }
 const room = 'demo';
 const join = async (name, more = []) => {
@@ -87,7 +107,7 @@ await sleep(400);
 // today's page: the computer layout
 stage = "today's page";
 const chromePort = port + 2;
-run(process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['--headless=new', `--remote-debugging-port=${chromePort}`, `--user-data-dir=${tmp}/chrome`, '--mute-audio', '--no-first-run',
+run(process.env.CHROME ?? (win ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'), ['--headless=new', `--remote-debugging-port=${chromePort}`, `--user-data-dir=${tmp}/chrome`, '--mute-audio', '--no-first-run',
   '--no-default-browser-check', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2', 'about:blank']);
 await up(`http://127.0.0.1:${chromePort}/json/version`);
 const target = (await (await fetch(`http://127.0.0.1:${chromePort}/json`)).json()).find((t) => t.type === 'page');
@@ -144,21 +164,21 @@ await sleep(500);
 // Next
 stage = 'Next';
 const home = path.join(tmp, 'home');
-const data = path.join(home, 'Library/Application Support/Ping Floyd Next');
+const data = path.join(home, win ? 'Ping Floyd Next' : 'Library/Application Support/Ping Floyd Next');
 fs.mkdirSync(data, { recursive: true });
 fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ theme, zoom, signin_hint_off: true }));
 const steps = JSON.stringify([
   { do: 'tap', label: 'Your name', for: 15000 }, { do: 'type', text: 'Alex' },
-  { do: 'tap', label: 'Room' }, { do: 'key', key: 'cmd-a' }, { do: 'type', text: room },
+  { do: 'tap', label: 'Room' }, { do: 'key', key: win ? 'ctrl-a' : 'cmd-a' }, { do: 'type', text: room },
   { do: 'tap', label: 'Room password' }, { do: 'type', text: 'pw-side' }, { do: 'key', key: 'enter' },
   { do: 'wait', label: 'Messages', for: 15000 }, { do: 'wait', label: 'Messages', at: 4500 },
   ...(scene.next ?? [{ do: 'shot', path: 'SHOT/room.png' }]), { do: 'quit' }
 ]).replaceAll('SHOT/', `${out}/next-`);
 fs.writeFileSync(path.join(tmp, 'steps.json'), steps);
-const app = path.join(process.env.CARGO_TARGET_DIR ?? path.join(ROOT, 'target'), 'debug/pf-desktop');
+const app = process.env.APP ?? path.join(process.env.CARGO_TARGET_DIR ?? path.join(ROOT, 'target'), 'debug/pf-desktop');
 const log = fs.openSync(path.join(out, 'next.log'), 'w');
-const next = run(app, ['--mute-audio', '--server', `ws://127.0.0.1:${port}`, '--smoke', path.join(tmp, 'steps.json')], { env: { ...process.env, HOME: home }, stdio: ['ignore', log, log] });
-const code = await Promise.race([new Promise((r) => next.once('exit', r)), sleep(45000).then(() => 'timeout')]);
+const next = run(app, ['--mute-audio', '--server', `ws://127.0.0.1:${port}`, '--smoke', path.join(tmp, 'steps.json')], { env: { ...process.env, HOME: home, APPDATA: home }, stdio: ['ignore', log, log] });
+const code = await Promise.race([new Promise((r) => next.once('exit', r)), sleep(45000 * slow).then(() => 'timeout')]);
 console.log(fs.readFileSync(path.join(out, 'next.log'), 'utf8').split('\n').filter((l) => l.startsWith('smoke:')).join('\n') || `Next: exit ${code}, see ${out}/next.log`);
 
 // the sheet: each name's two pictures, today's on the left

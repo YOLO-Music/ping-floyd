@@ -8,6 +8,11 @@ on:
     # a release tag builds both installers (package-mac and package-windows); only these runs sign the Mac app
     tags: ['next-v*']
   workflow_dispatch: # run the installer builds on demand, e.g. on a PR branch
+    inputs:
+      pictures: # `gh workflow run rewrite.yml --ref <branch> -f pictures=true`: only windows-pictures
+        description: Only take the Windows pictures
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,6 +29,7 @@ jobs:
   # wrangler): one runner instead of five. Jobs took 2 to 7 min but waited up to 36 min for a free runner, so the job
   # count was what slowed merges. The only required check (merges wait on this alone; Windows and Mac fix forward).
   rust-lint:
+    if: ${{ !inputs.pictures }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -84,6 +90,7 @@ jobs:
           cargo test -p pf-core --test wrangler -- --ignored
 
   rust-windows:
+    if: ${{ !inputs.pictures }}
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -95,6 +102,7 @@ jobs:
       - run: cargo build -p pf-desktop
 
   rust-mac:
+    if: ${{ !inputs.pictures }}
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -108,6 +116,7 @@ jobs:
   # pf-relay against today's app: server/parity.test.js on the relay backend, and a muted Electron pair joining a relay
   # room (crates/pf-relay/tests/electron-join.js). Not a required check.
   relay-parity:
+    if: ${{ !inputs.pictures }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -134,6 +143,7 @@ jobs:
   # The web app's browser checks (#1464): pf-wasm and apps/web built, then phone.mjs in headless Chrome (muted, fake
   # mic) against local wrangler dev. No secrets, nothing is deployed. Not a required check.
   web-app:
+    if: ${{ !inputs.pictures }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -169,7 +179,7 @@ jobs:
     # deployment policy must allow next-v* tags too (today: main and v*), the owner's step.
     environment: ${{ startsWith(github.ref, 'refs/tags/next-v') && 'mac-signing' || '' }}
     runs-on: macos-latest
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !inputs.pictures
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -206,7 +216,7 @@ jobs:
 
   package-windows:
     runs-on: windows-latest
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !inputs.pictures
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -248,3 +258,43 @@ jobs:
         with:
           name: next-windows
           path: target/pkg-win/releases/
+
+  # Pictures of Next and today's app on Windows (tools/side-by-side), with Windows' own fonts and emoji. On demand only.
+  windows-pictures:
+    if: ${{ inputs.pictures }}
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # release, so the frame times mean something; `smoke` is for test copies only (nothing here is shipped)
+      - run: cargo build --release -p pf-desktop -p pf-engine --features pf-desktop/smoke
+      - run: |
+          npm ci --ignore-scripts
+          npx vite build
+          cd server
+          npm ci
+      - shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: the effects, held at the same moments
+        shell: bash
+        env:
+          APP: ${{ github.workspace }}/target/release/pf-desktop.exe
+        run: node tools/side-by-side/fx.mjs --out pictures/fx
+      - name: the room, and with baby talk on
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          APP: ${{ github.workspace }}/target/release/pf-desktop.exe
+        run: |
+          node tools/side-by-side/side.mjs --out pictures/room
+          node tools/side-by-side/side.mjs tools/side-by-side/baby.mjs --out pictures/baby
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-pictures
+          path: pictures/

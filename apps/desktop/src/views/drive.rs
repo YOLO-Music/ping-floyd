@@ -297,11 +297,17 @@ fn look(st: &Value, label: &str, need: Need, window: &mut Window, cx: &mut App) 
     // the tree is built only for an assistive app: ask as one would, then draw (the first draw only turns it on)
     #[cfg(target_os = "macos")]
     pf_mac::activate_accessibility();
+    #[cfg(windows)]
+    if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window)
+        && let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw()
+    {
+        pf_win::activate_accessibility(h.hwnd.get());
+    }
     window.draw(cx).clear(cx);
     window.draw(cx).clear(cx);
     let tree = window
         .last_a11y_tree_update()
-        .ok_or("no accessibility tree (input steps find their targets only on macOS so far)")?;
+        .ok_or("no accessibility tree (input steps find their targets only on macOS and Windows so far)")?;
     let (nodes, parents) = index(tree);
     // as they're drawn (the tree's own list is in no useful order), so `nth` counts the way the eye does
     let mut order = Vec::new();

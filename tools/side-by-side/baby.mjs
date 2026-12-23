@@ -1,0 +1,11 @@
+// The room with baby talk on: `node tools/side-by-side/side.mjs tools/side-by-side/baby.mjs`.
+export default {
+  async room({ robin, sam, jo }, sleep, say) {
+    await say(jo, 'I can bring the small amp too, it fits in the car');
+    await sleep(200);
+    robin.send({ t: 'admin', do: 'babytalk', on: true }); // Robin joined first: the admin
+    await sleep(500);
+    await say(sam, 'really good practice tonight, the little riff is lovely');
+    await say(robin, 'Rehearsal moved to eight, please bring the new strings');
+  }
+};
