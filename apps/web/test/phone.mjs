@@ -204,7 +204,9 @@ async function page(phone, { port, browser, ctx } = chromes[0]) {
     for (let i = 0; i < 20 && k === 'Escape' && (await evaluate(`return !!$('.sheet.leaving')`)); i++) await sleep(50);
   };
   const tap = async (sel) => {
-    const [x, y] = await evaluate(`const r = $(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
+    // a sheet still sliding up moves its buttons away from under the tap (seen on a slow CI runner): wait until it rests
+    const [x, y] = await evaluate(`const el = $(${JSON.stringify(sel)}); const at = () => { const r = el.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; };
+      let p = at(); for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 30)); const q = at(); if (q[0] === p[0] && q[1] === p[1]) break; p = q; } return p`);
     await touch('touchStart', x, y);
     await touch('touchEnd', x, y);
   };
