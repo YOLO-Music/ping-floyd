@@ -125,7 +125,7 @@ pub struct Extras {
     pub stage: Option<AnyElement>,
     /// Each camera that's on, drawn in its person's tile (yours mirrored).
     pub cameras: BTreeMap<MemberId, Arc<RenderImage>>,
-    /// Who is sharing their screen: LIVE on their tile.
+    /// Who is sharing their screen: LIVE on their voice row.
     pub live: BTreeSet<MemberId>,
     /// Flip, on your own tile while your camera is on.
     pub flip: Option<AnyElement>,
@@ -281,19 +281,6 @@ fn tile(t: &TileVm, w: f32, strip: bool, extras: &mut Extras, on: &OnAction, sta
         // today's 30 % of the tile, 40 to 72 CSS px: `w` is already zoomed, `avatar` zooms again
         None => avatar(t, (w / extras.zoom * 0.3).clamp(40.0, 72.0), base, true).into_any_element(),
     };
-    let live = extras.live.contains(&t.id).then(|| {
-        div()
-            .absolute()
-            .top(px(8.))
-            .left(px(8.))
-            .px_1()
-            .rounded(R_XS)
-            .bg(rgb(RED))
-            .text_color(rgb(0x00ff_ffff))
-            .text_size(FS_XS)
-            .font_weight(gpui::FontWeight::BOLD)
-            .child("LIVE")
-    });
     let flip = if t.you { extras.flip.take() } else { None };
     let caption = div()
         .absolute()
@@ -331,7 +318,6 @@ fn tile(t: &TileVm, w: f32, strip: bool, extras: &mut Extras, on: &OnAction, sta
         .items_center()
         .justify_center()
         .child(face)
-        .children(live)
         .children(flip.map(|f| div().absolute().top(px(6.)).right(px(6.)).child(f)))
         .child(caption)
         // today's `.ptile::before`: a 4% white wash over everything, video too
@@ -636,6 +622,7 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
             .w_full() // today's `justify-content: start`: the tiles from the left
             .flex()
             .gap_2()
+            .px_2() // today's `.call` padding: the strip starts where the stage does
             .overflow_x_scroll();
         for (t, stay) in &tiles {
             let w = x.zoom * if x.phone { PHONE_STRIP_W } else { STRIP_W };
