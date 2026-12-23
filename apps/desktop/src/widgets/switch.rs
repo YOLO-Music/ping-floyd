@@ -41,7 +41,8 @@ fn track(v: f32) -> gpui::Div {
         )
 }
 
-/// A switch with its label, and `help` under it unless empty.
+/// A setting's row (today's `uiRow`): its label and `help` (unless empty) on the left, the switch on the right. The
+/// whole row toggles it.
 pub fn switch(
     id: impl Into<gpui::ElementId>,
     label: &str,
@@ -50,30 +51,41 @@ pub fn switch(
     h: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let p = pal();
-    div()
+    focus_ring(div().id(id))
+        .role(Role::Switch)
+        .aria_label(SharedString::from(label.to_string()))
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .focusable()
+        .tab_stop(true)
         .flex()
-        .flex_col()
+        .gap(t::S_3)
+        .items_center()
+        .py(t::S_1)
+        .rounded(t::R_XS)
+        .cursor_pointer()
+        .on_click(h)
         .child(
-            focus_ring(div().id(id))
-                .role(Role::Switch)
-                .aria_label(SharedString::from(label.to_string()))
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .focusable()
-                .tab_stop(true)
-                .flex()
-                .gap_2()
-                .items_center()
-                .on_click(h)
-                .child(tween("knob", if on { 1. } else { 0. }, T_2, |v| {
-                    track(v).into_any_element()
-                }))
-                .child(label.to_string()),
-        )
-        .children((!help.is_empty()).then(|| {
             div()
-                .text_size(gpui::rems(12. / 16.))
-                .text_color(rgb(p.muted))
-                .child(help.to_string())
+                .flex_1()
+                .min_w(gpui::px(0.))
+                .child(
+                    div()
+                        .text_size(t::FS_MD)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .line_height(gpui::relative(t::LH_TIGHT))
+                        .child(label.to_string()),
+                )
+                .children((!help.is_empty()).then(|| {
+                    div()
+                        .mt(t::u(2.))
+                        .text_size(t::FS_SM)
+                        .line_height(gpui::relative(t::LH_TIGHT))
+                        .text_color(rgb(p.muted))
+                        .child(help.to_string())
+                })),
+        )
+        .child(tween("knob", if on { 1. } else { 0. }, T_2, |v| {
+            track(v).into_any_element()
         }))
 }
 

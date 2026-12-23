@@ -3,10 +3,9 @@
 mod access;
 mod app;
 mod room;
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb, rgba,
 };
 use pf_core::Command;
 use pf_core::jam::vm::TrackSize;
@@ -17,11 +16,13 @@ use crate::palette::{self, ACCENTS, Palette, Theme};
 use crate::prefs::{Prefs, ZOOMS};
 use crate::settings_nav::{self, Group, Section};
 use crate::update::update_box;
-use crate::widgets::button::pick;
+use crate::widgets::button::{link, nav_item};
 use crate::widgets::meter::usage;
+use crate::widgets::motion::{Enter, Motion as _, T_3};
 use crate::widgets::picker::Picker;
 use crate::widgets::segmented::segment as choice;
 pub(super) use crate::widgets::switch::{info, switch, titled};
+use crate::widgets::tokens as t;
 use crate::widgets::{TextInput, list_picking};
 
 // the room's custom magic words: (key the room keeps, label)
@@ -44,6 +45,7 @@ const MAGIC_SOUNDS: [(&str, &str); 5] = [
 ];
 
 /// The settings window's state.
+#[derive(Clone)]
 pub struct SettingsUi {
     section: Section,
     room_name: Entity<TextInput>,
@@ -120,21 +122,62 @@ pub(super) fn click(
     })
 }
 
+/// Today's caps label over a group (`h3`).
+pub(super) fn heading(title: &str) -> gpui::Div {
+    div()
+        .text_size(t::FS_XS)
+        .line_height(gpui::relative(t::LH_TIGHT))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(rgb(pal().muted))
+        .child(title.to_uppercase())
+}
+
+/// Today's `.set-section`: a card with its heading.
 pub(super) fn card(title: &str) -> gpui::Div {
     div()
         .flex()
         .flex_col()
         .gap_2()
-        .p_3()
+        .pt(t::S_3)
+        .px(t::S_4)
+        .pb(t::S_4)
         .bg(rgb(pal().panel))
-        .rounded(gpui::rems(8. / 16.))
+        .rounded(t::R_MD)
+        .shadow(t::elev_1())
+        .child(heading(title))
+}
+
+/// Today's `.ui-row-label` over its line of help (`help` may be empty).
+pub(super) fn named(label: &str, help: &str) -> gpui::Div {
+    div()
         .child(
             div()
-                .text_size(gpui::rems(11. / 16.))
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_color(rgb(pal().muted))
-                .child(title.to_uppercase()),
+                .text_size(t::FS_MD)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .line_height(gpui::relative(t::LH_TIGHT))
+                .child(label.to_string()),
         )
+        .children((!help.is_empty()).then(|| {
+            div()
+                .mt(t::u(2.))
+                .text_size(t::FS_SM)
+                .line_height(gpui::relative(t::LH_TIGHT))
+                .text_color(rgb(pal().muted))
+                .child(help.to_string())
+        }))
+}
+
+/// Today's `.ui-row`: the name and help on the left, the control on the right, under it when both don't fit.
+pub(super) fn row(label: &str, help: &str, control: impl IntoElement) -> gpui::Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(t::S_3)
+        .gap_y(t::u(6.))
+        .py(t::S_2)
+        .child(named(label, help).flex_grow(1.).flex_basis(t::u(100.)))
+        .child(div().flex().ml_auto().max_w_full().child(control))
 }
 
 impl Shell {
@@ -161,8 +204,22 @@ impl Shell {
         self.set_prefs(|p| p.zoom = z, cx);
     }
 
-    pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
+    /// The page just closed, still fading out.
+    pub(super) fn render_left_settings(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let Some(ui) = self.left_settings.get(cx).map(|(u, _)| u.clone()) else {
+            self.left_settings.clear();
+            return None;
+        };
+        self.settings_ui = Some(ui);
+        let page = self.render_settings(true, cx);
         self.settings_ui = None;
+        Some(page)
+    }
+
+    pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some(ui) = self.settings_ui.take() {
+            self.left_settings.dismiss(ui, cx);
+        }
         self.drop_news();
         self.info = None;
         cx.notify();
@@ -173,7 +230,7 @@ impl Shell {
     }
 
     #[allow(clippy::too_many_lines)] // one flat element tree
-    pub(super) fn render_settings(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn render_settings(&mut self, closing: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         if let Some(picker) = self.settings_ui.as_ref().map(|u| u.output.clone()) {
             let content = crate::mixer::output_content(&self.mixer.vm.borrow());
             picker.update(cx, |p, _| p.set(content));
@@ -196,15 +253,11 @@ impl Shell {
 
         let mut nav = div()
             .id("settings-nav")
-            .w(gpui::rems(260. / 16.))
+            .w(t::u(220.))
             .flex_none()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_1()
-            .p_2()
-            .bg(rgb(p.panel))
-            .child(search);
+            .child(div().mb(t::S_3).child(search));
         if !query.trim().is_empty() {
             if hits.is_empty() {
                 nav = nav.child(
@@ -252,40 +305,43 @@ impl Shell {
             } else {
                 group.label().into()
             };
-            nav = nav.child(div().mt_2().text_size(gpui::rems(12. / 16.)).child(title));
+            nav = nav.child(heading(&title).mt(t::S_4).mx(t::S_2).mb(t::S_1));
             for s in sections {
-                let on = s == section;
-                nav = nav.child(
-                    pick(("section", s as usize), s.label(), on)
-                        .text_left()
-                        .when(!on, |d| d.bg(rgb(p.panel)))
-                        .aria_selected(on)
-                        .on_click(click(&this, move |sh, cx| {
-                            sh.enter_section(s, cx);
-                            cx.notify();
-                        })),
-                );
+                let item = nav_item(("section", s as usize), s.label(), s == section);
+                // today's Danger zone: apart, in red
+                let item = if s == Section::Danger {
+                    item.mt(t::S_3).text_color(rgb(p.error))
+                } else {
+                    item
+                };
+                nav = nav.child(item.on_click(click(&this, move |sh, cx| {
+                    sh.enter_section(s, cx);
+                    cx.notify();
+                })));
             }
         }
-        nav = nav
-            .child(div().flex_1())
-            .child(
-                quiet("whats-new-open", "What's new")
-                    .text_left()
-                    .on_click(click(&this, |s, cx| {
-                        crate::platform::open_url("https://github.com/YOLO-Music/ping-floyd/releases/latest", cx);
-                        if s.whats_new.take().is_some() {
-                            s.updater.mark_seen(&s.settings);
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(div().id("version").child(self.version_text()))
-            .children(crate::platform::notices_file().map(|file| {
-                quiet("licenses-open", "Licenses")
-                    .text_left()
-                    .on_click(move |_, _, cx| crate::platform::open_file(&file, cx))
-            }));
+        // today's .set-nav-foot
+        nav = nav.child(
+            div()
+                .mt(t::S_4)
+                .mx(t::S_2)
+                .flex()
+                .flex_wrap()
+                .gap(t::S_2)
+                .text_size(t::FS_XS)
+                .text_color(rgb(p.muted))
+                .child(div().id("version").child(self.version_text()))
+                .child(link("whats-new-open", "What's new").on_click(click(&this, |s, cx| {
+                    crate::platform::open_url("https://github.com/YOLO-Music/ping-floyd/releases/latest", cx);
+                    if s.whats_new.take().is_some() {
+                        s.updater.mark_seen(&s.settings);
+                    }
+                    cx.notify();
+                })))
+                .children(crate::platform::notices_file().map(|file| {
+                    link("licenses-open", "Licenses").on_click(move |_, _, cx| crate::platform::open_file(&file, cx))
+                })),
+        );
 
         let body = match section {
             Section::Account => card("Account").child(self.account_section(&this)).into_any_element(),
@@ -301,17 +357,33 @@ impl Shell {
             Section::Access => self.access_section(&this),
             Section::Danger => self.danger_section(&this),
         };
+        let close = crate::widgets::button::icon_btn("close-settings", "x", "Close settings", None)
+            .on_click(click(&this, Self::close_settings));
+        let head = if section.group() == Group::Room {
+            "Room settings"
+        } else {
+            "User settings"
+        };
         let mut col = div()
             .w_full()
-            .max_w(gpui::rems(640. / 16.))
+            .max_w(t::u(740.))
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(t::S_3)
             .child(
                 div()
-                    .debug_selector(|| "settings-title".into())
-                    .text_size(gpui::rems(20. / 16.))
-                    .child(section.label()),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .debug_selector(|| "settings-title".into())
+                            .text_size(t::FS_XL)
+                            .line_height(gpui::relative(t::LH_TIGHT))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(head),
+                    )
+                    .child(close),
             )
             .children((section.group() == Group::Room).then(|| self.space.clone()))
             .child(body);
@@ -324,21 +396,33 @@ impl Shell {
                     .child(n.clone()),
             );
         }
+        // today's two panes: the list against the page, one to 2.4
+        let side = div()
+            .id("settings-side")
+            .flex_basis(px(0.))
+            .flex_grow(1.)
+            .min_w(t::u(244.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_end()
+            .pt(t::S_6)
+            .px(t::S_2)
+            .pb(t::S_5)
+            .bg(rgb(p.panel))
+            .child(nav);
         let main = div()
             .id("settings-main")
-            .flex_1()
+            .flex_grow(2.4)
+            .flex_basis(px(0.))
             .min_w(px(0.))
             .overflow_y_scroll()
             .flex()
-            .justify_center()
             .items_start() // stretched, the page was as tall as the window and its end was out of reach
-            .p_4()
+            .pt(t::S_5)
+            .px(t::S_6)
+            .pb(t::S_5)
             .child(col);
-        let close = crate::widgets::button::icon_btn("close-settings", "x", "Close settings", None)
-            .absolute()
-            .top_3()
-            .right_4()
-            .on_click(click(&this, Self::close_settings));
         div()
             .id("settings")
             // a dialog to assistive tools: what is under it takes no input (#1374)
@@ -373,12 +457,14 @@ impl Shell {
                             }
                         })
                         .ok();
+                        cx.stop_propagation();
                     }
                 }
             })
-            .child(crate::widgets::scroll("settings-nav-bar", nav))
+            .child(crate::widgets::scroll("settings-nav-bar", side))
             .child(crate::widgets::scroll("settings-bar", main))
-            .child(close)
+            .enter(Enter::FADE, T_3)
+            .leaving(closing)
             .into_any_element()
     }
 

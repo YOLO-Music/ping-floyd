@@ -2,6 +2,7 @@
 //! colour or a submenu (▸, which opens in place with a Back row). ↑ ↓ Home End move, Enter or a click picks, ← or
 //! Back leaves a submenu, Escape or a click outside closes it. The owner draws it where it was opened and drops it on
 //! `on_close` (see `Shell::open_menu`).
+use std::cell::Cell;
 use std::rc::Rc;
 
 use super::motion::{Eased, Enter, Motion as _, T_2};
@@ -101,6 +102,8 @@ pub struct Menu {
     scroll: gpui::ScrollHandle,
     /// Chips on top (someone in voice's connection), and the breakdown behind their ⓘ.
     chips: Option<(Vec<SharedString>, SharedString, Tooltip)>,
+    /// Its owner closed it and is drawing it fading out.
+    pub(crate) leaving: Rc<Cell<bool>>,
     /// Plain lines under the rows: said, not picked.
     pub notes: Vec<SharedString>,
 }
@@ -149,6 +152,7 @@ impl Menu {
             on_close: Rc::new(on_close),
             scroll: gpui::ScrollHandle::new(),
             chips: None,
+            leaving: Rc::default(),
             notes: Vec::new(),
         }
     }
@@ -280,6 +284,7 @@ impl Render for Menu {
             if let Some(h) = hint {
                 r = r.child(
                     div()
+                        .pl(t::u(14.)) // 24 px from the label with the row's gap
                         .text_size(t::FS_SM)
                         .text_color(rgb(if lit { p.on_accent } else { p.muted }))
                         .child(h),
@@ -329,7 +334,12 @@ impl Render for Menu {
                 }
                 cx.stop_propagation();
             }))
-            .on_mouse_down_out(cx.listener(|m, _, w, cx| (m.on_close)(w, cx)))
+            .on_mouse_down_out(cx.listener(|m, _, w, cx| {
+                // on its way out every press is outside it: not to close the next one
+                if !m.leaving.get() {
+                    (m.on_close)(w, cx);
+                }
+            }))
             .min_w(gpui::rems(200. / 16.))
             .max_w(gpui::rems(320. / 16.))
             .p(t::u(6.))
@@ -355,7 +365,11 @@ impl Render for Menu {
             .max_h(window.viewport_size().height * 0.8)
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
-        super::scroll_tracked("menu-bar", &self.scroll, menu.enter(Enter::POPOVER, T_2))
+        super::scroll_tracked(
+            "menu-bar",
+            &self.scroll,
+            menu.enter(Enter::POPOVER, T_2).leaving(self.leaving.get()),
+        )
     }
 }
 
@@ -363,12 +377,14 @@ impl Render for Menu {
 fn chips_row((chips, info, tip): (Vec<SharedString>, SharedString, Tooltip)) -> impl IntoElement {
     let chip = |t: SharedString| {
         div()
-            .px_2()
-            .h(gpui::rems(22. / 16.))
+            // today's .ui-chip
+            .px(t::u(7.))
+            .h(t::u(20.))
             .flex()
             .items_center()
-            .rounded(gpui::rems(11. / 16.))
-            .text_size(gpui::rems(12. / 16.))
+            .rounded_full()
+            .text_size(t::FS_XS)
+            .font_weight(gpui::FontWeight::BOLD)
             .bg(rgb(crate::palette::pal().row))
             .child(t)
     };

@@ -7,9 +7,10 @@ use gpui::{
 };
 use pf_core::AccountCommand;
 
-use super::join::{field, link};
+use super::join::field;
 use super::{Shell, button, pal, quiet};
 use crate::widgets::TextInput;
+use crate::widgets::button::link;
 
 /// What the signed-out form is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

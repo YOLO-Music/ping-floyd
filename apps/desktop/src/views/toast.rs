@@ -9,7 +9,9 @@ use gpui::{
 use pf_core::notice::{Tone, tone};
 
 use super::{Shell, pal};
+use crate::widgets::motion::{Enter, Motion as _, T_2};
 use crate::widgets::title_bar::HEIGHT;
+use crate::widgets::tokens as t;
 
 const FADE: Duration = Duration::from_secs(5);
 
@@ -61,13 +63,16 @@ impl Shell {
             .flex()
             .items_center()
             .gap_2()
-            .rounded_lg()
+            // today's `.acct-toast`: a raised pill that drops in
+            .rounded_full()
             .border_1()
-            .border_color(rgb(crate::mixer::look::line()))
-            .shadow_lg()
-            .bg(rgb(p.panel))
+            .border_color(gpui::rgba(p.line_2))
+            .shadow(t::elev_2())
+            .bg(rgb(p.raised))
+            .text_size(t::FS_MD)
             .child(crate::widgets::notice::line("notice", text).min_w_0()) // a long one wraps
-            .child(close);
+            .child(close)
+            .enter(Enter::DROP, T_2);
         Some(
             gpui::deferred(
                 div()
