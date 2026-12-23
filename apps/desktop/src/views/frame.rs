@@ -248,7 +248,23 @@ impl Shell {
         div()
             .flex()
             .flex_col()
-            .child(heading("Jams").child(icon("flask-conical", 14., rgb(AMBER))))
+            .child(if self.phone.narrow && !self.phone.drawer_open() {
+                // today's Jams tab heading: "Songs" and the Experimental chip
+                heading("Songs").child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t::u(4.))
+                        .px(t::S_2)
+                        .rounded_full()
+                        .bg(rgba((AMBER << 8) | 0x29))
+                        .text_color(rgb(AMBER))
+                        .child(icon("flask-conical", 12., rgb(AMBER)))
+                        .child("Experimental"),
+                )
+            } else {
+                heading("Jams").child(icon("flask-conical", 14., rgb(AMBER)))
+            })
             .child(jam_row)
             .children(no_songs.then(|| {
                 div()
@@ -267,7 +283,9 @@ impl Shell {
         let mut me_panel = div().flex().flex_col().p_2().bg(rgb(p.panel_2));
         // the dock has every call control: while it shows, this keeps the status only
         let dock = self.call_shown();
-        if let Some(channel) = self.me_in_voice() {
+        // today's phone People tab: your row alone (the call's controls are the bar at the bottom)
+        let alone = self.phone.narrow && !self.phone.drawer_open();
+        if let Some(channel) = self.me_in_voice().filter(|_| !alone) {
             let mut head = div().flex().items_center().gap_1().child(
                 div()
                     .flex_1()
@@ -309,7 +327,7 @@ impl Shell {
             .items_center()
             .gap(t::u(2.))
             .child(div().flex_1().min_w(px(0.)).child(self.render_me_row(cx)));
-        if self.room.call.voice.is_some() && !dock {
+        if self.room.call.voice.is_some() && !dock && !alone {
             row = row
                 .child(
                     call_btn(
@@ -343,7 +361,7 @@ impl Shell {
                         s.output_menu(e.position(), w, cx);
                     },
                 )));
-        } else if self.room.call.voice.is_none() {
+        } else if self.room.call.voice.is_none() && !alone {
             // out of voice the mixer is opened from here (in voice, from the voice panel above or the dock)
             row = row.child(
                 icon_btn("mixer", "sliders-vertical", "Mixer", None)
@@ -353,7 +371,7 @@ impl Shell {
         }
         row = row.child(
             icon_btn("user-settings", "settings", "User settings", None)
-                .on_click(cx.listener(|s, _, _, cx| s.open_settings(Section::Appearance, cx))),
+                .on_click(cx.listener(|s, _, _, cx| s.open_settings(Section::Profile, cx))),
         );
         me_panel = me_panel.child(row);
         me_panel

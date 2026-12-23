@@ -1,6 +1,7 @@
 //! A slim scrollbar over a scrolling element, so a list that goes on says so. It takes no room: it is drawn over the
 //! element's right (and, for a sideways one, bottom) edge, can be dragged, and hides while the pointer is elsewhere
 //! when the system says to (Windows' "Always show scrollbars", the Mac's "Show scroll bars").
+use super::a11y::{Reveal, Revealing};
 use gpui::{
     AnyElement, App, Axis, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
     InspectorElementId, IntoElement, LayoutId, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -21,7 +22,49 @@ pub fn scroll<E>(key: impl Into<ElementId>, el: E) -> Scrollbar
 where
     E: StatefulInteractiveElement + IntoElement + 'static,
 {
-    Scrollbar::new(key, Box::new(move |h| el.track_scroll(&h).into_any_element()), None)
+    let build = move |h: ScrollHandle| {
+        let shown = h.clone();
+        el.track_scroll(&h)
+            .on_action(move |_: &Reveal, window, cx| {
+                reveal(&shown, window, cx);
+                cx.propagate(); // and any scroll around this one
+            })
+            .into_any_element()
+    };
+    Scrollbar::new(key, Box::new(build), None)
+}
+
+/// Scrolls so the control the keyboard moved to (its [`Revealing`] place) shows, with a little room around it.
+fn reveal(handle: &ScrollHandle, window: &mut Window, cx: &mut App) {
+    let Some(&Revealing(to)) = cx.try_global::<Revealing>() else {
+        return;
+    };
+    let view = handle.bounds();
+    let mut at = handle.offset();
+    let by = shift(
+        f32::from(to.top()),
+        f32::from(to.bottom()),
+        f32::from(view.top()),
+        f32::from(view.bottom()),
+    );
+    if by != 0. {
+        at.y = (at.y + px(by)).clamp(-handle.max_offset().y, px(0.));
+        handle.set_offset(at);
+        window.refresh();
+    }
+}
+
+/// How far content must move down (negative: up) for `top..bottom` to show between `from` and `to`; its top wins when
+/// it is taller than the view.
+fn shift(top: f32, bottom: f32, from: f32, to: f32) -> f32 {
+    const ROOM: f32 = 8.;
+    if top - ROOM < from {
+        from - top + ROOM
+    } else if bottom + ROOM > to {
+        (to - bottom - ROOM).max(from - top + ROOM)
+    } else {
+        0.
+    }
 }
 
 /// [`scroll`] for an element that already tracks `handle`.
@@ -363,5 +406,49 @@ mod tests {
         assert_eq!(scrolled_for(100., 100., 25.), 50.);
         assert_eq!(scrolled_for(100., 100., -9.), 0.);
         assert_eq!(scrolled_for(100., 100., 999.), 100.);
+    }
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use gpui::{
+        InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestAppContext,
+        VisualTestContext, div, px,
+    };
+
+    struct Long;
+
+    impl gpui::Render for Long {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            let rows = (0..10_usize).map(|i| {
+                crate::widgets::a11y::focus_ring(div().id(("row", i)))
+                    .debug_selector(move || format!("row-{i}"))
+                    .focusable()
+                    .tab_stop(true)
+                    .flex_none()
+                    .h(px(40.))
+            });
+            let list = div().id("list").h(px(100.)).flex().flex_col().overflow_y_scroll();
+            div().child(super::scroll("list-bar", list.children(rows)))
+        }
+    }
+
+    #[gpui::test]
+    fn tab_scrolls_the_control_it_lands_on_into_view(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| Long);
+        let mut v = VisualTestContext::from_window(window.into(), cx);
+        v.run_until_parked();
+        for _ in 0..8 {
+            v.update(|w, cx| crate::widgets::a11y::tab(false, w, cx));
+            v.run_until_parked();
+        }
+        let at = v.debug_bounds("row-7").unwrap();
+        assert!(at.top() >= px(0.) && at.bottom() <= px(100.), "{at:?}");
+        for _ in 0..7 {
+            v.update(|w, cx| crate::widgets::a11y::tab(true, w, cx));
+            v.run_until_parked();
+        }
+        let at = v.debug_bounds("row-0").unwrap();
+        assert!(at.top() >= px(0.) && at.bottom() <= px(100.), "{at:?}");
     }
 }

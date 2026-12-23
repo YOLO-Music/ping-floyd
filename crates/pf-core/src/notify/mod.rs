@@ -55,6 +55,8 @@ pub enum Switch {
     Flash,
     MessageSound,
     JoinSound,
+    /// The blips for our own Mute, Deafen and leaving voice.
+    MuteSound,
     BoardSound,
     JamVoice,
     JamSongs,
@@ -62,12 +64,13 @@ pub enum Switch {
 }
 
 impl Switch {
-    pub const ALL: [Switch; 9] = [
+    pub const ALL: [Switch; 10] = [
         Switch::Toast,
         Switch::Badge,
         Switch::Flash,
         Switch::MessageSound,
         Switch::JoinSound,
+        Switch::MuteSound,
         Switch::BoardSound,
         Switch::JamVoice,
         Switch::JamSongs,
@@ -82,6 +85,7 @@ impl Switch {
             Switch::Flash => "notifyFlash",
             Switch::MessageSound => "msgSound",
             Switch::JoinSound => "soundJoin",
+            Switch::MuteSound => "soundMute",
             Switch::BoardSound => "soundBoard",
             Switch::JamVoice => "jamVoice",
             Switch::JamSongs => "jamSongs",
@@ -98,6 +102,7 @@ impl Switch {
             Switch::Flash => "Flash the taskbar",
             Switch::MessageSound => "Message",
             Switch::JoinSound => "Someone joins or leaves voice",
+            Switch::MuteSound => "Mute, deafen and leave",
             Switch::BoardSound => "Soundboard sounds from friends",
             Switch::JamVoice => "Someone starts jamming",
             Switch::JamSongs => "New songs",

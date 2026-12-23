@@ -68,6 +68,7 @@ impl JoinAccount {
         let code = cx.new(|cx| {
             TextInput::new("Code from your browser", "6 digits", cx)
                 .tall()
+                .flush()
                 .on_submit(move |_, _, cx| {
                     let t = t.clone();
                     cx.defer(move |cx| {
