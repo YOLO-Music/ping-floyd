@@ -166,7 +166,8 @@ pub fn emoji_grid(at: &EmojiGrid<'_>, face: Face, window: &mut Window, cx: &mut 
         from: None,
         lines: Rc::default(),
         holds: Rc::default(),
-        list: ListState::new(0, ListAlignment::Top, px(200.)),
+        // measured whole, so the thumb is as long as the list makes it
+        list: ListState::new(0, ListAlignment::Top, px(200.)).measure_all(),
     });
     let gutter = super::gutter(cx);
     let cols = ((WIDE - gutter) / ROW) as usize;
