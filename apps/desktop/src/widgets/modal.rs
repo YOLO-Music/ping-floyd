@@ -1,6 +1,7 @@
 //! A dialog over a scrim: a title, a close button and a scrolling body. Escape or a click outside closes it.
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, FocusHandle, InteractiveElement as _, IntoElement as _, ParentElement as _, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, rgb, rgba,
@@ -20,7 +21,32 @@ pub fn scrim() -> gpui::Div {
         .flex()
         .items_center()
         .justify_center()
-        .bg(rgba(0x0000_00b3)) // dialog::backdrop
+        .bg(dim()) // dialog::backdrop
+}
+
+fn dim() -> gpui::Rgba {
+    rgba(0x0000_00b3)
+}
+
+/// [`scrim`] that comes and goes like today's `::backdrop`: only the dim layer fades, so the card on it keeps its own
+/// opacity (a fade on the whole layer would multiply the two). Going out it lets the pointer through.
+pub fn fading_scrim(id: &'static str, closing: bool) -> gpui::Stateful<gpui::Div> {
+    let dimmer = div()
+        .id("dim")
+        .absolute()
+        .inset_0()
+        .bg(dim())
+        .enter(Enter::Dim, T_3)
+        .leaving(closing);
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .when(!closing, gpui::InteractiveElement::occlude)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(dimmer)
 }
 
 /// A dialog's card, `width` pixels at 100% zoom: add its rows as children.
@@ -101,10 +127,7 @@ pub fn modal(
                 .child(body),
         ));
     let card = card.enter(Enter::RISE, T_3).leaving(closing);
-    scrim()
-        .id("scrim")
-        .enter(Enter::FADE, T_3)
-        .leaving(closing)
+    fading_scrim("scrim", closing)
         .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| {
             if outside {
                 away(w, cx);
@@ -126,8 +149,7 @@ pub fn question(
 ) -> AnyElement {
     let answer = Rc::new(answer);
     let (esc, cancel) = (answer.clone(), answer.clone());
-    scrim()
-        .id("confirm")
+    fading_scrim("confirm", closing)
         .role(Role::AlertDialog)
         .aria_label(text.clone())
         .track_focus(focus)
@@ -137,8 +159,6 @@ pub fn question(
                 cx.stop_propagation();
             }
         })
-        .enter(Enter::FADE, T_3)
-        .leaving(closing)
         .child(
             card(420.)
                 .id("confirm-card")
