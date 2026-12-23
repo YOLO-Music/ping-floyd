@@ -325,7 +325,7 @@ impl JamView {
 
 impl JamView {
     /// The ⋯ button: only what the bar and the strip have no room for at this width.
-    pub(super) fn more_button(cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn more_button(cx: &mut Context<Self>) -> crate::widgets::motion::Eased {
         tool_btn("jam-more", "ellipsis", "More", false, crate::palette::pal().accent).on_click(cx.listener(
             |s, e: &gpui::ClickEvent, window, cx| {
                 let me = cx.weak_entity();

@@ -17,11 +17,17 @@ use crate::views::jam::keys::{
 use crate::views::jam::{JamView, btn, u, un};
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::tool_text;
-use crate::widgets::lamp::lamp;
+use crate::widgets::lamp::choice;
 
 /// A switch or one of a set of choices, lit as the jam bar lights its own (S M L XL, Follow).
-fn lit(id: impl Into<gpui::ElementId>, text: &'static str, tip: String, on: bool, w: f32) -> gpui::Stateful<gpui::Div> {
-    lamp(id, tip, text, on, pal().accent).flex_none().w(u(w)).h(u(22.))
+fn lit(
+    id: impl Into<gpui::ElementId>,
+    text: &'static str,
+    tip: String,
+    on: bool,
+    w: f32,
+) -> crate::widgets::motion::Eased {
+    choice(id, tip, text, on, pal().accent).flex_none().w(u(w)).h(u(22.))
 }
 
 fn words(text: impl Into<SharedString>) -> gpui::Div {
@@ -157,7 +163,7 @@ impl JamView {
             _ => format!("{} notes", r.visible().len()),
         };
         let group = || div().flex().items_center().gap(u(6.));
-        let edit = |b: gpui::Stateful<gpui::Div>| b.when(locked.is_some(), |d| d.opacity(0.4));
+        let edit = |b: crate::widgets::motion::Eased| b.when(locked.is_some(), |d| d.opacity(0.4));
         let grids = bar_well().children(GRIDS.iter().enumerate().map(|(i, &(step, text))| {
             let tip = format!("Grid {text}");
             lit(("jam-roll-grid", i), text, tip, self.roll.grid == step, 34.).on_click(cx.listener(

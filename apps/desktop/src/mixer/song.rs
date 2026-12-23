@@ -200,12 +200,12 @@ impl MixerWindow {
             })
             .focusable()
             .tab_stop(true)
-            .size(px(28.))
+            .size(crate::widgets::tokens::u(28.))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(6.))
+            .rounded(crate::widgets::tokens::u(6.))
             .bg(rgb(look::well_color()))
             .hover(|d| d.border_color(rgb(GREEN)))
             .border_1()
@@ -262,7 +262,7 @@ impl MixerWindow {
                     cx,
                 )
                 .w_full()
-                .h(px(12.)),
+                .h(crate::widgets::tokens::u(12.)),
             )
             .child(muted(format!("{} / {}", clock(b.pos), clock(b.len))));
         let t = this.clone();
@@ -276,8 +276,8 @@ impl MixerWindow {
         let level = div()
             .flex()
             .flex_none()
-            .gap(px(look::FADER_GAP))
-            .h(px(height))
+            .gap(crate::widgets::tokens::u(look::FADER_GAP))
+            .h(crate::widgets::tokens::u(height))
             .child(fader(
                 "backing-fader",
                 "Backing track volume",
@@ -285,7 +285,6 @@ impl MixerWindow {
                 travel,
                 &text,
                 None,
-                GREEN,
                 move |v, _, cx| {
                     t.update(cx, |m, cx| {
                         if let Some(s) = m.song.saved.as_mut() {

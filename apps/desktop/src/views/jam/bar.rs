@@ -1,7 +1,7 @@
 //! The control bar over the timeline: transport, LCD and the room's tools.
 use super::keymap::Do;
 use super::model::{Song, clock};
-use super::{CYCLE, FOLD_W, GREEN, HEAD_W, JamView, LCD_BG, LCD_TEXT, MONO, inspector, keymap, lcd, model, u, un};
+use super::{CYCLE, FOLD_W, GREEN, HEAD_W, JamView, MONO, inspector, keymap, lcd, lcd_bg, lcd_text, model, u, un};
 use crate::mixer::look::{light, line, shadow, tint, well_color};
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
@@ -9,7 +9,7 @@ use crate::widgets::button::{quiet, small, tool_btn};
 use crate::widgets::lamp::lamp;
 use gpui::{
     ClickEvent, Context, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
-    Toggled, div, prelude::*, px, rgb,
+    Toggled, div, prelude::*, rgb,
 };
 use pf_core::jam::state::JamCmd;
 use pf_core::jam::vm::TrackSize;
@@ -30,7 +30,7 @@ pub(in crate::views) fn chip(
     on: bool,
     color: u32,
     h: f32,
-) -> gpui::Stateful<gpui::Div> {
+) -> crate::widgets::motion::Eased {
     lamp(id, tip, "", on, color)
         .role(Role::Button)
         .flex_none()
@@ -46,7 +46,7 @@ pub(in crate::views) fn fx_chip(
     tip: String,
     text: &'static str,
     on: bool,
-) -> gpui::Stateful<gpui::Div> {
+) -> crate::widgets::motion::Eased {
     chip(id, tip, on, pal().accent, 18.)
         .text_size(u(10.))
         .text_color(rgb(if on { pal().accent } else { pal().muted }))
@@ -87,8 +87,8 @@ impl JamView {
                 .tab_stop(true)
                 .px(u(3.))
                 .text_size(u(14.))
-                .text_color(tint(LCD_TEXT, 0.55))
-                .hover(|d| d.text_color(rgb(LCD_TEXT)))
+                .text_color(tint(lcd_text(), 0.55))
+                .hover(|d| d.text_color(rgb(lcd_text())))
                 .when(self.read_only() || self.song_off().is_some(), |d| d.opacity(0.4))
                 .child(label)
                 .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
@@ -107,18 +107,18 @@ impl JamView {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_size(u(20.))
                         .line_height(u(22.))
-                        .text_color(rgb(LCD_TEXT))
+                        .text_color(rgb(lcd_text()))
                         .child(value),
                 )
                 .child(
                     div()
                         .text_size(u(9.))
                         .line_height(u(10.))
-                        .text_color(tint(LCD_TEXT, 0.5))
+                        .text_color(tint(lcd_text(), 0.5))
                         .child(label),
                 )
         };
-        let hair = || div().w(u(1.)).h(u(28.)).bg(tint(LCD_TEXT, 0.14));
+        let hair = || div().w(u(1.)).h(u(28.)).bg(tint(lcd_text(), 0.14));
         let lcd = div()
             .id("jam-lcd")
             .role(Role::Status)
@@ -129,10 +129,15 @@ impl JamView {
             .h(u(42.))
             .px(u(4.))
             .rounded(u(9.))
-            .bg(rgb(LCD_BG))
+            .bg(rgb(lcd_bg()))
             .border_1()
-            .border_color(tint(0x00_0000, 0.5))
-            .shadow(vec![shadow(1., 4., 0.6, true)])
+            .border_color(gpui::rgba(crate::palette::pal().line_2))
+            .shadow(vec![shadow(
+                1.,
+                4.,
+                if crate::mixer::look::light() { 0.15 } else { 0.6 },
+                true,
+            )])
             .child(field(
                 format!("{bar}.{beat}.{sub}"),
                 if self.counting_in() { "COUNT-IN" } else { "BAR · BEAT" },
@@ -359,7 +364,7 @@ impl JamView {
                 ("XL", TrackSize::Xl),
             ]
             .map(|(label, z)| {
-                lamp(
+                crate::widgets::lamp::choice(
                     ("jam-height", z as usize),
                     format!(
                         "Every track {label}: {} px (Alt + wheel; {})",
@@ -523,7 +528,7 @@ impl JamView {
 
     /// The control bar spans the inspector too.
     pub(super) fn bar_width(&self) -> f32 {
-        let inspector = if self.inspector { un(px(inspector::WIDTH)) } else { 0.0 };
+        let inspector = if self.inspector { inspector::WIDTH } else { 0.0 };
         un(self.bounds.get().size.width) + HEAD_W + inspector
     }
 }

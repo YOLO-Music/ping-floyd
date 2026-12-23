@@ -18,14 +18,42 @@ use crate::mixer::look::tint;
 use crate::palette::pal;
 use crate::views::{FocusNext, FocusPrev};
 use crate::widgets::a11y::focus_ring;
+use crate::widgets::motion::{T_2, T_3};
 use gpui::{
     Context, ExternalPaths, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, point, prelude::*, rgb,
 };
 use pf_core::jam::state::JamCmd;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+
+impl JamView {
+    /// How far along each new region and waveform is (empty once they've settled, or with reduced motion).
+    fn arriving(
+        &mut self,
+        song: &super::model::Song,
+        peaks: &HashMap<String, std::sync::Arc<[i8]>>,
+        cx: &Context<Self>,
+    ) -> (HashMap<String, f32>, HashMap<String, f32>) {
+        if cx.reduce_motion() {
+            return Default::default();
+        }
+        let id = self.song_id.clone().unwrap_or_default();
+        let now = cx.background_executor().now();
+        let drawn = song
+            .clips()
+            .filter(|(_, _, c)| c.segs.iter().any(|s| peaks.contains_key(&s.blob)));
+        (
+            self.arrivals
+                .0
+                .step(&id, song.clips().map(|(_, _, c)| c.key.as_str()), true, now, T_3),
+            self.arrivals
+                .1
+                .step(&id, drawn.map(|(_, _, c)| c.key.as_str()), false, now, T_2),
+        )
+    }
+}
 
 impl Render for JamView {
     #[allow(clippy::too_many_lines)] // one element tree, built top to bottom
@@ -167,7 +195,14 @@ impl Render for JamView {
         let p_tops = slots(&rows, self.lifted());
         let others = self.others(&shown);
         let other_names = self.other_names(&others, &p_tops, &rows.iter().map(|r| r.h).collect::<Vec<_>>());
+        let (rise, drawn) = self.arriving(&shown, &peaks, cx);
+        if !rise.is_empty() || !drawn.is_empty() {
+            window.request_animation_frame();
+        }
         let p = Paint {
+            rise,
+            drawn,
+            recording: self.taking(),
             others,
             bands: self.note_bands(&shown),
             song: shown.clone(),

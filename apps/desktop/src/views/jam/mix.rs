@@ -519,7 +519,7 @@ impl JamView {
                 row.child(
                     div()
                         .text_size(px(11.))
-                        .text_color(rgb(0x00ff_6b6b))
+                        .text_color(rgb(crate::palette::pal().led_red_text))
                         .child("FX off: 16 strips taken"),
                 ),
             );
@@ -540,7 +540,9 @@ impl JamView {
                     .py_0()
                     .text_size(px(11.))
                     .when(s.bypass, |d| d.opacity(0.45))
-                    .when(s.problem.is_some(), |d| d.text_color(rgb(0x00ff_6b6b)))
+                    .when(s.problem.is_some(), |d| {
+                        d.text_color(rgb(crate::palette::pal().led_red_text))
+                    })
                     .on_click(
                         cx.listener(move |s, e: &gpui::ClickEvent, w, cx| s.insert_menu(at, e.position(), w, cx)),
                     ),

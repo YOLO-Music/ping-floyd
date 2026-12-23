@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use super::JamView;
-use crate::mixer::{main_window, to_main};
+use crate::mixer::{follow_zoom, main_window, to_main};
 use crate::views::{
     ChannelNext, ChannelPrev, FocusNext, FocusPrev, OpenSettings, OpenShortcuts, OpenSwitcher, Shell, UnreadNext,
     UnreadPrev, ZoomIn, ZoomOut, ZoomReset,
@@ -117,6 +117,7 @@ pub fn open(
 
 impl Render for JamWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        follow_zoom(window, cx);
         let over = (self.over)(window, cx);
         // shortcuts and keys need a focused element: a name box or a menu that went takes the focus with it
         if window.focused(cx).is_none() {

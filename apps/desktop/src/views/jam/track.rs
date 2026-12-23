@@ -45,7 +45,7 @@ impl JamView {
             .w(u(5.))
             .h_full()
             .rounded_sm()
-            .bg(rgb(color_of(t, i)));
+            .bg(rgb(color_of(t)));
         if self.read_only() {
             return bar.into_any_element();
         }
@@ -85,7 +85,7 @@ impl JamView {
     pub(super) fn track_stereo(&self, t: &Track, i: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let op = json!({ "do": "track", "track": t.id, "stereo": !t.stereo });
         let ro = self.read_only();
-        crate::widgets::lamp::lamp(
+        crate::widgets::lamp::choice(
             ("jam-stereo", i),
             format!("Mono {} (for everyone)", t.name),
             if t.stereo { "ST" } else { "MO" },

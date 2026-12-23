@@ -11,7 +11,7 @@ use crate::widgets::{Menu, MenuItem};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyView, App, AppContext as _, Context, FocusHandle, Focusable as _, InteractiveElement, IntoElement,
-    ParentElement, Role, StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred, div, px, rgb,
+    ParentElement, Role, StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred, div, rgb, rgba,
 };
 use pf_core::{MixerCommand as C, SlotAt, SlotVm, StripVm};
 
@@ -139,9 +139,11 @@ impl MixerWindow {
                 .tab_stop(true)
                 .map(focus_ring)
                 .flex_1()
-                .rounded(px(5.))
+                .rounded(crate::widgets::tokens::u(5.))
                 .border_1()
-                .border_color(look::tint(pal().muted, 0.35))
+                .border_dashed()
+                .border_color(rgba(pal().line_2))
+                .bg(rgb(pal().well))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -159,7 +161,7 @@ impl MixerWindow {
                         .flex_1()
                         .overflow_hidden()
                         .px_1()
-                        .bg(rgb(0x0045_2a2f))
+                        .bg(rgb(look::mix(pal().panel, look::LED_RED, 0.2)))
                         .text_color(rgb(pal().muted))
                         .child(format!("{name} (gone)")),
                 )
@@ -189,16 +191,15 @@ impl MixerWindow {
                 .tab_stop(true)
                 .map(focus_ring)
                 .flex_none()
-                .w(px(18.))
+                .w(crate::widgets::tokens::u(18.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(
                     div()
-                        .size(px(6.))
+                        .size(crate::widgets::tokens::u(6.))
                         .rounded_full()
-                        .bg(rgb(if slot.bypass { pal().muted } else { look::LED_GREEN }))
-                        .when(!slot.bypass, |d| d.shadow(vec![look::glow(look::LED_GREEN, 6., 0.8)])),
+                        .bg(rgb(if slot.bypass { pal().led_off } else { look::LED_GREEN })),
                 )
                 .on_click(sends(this, C::Bypass { at, on: !slot.bypass })),
         )
@@ -214,9 +215,13 @@ impl MixerWindow {
                 .flex_1()
                 .overflow_hidden()
                 .px_1()
-                .rounded(px(5.))
-                .bg(rgb(if slot.problem.is_some() { 0x0045_2a2f } else { pal().row }))
-                .text_color(rgb(if slot.bypass { pal().muted } else { pal().text }))
+                .rounded(crate::widgets::tokens::u(5.))
+                .bg(rgb(if slot.problem.is_some() {
+                    look::mix(pal().panel, look::LED_RED, 0.2)
+                } else {
+                    pal().raised
+                }))
+                .text_color(rgb(if slot.bypass { pal().muted_2 } else { pal().text }))
                 .child(name.clone())
                 .on_drag(DragSlot(at, ghost), |d, _, _, cx| {
                     cx.new(|_| Ghost(d.1.clone(), pal().accent))

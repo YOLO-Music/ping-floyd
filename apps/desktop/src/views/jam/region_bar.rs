@@ -2,7 +2,7 @@
 use super::bar::btn;
 use super::keymap::Do;
 use super::model::{Song, gain_ops, join_ops, split_ops};
-use super::{JamView, LCD_BG, LCD_TEXT, MONO, keymap, lcd, model, u};
+use super::{JamView, MONO, keymap, lcd, lcd_bg, lcd_text, model, u};
 use crate::jam_export::drag;
 use crate::mixer::look::{line, tint};
 use crate::palette::pal;
@@ -67,14 +67,14 @@ impl JamView {
                         .font_family(MONO)
                         .text_size(u(12.))
                         .line_height(u(16.))
-                        .text_color(rgb(LCD_TEXT))
+                        .text_color(rgb(lcd_text()))
                         .child(f.text(self.lcd_value(f, s))),
                 )
                 .child(
                     div()
                         .text_size(u(9.))
                         .line_height(u(10.))
-                        .text_color(tint(LCD_TEXT, 0.5))
+                        .text_color(tint(lcd_text(), 0.5))
                         .child(name),
                 );
             div()
@@ -84,7 +84,7 @@ impl JamView {
                 .h(u(30.))
                 .py(u(2.))
                 .rounded(u(6.))
-                .bg(rgb(LCD_BG))
+                .bg(rgb(lcd_bg()))
                 .child(self.lcd_field(f, inner, cx))
         };
         let gap = || (!stacked).then(|| div().flex_none().w(u(1.)).h(u(22.)).bg(rgb(line())));

@@ -29,7 +29,7 @@ use super::JamView;
 use crate::mixer::meter::Meter;
 use crate::widgets::TextInput;
 
-pub(super) const REC: u32 = 0x00f3_8ba8;
+pub(super) const REC: u32 = crate::mixer::look::LED_RED;
 /// How long the room has to give the lock, and the engine to close a take's files.
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 const DONE_WAIT: Duration = Duration::from_secs(15);

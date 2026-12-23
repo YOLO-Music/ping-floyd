@@ -91,7 +91,7 @@ impl JamView {
         (m_text, s_text): (&'static str, &'static str),
         i: usize,
         cx: &mut Context<Self>,
-    ) -> (gpui::Stateful<gpui::Div>, gpui::Stateful<gpui::Div>) {
+    ) -> (crate::widgets::motion::Eased, crate::widgets::motion::Eased) {
         let (op, ro) = (mute_op(t), self.read_only());
         let mute = lamp(
             (m_id, i),
@@ -109,7 +109,7 @@ impl JamView {
             format!("Solo {} (only you hear it)", t.name),
             s_text,
             self.solo.contains(&key),
-            pal().accent,
+            crate::mixer::look::LED_GREEN,
         )
         .on_click(cx.listener(move |s, _, _, cx| {
             if !s.solo.remove(&key) {
@@ -154,8 +154,8 @@ impl JamView {
                 continue;
             }
             let (mute, solo) = self.track_lamps(t, ("jam-mute", "jam-solo"), ("M", "S"), i, cx);
-            let mute = mute.flex_none().w(u(24.)).h(u(22.));
-            let solo = solo.flex_none().w(u(24.)).h(u(22.));
+            let mute = mute.flex_none().w(u(30.)).h(u(22.));
+            let solo = solo.flex_none().w(u(30.)).h(u(22.));
             let db = volume_db(t);
             let me = cx.weak_entity();
             let track = t.clone();
@@ -178,7 +178,7 @@ impl JamView {
                 },
                 window,
                 cx,
-                color_of(t, i),
+                color_of(t),
             )
             .debug_selector(move || format!("jam-volume-{i}"))
             .flex_1()
@@ -191,6 +191,7 @@ impl JamView {
                     self.hold_id("jam-pan", &t.id),
                     &format!("{} pan for everyone (centre is 0)", t.name),
                     t.pan,
+                    color_of(t),
                     move |v, _, cx| {
                         me.update(cx, |s, _| {
                             if !s.read_only() {
@@ -219,7 +220,7 @@ impl JamView {
                     .size(u(12.))
                     .rounded_full()
                     .border_2()
-                    .border_color(rgb(color_of(t, i)))
+                    .border_color(rgb(color_of(t)))
                     .opacity(0.35 + 0.65 * (phase() * std::f32::consts::TAU).sin().abs())
             });
             let rec = self.track_recording(t).then(|| {
@@ -329,7 +330,7 @@ impl JamView {
                 .child(mute)
                 .child(solo)
                 // an instrument or read-only track has no R: its place stays
-                .child(r_lamp.unwrap_or_else(|| div().flex_none().w(u(24.)).into_any_element()))
+                .child(r_lamp.unwrap_or_else(|| div().flex_none().w(u(30.)).into_any_element()))
                 .child(self.track_stereo(t, i, cx));
             let body = if big {
                 div()

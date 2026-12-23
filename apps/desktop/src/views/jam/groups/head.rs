@@ -15,7 +15,6 @@ use crate::mixer::look::{LED_AMBER, shadow};
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::icons::icon;
-use crate::widgets::lamp::lamp;
 use crate::widgets::{Slider, slider_capped};
 
 impl JamView {
@@ -108,13 +107,13 @@ impl JamView {
                 }))
                 .into_any_element()
         });
-        let small = |d: gpui::Stateful<gpui::Div>| d.flex_none().w(u(22.)).h(u(20.));
+        let small = |d: crate::widgets::motion::Eased| d.flex_none().w(u(22.)).h(u(20.));
         let muted = !members.is_empty() && members.iter().all(|t| t.mute);
         let solo = !g.tracks.is_empty() && g.tracks.iter().all(|t| self.solo.contains(&t.to_string()));
         let armed = members.iter().any(|t| self.armed_here(&t.id).is_some());
         let m = {
             let id = gid.clone();
-            small(lamp(
+            small(crate::widgets::lamp::choice(
                 ("jam-group-mute", k),
                 format!("Mute group {} for everyone", g.name),
                 "M",
@@ -125,18 +124,18 @@ impl JamView {
         };
         let so = {
             let id = gid.clone();
-            small(lamp(
+            small(crate::widgets::lamp::choice(
                 ("jam-group-solo", k),
                 format!("Solo group {} (only you hear it)", g.name),
                 "S",
                 solo,
-                pal().accent,
+                crate::mixer::look::LED_GREEN,
             ))
             .on_click(cx.listener(move |s, _, _, cx| s.group_solo(&id, cx)))
         };
         let r = {
             let id = gid.clone();
-            small(lamp(
+            small(crate::widgets::lamp::choice(
                 ("jam-group-arm", k),
                 format!("Record on group {}", g.name),
                 "R",

@@ -10,6 +10,7 @@ use super::motion::{Eased, Motion as _};
 use super::tokens as t;
 use crate::mixer::look::{self, LED_AMBER, ink};
 use crate::palette::{RED, brightness, current as pal};
+use gpui::prelude::FluentBuilder as _;
 
 /// A labelled button a screen reader can find and press: today's `button` (the accent).
 pub fn button(id: &'static str, label: &'static str) -> Eased {
@@ -79,7 +80,7 @@ pub fn tool_btn(
     label: &str,
     on: bool,
     lit: u32,
-) -> gpui::Stateful<gpui::Div> {
+) -> crate::widgets::motion::Eased {
     let color = if on { look::lamp_text(lit) } else { pal().text };
     let b = focus_ring(div().id(id))
         .role(Role::Button)
@@ -93,8 +94,41 @@ pub fn tool_btn(
         .child(icon(name, 16., rgb(color)))
 }
 
+/// Record: a red dot; pressed, a red key with a white square that blinks (today's `.jam-rec`).
+pub fn record_key(id: &'static str, tip: &str, on: bool, lit: bool, red: u32) -> crate::widgets::motion::Eased {
+    let p = crate::palette::pal();
+    let dot = div().map(|d| {
+        if on {
+            d.size(gpui::rems(10. / 16.))
+                .rounded(crate::widgets::tokens::R_2XS)
+                .bg(rgb(p.knob))
+                .opacity(if lit { 1. } else { 0.2 })
+        } else {
+            d.size(gpui::rems(12. / 16.)).rounded_full().bg(rgb(red))
+        }
+    });
+    let key = focus_ring(div().id(id))
+        .role(Role::Button)
+        .aria_label(gpui::SharedString::from(tip.to_owned()))
+        .focusable()
+        .tab_stop(true);
+    lamp_look(key, on, red)
+        .selected_ease(on, move |s| {
+            s.bg(rgb(p.red_pressed)).border_color(gpui::transparent_black())
+        })
+        .flex_none()
+        .w(gpui::rems(30. / 16.))
+        .h(gpui::rems(26. / 16.))
+        .child(dot)
+}
+
 /// [`tool_btn`] with words for an icon: an action on a toolbar, `w` rems-of-16 wide.
-pub fn tool_text(id: impl Into<gpui::ElementId>, text: &'static str, label: &str, w: f32) -> gpui::Stateful<gpui::Div> {
+pub fn tool_text(
+    id: impl Into<gpui::ElementId>,
+    text: &'static str,
+    label: &str,
+    w: f32,
+) -> crate::widgets::motion::Eased {
     let b = focus_ring(div().id(id))
         .role(Role::Button)
         .aria_label(gpui::SharedString::from(label.to_owned()))

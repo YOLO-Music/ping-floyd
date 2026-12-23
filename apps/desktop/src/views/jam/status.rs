@@ -5,6 +5,7 @@ use super::model::RATE;
 use super::{FOLD_W, JamView, keymap, u};
 use crate::palette::pal;
 use crate::widgets::MenuItem;
+use crate::widgets::motion::{Enter, Motion as _, T_3};
 use gpui::{
     ClickEvent, Context, CursorStyle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::*, rgb,
@@ -194,7 +195,7 @@ impl JamView {
         })
     }
 
-    pub(super) fn render_status(&self) -> Option<gpui::Stateful<gpui::Div>> {
+    pub(super) fn render_status(&self) -> Option<crate::widgets::motion::Eased> {
         let o = self.vm.open.as_ref();
         let mut lines: Vec<String> = Vec::new();
         lines.extend(self.status.clone());
@@ -217,6 +218,7 @@ impl JamView {
             let line = lines.join("  ·  ");
             div()
                 .id("jam-status")
+                .enter(Enter::RISE, T_3)
                 .role(Role::Status)
                 .aria_label(line.clone())
                 .px_2()

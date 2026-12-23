@@ -6,7 +6,7 @@ use std::time::Instant;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb, rgba,
 };
 use pf_core::people::color_of;
 use pf_core::{CallVm, Command, MixerCommand, MixerVm, PeopleVm, PersonVm};
@@ -21,6 +21,7 @@ use crate::views::call_model::CallFeed;
 use crate::views::ears::{Track, ears_vm, with_db, with_mute_toggled};
 use crate::widgets::a11y::FocusRule;
 use crate::widgets::fader::{Travel, fader, scale};
+use crate::widgets::motion::Motion as _;
 
 /// What the Friends view needs of the app: who is here, our call, and where My ears changes go.
 #[derive(Clone)]
@@ -157,8 +158,7 @@ impl MixerWindow {
         };
         let faders = ears_vm(&self.friends.people, &feed, &p.id, 0).map_or_else(Vec::new, |vm| vm.faders);
         let channels = if sends_instrument { 2. } else { 1. };
-        let zoom = strip::zoom(window);
-        let width = zoom * crate::widgets::strip::WIDTH;
+        let width = crate::widgets::strip::WIDTH;
         let height = self.fader_height(window);
         // the inputs' scale, so 0 dB is at the same height on both tabs; a friend's volume stops at 0 dB
         let travel = Travel {
@@ -211,7 +211,7 @@ impl MixerWindow {
                     .flex_1()
                     .flex()
                     .justify_center()
-                    .gap(px(look::FADER_GAP))
+                    .gap(crate::widgets::tokens::u(look::FADER_GAP))
                     // silenced by Mute instr.: dimmed, as a lone input's fader is
                     .when(f.off, |d| d.opacity(0.4))
                     .child(fader(
@@ -221,7 +221,6 @@ impl MixerWindow {
                         travel,
                         &f.value,
                         None,
-                        color,
                         move |db, _, cx| {
                             let ears = with_db(ears, track, db as f32);
                             this.update(cx, |m, _| {
@@ -265,7 +264,7 @@ impl MixerWindow {
         let mut foot = strip::foot(full).child(values).child(mutes);
         if full {
             foot = foot
-                .child(div().h(px(look::LAMP_H)).flex_none())
+                .child(div().h(crate::widgets::tokens::u(look::LAMP_H)).flex_none())
                 .child(strip::plate(p.name.clone(), color));
         }
         let selector = format!("friend-{}", p.name);
@@ -274,7 +273,7 @@ impl MixerWindow {
             .aria_label(format!("{}, only for you", p.name))
             .debug_selector(move || selector)
             // a friend with a voice and an instrument is two strips in one frame
-            .w(px(width * channels))
+            .w(crate::widgets::tokens::u(width * channels))
             .child(head)
             .child(div().flex_1())
             .child(titles)
@@ -330,7 +329,7 @@ impl MixerWindow {
         // a compact foot holds one lamp and one short one, as a compact strip's does
         let deafen = lamp("deafen", "Deafen".into(), "Deafen", deafened, look::LED_AMBER)
             .flex_none()
-            .when(compact, |d| d.h(px(look::TAG_H)))
+            .when(compact, |d| d.h(crate::widgets::tokens::u(look::TAG_H)))
             .on_click(cx.listener(move |m, _, _, _| {
                 m.to_core(Command::SetMic {
                     muted,
@@ -345,7 +344,26 @@ impl MixerWindow {
     /// Inputs and Friends, as tabs (← → move between them).
     pub(crate) fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tab = |id: &'static str, text: &'static str, on: bool| {
+            // today's .mixer-tabs: quiet until picked, then raised with the accent along its foot
             picked_chip(id, text.into(), text.into(), on)
+                .h(gpui::rems(2.))
+                .bg(gpui::transparent_black())
+                .text_color(rgb(pal().muted))
+                .border_0()
+                .border_b_2()
+                .border_color(gpui::transparent_black())
+                .hover_ease(move |s| {
+                    if on {
+                        s
+                    } else {
+                        s.bg(rgba(pal().line_2)).text_color(rgb(pal().text))
+                    }
+                })
+                .selected_ease(on, |s| {
+                    s.bg(rgb(pal().raised))
+                        .text_color(rgb(pal().text))
+                        .border_color(rgb(pal().accent))
+                })
                 .role(Role::Tab)
                 .aria_selected(on)
         };

@@ -378,7 +378,7 @@ impl JamView {
     }
 
     /// The Notes button for the control bar, with the open count.
-    pub(in crate::views::jam) fn notes_button(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(in crate::views::jam) fn notes_button(&self, cx: &mut Context<Self>) -> crate::widgets::motion::Eased {
         let open = self
             .song
             .as_ref()
