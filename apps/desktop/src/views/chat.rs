@@ -579,18 +579,9 @@ impl Shell {
         }
         area = area.children(self.new_bar(cx));
         col = col.group("chat-drop").child(area);
-        // files on their way to the room's storage (files.ts `storeFile`: a pending card, "Uploading n%")
-        for (i, line) in self.upload_lines().into_iter().enumerate() {
-            col = col.child(
-                div()
-                    .id(SharedString::from(format!("upload-{i}")))
-                    .role(Role::Status)
-                    .px(t::S_4)
-                    .text_size(t::FS_SM)
-                    .text_color(rgb(pal().muted))
-                    .aria_label(line.clone())
-                    .child(line),
-            );
+        // files on their way to the room's storage (files.ts `storeFile`)
+        for card in self.upload_cards() {
+            col = col.child(div().px(t::S_4).child(card));
         }
         if let Some(r) = &self.reply {
             col = col.child(reply_bar(
