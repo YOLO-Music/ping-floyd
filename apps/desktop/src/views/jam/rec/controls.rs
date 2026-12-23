@@ -22,7 +22,7 @@ pub(super) fn late_bang(
     why: String,
     s: &StripVm,
     cx: &mut Context<JamView>,
-) -> gpui::Stateful<gpui::Div> {
+) -> crate::widgets::motion::Eased {
     let (strip, can) = (s.id, s.can_low_latency);
     btn(("jam-late", i), "Latency", &format!("Timing warning for {track}"))
         .flex_none()

@@ -4,6 +4,9 @@
 //! `on_close` (see `Shell::open_menu`).
 use std::rc::Rc;
 
+use super::motion::{Eased, Enter, Motion as _, T_2};
+use super::tokens as t;
+
 use gpui::{
     App, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, rgb,
@@ -206,16 +209,18 @@ impl Focusable for Menu {
 }
 
 /// A menu row's shape and hover, also for lists that live inside a panel (the mixer's Add input and plug-in list).
-pub fn row_face<E: InteractiveElement + Styled>(e: E) -> E {
+pub fn row_face(e: gpui::Stateful<gpui::Div>) -> Eased {
+    let p = crate::palette::pal();
     // at least a row high: a long room name wraps onto a second line instead of over its neighbour
-    e.min_h(gpui::rems(32. / 16.))
+    e.min_h(t::CTL_MD)
         .flex_none()
-        .px_2()
+        .px(t::u(10.))
         .flex()
         .items_center()
-        .gap_2()
-        .rounded(gpui::rems(4. / 16.))
-        .hover(|s| s.bg(rgb(crate::palette::pal().row)))
+        .gap(t::u(10.))
+        .rounded(t::R_SM)
+        .text_size(t::FS_MD)
+        .hover_ease(move |s| s.bg(rgb(p.accent)).text_color(rgb(p.on_accent)))
 }
 
 impl Render for Menu {
@@ -229,6 +234,7 @@ impl Render for Menu {
             let (label, danger, check) = (it.label.clone(), it.danger, it.checked);
             let hint: Option<SharedString> = if it.sub.is_some() { None } else { it.hint.clone() };
             let name = label.clone();
+            let p = crate::palette::pal();
             let mut r = div()
                 .id(("menu-row", i))
                 .debug_selector(move || format!("menu-row-{name}"))
@@ -241,19 +247,22 @@ impl Render for Menu {
                 .aria_position_in_set(i + 1)
                 .aria_size_of_set(count)
                 .map(row_face)
-                .text_color(rgb(if danger {
-                    crate::palette::pal().error
-                } else {
-                    crate::palette::pal().text
-                }))
-                .when(lit, |d| d.bg(rgb(crate::palette::pal().row)))
+                .text_color(rgb(if danger { p.error } else { p.text }))
+                .when(danger, |d| {
+                    d.hover_ease(move |s| s.bg(rgb(p.red)).text_color(rgb(p.on_accent)))
+                })
+                // where the keys are looks like the pointer's row
+                .when(lit, |d| {
+                    d.bg(rgb(if danger { p.red } else { p.accent }))
+                        .text_color(rgb(p.on_accent))
+                })
                 .child(
                     div().w(gpui::rems(1.)).children(
                         match check {
                             Some(true) => Some("check"),
                             _ => (back && i == 0).then_some("arrow-left"),
                         }
-                        .map(|n| crate::widgets::icon(n, 14., rgb(crate::palette::pal().text))),
+                        .map(|n| crate::widgets::icon(n, 16., rgb(if lit { p.on_accent } else { p.text_2 }))),
                     ),
                 )
                 .children((it.swatch).map(|c| div().flex_none().size(gpui::rems(0.75)).rounded_sm().bg(rgb(c))))
@@ -265,11 +274,16 @@ impl Render for Menu {
                 r = r.child(crate::widgets::icon(
                     "chevron-right",
                     14.,
-                    rgb(crate::palette::pal().muted),
+                    rgb(if lit { p.on_accent } else { p.muted }),
                 ));
             }
             if let Some(h) = hint {
-                r = r.child(div().text_color(rgb(crate::palette::pal().muted)).child(h));
+                r = r.child(
+                    div()
+                        .text_size(t::FS_SM)
+                        .text_color(rgb(if lit { p.on_accent } else { p.muted }))
+                        .child(h),
+                );
             }
             r.on_click(cx.listener(move |m, _, w, cx| m.pick(i, w, cx)))
         };
@@ -318,12 +332,11 @@ impl Render for Menu {
             .on_mouse_down_out(cx.listener(|m, _, w, cx| (m.on_close)(w, cx)))
             .min_w(gpui::rems(200. / 16.))
             .max_w(gpui::rems(320. / 16.))
-            .p(gpui::rems(6. / 16.))
-            .rounded(gpui::rems(8. / 16.))
-            .bg(rgb(crate::palette::pal().deep))
-            .border_1()
-            .border_color(rgb(crate::palette::pal().row))
-            .shadow_md()
+            .p(t::u(6.))
+            .rounded(t::R_MD)
+            // today's 94% over a backdrop blur; GPUI has no blur, so opaque
+            .bg(rgb(crate::palette::pal().float))
+            .shadow(t::elev_2())
             .flex()
             .flex_col()
             .children(self.chips.clone().map(chips_row))
@@ -342,7 +355,7 @@ impl Render for Menu {
             .max_h(window.viewport_size().height * 0.8)
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
-        super::scroll_tracked("menu-bar", &self.scroll, menu)
+        super::scroll_tracked("menu-bar", &self.scroll, menu.enter(Enter::POPOVER, T_2))
     }
 }
 

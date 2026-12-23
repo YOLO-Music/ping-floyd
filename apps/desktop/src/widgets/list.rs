@@ -6,8 +6,10 @@ use std::rc::Rc;
 
 use gpui::{
     App, ElementId, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, rgb, uniform_list,
+    UniformListScrollHandle, Window, div, rgba, uniform_list,
 };
+
+use super::motion::{Eased, Motion as _};
 
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 /// Runs when a row is chosen (clicked, or Enter on the selected one), as opposed to merely moved to.
@@ -21,8 +23,9 @@ fn row(
     selected: bool,
     on_select: &OnSelect,
     pick: &OnPick,
-) -> gpui::Stateful<gpui::Div> {
+) -> Eased {
     let (on_select, pick) = (on_select.clone(), pick.clone());
+    let wash = crate::palette::current().wash_2;
     div()
         .id((id.clone(), i))
         .role(Role::ListBoxOption)
@@ -41,7 +44,8 @@ fn row(
         .flex()
         .items_center()
         .rounded(gpui::rems(4. / 16.))
-        .when(selected, |d| d.bg(rgb(crate::palette::current().row)))
+        .hover_ease(move |s| s.bg(rgba(wash)))
+        .selected_ease(selected, move |s| s.bg(rgba(wash)))
         .child(label)
 }
 
@@ -135,7 +139,7 @@ pub fn list_picking_with(
     selected: Option<usize>,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
     on_pick: Option<impl Fn(usize, &mut Window, &mut App) + 'static>,
-    mut decorate: impl FnMut(usize, gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div>,
+    mut decorate: impl FnMut(usize, Eased) -> Eased,
 ) -> gpui::Stateful<gpui::Div> {
     let pick: OnPick = on_pick.map(|f| Rc::new(f) as OnSelect);
     let id: SharedString = id.into();

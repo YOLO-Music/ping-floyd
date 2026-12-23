@@ -297,6 +297,8 @@ impl Shell {
         let icons = rail_icons(&titles);
         let titles: Vec<String> = rooms.iter().map(|r| self.saved.title_at(r)).collect();
         let here = self.current.as_deref().map(room_id);
+        // Aubergine's rail is dark in a light theme
+        let _side = crate::palette::side_scope();
         let p = pal();
         let mut rail = div()
             .id("rail")
@@ -310,6 +312,7 @@ impl Shell {
             .gap_2()
             .py_3()
             .bg(rgb(p.deep))
+            .text_color(rgb(p.text))
             .child(self.render_inbox_button(cx))
             .overflow_y_scroll();
         for (i, ((addr, title), icon)) in rooms.iter().zip(titles).zip(icons).enumerate() {

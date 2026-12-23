@@ -18,9 +18,10 @@ use pf_proto::{MemberId, Profile};
 
 use super::Shell;
 use crate::me::MeFile;
-use crate::palette::{DND, IDLE, OFFLINE, ONLINE, pal};
+use crate::palette::pal;
 use crate::widgets::TextInput;
 use crate::widgets::a11y::{FocusRule, disclosure, focus_ring};
+use crate::widgets::tokens as t;
 
 /// What the people views keep between frames.
 pub(crate) struct PeopleUi {
@@ -173,69 +174,136 @@ pub(crate) fn pic_image(url: &str) -> Option<Arc<Image>> {
 }
 
 pub(crate) fn dot_color(s: Shown) -> u32 {
+    let p = pal();
     match s {
-        Shown::Online => ONLINE,
-        Shown::Idle => IDLE,
-        Shown::Dnd => DND,
-        Shown::Offline => OFFLINE,
+        Shown::Online => p.green,
+        Shown::Idle => p.st_idle,
+        Shown::Dnd => p.red,
+        Shown::Offline => p.st_offline,
     }
 }
 
-/// A round picture (or the name's coloured letter) with an optional status dot. Chat bylines use it too.
+/// An initial's size on a picture `size` CSS px across (today's `.avatar` rules).
+fn initial_size(size: f32) -> gpui::Rems {
+    match size {
+        s if s <= 20. => t::FS_2XS,
+        s if s <= 23. => t::FS_XS,
+        s if s <= 28. => t::FS_SM,
+        s if s <= 34. => t::FS_UI,
+        s if s <= 44. => t::FS_BASE,
+        s if s <= 60. => t::FS_XL,
+        _ => t::FS_2XL,
+    }
+}
+
+/// The status badge on a picture's corner (today's `.avatar[data-presence]`), ringed in the surface's colour.
+pub(crate) fn status_dot(shown: Shown, size: f32, ring: u32) -> gpui::Div {
+    let d = (size * 0.34).clamp(8., 16.);
+    let fill = dot_color(shown);
+    let dot = div().relative().size(t::u(d)).rounded_full();
+    let dot = match shown {
+        Shown::Online => dot.bg(rgb(fill)),
+        // a moon: a bite of the ring's colour from its top left
+        Shown::Idle => dot.bg(rgb(fill)).child(
+            div()
+                .absolute()
+                .left(t::u(-0.13 * d))
+                .top(t::u(-0.13 * d))
+                .size(t::u(0.76 * d))
+                .rounded_full()
+                .bg(rgb(ring)),
+        ),
+        Shown::Dnd => dot.bg(rgb(fill)).child(
+            div()
+                .absolute()
+                .left(t::u(0.22 * d))
+                .top(t::u(0.39 * d))
+                .w(t::u(0.56 * d))
+                .h(t::u(0.22 * d))
+                .bg(rgb(pal().on_accent)),
+        ),
+        Shown::Offline => dot.bg(rgb(ring)).border_2().border_color(rgb(fill)),
+    };
+    // 2 px of the ring around it, 2 px past the picture's corner
+    div()
+        .absolute()
+        .right(t::u(-4.))
+        .bottom(t::u(-4.))
+        .p(t::u(2.))
+        .rounded_full()
+        .bg(rgb(ring))
+        .child(dot)
+}
+
+/// A round picture (or the name's coloured letter) with an optional status dot, `size` CSS px at 100% zoom. Chat
+/// bylines use it too. Off the member list's surface, ring the dot with [`avatar_on`].
 pub(crate) fn avatar(name: &str, pic: Option<&str>, shown: Option<Shown>, size: f32) -> gpui::Div {
+    avatar_on(pal().panel, name, pic, shown, size)
+}
+
+/// [`avatar`] on a surface of another colour (`--dot-ring`).
+pub(crate) fn avatar_on(ring: u32, name: &str, pic: Option<&str>, shown: Option<Shown>, size: f32) -> gpui::Div {
+    face(name, pic, size, false).children(shown.map(|s| status_dot(s, size, ring)))
+}
+
+/// Someone who is away from the room: greyed (`.members li.offline .avatar`).
+pub(crate) fn offline_avatar(name: &str, pic: Option<&str>, size: f32) -> gpui::Div {
+    face(name, pic, size, true)
+        .opacity(0.5)
+        .child(status_dot(Shown::Offline, size, pal().panel))
+}
+
+/// `c` without its hue (CSS `grayscale(1)`).
+#[allow(clippy::many_single_char_names)]
+fn grey(c: u32) -> u32 {
+    let [r, g, b] = [16, 8, 0].map(|s| f64::from((c >> s) & 0xff));
+    let v = (0.2126 * r + 0.7152 * g + 0.0722 * b).round() as u32;
+    v * 0x01_01_01
+}
+
+fn face(name: &str, pic: Option<&str>, size: f32, off: bool) -> gpui::Div {
     // baby talk: everyone a baby while it's on, popping as it changes
     let (baby, scale) = super::effects::avatar_pic(name);
-    // today's --baby-bg behind it
-    let pink = baby
-        .as_ref()
-        .map(|_| if pal().bg > 0x80_0000 { 0xfd_e8f0 } else { 0x5a_4150 });
-    let face: AnyElement = match baby.or_else(|| pic.and_then(pic_image)) {
-        Some(i) => img(i)
+    let face: AnyElement = if let Some(i) = baby {
+        // today's --baby-bg circle behind it
+        div()
             .size_full()
             .rounded_full()
-            .when_some(pink, |d, c| d.bg(rgb(c)))
-            .into_any_element(),
-        None => div()
+            .bg(rgb(pal().baby_bg))
+            .child(img(i).size_full().rounded_full().grayscale(off))
+            .into_any_element()
+    } else if let Some(i) = pic.and_then(pic_image) {
+        img(i).size_full().rounded_full().grayscale(off).into_any_element()
+    } else {
+        let color = if off { grey(color_of(name)) } else { color_of(name) };
+        div()
             .size_full()
             .rounded_full()
-            .bg(rgb(color_of(name)))
-            .text_color(rgb(ink_on(color_of(name))))
-            .text_size(px(size * 0.45))
+            .bg(rgb(color))
+            .text_color(rgb(ink_on(color)))
+            .text_size(initial_size(size))
+            .font_weight(gpui::FontWeight::BOLD)
+            .line_height(gpui::relative(1.))
             .flex()
             .items_center()
             .justify_center()
             .child(letter_of(name))
-            .into_any_element(),
+            .into_any_element()
     };
     let face = if (scale - 1.0).abs() > f32::EPSILON {
         // grown or shrunk about its middle, the row keeps its place
-        let inset = px(size * (1.0 - scale) / 2.0);
+        let inset = t::u(size * (1.0 - scale) / 2.0);
         div()
             .absolute()
             .left(inset)
             .top(inset)
-            .size(px(size * scale))
+            .size(t::u(size * scale))
             .child(face)
             .into_any_element()
     } else {
         face
     };
-    let mut d = div().relative().flex_none().size(px(size)).child(face);
-    if let Some(s) = shown {
-        let dot = (size * 0.34).max(8.);
-        d = d.child(
-            div()
-                .absolute()
-                .right(gpui::rems(-1. / 16.))
-                .bottom(gpui::rems(-1. / 16.))
-                .size(px(dot))
-                .rounded_full()
-                .border_2()
-                .border_color(rgb(pal().panel))
-                .bg(rgb(dot_color(s))),
-        );
-    }
-    d
+    div().relative().flex_none().size(t::u(size)).child(face)
 }
 
 /// The installed family for a name or chat font key (today's lists, the first each system has).
@@ -254,10 +322,31 @@ pub(crate) fn font_family(key: &str) -> &'static str {
     }
 }
 
+/// The light themes' darker inks for the same keys (profiles.ts `NAME_COLORS_LIGHT`).
+#[allow(clippy::unreadable_literal)] // colours as 0xRRGGBB
+const NAME_COLORS_LIGHT: [(&str, u32); 12] = [
+    ("red", 0xc62828),
+    ("orange", 0xa84b00),
+    ("gold", 0x806400),
+    ("lime", 0x467010),
+    ("green", 0x137a3a),
+    ("teal", 0x0f766e),
+    ("sky", 0x0369a1),
+    ("blue", 0x3451d1),
+    ("violet", 0x6d4ad6),
+    ("purple", 0x9333ea),
+    ("pink", 0xbe185d),
+    ("silver", 0x5f6670),
+];
+
 /// A name in its owner's colour and font, as plain text. Chat bylines use it too.
 pub(crate) fn styled_name(name: &str, profile: Option<&Profile>) -> gpui::Div {
     let mut d = div().child(name.to_string());
-    if let Some(c) = name_color(profile) {
+    let light = pal().light().then(|| profile?.color.as_deref()).flatten();
+    let light = light
+        .and_then(|k| NAME_COLORS_LIGHT.iter().find(|c| c.0 == k))
+        .map(|c| c.1);
+    if let Some(c) = light.or_else(|| name_color(profile)) {
         d = d.text_color(rgb(c));
     }
     if let Some(f) = name_font(profile) {
@@ -616,7 +705,7 @@ impl Shell {
                         .gap_2()
                         .px_1()
                         .opacity(0.5)
-                        .child(avatar(&o.name, o.pic.as_deref(), Some(Shown::Offline), 28.))
+                        .child(offline_avatar(&o.name, o.pic.as_deref(), 32.))
                         .child(o.name.clone())
                 }));
             }
@@ -661,7 +750,7 @@ impl Shell {
             let pos = e.position();
             t.update(cx, |s, cx| s.open_status_menu(pos, w, cx)).ok();
         })
-        .child(avatar(&name, my.pic.as_deref(), Some(shown), 32.));
+        .child(avatar_on(pal().panel_2, &name, my.pic.as_deref(), Some(shown), 26.));
         let t = cx.weak_entity();
         let name_el: AnyElement = if self.people_ui.renaming.is_some() {
             div()

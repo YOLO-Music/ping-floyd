@@ -137,7 +137,7 @@ struct Snap {
 const WIDE: f32 = 620.;
 const GRID_W: f32 = 262.;
 
-fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
+fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> crate::widgets::motion::Eased {
     crate::widgets::button::pick(id, label, on).aria_toggled(on.into())
 }
 

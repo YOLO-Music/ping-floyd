@@ -1,21 +1,44 @@
 //! An on/off setting, and the "?" that holds its longer help.
 use gpui::{
     ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Toggled, Window, div, px, rgb,
+    StatefulInteractiveElement as _, Styled as _, Toggled, Window, div, rgb,
 };
 
 use super::a11y::focus_ring;
+use super::motion::{T_2, mix, tween};
+use super::tokens as t;
 use super::tooltip::tip;
-use crate::mixer::look;
 use crate::palette::{Palette, current as pal};
 
-/// The track's and the knob's colours. A light theme's text is dark, so there the knob is the background over a grey track.
-fn knob_colors(p: &Palette, light: bool, on: bool) -> (u32, u32) {
-    match (on, light) {
-        (true, _) => (p.accent, p.on_accent),
-        (false, true) => (p.muted, p.bg),
-        (false, false) => (p.row, p.text),
-    }
+/// The track's colour, off and on (`input.ui-switch`); the knob is `--knob` on both.
+fn track_colors(p: &Palette) -> (u32, u32) {
+    (p.secondary, p.accent)
+}
+
+/// today's 34 x 20 track; `v` is 0 off, 1 on, and between while the knob slides.
+fn track(v: f32) -> gpui::Div {
+    let p = pal();
+    let (off, on) = track_colors(&p);
+    div()
+        .flex_none()
+        .w(t::u(34.))
+        .h(t::u(20.))
+        .rounded_full()
+        .bg(mix(rgb(off).into(), rgb(on).into(), v))
+        // off: a ring, so the track shows on any surface
+        .border_1()
+        .border_color(mix(rgb(p.muted).into(), rgb(on).into(), v))
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .top(t::u(1.))
+                .left(t::u(1. + 14. * v))
+                .size(t::u(16.))
+                .rounded_full()
+                .bg(rgb(p.knob))
+                .shadow(t::elev_1()),
+        )
 }
 
 /// A switch with its label, and `help` under it unless empty.
@@ -27,7 +50,6 @@ pub fn switch(
     h: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let p = pal();
-    let (track, knob) = knob_colors(&p, look::light(), on);
     div()
         .flex()
         .flex_col()
@@ -42,21 +64,9 @@ pub fn switch(
                 .gap_2()
                 .items_center()
                 .on_click(h)
-                .child(
-                    div()
-                        .w(gpui::rems(36. / 16.))
-                        .h(gpui::rems(18. / 16.))
-                        .rounded_full()
-                        .bg(rgb(track))
-                        .child(
-                            div()
-                                .size(gpui::rems(14. / 16.))
-                                .mt(gpui::rems(2. / 16.))
-                                .rounded_full()
-                                .bg(rgb(knob))
-                                .ml(px(if on { 20. } else { 2. })),
-                        ),
-                )
+                .child(tween("knob", if on { 1. } else { 0. }, T_2, |v| {
+                    track(v).into_any_element()
+                }))
                 .child(label.to_string()),
         )
         .children((!help.is_empty()).then(|| {
@@ -99,14 +109,12 @@ mod tests {
     use crate::palette::{Theme, contrast};
 
     #[test]
-    fn the_knob_is_light_in_a_light_theme_and_shows_in_every_theme() {
-        for t in Theme::ALL.into_iter().filter(|t| *t != Theme::System) {
-            let light = matches!(t, Theme::Light | Theme::Aubergine);
-            let p = Palette::of(t);
-            for on in [false, true] {
-                let (track, knob) = knob_colors(&p, light, on);
-                assert!(contrast(track, knob) >= 3.0, "{t:?} on={on}");
-                assert!(!light || contrast(knob, p.bg) < 1.5, "{t:?} on={on}: a dark knob");
+    fn the_knob_shows_on_the_track_in_every_theme() {
+        for theme in Theme::ALL.into_iter().filter(|t| *t != Theme::System) {
+            let p = Palette::of(theme);
+            let (off, on) = track_colors(&p);
+            for track in [off, on] {
+                assert!(contrast(track, p.knob) >= 3.0, "{theme:?}");
             }
         }
     }

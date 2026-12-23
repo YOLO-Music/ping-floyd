@@ -791,7 +791,7 @@ fn style_of(l: Look) -> HighlightStyle {
         s.background_color = Some(rgb(pal().deep).into());
     }
     if l.link {
-        s.color = Some(rgb(pal().accent).into());
+        s.color = Some(rgb(pal().link).into());
     }
     if let Some(me) = l.mention {
         s.color = Some(rgb(if me { pal().focus } else { pal().accent }).into());

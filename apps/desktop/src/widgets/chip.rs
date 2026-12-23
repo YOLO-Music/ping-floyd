@@ -5,27 +5,24 @@ use gpui::{InteractiveElement as _, ParentElement as _, Role, StatefulInteractiv
 
 use super::a11y::focus_ring;
 use super::lamp::lamp_look;
+use super::motion::{Eased, Motion as _};
 use super::{icon, row_face};
 use crate::palette::current as pal;
 
 /// A small labelled button.
-pub(crate) fn chip(id: impl Into<gpui::ElementId>, label: String, text: String) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn chip(id: impl Into<gpui::ElementId>, label: String, text: String) -> Eased {
     picked_chip(id, label, text, false)
 }
 
 /// A `chip` that can be the picked one.
-pub(crate) fn picked_chip(
-    id: impl Into<gpui::ElementId>,
-    label: String,
-    text: String,
-    on: bool,
-) -> gpui::Stateful<gpui::Div> {
-    face(chip_of(id, label), on).child(text)
+pub(crate) fn picked_chip(id: impl Into<gpui::ElementId>, label: String, text: String, on: bool) -> Eased {
+    face(chip_of(id, label), on).eased().child(text)
 }
 
 /// A chip with the Lucide `x` (remove, delete).
-pub(crate) fn x_chip(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn x_chip(id: impl Into<gpui::ElementId>, label: String) -> Eased {
     face(chip_of(id, label), false)
+        .eased()
         .px_1()
         .child(icon("x", 12., rgb(pal().muted)))
 }
@@ -47,8 +44,9 @@ pub(crate) fn icon_chip(
     label: String,
     name: &'static str,
     text: &'static str,
-) -> gpui::Stateful<gpui::Div> {
+) -> Eased {
     let chip = face(chip_of(id, label), false)
+        .eased()
         .gap_1()
         .justify_center()
         .child(icon(name, 12., rgb(pal().text)));
@@ -68,12 +66,12 @@ where
 }
 
 /// A row of a list inside a panel: a menu row, as a button.
-pub(crate) fn menu_row(id: impl Into<gpui::ElementId>, label: String, text: String) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn menu_row(id: impl Into<gpui::ElementId>, label: String, text: String) -> Eased {
     menu_face(id, label).child(div().flex_1().min_w(px(0.)).truncate().child(text))
 }
 
 /// A `menu_row` with nothing in it yet.
-pub(crate) fn menu_face(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn menu_face(id: impl Into<gpui::ElementId>, label: String) -> Eased {
     let named = label.clone();
     let row = div()
         .id(id)
@@ -86,12 +84,7 @@ pub(crate) fn menu_face(id: impl Into<gpui::ElementId>, label: String) -> gpui::
 }
 
 /// One of a row that shares its width: a radio button, lit when picked.
-pub(crate) fn radio_chip(
-    id: impl Into<gpui::ElementId>,
-    label: String,
-    text: &'static str,
-    on: bool,
-) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn radio_chip(id: impl Into<gpui::ElementId>, label: String, text: &'static str, on: bool) -> Eased {
     let choice = div()
         .id(id)
         .role(Role::RadioButton)
@@ -99,5 +92,5 @@ pub(crate) fn radio_chip(
         .aria_selected(on)
         .focusable()
         .tab_stop(on);
-    face(choice, on).flex_1().px_0().child(text)
+    face(choice, on).eased().flex_1().px_0().child(text)
 }
