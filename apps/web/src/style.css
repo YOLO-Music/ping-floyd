@@ -605,3 +605,20 @@ button.live-tag { position: relative; padding: 0 6px; min-height: 0; min-width: 
 .voice-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-weight: 400; font-size: var(--fs-xs); }
 [data-scheme="light"] .voice-bar.side:not(.connecting) .voice-status, [data-scheme="light"] .voice-head > svg { color: var(--led-green-text); }
 @media (max-width: 700px) { .call { background: var(--bg); } } /* today's phone call: no well */
+/* today's code colours (renderer/style.css) */
+.tok-keyword { color: #ff7b72; }
+.tok-string { color: #a5d6ff; }
+.tok-number, .tok-meta { color: #79c0ff; }
+.tok-comment { color: #8b949e; font-style: italic; }
+.tok-fn { color: #d2a8ff; }
+.tok-type { color: #ffa657; }
+.tok-attr, .tok-add { color: #7ee787; }
+.tok-del { color: #ffa198; }
+[data-scheme="light"] .tok-keyword { color: #a40e26; } /* this and .tok-fn darker than GitHub's: 4.5:1 or more on the block's --bg-3 */
+[data-scheme="light"] .tok-string { color: #0a3069; }
+[data-scheme="light"] :is(.tok-number, .tok-meta) { color: #0550ae; }
+[data-scheme="light"] .tok-comment { color: #6e7781; }
+[data-scheme="light"] .tok-fn { color: #6639ba; }
+[data-scheme="light"] .tok-type { color: #953800; }
+[data-scheme="light"] :is(.tok-attr, .tok-add) { color: #116329; }
+[data-scheme="light"] .tok-del { color: #82071e; }
