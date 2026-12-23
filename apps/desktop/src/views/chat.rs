@@ -399,30 +399,35 @@ impl Shell {
             "Forward to",
             move |s, _, cx| {
                 s.modal_wide = Some(480.);
-                let mut col = div().flex().flex_col().gap_1();
+                // 6px between rows, and the 3px today's `li` adds under its button
+                let mut col = div().flex().flex_col().gap(u(9.));
                 for (i, c) in s.chat.channels.iter().enumerate() {
                     let (src, channel) = (src.clone(), c.name.clone());
-                    col = col.child(pick_row(("fwd-ch", i), format!("# {}", c.name)).on_click(cx.listener(
-                        move |s, _, w, cx| {
-                            s.send_command(Command::Forward {
-                                channel: channel.clone(),
-                                src: src.clone(),
-                            });
-                            s.close_modal(w, cx);
-                        },
-                    )));
+                    col = col.child(
+                        card_row(("fwd-ch", i), format!("#{}", c.name))
+                            .child(format!("#{}", c.name))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.send_command(Command::Forward {
+                                    channel: channel.clone(),
+                                    src: src.clone(),
+                                });
+                                s.close_modal(w, cx);
+                            })),
+                    );
                 }
                 for (i, d) in s.chat.dms.iter().filter(|d| !d.gone).enumerate() {
                     let (src, to) = (src.clone(), d.with.clone());
-                    col = col.child(pick_row(("fwd-dm", i), format!("@ {}", d.name)).on_click(cx.listener(
-                        move |s, _, w, cx| {
-                            s.send_command(Command::ForwardDm {
-                                to: to.clone(),
-                                src: src.clone(),
-                            });
-                            s.close_modal(w, cx);
-                        },
-                    )));
+                    col = col.child(
+                        card_row(("fwd-dm", i), format!("@{}", d.name))
+                            .child(format!("@{}", d.name))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.send_command(Command::ForwardDm {
+                                    to: to.clone(),
+                                    src: src.clone(),
+                                });
+                                s.close_modal(w, cx);
+                            })),
+                    );
                 }
                 col.into_any_element()
             },
@@ -566,12 +571,29 @@ impl Shell {
                 .map(|(k, e, _)| (k.clone(), e.clone())),
             select: self.chat_fx.select.clone(),
         });
-        let messages = list(self.list.clone(), move |i, w, cx| render_row(&ctx, i, w, cx))
-            .size_full()
-            .pt(t::S_2)
-            .pb(t::S_4)
-            .when_some(self.chat_font(), gpui::Styled::font_family)
-            .into_any_element();
+        // a scrollbar that stays takes room beside the rows, once there is more than the list shows
+        let room = crate::widgets::gutter(cx);
+        let more = |l: &gpui::ListState| l.max_offset_for_scrollbar().y > px(0.);
+        let (over, list_state, this) = (more(&self.list), self.list.clone(), cx.weak_entity());
+        let messages = list(self.list.clone(), move |i, w, cx| {
+            let row = render_row(&ctx, i, w, cx);
+            if room == 0. {
+                return row;
+            }
+            let (list_state, this) = (list_state.clone(), this.clone());
+            // after this draw, not on a next frame: that would ask for frames for ever
+            w.defer(cx, move |_, cx| {
+                if more(&list_state) != over {
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                }
+            });
+            div().pr(px(if over { room } else { 0. })).child(row).into_any_element()
+        })
+        .size_full()
+        .pt(t::S_2)
+        .pb(t::S_4)
+        .when_some(self.chat_font(), gpui::Styled::font_family)
+        .into_any_element();
         let messages = crate::widgets::scroll_list("chat-bar", &self.list, messages);
         let (chat, channel, scroll) = (self.chat.clone(), self.channel, self.list.clone());
         let place = move |key: &str| {
@@ -908,21 +930,6 @@ fn drop_overlay(channel: &str) -> gpui::Div {
         .text_size(u(18.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(format!("Drop to send it in #{channel}"))
-}
-
-/// A row to pick in a dialog's list.
-fn pick_row(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .focusable()
-        .tab_stop(true)
-        .px_2()
-        .py_1()
-        .rounded(gpui::rems(4. / 16.))
-        .hover(|s| s.bg(rgb(pal().row)))
-        .child(label)
 }
 
 impl Shell {

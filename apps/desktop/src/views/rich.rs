@@ -485,7 +485,8 @@ impl Rich {
             .overflow_x_scroll()
             .whitespace_nowrap()
             .text_size(t::FS_MD)
-            .line_height(gpui::relative(t::LH_READ));
+            // the pre's own line (15 px × 1.4) is taller than its code's, so it sets the pitch
+            .line_height(u(21.));
         let styled = StyledText::new(text)
             .with_highlights(runs)
             .with_font_family_overrides([(all, SharedString::new_static(MONO))]);

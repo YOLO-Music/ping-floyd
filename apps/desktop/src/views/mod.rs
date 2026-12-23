@@ -334,6 +334,9 @@ pub struct Shell {
     form_error: Option<String>,
     channel: usize,
     selected_key: Option<String>,
+    /// The pointer was used last (today's `.by-pointer`): the message box, which nearly always has the focus, then shows
+    /// a quiet edge. Typing in it doesn't end that; Tab or a key elsewhere does.
+    by_pointer: bool,
     /// The account as the join screen uses it (Sign in with Discord, the launch join).
     acct: join::JoinAccount,
     /// The open channel's rows (welcome, date lines, New, messages) and the list that draws them.

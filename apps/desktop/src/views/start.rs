@@ -294,6 +294,7 @@ impl Shell {
             form_error: None,
             channel: 0,
             selected_key: None,
+            by_pointer: true,
             acct: join::JoinAccount::start(w.account, w.account_store, launch.clone(), cx),
             rows: Rc::default(),
             list: chat::new_list(),
