@@ -189,21 +189,23 @@
   .join-card { width: min(400px, 100%); display: grid; gap: var(--s-4); background: var(--bg); border-radius: var(--r-lg); padding: var(--s-6); box-shadow: var(--elev-3); animation: pf-rise var(--t-3) var(--ease-emph); }
   .join-card label { display: grid; gap: 6px; font-size: var(--fs-md); font-weight: 600; color: var(--text-2); }
   .brand { display: grid; justify-items: center; text-align: center; gap: var(--s-1); }
-  .brand h1 { margin: 0; font-size: var(--fs-2xl); }
+  .brand h1 { margin: 0; font-size: 2em; }
   .brand .note { font-style: italic; font-size: var(--fs-base); }
+  .brand { gap: var(--s-2); margin-bottom: 4px; }
+  .join-card input { font-size: var(--fs-base); font-weight: 400; color: var(--text); padding: 10px; border-radius: var(--r-xs); }
   .logo { display: none; }
   .logo.join-pic { display: block; width: 64px; height: 64px; border-radius: var(--r-lg); object-fit: cover; }
   .named { display: grid; grid-template-columns: 38px 1fr; align-items: end; gap: var(--s-1) var(--s-3); }
-  h2 { margin: 0; font-size: var(--fs-xs); font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
-  .rooms { max-height: 260px; overflow-y: auto; background: var(--bg-2); border-radius: var(--r-md); padding: var(--s-1); margin: -8px 0 0; }
+  h2 { margin: 0; font-size: var(--fs-md); font-weight: 600; letter-spacing: 0; color: var(--text-2); } /* today's .recent h2 */
+  .rooms { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; max-height: 260px; overflow-y: auto; margin: -10px -8px 0; padding: 0; }
   .rooms li { display: flex; align-items: center; gap: var(--s-1); }
-  .room-row { flex: 1; display: flex; align-items: center; gap: var(--s-3); min-width: 0; min-height: 48px; background: none; color: var(--text); text-align: left; }
+  .room-row { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 48px; padding: 6px var(--s-2); background: none; color: var(--text); text-align: left; }
   .room-row:hover { background: var(--wash-1); filter: none; }
-  .face { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; overflow: hidden; background: var(--accent); color: var(--on-accent); font-size: var(--fs-sm); font-weight: 700; }
+  .face { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; overflow: hidden; background: var(--accent); color: var(--on-accent); font-size: var(--fs-sm); font-weight: 700; }
   .face.big { width: 38px; height: 38px; font-size: var(--fs-input); }
   .row-name { min-width: 0; overflow-wrap: anywhere; }
   .row-name small { display: block; color: var(--muted); font-size: var(--fs-sm); }
-  .join-card button.primary { min-height: var(--tap); font-weight: 600; }
+  .join-card button.primary { min-height: var(--tap); padding: 10px var(--s-3); font-weight: 600; }
   /* today's .discord-btn; .quiet is its ghost button */
   .discord-btn { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 44px; background: var(--discord); font-weight: 600; }
   .discord-btn .mark { width: 22px; height: 22px; color: var(--on-accent); }

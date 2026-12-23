@@ -16,6 +16,11 @@ body:not(.phone) .segment button { padding-inline: 14px; }
 .switch-row .knob::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--knob); box-shadow: var(--elev-1); transition: translate var(--t-2) var(--ease); }
 .switch-row[aria-checked='true'] .knob { background: var(--accent); box-shadow: none; }
 .switch-row[aria-checked='true'] .knob::after { translate: 14px 0; }
+/* today's user settings use its green 40x24 switch (.us-sw); room settings keep the accent one above */
+dialog[aria-label='Settings'] .switch-row .knob { width: 40px; height: 24px; box-shadow: none; }
+dialog[aria-label='Settings'] .switch-row .knob::after { top: 3px; left: 3px; width: 18px; height: 18px; }
+dialog[aria-label='Settings'] .switch-row[aria-checked='true'] .knob { background: var(--green); }
+dialog[aria-label='Settings'] .switch-row[aria-checked='true'] .knob::after { translate: 16px 0; }
 .sheet .hint { padding: 0 var(--s-2) var(--s-2); margin: 0; }
 .sheet .switch-row .hint { padding: 0; }
 .saved { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
