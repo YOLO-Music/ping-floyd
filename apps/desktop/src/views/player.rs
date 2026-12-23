@@ -450,10 +450,12 @@ impl Shell {
         if self.player.query.is_none() {
             let this = cx.weak_entity();
             self.player.query = Some(cx.new(|cx| {
-                TextInput::new("Search sounds", "Search MyInstants", cx).on_submit(move |q, _, cx| {
-                    let q = q.to_owned();
-                    this.update(cx, |s, _| s.send_command(Command::Sounds { q })).ok();
-                })
+                TextInput::new("Search sounds", "Search MyInstants", cx)
+                    .search()
+                    .on_submit(move |q, _, cx| {
+                        let q = q.to_owned();
+                        this.update(cx, |s, _| s.send_command(Command::Sounds { q })).ok();
+                    })
             }));
         }
         if self.room.sounds.is_none() {

@@ -4,9 +4,9 @@ use super::tokens as t;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement as _, ListAlignment, ListState, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, list, prelude::FluentBuilder as _, px,
-    rgb, rgba,
+    AnyElement, App, Entity, FocusHandle, InteractiveElement as _, IntoElement as _, ListAlignment, ListState,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, list,
+    prelude::FluentBuilder as _, px, rgb, rgba,
 };
 use pf_core::chat::emoji::{self, Emoji};
 
@@ -64,14 +64,61 @@ fn lines(search: &str, room: &[Emoji]) -> Vec<Line> {
     out
 }
 
+/// Where an arrow goes from the `i`th emoji: its place and its line. Up and down keep the column.
+fn step(lines: &[Line], i: usize, key: &str) -> Option<(usize, usize)> {
+    let rows: Vec<(usize, usize, usize)> = (lines.iter().enumerate())
+        .filter_map(|(n, l)| match l {
+            Line::Cells(first, row) => Some((n, *first, row.len())),
+            Line::Head(_) => None,
+        })
+        .collect();
+    let r = rows
+        .iter()
+        .position(|&(_, first, len)| (first..first + len).contains(&i))?;
+    let col = i - rows[r].1;
+    let (r, col) = match key {
+        "left" if col > 0 => (r, col - 1),
+        "left" => (r.checked_sub(1)?, COLS),
+        "right" if col + 1 < rows[r].2 => (r, col + 1),
+        "right" => (r + 1, 0),
+        "up" => (r.checked_sub(1)?, col),
+        "down" => (r + 1, col),
+        _ => return None,
+    };
+    let &(n, first, len) = rows.get(r)?;
+    Some((first + col.min(len - 1), n))
+}
+
 /// The list as last built, and what it was built from.
 struct Built {
     from: Option<(String, Vec<Emoji>)>,
     lines: Rc<Vec<Line>>,
     list: ListState,
+    /// The emoji the arrows are on, and the focus they carry there (the list only draws what shows, so Tab alone
+    /// stops at its edge).
+    at: Option<usize>,
+    focus: FocusHandle,
 }
 
-fn cell(i: usize, e: &Emoji, on: bool, pick: OnPick, face: &Face, cx: &mut App) -> gpui::Stateful<gpui::Div> {
+#[derive(Clone)]
+struct Nav {
+    built: Entity<Built>,
+    lines: Rc<Vec<Line>>,
+}
+
+fn cell(
+    i: usize,
+    e: &Emoji,
+    on: bool,
+    pick: OnPick,
+    face: &Face,
+    nav: &Nav,
+    cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
+    let held = Some(nav.built.read(cx))
+        .filter(|b| b.at == Some(i))
+        .map(|b| b.focus.clone());
+    let nav = nav.clone();
     let art = face(e, cx).unwrap_or_else(|| div().child(e.e.clone()).into_any_element());
     let value = e.e.clone();
     focus_ring(div().id(("emoji", i)))
@@ -89,12 +136,28 @@ fn cell(i: usize, e: &Emoji, on: bool, pick: OnPick, face: &Face, cx: &mut App) 
         .when(on, |d| d.bg(rgb(pal().accent)))
         .hover(|d| d.bg(rgba(pal().wash_1)))
         .on_click(move |_, w, cx| pick(&value, w, cx))
+        .when_some(held, |d, f| d.track_focus(&f))
+        .on_key_down(move |k, window, cx| {
+            let Some((to, line)) = step(&nav.lines, i, &k.keystroke.key) else {
+                return;
+            };
+            cx.stop_propagation();
+            let focus = nav.built.update(cx, |b, cx| {
+                b.at = Some(to);
+                b.list.scroll_to_reveal_item(line);
+                cx.notify();
+                b.focus.clone()
+            });
+            window.focus(&focus, cx);
+        })
         .child(art)
 }
 
 /// The list, at most half the window tall; `face` draws a room emoji's picture.
 pub fn emoji_grid(at: &EmojiGrid<'_>, face: Face, window: &mut Window, cx: &mut App) -> gpui::Div {
-    let built = window.use_keyed_state("emoji-list", cx, |_, _| Built {
+    let built = window.use_keyed_state("emoji-list", cx, |_, cx| Built {
+        at: None,
+        focus: cx.focus_handle().tab_stop(true),
         from: None,
         lines: Rc::default(),
         list: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -105,6 +168,7 @@ pub fn emoji_grid(at: &EmojiGrid<'_>, face: Face, window: &mut Window, cx: &mut 
             b.lines = Rc::new(lines(at.search, at.room));
             b.list.reset(b.lines.len());
             b.from = Some(from);
+            b.at = None;
         }
         (b.lines.clone(), b.list.clone())
     });
@@ -121,6 +185,10 @@ pub fn emoji_grid(at: &EmojiGrid<'_>, face: Face, window: &mut Window, cx: &mut 
     let half = window.viewport_size().height * 0.5;
     let tall = t::u(tall.max(120.)).to_pixels(window.rem_size()).min(half);
     let (pick, picked) = (at.on_pick.clone(), at.picked.to_owned());
+    let nav = Nav {
+        built,
+        lines: lines.clone(),
+    };
     let rows = list(state.clone(), move |i, _, cx| match &lines[i] {
         Line::Head(name) => div()
             .h(t::u(HEAD))
@@ -133,7 +201,9 @@ pub fn emoji_grid(at: &EmojiGrid<'_>, face: Face, window: &mut Window, cx: &mut 
             .w_full()
             .grid()
             .grid_cols(COLS as u16)
-            .children((row.iter().enumerate()).map(|(j, e)| cell(first + j, e, e.e == picked, pick.clone(), &face, cx)))
+            .children(
+                (row.iter().enumerate()).map(|(j, e)| cell(first + j, e, e.e == picked, pick.clone(), &face, &nav, cx)),
+            )
             .into_any_element(),
     })
     .size_full();
@@ -154,5 +224,19 @@ mod tests {
         assert!(matches!(&all[3], Line::Cells(1, row) if row.len() == COLS));
         let found = lines("guitar", &room);
         assert!(matches!(&found[0], Line::Cells(0, row) if row.iter().any(|e| e.e == "🎸")));
+    }
+
+    #[test]
+    fn arrows_walk_the_cells_over_headings_and_stop_at_the_ends() {
+        let room = emoji::room_emoji(&[("riff".into(), "data:".into())]);
+        let all = lines("", &room);
+        // the room's one emoji, then a heading, then the first full row (1..=9)
+        assert_eq!(step(&all, 0, "down"), Some((1, 3)));
+        assert_eq!(step(&all, 4, "up"), Some((0, 1)), "a short row takes its last");
+        assert_eq!(step(&all, 9, "right"), Some((10, 4)));
+        assert_eq!(step(&all, 10, "left"), Some((9, 3)));
+        assert_eq!(step(&all, 2, "down"), Some((11, 4)));
+        assert_eq!(step(&all, 0, "up"), None);
+        assert_eq!(step(&all, 0, "enter"), None);
     }
 }

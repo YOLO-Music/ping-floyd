@@ -77,6 +77,7 @@ pub struct TextInput {
     on_submit: Option<OnSubmit>,
     secret: bool,
     tall: bool,
+    search: bool,
     /// A secret field's focus, blur and window-activation listeners, made on its first render (they need the window).
     secure_watch: Vec<Subscription>,
     /// Whether this field turned on macOS secure keyboard entry.
@@ -101,6 +102,7 @@ impl TextInput {
             on_submit: None,
             secret: false,
             tall: false,
+            search: false,
             secure_watch: Vec::new(),
             secure_on: false,
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -133,6 +135,13 @@ impl TextInput {
     #[must_use]
     pub fn tall(mut self) -> Self {
         self.tall = true;
+        self
+    }
+
+    /// Today's `.search-field`: the magnifier inside a taller, rounder box.
+    #[must_use]
+    pub fn search(mut self) -> Self {
+        self.search = true;
         self
     }
 
@@ -845,6 +854,18 @@ impl Render for TextInput {
                         gpui::transparent_black()
                     })
                     .bg(rgb(crate::palette::current().deep))
+                    .when(self.search, |d| {
+                        d.relative()
+                            .h(gpui::rems(40. / 16.))
+                            .rounded(crate::widgets::tokens::R_MD)
+                            .pl(gpui::rems(34. / 16.)) // today's 36, less the 2px border
+                            .child(
+                                crate::widgets::icon("search", 16., rgb(crate::palette::current().muted))
+                                    .absolute()
+                                    .left(gpui::rems(10. / 16.))
+                                    .top(gpui::rems(10. / 16.)),
+                            )
+                    })
                     .child(TextElement { input: cx.entity() }),
             )
     }
