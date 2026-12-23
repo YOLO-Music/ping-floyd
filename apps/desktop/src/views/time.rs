@@ -53,6 +53,11 @@ pub(crate) fn exact(ts: &Ms) -> String {
     zoned(ts).map_or_else(String::new, |z| z.strftime("%-m/%-d/%Y, %-I:%M:%S %p").to_string())
 }
 
+/// A date alone (`toLocaleDateString()`): a device's last use.
+pub(crate) fn date(ts: &Ms) -> String {
+    zoned(ts).map_or_else(String::new, |z| z.strftime("%-m/%-d/%Y").to_string())
+}
+
 /// A short date and time (a poll's closing).
 pub(crate) fn short(ts: &Ms) -> String {
     zoned(ts).map_or_else(String::new, |z| z.strftime("%-m/%-d/%y, %-I:%M %p").to_string())

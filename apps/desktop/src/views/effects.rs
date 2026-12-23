@@ -354,6 +354,56 @@ impl RoomFx {
         Some(out)
     }
 
+    /// Lets go of what is playing: the next [`Self::mini`] starts with its new marker.
+    pub(crate) fn stop(&mut self) {
+        self.playing.clear();
+        self.shakes.clear();
+    }
+
+    /// A style tile's loop (today's `.mw-mini`): `marker` over and over in a `w`×`h` box (page px). Drawn as if the box
+    /// were 2.5 times as big, so the particles fit; asks for frames while it is drawn.
+    pub(crate) fn mini(
+        &mut self,
+        marker: &str,
+        (w, h): (f32, f32),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        const K: f32 = 2.5;
+        let p = crate::views::pal();
+        let view = View {
+            w: w * K,
+            h: h * K,
+            accent: p.accent,
+            muted: p.muted,
+            wash: 0xffff_ff17,
+        };
+        // over, or not drawn since it ran out: again
+        let mut draws = self.frame(&view, Instant::now()).or_else(|| {
+            self.magic(marker, false, None); // the sound it names isn't played
+            self.shakes.clear(); // a tile doesn't shake the window
+            self.frame(&view, Instant::now())
+        })?;
+        window.request_animation_frame();
+        let z = f32::from(window.rem_size()) / 16.0 / K;
+        for d in &mut draws {
+            d.zoom(z);
+        }
+        let cmds = draws
+            .into_iter()
+            .map(|draw| {
+                let picture = match &draw {
+                    Draw::Art {
+                        art, w, rot, mirror, ..
+                    } => self.gallery.picture(art, *w, *rot, *mirror, window, cx),
+                    _ => None,
+                };
+                paint::Cmd { draw, picture }
+            })
+            .collect();
+        Some(paint::element(cmds, z))
+    }
+
     /// Draws the layers still playing; asks for the next frame while any plays, and lets the pictures go after.
     pub(crate) fn render(&mut self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         // laid out in the page's own px, as today's zoomed page is, and drawn the app's zoom times as large

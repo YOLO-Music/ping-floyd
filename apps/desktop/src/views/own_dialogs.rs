@@ -200,12 +200,7 @@ impl Shell {
                     b.child(div().text_size(t::FS_XL).line_height(gpui::relative(1.)).child(pick))
                 }
             })
-            .on_click(cx.listener(|s, _, w, cx| {
-                s.people_ui.emoji_open = true;
-                s.people_ui.emoji_search.update(cx, |t, cx| t.set_text("", cx));
-                w.focus(&s.people_ui.emoji_search.focus_handle(cx), cx);
-                cx.notify();
-            }));
+            .on_click(cx.listener(|s, _, w, cx| s.open_emoji_over(w, cx)));
         let clear = face_btn("status-clear", "Clear the custom status", false)
             .child(icon("x", 20., rgb(pal().muted)))
             .on_click(cx.listener(|s, _, _, cx| {
@@ -229,9 +224,7 @@ impl Shell {
             s.close_modal(w, cx);
             s.open_profile(w, cx);
         }));
-        // closed, it is drawn on while it fades, as today's dialogs
-        let closing = !self.people_ui.emoji_open && self.people_ui.emoji_left.get(cx).is_some();
-        let popup = (self.people_ui.emoji_open || closing).then(|| self.status_emoji_dialog(closing, window, cx));
+        let popup = self.emoji_popup(Self::status_emoji_chosen, window, cx);
         div()
             .flex()
             .flex_col()
@@ -248,21 +241,49 @@ impl Shell {
             .into_any_element()
     }
 
-    fn close_status_emoji(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_emoji_over(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.people_ui.emoji_open = true;
+        self.people_ui.emoji_search.update(cx, |t, cx| t.set_text("", cx));
+        w.focus(&self.people_ui.emoji_search.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Back to the button that opened it: the magic word's Add emoji, else the status's.
+    pub(super) fn close_emoji_over(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.people_ui.emoji_open = false;
         self.people_ui.emoji_left.dismiss((), cx);
-        w.focus(&self.people_ui.emoji_button, cx);
+        let back = (self.modal.as_ref())
+            .filter(|m| m.title.ends_with("magic word"))
+            .and_then(|_| self.magic_add_focus());
+        w.focus(&back.unwrap_or_else(|| self.people_ui.emoji_button.clone()), cx);
         cx.notify();
     }
 
     pub(super) fn status_emoji_chosen(&mut self, e: &str, w: &mut Window, cx: &mut Context<Self>) {
         e.clone_into(&mut self.people_ui.emoji_pick);
         self.save_custom(cx);
-        self.close_status_emoji(w, cx);
+        self.close_emoji_over(w, cx);
     }
 
-    /// The emoji picker over the status dialog. A status's emoji is one of Unicode's, so no room ones.
-    fn status_emoji_dialog(&self, closing: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The emoji picker over the dialog that is open. Unicode's only, no room ones. Closed, it is drawn on while it
+    /// fades, as today's dialogs.
+    pub(super) fn emoji_popup(
+        &mut self,
+        pick: fn(&mut Self, &str, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let closing = !self.people_ui.emoji_open && self.people_ui.emoji_left.get(cx).is_some();
+        (self.people_ui.emoji_open || closing).then(|| self.emoji_over(pick, closing, window, cx))
+    }
+
+    fn emoji_over(
+        &self,
+        pick: fn(&mut Self, &str, &mut Window, &mut Context<Self>),
+        closing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let chosen = cx.weak_entity();
         let typed = self.people_ui.emoji_search.read(cx).text().to_owned();
         let grid = EmojiGrid {
@@ -270,7 +291,7 @@ impl Shell {
             room: &[],
             picked: &self.people_ui.emoji_pick,
             on_pick: std::rc::Rc::new(move |e, w, cx| {
-                chosen.update(cx, |s, cx| s.status_emoji_chosen(e, w, cx)).ok();
+                chosen.update(cx, |s, cx| pick(s, e, w, cx)).ok();
             }),
         };
         let grid = emoji_grid(&grid, std::rc::Rc::new(|_, _| None), window, cx);
@@ -281,7 +302,7 @@ impl Shell {
             .child(self.people_ui.emoji_search.clone())
             .child(grid)
             .into_any_element();
-        let close = cx.listener(|s, (): &(), w, cx| s.close_status_emoji(w, cx));
+        let close = cx.listener(|s, (): &(), w, cx| s.close_emoji_over(w, cx));
         let dialog = crate::widgets::modal::modal(
             ("Emoji".into(), None),
             body,
