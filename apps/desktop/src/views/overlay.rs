@@ -127,9 +127,10 @@ impl Shell {
         let dialog = (self.modal.clone().map(|d| (d, false)))
             .or_else(|| self.left_modal.get(cx).map(|(d, _)| (d.clone(), true)));
         if let Some((d, closing)) = dialog {
-            (self.modal_typed, self.modal_wide) = (false, None); // the body says
+            (self.modal_typed, self.modal_light, self.modal_wide) = (false, false, None); // the body says
             let inner = (d.body)(self, window, cx);
-            let outside = !self.modal_typed;
+            // today's `closedby="any"` dialogs alone close on a click outside, and none that would lose something typed
+            let outside = self.modal_light && !self.modal_typed;
             let close = cx.listener(|s, (): &(), w, cx| s.close_modal(w, cx));
             let width = self.modal_wide.unwrap_or(440.);
             out.push(modal(

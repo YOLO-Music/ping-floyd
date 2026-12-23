@@ -89,6 +89,10 @@ pub fn switch_as(
     h: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let p = pal();
+    // `.us-row` words are bigger than the rest (see `views::settings::plain`)
+    let us = look != Look::Card;
+    let (size, lh) = if us { (t::FS_BASE, 1.4) } else { (t::FS_MD, t::LH_TIGHT) };
+    let quiet = if us { p.text_2 } else { p.muted };
     focus_ring(div().id(id))
         .role(Role::Switch)
         .aria_label(SharedString::from(label.to_string()))
@@ -108,21 +112,21 @@ pub fn switch_as(
                 .min_w(gpui::px(0.))
                 .child(
                     div()
-                        .text_size(t::FS_MD)
-                        .font_weight(if look == Look::Card {
-                            gpui::FontWeight::SEMIBOLD
-                        } else {
+                        .text_size(size)
+                        .font_weight(if us {
                             gpui::FontWeight::NORMAL
+                        } else {
+                            gpui::FontWeight::SEMIBOLD
                         })
-                        .line_height(gpui::relative(t::LH_TIGHT))
+                        .line_height(gpui::relative(lh))
                         .child(label.to_string()),
                 )
                 .children((!help.is_empty()).then(|| {
                     div()
                         .mt(t::u(2.))
                         .text_size(t::FS_SM)
-                        .line_height(gpui::relative(t::LH_TIGHT))
-                        .text_color(rgb(p.muted))
+                        .line_height(gpui::relative(lh))
+                        .text_color(rgb(quiet))
                         .child(help.to_string())
                 })),
         )

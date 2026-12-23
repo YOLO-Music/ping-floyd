@@ -1,6 +1,6 @@
 //! Settings for the room: channels, people, looks, emoji, storage, magic words and delete.
 use super::*;
-use crate::widgets::button::{button, danger, ghost, icon_btn};
+use crate::widgets::button::{button, danger, del_btn, ghost};
 use crate::widgets::segmented::seg_track;
 use gpui::rgba;
 use serde_json::json;
@@ -12,18 +12,15 @@ impl Shell {
         for (i, ch) in self.chat.channels.iter().enumerate() {
             let name = ch.name.clone();
             text = text.child(set_row(format!("# {name}")).child(
-                icon_btn(("del-text", i), "trash-2", format!("Delete {name}"), None).on_click(click(
-                    this,
-                    move |s, cx| {
-                        let n = name.clone();
-                        s.ask(
-                            format!("Delete # {n}? Its messages go too."),
-                            "Delete",
-                            move |s, _| s.admin(AdminReq::DeleteChannel { name: n }),
-                            cx,
-                        );
-                    },
-                )),
+                del_btn(("del-text", i), format!("Delete {name}")).on_click(click(this, move |s, cx| {
+                    let n = name.clone();
+                    s.ask(
+                        format!("Delete #{n}? Its messages are deleted too."),
+                        "Delete",
+                        move |s, _| s.admin(AdminReq::DeleteChannel { name: n }),
+                        cx,
+                    );
+                })),
             ));
         }
         let text = card("Text channels").child(text).child(
@@ -71,20 +68,20 @@ impl Shell {
                 .gap(t::u(4.))
                 .child(crate::widgets::icon("volume-2", 16., rgb(pal().muted)))
                 .child(title.clone());
-            voice = voice.child(set_row(shown).child(
-                icon_btn(("del-voice", i), "trash-2", format!("Delete {title}"), None).on_click(click(
+            voice = voice.child(
+                set_row(shown).child(del_btn(("del-voice", i), format!("Delete {title}")).on_click(click(
                     this,
                     move |s, cx| {
                         let n = name.clone();
                         s.ask(
-                            format!("Delete the voice channel {n}? Its people leave voice."),
+                            format!("Delete the voice channel {n}?"),
                             "Delete",
                             move |s, _| s.admin(AdminReq::DeleteVoice { name: n }),
                             cx,
                         );
                     },
-                )),
-            ));
+                ))),
+            );
         }
         let voice = card("Voice channels").child(voice).child(
             div()
@@ -110,7 +107,8 @@ impl Shell {
     }
 
     pub(super) fn people_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
-        let mut c = card("Members");
+        // today's `.set-list`: the rows touch
+        let mut list = div().flex().flex_col();
         for (i, m) in self.people.members.iter().enumerate() {
             let (id, name, is_admin, me) = (m.id.clone(), m.name.clone(), m.admin, m.is_me);
             let who = div()
@@ -177,9 +175,14 @@ impl Shell {
                             })),
                     ));
             }
-            c = c.child(row);
+            list = list.child(row);
         }
-        div().flex().flex_col().gap_3().child(c).into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(card("Members").child(list))
+            .into_any_element()
     }
 
     pub(super) fn bans_section(this: &WeakEntity<Self>) -> gpui::AnyElement {
@@ -277,11 +280,11 @@ impl Shell {
     pub(super) fn emoji_section(&self, this: &WeakEntity<Self>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let rich = self.compose.rich.clone();
         let list = self.chat.emoji.clone();
-        let mut c = card("Room emoji");
+        let mut rows = div().flex().flex_col();
         for (i, e) in list.iter().enumerate() {
             let name = e.name.clone();
             let pic = crate::views::rich::emoji_picture(&rich, &format!(":{name}:"), &list, 24., cx);
-            c = c.child(
+            rows = rows.child(
                 set_row(
                     div()
                         .flex()
@@ -290,20 +293,18 @@ impl Shell {
                         .child(div().size(px(24.)).children(pic))
                         .child(format!(":{name}:")),
                 )
-                .child(
-                    icon_btn(("del-emoji", i), "trash-2", format!("Delete :{name}:"), None).on_click(click(
-                        this,
-                        move |s, cx| {
-                            let n = name.clone();
-                            s.ask(
-                                format!("Delete :{n}:? Messages using it show its name instead."),
-                                "Delete",
-                                move |s, _| s.send_command(Command::Emoji(EmojiReq::Remove { name: n, pic: None })),
-                                cx,
-                            );
-                        },
-                    )),
-                ),
+                .child(del_btn(("del-emoji", i), format!("Delete :{name}:")).on_click(click(
+                    this,
+                    move |s, cx| {
+                        let n = name.clone();
+                        s.ask(
+                            format!("Delete :{n}:? Messages using it show its name instead."),
+                            "Delete",
+                            move |s, _| s.send_command(Command::Emoji(EmojiReq::Remove { name: n, pic: None })),
+                            cx,
+                        );
+                    },
+                ))),
             );
         }
         let (name_in, chosen) = self
@@ -329,7 +330,9 @@ impl Shell {
                     u.emoji_name.update(cx, |t, cx| t.set_text("", cx));
                 }
             }));
-        c.child(add_row(div().children(name_in), pick, add))
+        card("Room emoji")
+            .child(rows)
+            .child(add_row(div().children(name_in), pick, add))
             .child(set_hint(
                 "Anyone here can use them as :name: in messages and reactions. Up to 50; each is made small (64 px).",
             ))

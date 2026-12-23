@@ -46,8 +46,8 @@ impl Shell {
                     s.admin(AdminReq::Open { open: false });
                 } else {
                     s.ask(
-                        "Let anyone join without a password?",
-                        "Open the room",
+                        "Let anyone join without the password? Anyone who finds the room can come in. The room's password stays, for when you turn this off.",
+                        "Let anyone join",
                         |s, _| s.admin(AdminReq::Open { open: true }),
                         cx,
                     );

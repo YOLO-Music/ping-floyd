@@ -20,7 +20,9 @@ impl Shell {
             Theme::Contrast,
             Theme::System,
         ];
-        let mut gallery = div().flex().flex_wrap().gap(t::S_3).py(t::S_2);
+        // today's `repeat(auto-fill, minmax(124px, 1fr))`: the cards grow, and the margin (not a row gap) spaces the rows
+        let mut gallery = div().flex().flex_wrap().gap_x(t::S_3).pt(t::S_2);
+        let themes_len = themes.len();
         for (i, theme) in themes.into_iter().enumerate() {
             let on = self.prefs.theme() == theme;
             let (side, chat) = (Palette::of(theme).side(), Palette::of(theme));
@@ -40,7 +42,9 @@ impl Shell {
                 .focusable()
                 .tab_stop(true)
                 .cursor_pointer()
-                .w(t::u(132.))
+                .flex_1()
+                .min_w(t::u(124.))
+                .mb(t::S_3)
                 .p(t::u(6.))
                 .flex()
                 .flex_col()
@@ -50,7 +54,18 @@ impl Shell {
                 .shadow(ring)
                 .text_size(t::FS_SM)
                 .text_color(rgb(if on { p.text } else { p.text_2 }))
-                .hover_ease(move |s| s.text_color(rgb(p.text)))
+                .hover_ease(move |s| {
+                    let s = s.text_color(rgb(p.text));
+                    if on {
+                        s
+                    } else {
+                        let line = gpui::BoxShadow {
+                            color: rgba(p.line_2).into(),
+                            ..spread(1., 0)
+                        };
+                        s.shadow(std::iter::once(line).chain(t::elev_1()).collect())
+                    }
+                })
                 .on_click(click(this, move |s, cx| {
                     s.set_prefs(|p| p.theme = theme.key().into(), cx);
                 }))
@@ -62,6 +77,8 @@ impl Shell {
                 card
             });
         }
+        // empty places, so a part-filled last row keeps the columns' width
+        gallery = gallery.children((1..themes_len).map(|_| div().flex_1().min_w(t::u(124.))));
         // the theme's own accent first, then the presets
         let own = Palette::of(self.prefs.theme().resolve(true)).accent;
         let picked = self.prefs.accent_rgb();
@@ -78,9 +95,9 @@ impl Shell {
                 .bg(rgb(fill))
                 // outside the dot: an inset ring is lost on a coloured (or the rainbow) fill
                 .focus_visible(move |s| s.shadow(vec![spread(4., p.focus), spread(2., p.panel)]));
-            // a ring in the text colour, 2 px off it
+            // today's `--hi-line` ring, 2 px off it
             if on {
-                s.shadow(vec![spread(4., p.text), spread(2., p.panel)])
+                s.shadow(vec![spread(4., p.hi_line), spread(2., p.panel)])
             } else {
                 s
             }
@@ -282,7 +299,7 @@ impl Shell {
             .into_any_element(),
             div()
                 .child(beside_picker(
-                    named(
+                    plain(
                         "Audio quality",
                         "What you send friends. Max by default; High or Data saver for a weak or mobile upload",
                     ),
@@ -291,7 +308,7 @@ impl Shell {
                 .children(self.loss_hint())
                 .into_any_element(),
             beside_picker(
-                named("Output", "Where you hear friends, and your own Hear and Solo"),
+                plain("Output", "Where you hear friends, and your own Hear and Solo"),
                 self.output_setting(),
             )
             .into_any_element(),
@@ -538,7 +555,17 @@ fn theme_mini(side: &Palette, chat: &Palette) -> gpui::Div {
                         .items_center()
                         .gap(t::u(6.))
                         .child(div().size(t::u(14.)).flex_none().rounded_full().bg(rgb(chat.accent)))
-                        .child(div().flex_1().h(t::u(10.)).rounded(t::R_XS).bg(rgb(chat.input))),
+                        // today's bubble: a line round it and a tick of text at its left
+                        .child(
+                            div()
+                                .flex_1()
+                                .h(t::u(10.))
+                                .rounded(t::R_XS)
+                                .bg(rgb(chat.input))
+                                .border_1()
+                                .border_color(rgba(chat.line))
+                                .child(div().w(t::u(3.)).h_full().bg(rgb(chat.text))),
+                        ),
                 )
                 .child(
                     div()

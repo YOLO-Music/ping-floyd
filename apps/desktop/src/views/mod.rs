@@ -251,8 +251,6 @@ struct Confirm {
     yes: &'static str,
     /// The other button (Cancel unless the question is a choice between two things to do).
     no: &'static str,
-    /// Its "yes" loses nothing: not red.
-    calm: bool,
     then: Then,
     focus: FocusHandle,
     focused: bool,
@@ -314,6 +312,8 @@ pub struct Shell {
     fading: Option<(String, gpui::Task<()>)>,
     /// The dialog up holds something typed: a click outside leaves it.
     modal_typed: bool,
+    /// The open dialog is one today closes on a click outside.
+    modal_light: bool,
     /// The dialog up asks for more than the usual width.
     modal_wide: Option<f32>,
     /// Who we rang last and until when their card says so.

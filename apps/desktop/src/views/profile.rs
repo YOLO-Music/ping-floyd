@@ -677,6 +677,7 @@ impl Shell {
     }
 
     fn status_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.modal_light = true; // today's `closedby="any"`
         let st = self.people_ui.me.me.status.clone();
         let presences = [
             (None, "Online"),

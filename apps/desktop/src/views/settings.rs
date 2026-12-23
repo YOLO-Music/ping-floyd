@@ -26,7 +26,7 @@ use crate::widgets::picker::Picker;
 use crate::widgets::segmented::segment as choice;
 pub(super) use crate::widgets::switch::{Look, info, switch, switch_as};
 use crate::widgets::tokens as t;
-use crate::widgets::{TextInput, list_picking};
+use crate::widgets::{TextInput, list_picking_with};
 
 // the room's custom magic words: (key the room keeps, label)
 const MAGIC_STYLES: [(&str, &str); 8] = [
@@ -74,15 +74,19 @@ pub struct SettingsUi {
     pub(in crate::views) picks: [Entity<Picker>; Pick::ALL.len()],
     /// "+ Add magic word" was pressed: its form is out.
     magic_adding: bool,
+    /// The page itself, focused as it opens.
+    page: gpui::FocusHandle,
+    /// How far the page has scrolled, for the header's hairline.
+    page_scroll: gpui::ScrollHandle,
 }
 
 impl SettingsUi {
-    /// Focus goes to the search field when the page opens, so Tab and Escape start inside it.
+    /// Focus goes to the page when it opens (today doesn't focus the search box), so Tab and Escape start inside it.
     pub(super) fn take_focus(&mut self, window: &mut Window, cx: &mut App) -> bool {
         let first = !self.focused;
         if first {
             self.focused = true;
-            window.focus(&gpui::Focusable::focus_handle(&self.search, cx), cx);
+            window.focus(&self.page, cx);
         }
         first
     }
@@ -90,6 +94,8 @@ impl SettingsUi {
     pub fn new(section: Section, cx: &mut Context<Shell>) -> Self {
         Self {
             section,
+            page: cx.focus_handle(),
+            page_scroll: gpui::ScrollHandle::new(),
             room_name: cx.new(|cx| TextInput::new("Room name", "up to 40 characters", cx)),
             emoji_name: cx.new(|cx| TextInput::new("New emoji name", "name", cx)),
             emoji_pic: None,
@@ -186,16 +192,25 @@ pub(super) fn named_info(label: &str, help: &str, id: &'static str, more: &'stat
     titled_row(label, help, Some(info), gpui::FontWeight::SEMIBOLD)
 }
 
+/// Today's `.us-row` words: 15 px, not bold, over 12 px help in the second text colour.
+pub(super) fn plain(label: &str, help: &str) -> gpui::Div {
+    titled_row(label, help, None, gpui::FontWeight::NORMAL)
+}
+
 fn titled_row(label: &str, help: &str, info: Option<gpui::AnyElement>, weight: gpui::FontWeight) -> gpui::Div {
+    // `.us-row` inherits the body's size; `.ui-row` is smaller and tighter
+    let us = weight == gpui::FontWeight::NORMAL;
+    let (size, lh) = if us { (t::FS_BASE, 1.4) } else { (t::FS_MD, t::LH_TIGHT) };
+    let quiet = if us { pal().text_2 } else { pal().muted };
     div()
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_size(t::FS_MD)
+                .text_size(size)
                 .font_weight(weight)
-                .line_height(gpui::relative(t::LH_TIGHT))
+                .line_height(gpui::relative(lh))
                 .child(label.to_string())
                 .children(info),
         )
@@ -203,8 +218,8 @@ fn titled_row(label: &str, help: &str, info: Option<gpui::AnyElement>, weight: g
             div()
                 .mt(t::u(2.))
                 .text_size(t::FS_SM)
-                .line_height(gpui::relative(t::LH_TIGHT))
-                .text_color(rgb(pal().muted))
+                .line_height(gpui::relative(lh))
+                .text_color(rgb(quiet))
                 .child(help.to_string())
         }))
 }
@@ -212,7 +227,7 @@ fn titled_row(label: &str, help: &str, info: Option<gpui::AnyElement>, weight: g
 /// Today's `.ui-row`: the name and help on the left, the control on the right, under it when both don't fit.
 pub(super) fn row(label: &str, help: &str, control: impl IntoElement) -> gpui::Div {
     // today's `.us-row`: its name is not bold
-    beside(titled_row(label, help, None, gpui::FontWeight::NORMAL), control)
+    beside(plain(label, help), control)
 }
 
 /// A row's words on the left, its control on the right (under them when both don't fit).
@@ -354,12 +369,11 @@ impl Shell {
         };
         let (section, query) = (ui.section, ui.search.read(cx).text().to_string());
         let hits = settings_nav::search(&query, admin);
-        let hit_labels: Vec<SharedString> = hits
-            .iter()
-            .map(|e| format!("{}: {}", e.section.label(), e.control).into())
-            .collect();
+        let hit_labels: Vec<SharedString> = hits.iter().map(|e| e.control.into()).collect();
         let hit_sel = ui.hit;
         let search = ui.search.clone();
+        let ui_page = ui.page.clone();
+        let page_scroll = ui.page_scroll.clone();
         let hex = ui.hex.clone();
 
         let mut nav = div()
@@ -370,18 +384,27 @@ impl Shell {
             .flex_col()
             .child(div().mb(t::S_3).child(search));
         if !query.trim().is_empty() {
-            if hits.is_empty() {
-                nav = nav.child(
-                    div()
-                        .id("no-hits")
-                        .role(Role::Status)
-                        .aria_label("Nothing found.")
-                        .child("Nothing found."),
-                );
+            // today's `.set-found`: said aloud, shown only when there is nothing
+            let found = if hits.is_empty() {
+                "No setting matches".to_owned()
             } else {
+                format!("{} found", hits.len())
+            };
+            let shown = hits.is_empty().then(|| found.clone());
+            nav = nav.child(
+                div()
+                    .id("set-found")
+                    .role(Role::Status)
+                    .aria_label(found)
+                    .mx(t::S_2)
+                    .text_color(rgb(p.text_2))
+                    .children(shown),
+            );
+            if !hits.is_empty() {
                 let sections: Vec<Section> = hits.iter().map(|e| e.section).collect();
                 let (t1, t2) = (this.clone(), this.clone());
-                nav = nav.child(list_picking(
+                let sections_of = sections.clone();
+                nav = nav.child(list_picking_with(
                     "settings-hits",
                     "Search results",
                     &hit_labels,
@@ -407,10 +430,18 @@ impl Shell {
                         })
                         .ok();
                     }),
+                    // each hit's section under it
+                    move |i, row| {
+                        let of = sections_of[i].label();
+                        row.flex_col()
+                            .items_start()
+                            .child(div().text_size(t::FS_XS).text_color(rgb(p.muted)).child(of))
+                    },
                 ));
             }
         }
-        for (group, sections) in settings_nav::sections(admin) {
+        let listed = query.trim().is_empty().then(|| settings_nav::sections(admin));
+        for (group, sections) in listed.into_iter().flatten() {
             let title = if group == settings_nav::Group::Room {
                 (self.current.as_deref()).map_or_else(|| group.label().into(), |a| self.saved.title(a))
             } else {
@@ -486,27 +517,35 @@ impl Shell {
         } else {
             "User settings"
         };
+        // today's sticky `.settings-head`: it stays, with a hairline once the page has scrolled under it
+        let scrolled = page_scroll.offset().y < px(0.);
+        let head = div().w_full().flex().px(t::S_6).pt(t::S_5).pb(t::S_3).child(
+            div()
+                .w_full()
+                .max_w(t::u(740.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .debug_selector(|| "settings-title".into())
+                        .text_size(t::FS_XL)
+                        .line_height(gpui::relative(t::LH_TIGHT))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(head),
+                )
+                .child(close),
+        );
+        let head = head
+            .border_b_1()
+            .border_color(rgba(if scrolled { p.line_2 } else { 0 }));
         let mut col = div()
+            .debug_selector(|| "settings-page".into())
             .w_full()
             .max_w(t::u(740.))
             .flex()
             .flex_col()
             .gap(t::S_3)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .debug_selector(|| "settings-title".into())
-                            .text_size(t::FS_XL)
-                            .line_height(gpui::relative(t::LH_TIGHT))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(head),
-                    )
-                    .child(close),
-            )
             .children(section.admin_only().then(|| self.space.clone()))
             .child(body);
         if let Some(n) = &self.info {
@@ -535,23 +574,31 @@ impl Shell {
             .pb(t::S_5)
             .bg(rgb(p.panel))
             .child(nav);
-        let main = div()
+        let pane = div()
             .id("settings-main")
-            .flex_grow(2.4)
-            .flex_basis(px(0.))
-            .min_w(px(0.))
+            .flex_1()
+            .min_h(px(0.))
             .overflow_y_scroll()
             .flex()
             .items_start() // stretched, the page was as tall as the window and its end was out of reach
-            .pt(t::S_5)
             .px(t::S_6)
             .pb(t::S_5)
             .child(col);
+        let main = div()
+            .flex_grow(2.4)
+            .flex_basis(px(0.))
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(crate::widgets::scroll("settings-bar", pane).on(&page_scroll));
         div()
             .id("settings")
             // a dialog to assistive tools: what is under it takes no input (#1374)
             .role(Role::Dialog)
             .aria_label("Settings")
+            .track_focus(&ui_page)
             .absolute()
             .occlude()
             // under the title bar: the Mac's traffic lights sit on it, not on the search field
@@ -586,8 +633,8 @@ impl Shell {
                 }
             })
             .child(crate::widgets::scroll("settings-nav-bar", side))
-            .child(crate::widgets::scroll("settings-bar", main))
-            .enter(Enter::RISE, T_3)
+            .child(main)
+            .enter(Enter::Dim, T_3) // today's page only fades
             .leaving(closing)
             .into_any_element()
     }
@@ -649,15 +696,21 @@ mod scroll_tests {
         let mut window = gpui::VisualTestContext::from_window(h.window.into(), cx);
         window.simulate_resize(gpui::size(px(1000.), px(400.)));
         window.run_until_parked();
-        let before = window.debug_bounds("settings-title").unwrap();
+        let title = window.debug_bounds("settings-title").unwrap();
+        let before = window.debug_bounds("settings-page").unwrap();
         window.simulate_event(ScrollEvent {
             position: point(px(600.), px(200.)),
             delta: ScrollDelta::Pixels(point(px(0.), px(-150.))),
             ..Default::default()
         });
         window.run_until_parked();
-        let after = window.debug_bounds("settings-title").unwrap();
+        let after = window.debug_bounds("settings-page").unwrap();
         assert!(after.origin.y < before.origin.y, "{before:?} {after:?}");
+        assert_eq!(
+            window.debug_bounds("settings-title").unwrap(),
+            title,
+            "the header stays put"
+        );
     }
 }
 

@@ -254,7 +254,7 @@ impl Shell {
 
     /// Admins: Delete asks first (as today), since it takes everyone in it out of voice.
     pub(super) fn ask_delete_voice(&mut self, name: String, cx: &mut Context<Self>) {
-        let text = format!("Delete {name}? Its people leave voice.");
+        let text = format!("Delete the voice channel {name}?");
         let then = move |s: &mut Self, _: &mut Context<Self>| {
             if let Some(c) = CallAction::DeleteVoice(name).command() {
                 s.send_command(c);

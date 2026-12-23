@@ -166,6 +166,12 @@ pub struct Scrollbar {
 }
 
 impl Scrollbar {
+    /// [`scroll`] on a handle the caller keeps, to read how far it has scrolled.
+    pub fn on(mut self, handle: &ScrollHandle) -> Self {
+        self.of = Some(Scrolled::Handle(handle.clone()));
+        self
+    }
+
     fn new(key: impl Into<ElementId>, build: Build, of: Option<Scrolled>) -> Self {
         Self {
             key: key.into(),
@@ -231,7 +237,10 @@ impl Element for Scrollbar {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         let state = window.use_keyed_state(self.key.clone(), cx, |_, _| State::default());
-        let handle = state.read(cx).handle.clone();
+        let handle = match &self.of {
+            Some(Scrolled::Handle(h)) => h.clone(),
+            _ => state.read(cx).handle.clone(),
+        };
         if let Some(build) = self.build.take() {
             self.child = Some(build(handle.clone()));
         }
