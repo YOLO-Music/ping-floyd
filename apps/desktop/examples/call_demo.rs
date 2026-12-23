@@ -153,7 +153,7 @@ impl Render for Demo {
                 .bg(rgb(0x0031_3244))
                 .child("bob's card: the voice part");
             let v = ears::draw_card_voice(&c, &bob, "bob", &on, window, cx);
-            d.child(v.above).children(v.ring).children(v.volume)
+            d.children(v.above).children(v.ring).children(v.volume)
         });
         div()
             .size_full()

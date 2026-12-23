@@ -449,7 +449,7 @@ impl Render for EarsPop {
 /// The voice part of a friend's person card, laid out as today's: the delay, its 2-minute graph and the jam tip over the
 /// actions; Ring and their voice's volume (both while they are in voice) among them.
 pub struct CardVoice {
-    pub above: gpui::Div,
+    pub above: Option<gpui::Div>,
     pub ring: Option<gpui::AnyElement>,
     pub volume: Option<gpui::AnyElement>,
 }
@@ -520,5 +520,7 @@ pub fn card_voice(
             )
             .into_any_element()
     });
+    // nothing to show takes no gap
+    let above = (vm.graph.is_some() || vm.jam_tip).then_some(above);
     CardVoice { above, ring, volume }
 }
