@@ -6,7 +6,7 @@ use base64::Engine as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _, ObjectFit,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, WeakEntity,
-    div, img, prelude::FluentBuilder as _, px, rgb,
+    div, img, px, rgb,
 };
 use image::AnimationDecoder as _;
 use pf_core::chat::{Sticker, sticker_of};
@@ -14,12 +14,14 @@ use pf_core::{ChatVm, Command, MessageVm, StickerVm};
 use pf_proto::StickerReq;
 
 use super::rich::Rich;
-use super::settings::{card, click};
-use super::{Shell, pal, quiet};
+use super::settings::{add_row, card, click, picture_button, set_hint, set_row};
+use super::{Shell, pal};
 use crate::images::Load;
 use crate::widgets::TextInput;
 use crate::widgets::a11y::focus_ring;
+use crate::widgets::button::{button, icon_btn};
 use crate::widgets::segmented::segment;
+use crate::widgets::tokens as t;
 
 /// A sticker in the chat, and a tile of one in the picker.
 const SHOWN: f32 = 160.;
@@ -160,7 +162,7 @@ pub(super) struct Form {
 impl Form {
     pub(super) fn new(cx: &mut Context<Shell>) -> Self {
         Self {
-            name: cx.new(|cx| TextInput::new("Sticker name", "name (letters, numbers, _)", cx)),
+            name: cx.new(|cx| TextInput::new("Sticker name", "name", cx)),
             pic: None,
         }
     }
@@ -196,55 +198,43 @@ impl Shell {
     pub(super) fn sticker_settings(&self, this: &WeakEntity<Self>, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let list = self.chat.stickers.as_ref()?;
         let rich = self.compose.rich.clone();
-        let mut have = card(&format!("This room's stickers ({} of 30)", list.len()));
-        if list.is_empty() {
-            have = have.child(div().text_color(rgb(pal().muted)).child("No stickers yet."));
-        }
-        let mut grid = div().flex().flex_wrap().gap_3();
+        let mut c = card("Stickers");
         for (i, sticker) in list.iter().enumerate() {
             let name = sticker.name.clone();
             let picture = sticker_picture(&rich, sticker, cx);
-            grid = grid.child(
-                div()
-                    .w(px(TILE + 24.))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .items_center()
-                    .child(div().size(px(TILE)).children(picture))
-                    .child(div().max_w_full().truncate().child(name.clone()))
-                    .child(
-                        quiet(("del-sticker", i), "Delete")
-                            .aria_label(format!("Delete sticker {name}"))
-                            .on_click(click(this, move |s, cx| {
-                                let n = name.clone();
-                                s.ask(
-                                    format!("Delete the sticker {n}? Messages that used it show text again."),
-                                    "Delete",
-                                    move |s, _| s.send_command(Command::Sticker(StickerReq::Remove { name: n })),
-                                    cx,
-                                );
-                            })),
-                    ),
+            c = c.child(
+                set_row(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t::S_2)
+                        .py(t::S_1)
+                        .child(div().size(px(TILE)).children(picture))
+                        .child(name.clone()),
+                )
+                .child(
+                    icon_btn(("del-sticker", i), "trash-2", format!("Delete sticker {name}"), None).on_click(click(
+                        this,
+                        move |s, cx| {
+                            let n = name.clone();
+                            s.ask(
+                                format!("Delete the sticker {n}? Messages that used it show text again."),
+                                "Delete",
+                                move |s, _| s.send_command(Command::Sticker(StickerReq::Remove { name: n })),
+                                cx,
+                            );
+                        },
+                    )),
+                ),
             );
         }
-        have = have.when(!list.is_empty(), |d| d.child(grid));
         let form = self.settings_ui.as_ref().map(|u| &u.sticker);
         let chosen = form.and_then(|f| f.pic.as_ref().map(|(_, file)| file.clone()));
-        let add = card("Add a sticker")
-            .child(div().text_color(rgb(pal().muted)).child(
-                "A PNG, WebP or GIF (or JPEG), made at most 320 px and 256 KB. The name uses 2 to 32 letters, numbers or _.",
-            ))
-            .children(form.map(|f| f.name.clone()))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(quiet("sticker-pick", "Choose sticker…").on_click(click(this, |_, cx| pick(cx))))
-                    .child(chosen.unwrap_or_else(|| "No picture chosen".into())),
-            )
-            .child(quiet("sticker-add", "Add sticker").self_start().on_click(click(this, |s, cx| {
+        let pick =
+            picture_button("sticker-pick", "New sticker picture", chosen).on_click(click(this, |_, cx| pick(cx)));
+        let add = button("sticker-add", "Add")
+            .aria_label("Add sticker")
+            .on_click(click(this, |s, cx| {
                 let Some(u) = &mut s.settings_ui else { return };
                 let name = u.sticker.name.read(cx).text().trim().to_lowercase();
                 // the room's own refusals, said before the chosen picture is let go
@@ -263,8 +253,13 @@ impl Shell {
                 u.sticker.name.update(cx, |t, cx| t.set_text("", cx));
                 s.notice = None;
                 s.send_command(Command::Sticker(StickerReq::Add { name, pic }));
-            })));
-        Some(div().flex().flex_col().gap_3().child(have).child(add))
+            }));
+        Some(
+            c.child(add_row(div().children(form.map(|f| f.name.clone())), pick, add))
+                .child(set_hint(
+                    "A PNG, WebP or GIF (or JPEG), made at most 320 px and 256 KB. Up to 30.",
+                )),
+        )
     }
 }
 

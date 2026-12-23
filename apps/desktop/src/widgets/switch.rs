@@ -60,7 +60,7 @@ pub fn switch(
         .flex()
         .gap(t::S_3)
         .items_center()
-        .py(t::S_1)
+        .py(t::S_2)
         .rounded(t::R_XS)
         .cursor_pointer()
         .on_click(h)

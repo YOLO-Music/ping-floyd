@@ -554,28 +554,34 @@ impl Shell {
     pub(super) fn notify_section(&self, sounds: bool, cx: &mut Context<Self>) -> AnyElement {
         let n = &self.notify_ui.core;
         let dnd = self.people_ui.me.me.status.dnd();
-        let mut col = div().flex().flex_col().gap_2();
+        let mut col = Vec::new();
         if !sounds {
-            col = col.child(switch(
-                "dnd-btn",
-                "Do Not Disturb",
-                "No notifications, sounds or flashes; the badge stays.",
-                dnd,
-                Box::new(cx.listener(move |s, _, _, cx| {
-                    s.set_presence((!dnd).then_some(pf_proto::Presence::Dnd), None);
-                    cx.notify();
-                })),
-            ));
-            col = col.child(switch(
-                "dms-on",
-                "Direct messages",
-                "Off: nothing anyone sends you is shown or kept, in any room, and nothing of yours is sent.",
-                !self.inbox.core.off(),
-                cx.listener(|s, _, _, cx| s.set_dms_off(!s.inbox.core.off(), cx)),
-            ));
+            col.push(
+                switch(
+                    "dnd-btn",
+                    "Do Not Disturb",
+                    "No notifications, sounds or flashes; the badge stays.",
+                    dnd,
+                    Box::new(cx.listener(move |s, _, _, cx| {
+                        s.set_presence((!dnd).then_some(pf_proto::Presence::Dnd), None);
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
+            );
+            col.push(
+                switch(
+                    "dms-on",
+                    "Direct messages",
+                    "Off: nothing anyone sends you is shown or kept, in any room, and nothing of yours is sent.",
+                    !self.inbox.core.off(),
+                    cx.listener(|s, _, _, cx| s.set_dms_off(!s.inbox.core.off(), cx)),
+                )
+                .into_any_element(),
+            );
             // the OS has notifications off for the app: a quiet line saying how to allow them (read only, never asked)
             if n.switch(Switch::Toast) && self.notifications_blocked(cx) {
-                col = col.child(
+                col.push(
                     div()
                         .id("notify-blocked")
                         .role(Role::Status)
@@ -594,7 +600,8 @@ impl Shell {
                             d.child(quiet("notify-open-settings", "Open settings").on_click(|_, _, cx| {
                                 platform::open_settings(platform::Permission::Notifications, cx);
                             }))
-                        }),
+                        })
+                        .into_any_element(),
                 );
             }
         }
@@ -622,38 +629,51 @@ impl Shell {
             if sound != sounds {
                 continue;
             }
-            col = col.child(switch(
-                ("notify-switch", i),
-                sw.label(),
-                help,
-                n.switch(sw),
-                Box::new(cx.listener(move |s, _, _, cx| {
-                    let on = s.notify_ui.core.switch(sw);
-                    s.notify_ui.core.set_switch(sw, !on);
-                    s.paint_unread(false, cx);
-                    cx.notify();
-                })),
-            ));
+            col.push(
+                switch(
+                    ("notify-switch", i),
+                    sw.label(),
+                    help,
+                    n.switch(sw),
+                    Box::new(cx.listener(move |s, _, _, cx| {
+                        let on = s.notify_ui.core.switch(sw);
+                        s.notify_ui.core.set_switch(sw, !on);
+                        s.paint_unread(false, cx);
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
+            );
             if sw == Switch::MessageSound {
-                col = col.child(self.msg_sound_row(cx));
+                col.push(
+                    div()
+                        .py(crate::widgets::tokens::S_2)
+                        .child(self.msg_sound_row(cx))
+                        .into_any_element(),
+                );
             }
             if sw == Switch::Toast {
-                col = col.child(
-                    quiet("notify-test", "Send a test notification")
-                        .self_start()
-                        .on_click(cx.listener(|s, _, _, _| {
-                            let general = s.chat.channels.first().map_or_else(String::new, |c| c.name.clone());
-                            os::show(
-                                crate::APP_NAME,
-                                "Notifications are on.",
-                                &s.notify_ui.clicks,
-                                Target::Channel(general),
-                            );
-                        })),
+                col.push(
+                    super::settings::row(
+                        "Send a test notification",
+                        "One pop-up now, to see it works",
+                        quiet("notify-test", "Send")
+                            .aria_label("Send a test notification")
+                            .on_click(cx.listener(|s, _, _, _| {
+                                let general = s.chat.channels.first().map_or_else(String::new, |c| c.name.clone());
+                                os::show(
+                                    crate::APP_NAME,
+                                    "Notifications are on.",
+                                    &s.notify_ui.clicks,
+                                    Target::Channel(general),
+                                );
+                            })),
+                    )
+                    .into_any_element(),
                 );
             }
         }
-        col.into_any_element()
+        super::settings::ruled(col).into_any_element()
     }
 
     /// The OS turned notifications off for the app (read at most every 3 s: the answer comes from the system).

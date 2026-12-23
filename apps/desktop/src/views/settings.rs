@@ -10,6 +10,7 @@ use gpui::{
 use pf_core::Command;
 use pf_core::jam::vm::TrackSize;
 use pf_proto::{AdminReq, DriveReq, EmojiReq, Invites, MagicChange, MagicOp};
+pub(in crate::views) use room::{add_row, picture_button, set_hint};
 
 use super::{Shell, pal, quiet};
 use crate::palette::{self, ACCENTS, Palette, Theme};
@@ -62,6 +63,8 @@ pub struct SettingsUi {
     search: Entity<TextInput>,
     hit: Option<usize>,
     hex: Entity<TextInput>,
+    /// The rainbow swatch was pressed: the hex field is out.
+    custom: bool,
     focused: bool,
     /// The Output setting's button and list, the mixer's own.
     output: Entity<Picker>,
@@ -93,6 +96,7 @@ impl SettingsUi {
             search: cx.new(|cx| TextInput::new("Search settings", "Search", cx)),
             hit: None,
             hex: cx.new(|cx| TextInput::new("Custom accent colour", "#rrggbb", cx)),
+            custom: false,
             focused: false,
             output: {
                 let (to, from) = (cx.weak_entity(), cx.weak_entity());
@@ -190,6 +194,46 @@ pub(super) fn row(label: &str, help: &str, control: impl IntoElement) -> gpui::D
         .py(t::S_2)
         .child(named(label, help).flex_grow(1.).flex_basis(t::u(100.)))
         .child(div().flex().ml_auto().max_w_full().child(control))
+}
+
+/// Today's `.us-row + .us-row`: rows stacked with a hairline between them.
+pub(super) fn ruled(rows: impl IntoIterator<Item = gpui::AnyElement>) -> gpui::Div {
+    let line = rgba(pal().line);
+    div()
+        .flex()
+        .flex_col()
+        .children(rows.into_iter().enumerate().map(move |(i, row)| {
+            let d = div().child(row);
+            if i == 0 { d } else { d.border_t_1().border_color(line) }
+        }))
+}
+
+/// Today's `.set-list li`: the name, then its buttons, on a row that lights under the pointer.
+pub(super) fn set_row(name: impl IntoElement) -> gpui::Div {
+    let band = rgba(pal().line);
+    div()
+        .flex()
+        .items_center()
+        .gap(t::u(6.))
+        .min_h(t::u(36.))
+        .mx(t::u(-8.))
+        .px(t::S_2)
+        .rounded(t::R_XS)
+        .hover(move |s| s.bg(band))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .items_center()
+                .gap(t::S_2)
+                .child(name),
+        )
+}
+
+/// Today's `.set-list button`: a smaller one.
+pub(super) fn compact<E: Styled>(e: E) -> E {
+    e.py(t::S_1).px(t::u(10.)).text_size(t::FS_MD)
 }
 
 impl Shell {
