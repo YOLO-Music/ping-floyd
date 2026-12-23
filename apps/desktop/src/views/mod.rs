@@ -50,6 +50,7 @@ mod find;
 mod ingame;
 mod news;
 mod notify;
+mod own_dialogs;
 pub(crate) mod people;
 mod player;
 mod profile;
