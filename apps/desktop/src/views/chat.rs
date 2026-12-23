@@ -101,7 +101,7 @@ pub(super) fn typing_line(names: &[String]) -> gpui::Stateful<gpui::Div> {
                 "typing-dots",
                 Animation::new(Duration::from_millis(1200)).repeat(),
                 // .6 s each way (`alternate`)
-                |d, x| d.opacity(1. - (2. * x - 1.).abs()),
+                |d, x| d.opacity(gpui::ease_in_out(1. - (2. * x - 1.).abs())),
             );
             // the names stand out; "Several people" is not a name
             let bold = names.iter().filter(|_| names.len() < 3).filter_map(|n| {
@@ -530,9 +530,9 @@ impl Shell {
             .pb(t::S_4)
             .when_some(self.chat_font(), gpui::Styled::font_family)
             .into_any_element();
-        // another channel fades in (`#messages { animation: pf-fade }`)
+        // `#messages { animation: pf-fade }` runs when the room shows; another channel just replaces the rows
         let messages = div()
-            .id(SharedString::from(format!("list-{}", self.channel)))
+            .id("list")
             .size_full()
             .child(messages)
             .enter(Enter::FADE, T_2)
@@ -623,7 +623,7 @@ impl Shell {
             .child(crate::widgets::icon("arrow-down", 16., rgb(p.on_accent)))
             .child(text)
             .hover_ease(move |s| s.bg(rgb(p.accent_hover)))
-            .enter(Enter::RISE, T_2)
+            .enter(Enter::Settle, T_2)
             .on_click(cx.listener(|s, _, _, cx| {
                 s.list.scroll_to_end();
                 s.list.set_follow_mode(gpui::FollowMode::Tail);
@@ -700,7 +700,7 @@ impl Shell {
                             cx.notify();
                         })),
                 )
-                .enter(Enter::RISE, T_2),
+                .enter(Enter::Settle, T_2),
         )
     }
 
@@ -776,7 +776,7 @@ fn reply_bar(name: &str, cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut Ap
                 .child(crate::widgets::icon("x", 16., rgb(p.muted)))
                 .on_click(cancel),
         )
-        .enter(Enter::RISE, T_2)
+        .enter(Enter::Settle, T_2)
 }
 
 /// Today's pinned message and search result: a card that tints on hover.

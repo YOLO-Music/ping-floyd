@@ -140,7 +140,9 @@ impl Tween {
 pub enum Enter {
     /// Fades in from this many CSS px below (negative: above).
     Slide(f32),
-    /// pf-pop: grows from 60% (needs a set width and height, else it only fades).
+    /// pf-rise on `--ease`, not the emphasized one: an arriving message, the reply bar, the jump pill, the new bar.
+    Settle,
+    /// pf-pop: grows from 96% (needs a set width and height, else it only fades).
     Pop,
 }
 
@@ -153,7 +155,7 @@ impl Enter {
 
     fn ease(self) -> Ease {
         match self {
-            Self::Slide(0.0) => EASE,
+            Self::Slide(0.0) | Self::Settle => EASE,
             _ => EASE_EMPH,
         }
     }
@@ -485,15 +487,20 @@ impl Eased {
         }
         self.offset = look.lift * h;
         let (inn, out) = (s.enter.value(now), s.leave.value(now));
-        match look.enter {
-            Some((Enter::Slide(y), _)) => {
+        let slide = match look.enter {
+            Some((Enter::Slide(y), _)) => Some(y),
+            Some((Enter::Settle, _)) => Some(8.),
+            _ => None,
+        };
+        match slide {
+            Some(y) => {
                 self.offset += y * (1. - inn) + y.clamp(-4., 4.) * out;
                 if inn < 1. {
                     style.opacity = Some(style.opacity.unwrap_or(1.) * inn);
                 }
             }
-            Some((Enter::Pop, _)) if inn < 1. => {
-                scale(style, 0.6 + 0.4 * inn, rem);
+            None if matches!(look.enter, Some((Enter::Pop, _))) && inn < 1. => {
+                scale(style, 0.96 + 0.04 * inn, rem);
                 style.opacity = Some(style.opacity.unwrap_or(1.) * inn);
             }
             _ => {}

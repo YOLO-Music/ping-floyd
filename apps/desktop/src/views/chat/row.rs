@@ -404,7 +404,7 @@ pub(super) fn message_row(
         (true, false) => 0.,
     };
     let row = if ctx.arrived.contains(&key) {
-        row.enter(Enter::RISE, T_2).into_any_element()
+        row.enter(Enter::Settle, T_2).into_any_element()
     } else {
         row.into_any_element()
     };
@@ -434,7 +434,7 @@ fn flash(ctx: &RowCtx, key: &str, window: &mut Window, cx: &App) -> Option<gpui:
 fn reactions(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> gpui::Div {
     let p = pal();
     let mut chips = div().flex().flex_wrap().gap(t::S_1).mt(t::S_1);
-    for (j, r) in m.reactions.iter().enumerate() {
+    for r in &m.reactions {
         let (t, k, e) = (ctx.this.clone(), m.key.clone(), r.emoji.clone());
         let pop = r.mine
             && ctx
@@ -442,7 +442,7 @@ fn reactions(ctx: &RowCtx, m: &MessageVm, cx: &mut App) -> gpui::Div {
                 .as_ref()
                 .is_some_and(|(key, emoji)| *key == m.key && *emoji == r.emoji);
         let count = r.who.len().to_string();
-        let mut chip = crate::widgets::a11y::focus_ring(div().id(SharedString::from(format!("react-{}-{j}", m.key))))
+        let mut chip = crate::widgets::a11y::focus_ring(div().id(SharedString::from(format!("react-{}-{}", m.key, r.emoji))))
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{} {}", r.emoji, r.who.join(", "))))
             .aria_toggled(r.mine.into())

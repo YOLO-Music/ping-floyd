@@ -12,7 +12,6 @@ use super::rich::{Rich, open_link};
 use crate::images::{Load, size_of};
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
-use crate::widgets::motion::{Enter, Motion as _, T_2};
 use crate::widgets::tokens::{FS_SM, u};
 
 /// The open picture and how it's zoomed.
@@ -238,7 +237,6 @@ pub(crate) fn overlay(r: &Rich, this: &WeakEntity<Rich>, window: &mut Window) ->
     Some(
         root.child(bar(&link, scale))
             .child(close_x(this))
-            .enter(Enter::FADE, T_2)
             .into_any_element(),
     )
 }
