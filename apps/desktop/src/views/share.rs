@@ -1,6 +1,7 @@
 //! Screen share and camera (#1002): the Share screen and Camera toggles, the share picker, the camera dialog, the
 //! shares on the stage (yours, and friends' behind Watch), cameras on the call's tiles, and your share's own window.
 //! Drawn from `ShareVm` and the calls' `Remote`; clicks send `ShareCommand`s (Watch goes to the calls).
+mod buttons;
 mod windows;
 use std::sync::Arc;
 use windows::{FriendWin, PopOut, open_friend, video};
@@ -26,7 +27,6 @@ use super::{Shell, button, pal};
 use crate::capture::{Preview, Previews};
 use crate::media::{CallMedia, Remote};
 use crate::platform::Permission;
-use crate::widgets::Motion as _;
 use crate::widgets::a11y::FocusRule;
 use crate::widgets::button::{danger, icon_btn, pick, quiet};
 use crate::widgets::modal::{card, scrim};
@@ -490,75 +490,6 @@ impl Shell {
     /// Our voice ended (left the room, or the roster has us out of voice): nothing of ours stays shared.
     pub(super) fn left_voice(&self) {
         self.share_cmd(ShareCommand::LeftVoice);
-    }
-
-    /// Camera, Share screen and Soundboard: today's voice panel row of filled tiles; the toggles say Stop while live.
-    pub(super) fn render_share_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (screen, camera) = (self.share.vm.screen.is_some(), self.share.vm.camera.is_some());
-        // wide icon buttons, the label their name (and tooltip)
-        let p = super::pal();
-        let tile = |id: &'static str, on: bool, label: &'static str, glyph: &'static str| {
-            let (bg, over, ink) = if on {
-                (p.accent, crate::palette::brightness(p.accent, 1.1), p.on_accent)
-            } else {
-                (p.raised, p.raised_hover, p.text)
-            };
-            crate::widgets::a11y::focus_ring(div().id(id))
-                .role(Role::Button)
-                .aria_label(label)
-                .tooltip(super::call_view::tip(label))
-                .focusable()
-                .tab_stop(true)
-                .cursor_pointer()
-                .flex_1()
-                .h(gpui::rems(32. / 16.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(crate::widgets::tokens::R_SM)
-                .bg(rgb(bg))
-                .hover_ease(move |s| s.bg(rgb(over)))
-                .child(crate::widgets::icon(glyph, 20., rgb(ink)))
-        };
-        let toggle = |id, on: bool, label, glyph| {
-            tile(id, on, label, glyph).aria_toggled(if on { Toggled::True } else { Toggled::False })
-        };
-        let share = toggle(
-            "share-screen",
-            screen,
-            if screen { "Stop sharing" } else { "Share screen" },
-            if screen { "screen-share-off" } else { "screen-share" },
-        )
-        .on_click(sends(
-            cx,
-            if screen {
-                ShareCommand::StopShare
-            } else {
-                ShareCommand::OpenPicker
-            },
-        ));
-        let cam = toggle(
-            "camera",
-            camera,
-            if camera { "Stop camera" } else { "Camera" },
-            if camera { "video-off" } else { "video" },
-        )
-        .on_click(sends(
-            cx,
-            if camera {
-                ShareCommand::StopCamera
-            } else {
-                ShareCommand::OpenCamera
-            },
-        ));
-        let sound = tile("soundboard", false, "Soundboard", "audio-lines")
-            .on_click(cx.listener(|s, _, w, cx| s.open_board(w, cx)));
-        div()
-            .flex()
-            .gap(gpui::rems(6. / 16.))
-            .child(cam)
-            .child(share)
-            .child(sound)
     }
 
     /// The shares, above the messages while one is live (cameras are on the call's tiles).

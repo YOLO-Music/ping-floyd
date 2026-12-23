@@ -63,11 +63,11 @@ fn tint(color: u32, base: u32) -> u32 {
 }
 
 /// A voice row's or a tile's picture, its status dot ringed in `ring`.
-fn avatar(t: &TileVm, size: f32, ring: u32) -> gpui::Div {
-    let status = super::people::status_dot(t.shown, size, ring);
+fn avatar(t: &TileVm, size: f32, ring: u32, dot: bool) -> gpui::Div {
+    let status = dot.then(|| super::people::status_dot(t.shown, size, ring));
     let face = div().relative().flex_none().size(u(size));
     if let Some(i) = t.pic.as_deref().and_then(super::people::pic_image) {
-        return face.child(gpui::img(i).size_full().rounded_full()).child(status);
+        return face.child(gpui::img(i).size_full().rounded_full()).children(status);
     }
     face.rounded_full()
         .flex()
@@ -80,7 +80,7 @@ fn avatar(t: &TileVm, size: f32, ring: u32) -> gpui::Div {
         .font_weight(gpui::FontWeight::BOLD)
         .line_height(gpui::relative(1.))
         .child(t.initial.clone())
-        .child(status)
+        .children(status)
 }
 
 /// 1–3 bars in green, amber or red, with the connection in their tooltip.
@@ -234,7 +234,7 @@ fn tile(t: &TileVm, w: f32, extras: &mut Extras, on: &OnAction, leaving: bool) -
             .size_full()
             .object_fit(ObjectFit::Cover)
             .into_any_element(),
-        None => avatar(t, (w * 0.3).clamp(40.0, 72.0), base).into_any_element(),
+        None => avatar(t, (w * 0.3).clamp(40.0, 72.0), base, true).into_any_element(),
     };
     let live = extras.live.contains(&t.id).then(|| {
         div()
@@ -552,13 +552,18 @@ pub(super) fn voice_people(c: &VoiceChannelVm, on: &OnAction) -> Vec<Eased> {
                 .text_size(FS_UI)
                 .text_color(rgb(if p.speaking { pal().text } else { pal().muted }))
                 .opacity(if p.connecting { 0.55 } else { 1.0 })
-                .child(avatar(p, 24.0, pal().panel).children(speaking))
+                // today: presence, name style and marks only in the call we are in; other channels are plain rows
+                .child(avatar(p, 24.0, pal().panel, c.here).children(speaking))
                 .child(
-                    super::people::styled_name(&p.name, p.profile.as_ref())
-                        .min_w(px(0.))
-                        .truncate(),
+                    if c.here {
+                        super::people::styled_name(&p.name, p.profile.as_ref())
+                    } else {
+                        div().child(p.name.clone())
+                    }
+                    .min_w(px(0.))
+                    .truncate(),
                 )
-                .children(marks(p, "row"));
+                .children(c.here.then(|| marks(p, "row")).into_iter().flatten());
             let row = opens_ears(row, p, on).eased();
             if p.you {
                 row
