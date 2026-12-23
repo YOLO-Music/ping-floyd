@@ -198,6 +198,7 @@ impl JamState {
     }
 
     #[allow(clippy::cast_precision_loss)] // ms since 1970 fit an f64 exactly
+    #[allow(clippy::too_many_lines)] // one view model, field by field
     pub(super) fn paint(&mut self) {
         let me = self.me.as_ref().and_then(|m| serde_json::to_value(m).ok());
         let songs = self
@@ -209,6 +210,7 @@ impl JamState {
                 by: j.by.clone(),
                 changed: j.changed.0 as f64,
                 tracks: j.track_count,
+                bpm: j.bpm,
                 // shortcut: the web keeps no seen marks past a reload, so there a never-opened song isn't news
                 news: self.open.as_ref().is_none_or(|o| o.id != j.id.0)
                     && (self.kept.get(&j.id.0).copied().flatten())
