@@ -624,32 +624,10 @@ fn time_text(failed: bool, busy: bool, at: f64, length: f64) -> String {
 }
 
 fn segment(id: &'static str, label: &'static str, on: bool) -> Eased {
-    let p = pal();
-    let tab = focus_ring(
-        div()
-            .id(id)
-            .role(Role::Tab)
-            .aria_label(label)
-            .aria_toggled(on.into())
-            .focusable()
-            .tab_stop(true)
-            .cursor_pointer()
-            .flex_1()
-            .text_center()
-            .px_3()
-            .py_2()
-            .rounded(t::R_SM)
-            .text_size(t::FS_UI)
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(rgb(if on { p.text } else { p.muted })),
-    )
-    .child(label)
-    .hover_ease(move |s| s.text_color(rgb(p.text)));
-    if on {
-        tab.bg(rgb(p.row)).shadow(t::elev_1())
-    } else {
-        tab
-    }
+    crate::widgets::segmented::face(id, label, on)
+        .role(Role::Tab)
+        .aria_toggled(on.into())
+        .flex_1()
 }
 
 /// A tile's colour by its name, as the old board's.
@@ -666,13 +644,8 @@ fn board_body(s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) -> AnyElem
     let tab = s.player.tab;
     let playing = !s.player.board.is_empty() || s.player.preview.is_some();
     let t = this.clone();
-    let tabs = div()
+    let tabs = crate::widgets::segmented::seg_track()
         .flex_1()
-        .flex()
-        .gap(t::u(2.))
-        .p_1()
-        .rounded(t::R_MD)
-        .bg(rgb(pal().deep))
         .child(segment("board-tab", "Board", tab == Tab::Board).on_click({
             let t = t.clone();
             move |_, _, cx| {

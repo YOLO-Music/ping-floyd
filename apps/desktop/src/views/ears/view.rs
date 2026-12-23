@@ -1,5 +1,6 @@
 //! Draws `ears`: the quick popover beside a clicked tile or voice row, and the voice part of a person card (the delay
 //! graph, Volume and Mute for me), which #998's card embeds.
+use crate::widgets::motion::Presence;
 use crate::widgets::popover::popover;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -211,14 +212,20 @@ fn ears_popover(
     at: Point<Pixels>,
     first: &FocusHandle,
     on: &OnAction,
+    closing: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let (close, profile) = (on.clone(), on.clone());
     let id = vm.id.clone();
-    let mut body = popover("ears-pop", format!("{}: volume, mute", vm.name), move |w, cx| {
-        close(CallAction::CloseEars, w, cx);
-    })
+    let mut body = popover(
+        "ears-pop",
+        format!("{}: volume, mute", vm.name),
+        closing,
+        move |w, cx| {
+            close(CallAction::CloseEars, w, cx);
+        },
+    )
     // today's `.ears-pop`: 320 px with the person's colour along its top
     .w(gpui::rems(320. / 16.))
     .child(div().h(gpui::rems(3. / 16.)).bg(rgb(vm.color)))
@@ -287,6 +294,8 @@ pub struct EarsPop {
     pub at: Point<Pixels>,
     pub on: Option<OnAction>,
     focus: Option<FocusRule>,
+    /// What is drawn: `vm`, and for a moment after it closed what it was.
+    shown: Presence<EarsVm>,
 }
 
 impl EarsPop {
@@ -311,8 +320,11 @@ impl Render for EarsPop {
         let rule = self.focus.get_or_insert_with(|| FocusRule::new(cx));
         rule.settle(window, cx, open, None);
         let first = rule.first.clone();
-        match (&self.vm, &self.on) {
-            (Some(vm), Some(on)) => ears_popover(vm, self.at, &first, on, window, cx).into_any_element(),
+        self.shown.set(self.vm.clone(), cx);
+        match (self.shown.get(cx), &self.on) {
+            (Some((vm, closing)), Some(on)) => {
+                ears_popover(vm, self.at, &first, on, closing, window, cx).into_any_element()
+            }
             _ => div().into_any_element(),
         }
     }

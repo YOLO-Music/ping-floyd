@@ -1,6 +1,6 @@
 //! Settings for the room: channels, people, looks, emoji, storage, magic words and delete.
 use super::*;
-use crate::widgets::button::{button, icon_btn};
+use crate::widgets::button::{button, danger, ghost, icon_btn};
 use crate::widgets::segmented::seg_track;
 use gpui::rgba;
 use serde_json::json;
@@ -52,6 +52,24 @@ impl Shell {
                         })),
                 ),
         );
+        let text = text.child(set_hint("Letters, numbers, - or _, up to 24."));
+        let baby = card("Babytalk").child(switch(
+            "babytalk",
+            "Babytalk",
+            "Turns every new message into baby talk. 🍼",
+            self.room.babytalk,
+            click(this, |s, _| s.admin(AdminReq::Babytalk { on: !s.room.babytalk })),
+        ));
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(text)
+            .child(baby)
+            .into_any_element()
+    }
+
+    pub(super) fn voice_channels_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
         let mut voice = card("Voice channels");
         for (i, name) in self.room.voice_channels.iter().enumerate() {
             let name = name.clone();
@@ -96,59 +114,53 @@ impl Shell {
                         })),
                 ),
         );
-        let baby = card("Babytalk").child(switch(
-            "babytalk",
-            "Babytalk",
-            "Turns every new message into baby talk. 🍼",
-            self.room.babytalk,
-            click(this, |s, _| s.admin(AdminReq::Babytalk { on: !s.room.babytalk })),
-        ));
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(text)
-            .child(voice)
-            .child(baby)
+        voice
+            .child(set_hint("Letters, numbers, - or _, up to 24."))
             .into_any_element()
     }
 
     pub(super) fn people_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
-        let mut c = card("People in the room");
+        let mut c = card("Members");
         for (i, m) in self.people.members.iter().enumerate() {
             let (id, name, is_admin, me) = (m.id.clone(), m.name.clone(), m.admin, m.is_me);
-            let mut row = div()
+            let who = div()
                 .flex()
-                .gap_2()
                 .items_center()
-                .child(format!("{name}{}", if is_admin { " (admin)" } else { "" }));
+                .gap(t::u(6.))
+                .child(format!("{name}{}", if me { " (you)" } else { "" }))
+                .children(is_admin.then(|| crate::widgets::icon("crown", 14., rgb(pal().muted))));
             let a_id = id.clone();
-            row = row.child(
+            let op = if is_admin && me {
+                ghost(("admin", i), "Remove admin")
+            } else {
                 quiet(("admin", i), if is_admin { "Remove admin" } else { "Make admin" })
-                    .aria_label(format!(
-                        "{} {name}",
-                        if is_admin { "Remove admin from" } else { "Make admin" }
-                    ))
-                    .on_click(click(this, move |s, cx| {
-                        let id = a_id.clone();
-                        if is_admin && me {
-                            s.ask(
-                                "Remove your own admin? You'll lose admin in this room.",
-                                "Remove my admin",
-                                move |s, _| s.admin(AdminReq::Unadmin { id }),
-                                cx,
-                            );
-                        } else if is_admin {
-                            s.admin(AdminReq::Unadmin { id });
-                        } else {
-                            s.admin(AdminReq::Admin { id });
-                        }
-                    })),
-            );
-            if !me {
+            };
+            let mut row = set_row(who).child(compact(
+                op.aria_label(format!(
+                    "{} {name}",
+                    if is_admin { "Remove admin from" } else { "Make admin" }
+                ))
+                .on_click(click(this, move |s, cx| {
+                    let id = a_id.clone();
+                    if is_admin && me {
+                        s.ask(
+                            "Remove your own admin? You'll lose admin in this room.",
+                            "Remove my admin",
+                            move |s, _| s.admin(AdminReq::Unadmin { id }),
+                            cx,
+                        );
+                    } else if is_admin {
+                        s.admin(AdminReq::Unadmin { id });
+                    } else {
+                        s.admin(AdminReq::Admin { id });
+                    }
+                })),
+            ));
+            // admins can't be kicked or banned (take their admin first)
+            if !is_admin {
                 let (k_id, k_name, b_id, b_name) = (id.clone(), name.clone(), id, name.clone());
                 row = row
-                    .child(
+                    .child(compact(
                         quiet(("kick", i), "Kick")
                             .aria_label(format!("Kick {name}"))
                             .on_click(click(this, move |s, cx| {
@@ -160,9 +172,9 @@ impl Shell {
                                     cx,
                                 );
                             })),
-                    )
-                    .child(
-                        quiet(("ban", i), "Ban")
+                    ))
+                    .child(compact(
+                        danger(("ban", i), "Ban")
                             .aria_label(format!("Ban {name}"))
                             .on_click(click(this, move |s, cx| {
                                 let id = b_id.clone();
@@ -173,16 +185,22 @@ impl Shell {
                                     cx,
                                 );
                             })),
-                    );
+                    ));
             }
             c = c.child(row);
         }
-        c = c.child(
-            quiet("unban", "Unban everyone")
-                .self_start()
-                .on_click(click(this, |s, _| s.admin(AdminReq::Unban))),
-        );
         div().flex().flex_col().gap_3().child(c).into_any_element()
+    }
+
+    pub(super) fn bans_section(this: &WeakEntity<Self>) -> gpui::AnyElement {
+        card("Bans")
+            .child(
+                quiet("unban", "Let everyone banned join again")
+                    .aria_label("Unban everyone")
+                    .self_start()
+                    .on_click(click(this, |s, _| s.admin(AdminReq::Unban))),
+            )
+            .into_any_element()
     }
 
     pub(super) fn look_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
@@ -218,16 +236,17 @@ impl Shell {
                     .on_click(click(this, |_, cx| Self::pick_room_pic(cx))),
             );
         if has {
-            picture = picture.child(
-                quiet("room-pic-remove", "Remove picture").on_click(click(this, |s, cx| {
+            picture = picture.child(quiet("room-pic-remove", "Remove picture").self_start().on_click(click(
+                this,
+                |s, cx| {
                     s.ask(
                         "Remove the room's picture?",
                         "Remove",
                         |s, _| s.admin(AdminReq::RoomPic { pic: None }),
                         cx,
                     );
-                })),
-            );
+                },
+            )));
         }
         div()
             .flex()
@@ -266,36 +285,35 @@ impl Shell {
 
     /// Room settings › Room emoji: the room's pictures (Delete asks first) and the form that adds one.
     pub(super) fn emoji_section(&self, this: &WeakEntity<Self>, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let p = pal();
         let rich = self.compose.rich.clone();
         let list = self.chat.emoji.clone();
-        let mut have = card(&format!("This room's emoji ({} of 50)", list.len()));
-        if list.is_empty() {
-            have = have.child(div().text_color(rgb(p.muted)).child("No room emoji yet."));
-        }
+        let mut c = card("Room emoji");
         for (i, e) in list.iter().enumerate() {
             let name = e.name.clone();
             let pic = crate::views::rich::emoji_picture(&rich, &format!(":{name}:"), &list, 24., cx);
-            have = have.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().size(px(24.)).children(pic))
-                    .child(format!(":{name}:"))
-                    .child(
-                        quiet(("del-emoji", i), "Delete")
-                            .aria_label(format!("Delete :{name}:"))
-                            .on_click(click(this, move |s, cx| {
-                                let n = name.clone();
-                                s.ask(
-                                    format!("Delete :{n}:? Messages that used it show the text again."),
-                                    "Delete",
-                                    move |s, _| s.send_command(Command::Emoji(EmojiReq::Remove { name: n, pic: None })),
-                                    cx,
-                                );
-                            })),
-                    ),
+            c = c.child(
+                set_row(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t::S_2)
+                        .child(div().size(px(24.)).children(pic))
+                        .child(format!(":{name}:")),
+                )
+                .child(
+                    icon_btn(("del-emoji", i), "trash-2", format!("Delete :{name}:"), None).on_click(click(
+                        this,
+                        move |s, cx| {
+                            let n = name.clone();
+                            s.ask(
+                                format!("Delete :{n}:? Messages using it show its name instead."),
+                                "Delete",
+                                move |s, _| s.send_command(Command::Emoji(EmojiReq::Remove { name: n, pic: None })),
+                                cx,
+                            );
+                        },
+                    )),
+                ),
             );
         }
         let (name_in, chosen) = self
@@ -303,29 +321,13 @@ impl Shell {
             .as_ref()
             .map(|u| (u.emoji_name.clone(), u.emoji_pic.as_ref().map(|(_, f)| f.clone())))
             .unzip();
-        let chosen = chosen.flatten();
-        let add = card("Add an emoji")
-            .child(div().text_color(rgb(p.muted)).child(
-                "A PNG, JPEG or GIF (a GIF shows its first picture), made small. The name uses 2 to 32 letters, numbers or _.",
-            ))
-            .children(name_in)
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(quiet("emoji-pick", "Choose picture…").on_click(click(this, |_, cx| Self::pick_room_emoji(cx))))
-                    .child(chosen.unwrap_or_else(|| "No picture chosen".into())),
-            )
-            .child(quiet("emoji-add", "Add emoji").self_start().on_click(click(this, |s, cx| {
+        let pick = picture_button("emoji-pick", "New emoji picture", chosen.flatten())
+            .on_click(click(this, |_, cx| Self::pick_room_emoji(cx)));
+        let add = button("emoji-add", "Add")
+            .aria_label("Add emoji")
+            .on_click(click(this, |s, cx| {
                 let Some(u) = &s.settings_ui else { return };
-                let name = u
-                    .emoji_name
-                    .read(cx)
-                    .text()
-                    .trim()
-                    .trim_matches(':')
-                    .to_lowercase();
+                let name = u.emoji_name.read(cx).text().trim().trim_matches(':').to_lowercase();
                 let Some((pic, _)) = u.emoji_pic.clone() else {
                     s.notice = Some("Choose a picture for it first.".into());
                     return;
@@ -336,14 +338,11 @@ impl Shell {
                     u.emoji_pic = None;
                     u.emoji_name.update(cx, |t, cx| t.set_text("", cx));
                 }
-            })));
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(have)
-            .child(add)
-            .children(self.sticker_settings(this, cx))
+            }));
+        c.child(add_row(div().children(name_in), pick, add))
+            .child(set_hint(
+                "Anyone here can use them as :name: in messages and reactions. Up to 50; each is made small (64 px).",
+            ))
             .into_any_element()
     }
 
@@ -399,12 +398,7 @@ impl Shell {
         } else {
             "This room's host has no Google Drive: only a room on the room server can link one.".into()
         };
-        let mut c = card("Google Drive")
-            .child(div().flex().gap_2().items_center().child("Takes and files go to a Google Drive you link.").child(info(
-                "drive-help",
-                "Jam takes, imports and kept chat files, up to 1 GB a file. Ping Floyd only sees the files it makes there.",
-            )))
-            .child(state);
+        let mut c = card("Jam storage").child(div().text_size(t::FS_SM).text_color(rgb(p.muted)).child(state));
         if let Some(e) = &d.error {
             c = c.child(div().text_color(rgb(p.error)).child(e.clone()));
         }
@@ -414,7 +408,7 @@ impl Shell {
         }
         if d.linked || linkable {
             c = c.child(if d.linked {
-                quiet("drive-unlink", "Unlink Google Drive").on_click(click(this, |s, cx| {
+                quiet("drive-unlink", "Unlink Google Drive").self_start().on_click(click(this, |s, cx| {
                     s.ask(
                         "Unlink Google Drive? Recordings already there stay in that Drive, but won't play here until it is linked again.",
                         "Unlink",
@@ -423,12 +417,15 @@ impl Shell {
                     );
                 }))
             } else {
-                quiet("drive-link", "Link Google Drive").on_click(click(this, |s, _| {
+                quiet("drive-link", "Link Google Drive").self_start().on_click(click(this, |s, _| {
                     s.send_command(Command::Drive(DriveReq::Link));
                 }))
             });
         }
-        c.into_any_element()
+        c.child(set_hint(
+            "Your own Google Drive keeps the room's recordings (it sees only files Ping Floyd made). Sign in happens in your browser.",
+        ))
+        .into_any_element()
     }
 
     /// An admin's Preview: the animation and its sound here only, by the same rules as a real one.
@@ -713,32 +710,69 @@ impl Shell {
 
     pub(super) fn danger_section(&self, this: &WeakEntity<Self>) -> gpui::AnyElement {
         let room = self.current.clone().unwrap_or_default();
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                card("Delete room")
-                    // today's `.set-danger`
-                    .border_1()
-                    .border_color(rgb(pal().red))
-                    .child("Deletes the room for everyone: its chat and its password.")
-                    .child(
-                        crate::widgets::button::danger("delete-room", "Delete room").on_click(click(
-                            this,
-                            move |s, cx| {
-                                s.ask(
-                                    format!("Delete {room} for everyone? Its chat and password are lost."),
-                                    "Delete room",
-                                    |s, _| s.admin(AdminReq::DeleteRoom),
-                                    cx,
-                                );
-                            },
-                        )),
-                    ),
-            )
+        card("Danger zone")
+            // today's `.set-danger`
+            .border_1()
+            .border_color(rgb(pal().red))
+            .child(ruled([
+                row(
+                    "Leave this room",
+                    "Its invite brings you back",
+                    danger("set-leave", "Leave room").on_click(click(this, |s, cx| {
+                        s.close_settings(cx);
+                        s.leave_room(cx);
+                    })),
+                )
+                .into_any_element(),
+                row(
+                    "Delete this room",
+                    "Its chat, songs and settings, for everyone",
+                    danger("delete-room", "Delete room").on_click(click(this, move |s, cx| {
+                        s.ask(
+                            format!("Delete {room} for everyone? Its chat, songs and settings are gone for good."),
+                            "Delete",
+                            |s, _| s.admin(AdminReq::DeleteRoom),
+                            cx,
+                        );
+                    })),
+                )
+                .into_any_element(),
+            ]))
             .into_any_element()
     }
+}
+
+/// Today's `.set-add`: the name, its picture, Add.
+pub(in crate::views) fn add_row(name: impl IntoElement, pick: impl IntoElement, add: impl IntoElement) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(t::u(6.))
+        .mt(t::S_2)
+        .child(div().flex_1().min_w(px(0.)).child(name))
+        .child(pick)
+        .child(add)
+}
+
+/// Today's `.set-emoji-pick`: an upload arrow and "Picture", or the chosen file's name.
+pub(in crate::views) fn picture_button(
+    id: &'static str,
+    label: &'static str,
+    chosen: Option<String>,
+) -> crate::widgets::motion::Eased {
+    quiet(id, "")
+        .aria_label(label)
+        .flex()
+        .items_center()
+        .gap(t::S_1)
+        .max_w(gpui::relative(0.4))
+        .child(crate::widgets::icon("upload", 16., rgb(pal().on_accent)))
+        .child(div().truncate().child(chosen.unwrap_or_else(|| "Picture".into())))
+}
+
+/// Today's `.hint` under a section's list.
+pub(in crate::views) fn set_hint(text: &'static str) -> gpui::Div {
+    div().text_size(t::FS_SM).text_color(rgb(pal().muted)).child(text)
 }
 
 /// Today's `.mw-row`: a hairline over each.

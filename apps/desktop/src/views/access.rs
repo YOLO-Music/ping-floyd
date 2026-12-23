@@ -7,7 +7,7 @@ use pf_core::{Command, http_url};
 use super::Shell;
 use crate::rooms::{is_room, room_id};
 
-pub(super) const NEW_ROOM: &str = "a new room: pick one";
+pub(super) const NEW_ROOM: &str = "a new room: pick one; open rooms need none";
 
 impl Shell {
     /// Pasted invite text fills the room and its password; a one-time code is kept for the join to that room.
