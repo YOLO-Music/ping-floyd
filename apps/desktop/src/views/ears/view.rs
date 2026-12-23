@@ -1,6 +1,6 @@
 //! Draws `ears`: the quick popover beside a clicked tile or voice row, and the voice part of a person card (the delay
 //! graph, Volume and Mute for me), which #998's card embeds.
-use crate::widgets::motion::Presence;
+use crate::widgets::motion::{Enter, Motion as _, Presence, T_3};
 use crate::widgets::popover::popover;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -311,6 +311,8 @@ fn ears_popover(
             close(CallAction::CloseEars, w, cx);
         },
     )
+    // it comes as today's `dialog.card`, not as a menu
+    .enter(Enter::RISE, T_3)
     // today's `.ears-pop`: a 320 px card with their colour along its top
     .w(gpui::rems(320. / 16.))
     .rounded(R_LG)

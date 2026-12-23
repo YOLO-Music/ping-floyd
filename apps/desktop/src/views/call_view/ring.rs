@@ -8,7 +8,8 @@ use gpui::{
 use super::OnAction;
 use crate::views::call_model::{CallAction, RingVm};
 use crate::widgets::a11y::FocusRule;
-use crate::widgets::modal::scrim;
+use crate::widgets::modal::fading_scrim;
+use crate::widgets::motion::{Enter, Motion as _, T_3};
 
 /// The ring dialog's view; the shell sets `vm` and `on` each frame (`vm: None` hides it).
 #[derive(Default)]
@@ -41,7 +42,10 @@ impl Render for RingPop {
         };
         // today's `showModal`: a backdrop over the window, the card in its middle
         let size = window.viewport_size();
-        let layer = scrim().w(size.width).h(size.height).child(dialog(vm, on, &first));
+        let layer = fading_scrim("ring", false)
+            .w(size.width)
+            .h(size.height)
+            .child(dialog(vm, on, &first).enter(Enter::RISE, T_3)); // shortcut: no way out motion, the ring just goes
         deferred(anchored().position(point(px(0.), px(0.))).child(layer))
             .with_priority(2)
             .into_any_element()
