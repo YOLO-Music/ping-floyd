@@ -144,7 +144,6 @@ impl Shell {
         let phone = self.phone.narrow;
         let _touch = touch_scope(phone);
         let p = pal();
-        let this = cx.weak_entity();
         let room = self.current.clone().unwrap_or_default();
         let title = self.saved.title(&room);
         let pic = self.saved.pic(&room).and_then(super::people::pic_image);
@@ -205,16 +204,6 @@ impl Shell {
             .child(channel_list)
             .child(voice_list)
             .child(jams);
-        let t2 = this.clone();
-        let update_wanted = matches!(
-            self.update,
-            crate::update::UpdateState::Ready { .. } | crate::update::UpdateState::Downloading { .. }
-        );
-        let update = crate::update::update_box(&self.update, move |_, cx| {
-            t2.update(cx, Self::press_update).ok();
-        });
-
-        let update = update.items_center();
         let me_panel = self.render_me_panel(cx);
         div()
             .w(gpui::rems(260. / 16.))
@@ -226,7 +215,6 @@ impl Shell {
             .text_color(rgb(p.text))
             .child(header)
             .child(crate::widgets::scroll("sidebar-bar", scroll))
-            .children(update_wanted.then(|| div().px_2().child(update)))
             .children((!phone).then_some(me_panel))
     }
 
@@ -375,6 +363,19 @@ impl Shell {
         window.refresh();
     }
 
+    /// Today's `.update` in the panel: what an update is doing, its button the width of it (not on phones).
+    fn sidebar_update(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        use crate::update::UpdateState::{Downloading, Ready};
+        if self.phone.narrow || !matches!(self.update, Ready { .. } | Downloading { .. }) {
+            return None;
+        }
+        let this = cx.weak_entity();
+        let update = crate::update::update_box(&self.update, move |_, cx| {
+            this.update(cx, Self::press_update).ok();
+        });
+        Some(update.mb_2().text_size(t::FS_SM).text_color(rgb(pal().muted)))
+    }
+
     /// Under the sidebar (above the phone's tabs): the voice panel while in voice, and your row.
     pub(super) fn render_me_panel(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal();
@@ -423,6 +424,7 @@ impl Shell {
         }
         let (muted, deafened) = (self.room.call.muted, self.room.call.deafened);
         let muted = muted || deafened; // Mute shows lit while deafened, as today
+        me_panel = me_panel.children(self.sidebar_update(cx));
         let mut row = div()
             .flex()
             .items_center()

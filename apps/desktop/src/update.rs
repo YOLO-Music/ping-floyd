@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 pub mod velopack;
 
 use crate::widgets::a11y::focus_ring;
-use crate::widgets::button::{button, ghost};
+use crate::widgets::button::{ghost, go};
 use gpui::{
     App, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, rgb,
@@ -197,7 +197,7 @@ pub fn update_box(state: &UpdateState, on_press: impl Fn(&mut Window, &mut App) 
         col = col.child(
             // the main action only once there is one to install
             if matches!(state, UpdateState::Ready { .. }) {
-                button("update-button", label)
+                go("update-button", label).w_full()
             } else {
                 ghost("update-button", label)
             }
