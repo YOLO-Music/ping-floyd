@@ -16,6 +16,8 @@ use crate::keys::{
     ptt_released, rank, step_channel,
 };
 use crate::platform::hotkeys::{HotEvent, Hotkeys};
+use crate::widgets::motion::{Enter, Motion as _, T_3};
+use crate::widgets::tokens as t;
 use crate::widgets::TextInput;
 use crate::widgets::button::{icon_btn, quiet, small};
 use crate::widgets::keybind::{self, Capture, Pressed};
@@ -98,6 +100,7 @@ struct Found {
 }
 
 /// The open quick switcher.
+#[derive(Clone)]
 pub(super) struct Switcher {
     input: Entity<TextInput>,
     pick: usize,
@@ -114,7 +117,7 @@ enum Recording {
 
 /// A section's title in the shortcuts list.
 fn heading(text: &'static str) -> gpui::Div {
-    div().pt_3().font_weight(gpui::FontWeight::SEMIBOLD).child(text)
+    div().pt_3().child(crate::views::settings::heading(text))
 }
 
 /// The open Keyboard shortcuts dialog.
@@ -149,8 +152,16 @@ impl Shell {
 
     /// Closes whatever dialog is open and gives focus back to what opened it.
     pub(super) fn close_dialog(&mut self, cx: &mut Context<Self>) {
-        self.switcher = None;
-        self.shortcuts = None;
+        if self.dialog_open() {
+            // a waiting key button stops waiting now
+            let shortcuts = self.shortcuts.take().map(|s| Shortcuts {
+                recording: None,
+                capture: None,
+                taking: None,
+                ..s
+            });
+            self.left_keys.dismiss((self.switcher.take(), shortcuts), cx);
+        }
         self.dialog.closing();
         cx.notify();
     }
@@ -485,10 +496,34 @@ impl Shell {
 
     /// The dialog over the window, if one is open.
     pub(super) fn render_dialog(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if self.dialog_open() {
+            self.left_keys.clear();
+            return self.dialog_drawn(false, cx);
+        }
+        // fading out: the state it was drawn from is put back for this one call
+        let Some((switcher, shortcuts)) = self.left_keys.get(cx).map(|((w, s), _)| {
+            let copy = s.as_ref().map(|s| Shortcuts {
+                recording: None,
+                status: s.status.clone(),
+                capture: None,
+                taking: None,
+            });
+            (w.clone(), copy)
+        }) else {
+            self.left_keys.clear();
+            return None;
+        };
+        (self.switcher, self.shortcuts) = (switcher, shortcuts);
+        let drawn = self.dialog_drawn(true, cx);
+        (self.switcher, self.shortcuts) = (None, None);
+        drawn
+    }
+
+    fn dialog_drawn(&mut self, closing: bool, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let panel = if self.switcher.is_some() {
             self.render_switcher(cx)?
         } else {
-            self.render_shortcuts(cx)?
+            self.render_shortcuts(closing, cx)?
         };
         let t = cx.weak_entity();
         Some(
@@ -500,6 +535,8 @@ impl Shell {
                     t.update(cx, Self::close_dialog).ok();
                 })
                 .child(panel)
+                .enter(Enter::FADE, T_3)
+                .leaving(closing)
                 .into_any_element(),
         )
     }
@@ -575,7 +612,7 @@ impl Shell {
     }
 
     #[allow(clippy::too_many_lines)] // the dialog, row by row
-    fn render_shortcuts(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn render_shortcuts(&mut self, closing: bool, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (status, taking) = self.shortcuts.as_ref().map(|s| (s.status.clone(), s.taking.clone()))?;
         let t = cx.weak_entity();
         let close = icon_btn("shortcuts-close", "x", "Close", None)
@@ -598,7 +635,12 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child("Keyboard shortcuts")
+                    .child(
+                        div()
+                            .text_size(t::FS_XL)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Keyboard shortcuts"),
+                    )
                     .child(close),
             );
         for (acc, what) in SHORTCUTS {
@@ -690,6 +732,7 @@ impl Shell {
                     .child(status),
             );
         }
+        let body = body.enter(Enter::RISE, T_3).leaving(closing);
         Some(crate::widgets::scroll("shortcuts-bar", body).into_any_element())
     }
 }

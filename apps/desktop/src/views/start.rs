@@ -294,6 +294,7 @@ impl Shell {
             modal: None,
             left_menu: Default::default(),
             left_settings: Default::default(),
+            left_keys: Default::default(),
             left_modal: Default::default(),
             left_confirm: Default::default(),
             name,

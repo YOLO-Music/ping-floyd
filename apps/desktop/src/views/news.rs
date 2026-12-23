@@ -1,8 +1,10 @@
 //! The What's new pill after an update (#960).
 use gpui::{
     FontWeight, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder as _, rgb,
+    prelude::FluentBuilder as _, rgb, rgba,
 };
+use crate::widgets::motion::{Enter, Motion as _, T_2};
+use crate::widgets::tokens as t;
 
 use super::{Shell, pal, quiet};
 
@@ -19,17 +21,18 @@ impl Shell {
                 .role(Role::Group)
                 .aria_label("What's new")
                 .absolute()
-                .bottom_4()
-                .left(gpui::rems(88. / 16.))
-                .w(gpui::rems(320. / 16.))
-                .p_3()
+                .bottom(t::S_4)
+                .left(t::u(88.))
+                .w(t::u(320.))
+                .p(t::S_4)
                 .flex()
                 .flex_col()
-                .gap_2()
-                .rounded(gpui::rems(8. / 16.))
-                .bg(rgb(p.panel))
+                .gap(t::S_3)
+                .rounded(t::R_LG)
+                .bg(rgb(p.raised))
                 .border_1()
-                .border_color(rgb(p.row))
+                .border_color(rgba(p.line_2))
+                .shadow(t::elev_3())
                 .child(
                     div()
                         .font_weight(FontWeight::BOLD)
@@ -38,7 +41,7 @@ impl Shell {
                 .when(!notes.trim().is_empty(), |d| {
                     d.child(div().text_color(rgb(p.muted)).child(notes))
                 })
-                .child(quiet("whats-new-ok", "Got it").on_click(move |_, _, cx| {
+                .child(quiet("whats-new-ok", "Got it").self_end().on_click(move |_, _, cx| {
                     t.update(cx, |s, cx| {
                         s.whats_new = None;
                         s.updater.mark_seen(&s.settings);
@@ -46,6 +49,7 @@ impl Shell {
                     })
                     .ok();
                 }))
+                .enter(Enter::RISE, T_2)
                 .into_any_element(),
         )
     }

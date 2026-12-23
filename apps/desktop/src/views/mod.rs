@@ -345,6 +345,7 @@ pub struct Shell {
     /// What just closed, drawn fading out (today's `--t-out`).
     left_menu: crate::widgets::motion::Presence<overlay::OpenMenu>,
     left_settings: crate::widgets::motion::Presence<settings::SettingsUi>,
+    left_keys: crate::widgets::motion::Presence<(Option<shortcuts::Switcher>, Option<shortcuts::Shortcuts>)>,
     left_modal: crate::widgets::motion::Presence<overlay::Modal>,
     left_confirm: crate::widgets::motion::Presence<rail::Asked>,
     host_ui: host::HostUi,

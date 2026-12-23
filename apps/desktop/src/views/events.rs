@@ -21,6 +21,8 @@ use pf_proto::Ms;
 
 use super::people::now_ms;
 use super::{Shell, pal};
+use crate::widgets::button::{danger, ghost, quiet};
+use crate::widgets::tokens as t;
 use crate::widgets::TextInput;
 use crate::widgets::a11y::focus_ring;
 
@@ -238,31 +240,22 @@ impl Shell {
         let segs = Rsvp::ALL.iter().enumerate().map(|(k, &r)| {
             let id = id.clone();
             let on = e.me == Some(r);
-            chip(("rsvp", i * 3 + k), r.label(), on).on_click(cx.listener(move |s, _, _, _| {
+            chip(("rsvp", i * 3 + k), r.label(), on)
+                .when(on, |c| c.bg(rgb(p.green_fill)))
+                .on_click(cx.listener(move |s, _, _, _| {
                 s.send_command(Command::Schedule(ScheduleCmd::Rsvp {
                     id: id.clone(),
                     rsvp: r,
                 }));
             }))
         });
-        let button = |key: &'static str, label: &'static str| {
-            focus_ring(
-                div()
-                    .id((key, i))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!("{label}: {}", e.title)))
-                    .focusable()
-                    .tab_stop(true),
-            )
-            .px_2()
-            .rounded(rems(10. / 16.))
-            .bg(rgb(p.row))
-            .child(label)
-        };
+        let said = |label: &str| SharedString::from(format!("{label}: {}", e.title));
         let save = {
             let (e, room) = (e.clone(), room.to_owned());
             let st = st.clone();
-            button("event-ics", "Add to calendar").on_click(cx.listener(move |_, _, _, cx| {
+            ghost(("event-ics", i), "Add to calendar")
+                .aria_label(said("Add to calendar"))
+                .on_click(cx.listener(move |_, _, _, cx| {
                 save_ics(&e, &room, &st, cx);
             }))
         };
@@ -270,7 +263,9 @@ impl Shell {
         if e.mine || admin {
             let edit = {
                 let (e, st) = (e.clone(), st.clone());
-                button("event-edit", "Edit").on_click(cx.listener(move |_, _, w, cx| {
+                quiet(("event-edit", i), "Edit")
+                    .aria_label(said("Edit"))
+                    .on_click(cx.listener(move |_, _, w, cx| {
                     let title = e.title.clone();
                     let field = cx.new(|cx| TextInput::new("Jam title", "What are you jamming?", cx));
                     field.update(cx, |t, cx| t.set_text(&title, cx));
@@ -281,7 +276,9 @@ impl Shell {
             };
             let delete = {
                 let (id, title) = (id.clone(), e.title.clone());
-                button("event-delete", "Delete").on_click(cx.listener(move |s, _, _, cx| {
+                danger(("event-delete", i), "Delete")
+                    .aria_label(said("Delete"))
+                    .on_click(cx.listener(move |s, _, _, cx| {
                     let id = id.clone();
                     let then = move |s: &mut Shell, _: &mut Context<Shell>| {
                         s.send_command(Command::Schedule(ScheduleCmd::Delete { id }));
@@ -296,22 +293,22 @@ impl Shell {
             };
             tools = tools.child(edit).child(delete);
         }
+        let small = |line: String| div().text_size(t::FS_MD).text_color(rgb(p.text_2)).child(line);
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .p_2()
-            .rounded(rems(8. / 16.))
-            .border_1()
-            // the row colour is all but the dialog's own in the light theme (#1374)
-            .border_color(gpui::rgba((p.muted << 8) | 0x66))
-            .child(div().font_weight(gpui::FontWeight::BOLD).child(e.title.clone()))
-            .child(div().child(format!(
+            .gap(t::S_1)
+            .px(t::S_3)
+            .py(t::u(10.))
+            .rounded(t::R_MD)
+            .bg(rgb(p.panel))
+            .child(small(format!(
                 "{}{}",
                 when_text(e.when.0),
                 e.voice.as_ref().map_or_else(String::new, |v| format!(" in {v}"))
             )))
-            .child(div().text_color(rgb(p.muted)).child(format!("By {} · {going}", e.by)))
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(e.title.clone()))
+            .child(small(format!("By {} · {going}", e.by)))
             .child(
                 div()
                     .id(("rsvp-row", i))

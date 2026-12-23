@@ -154,3 +154,41 @@ impl Shell {
         out
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use gpui::{InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, div, px};
+
+    use super::super::harness::shell;
+    use crate::widgets::motion::T_OUT;
+
+    /// A closed dialog stays for `--t-out`, takes no clicks meanwhile, and is then gone.
+    #[gpui::test]
+    fn a_closed_dialog_fades_out_and_lets_clicks_through(cx: &mut gpui::TestAppContext) {
+        let h = shell("leaving", false, cx);
+        cx.update(|cx| cx.set_reduce_motion(false));
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, w, cx| {
+                let body = |_: &mut super::Shell, _: &mut gpui::Window, _: &mut gpui::Context<super::Shell>| {
+                    div().debug_selector(|| "in-it".into()).size(px(20.)).child("x").into_any_element()
+                };
+                s.open_modal("T", body, w, cx);
+            })
+            .unwrap();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        v.run_until_parked();
+        let at = v.debug_bounds("in-it").unwrap().center();
+        h.window.update(&mut v, |s, w, cx| s.close_modal(w, cx)).unwrap();
+        v.run_until_parked();
+        assert!(v.debug_bounds("in-it").is_some(), "still drawn");
+        // a click where its scrim was is not the dialog's any more
+        v.simulate_click(at, gpui::Modifiers::none());
+        v.executor().advance_clock(T_OUT);
+        v.update(|w, _| w.refresh());
+        v.run_until_parked();
+        assert!(v.debug_bounds("in-it").is_none(), "gone");
+        h.window.update(&mut v, |s, _, cx| assert!(s.left_modal.get(cx).is_none())).unwrap();
+    }
+}
