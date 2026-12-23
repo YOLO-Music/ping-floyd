@@ -440,6 +440,7 @@ impl PeopleUi {
         let (t1, t2) = (cx.weak_entity(), cx.weak_entity());
         let emoji_search = cx.new(|cx| {
             TextInput::new("Search emoji", "Search emoji", cx)
+                .search()
                 .on_change(move |_, _, cx| {
                     t1.update(cx, |_, cx| cx.notify()).ok();
                 })

@@ -101,7 +101,10 @@ pub(super) fn typing_line(names: &[String]) -> gpui::Stateful<gpui::Div> {
                 "typing-dots",
                 Animation::new(Duration::from_millis(1200)).repeat(),
                 // .6 s each way (`alternate`)
-                |d, x| d.opacity(gpui::ease_in_out(1. - (2. * x - 1.).abs())),
+                |d, x| {
+                    let x = motion::held_loop(x, Duration::from_millis(1200));
+                    d.opacity(gpui::ease_in_out(1. - (2. * x - 1.).abs()))
+                },
             );
             // the names stand out; "Several people" is not a name
             let bold = names.iter().filter(|_| names.len() < 3).filter_map(|n| {

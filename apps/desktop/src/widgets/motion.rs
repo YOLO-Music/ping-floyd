@@ -44,6 +44,18 @@ pub fn now(cx: &App) -> Instant {
     cx.background_executor().now()
 }
 
+/// The phase of a looping `with_animation` under a smoke run's held clock (GPUI times those itself); else `x`.
+pub fn held_loop(x: f32, period: Duration) -> f32 {
+    #[cfg(feature = "smoke")]
+    if let Some(at) = HELD.get() {
+        static FROM: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let into = at.saturating_duration_since(*FROM.get_or_init(|| at));
+        return (into.as_secs_f32() / period.as_secs_f32()).fract();
+    }
+    let _ = period;
+    x
+}
+
 /// A CSS `cubic-bezier(x1, y1, x2, y2)`.
 #[derive(Debug, Clone, Copy)]
 pub struct Ease(f32, f32, f32, f32);
