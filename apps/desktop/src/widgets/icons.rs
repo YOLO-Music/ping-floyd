@@ -14,6 +14,21 @@ macro_rules! icons {
 }
 
 icons!(
+    "user",
+    "mail",
+    "check-check",
+    "scissors",
+    "palette",
+    "user-x",
+    "arrow-up",
+    "pin-off",
+    "bookmark-x",
+    "brackets",
+    "moon",
+    "st-online",
+    "st-idle",
+    "st-dnd",
+    "st-invisible",
     "arrow-down",
     "image-off",
     "arrow-left",
@@ -111,6 +126,12 @@ icons!(
     "bell-ring",
     "chevrons-up-down",
     "volume-x",
+    "camera",
+    "st-online",
+    "st-idle",
+    "st-dnd",
+    "st-invisible",
+    "swatch-none",
     "x",
 );
 

@@ -57,6 +57,8 @@ struct State {
     slots: [Slot; VOICES],
     next: u64,
     deaf: bool,
+    /// The soundboard's volume; `None` is full.
+    board_gain: Option<f32>,
     /// The topping-up thread runs.
     feeding: bool,
     ended: Vec<Sender<Sound>>,
@@ -148,6 +150,11 @@ impl Voices {
             }
         }
         Some(sound)
+    }
+
+    /// The soundboard's volume, a gain: what is queued already (a third of a second) plays as it was.
+    pub fn set_board_gain(&self, gain: f32) {
+        lock(&self.state).board_gain = Some(gain.clamp(0., 1.));
     }
 
     /// Stops a sound (nothing if it ended).
@@ -256,6 +263,7 @@ impl Voices {
     fn step(&self, st: &mut State, i: usize, now: Instant) {
         let voice = &self.shared.voices[i];
         let cmd = st.slots[i].cmd;
+        let gain = st.board_gain;
         let Some(v) = &mut st.slots[i].on else {
             return;
         };
@@ -276,7 +284,14 @@ impl Voices {
             (v.played, v.moved) = (played, now);
         }
         let n = (FRIEND_RING - queued).min(v.samples.len() - v.fed) & !1;
-        if n > 0 && voice.ring.push(&v.samples[v.fed..v.fed + n]) {
+        let next = &v.samples[v.fed..v.fed + n];
+        let pushed = n > 0
+            && match gain.filter(|_| v.kind == Kind::Board) {
+                // scaled here, on the feeding side: the audio callback only reads the ring
+                Some(g) => voice.ring.push(&next.iter().map(|s| s * g).collect::<Vec<_>>()),
+                None => voice.ring.push(next),
+            };
+        if pushed {
             v.fed += n;
         }
         let played_out = v.fed == v.samples.len() && voice.ring.available() == 0;
@@ -385,6 +400,15 @@ mod tests {
         let (l, r) = block(&mut cb, &v);
         assert!(l.iter().all(|&s| s == 0.75), "{:?}", &l[..4]);
         assert!(r.iter().all(|&s| s == -0.25), "{:?}", &r[..4]);
+    }
+
+    #[test]
+    fn the_boards_volume_scales_board_sounds_only() {
+        let (mut cb, v) = rig();
+        v.set_board_gain(0.5);
+        v.play(Kind::Board, &[vec![0.5; 4 * N]]).unwrap();
+        v.play(Kind::Cue, &[vec![0.125; 4 * N]]).unwrap();
+        assert!(block(&mut cb, &v).0.iter().all(|&s| s == 0.375));
     }
 
     #[test]

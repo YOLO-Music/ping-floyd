@@ -5,7 +5,9 @@
   import Avatar from './Avatar.svelte';
   import { badgeOf, nameOf } from './me.js';
   import { colorOf } from './pkg/pf_wasm.js';
-  import { ui, message, channelName } from './page.svelte.js';
+  import { ui, message, mention, openEars, channelName } from './page.svelte.js';
+  import { copyText } from './clip.js';
+  import Question from './ui/Question.svelte';
   import { lite } from './lite.svelte.js';
   import Sheet from './ui/Sheet.svelte';
   import Icon from './Icon.svelte';
@@ -42,6 +44,29 @@
     notice(`Ringing ${card.name}…`, true);
   }
   const close = () => (ui.card = null);
+
+  // today's ⋯ (people.ts cardItems): a menu beside it; what can't be undone asks first
+  let menu = $state(null); // { id, at }: whose ⋯ is open
+  let ask = $state(null);
+  const pick = (fn) => (e) => {
+    const { at } = menu;
+    menu = null;
+    fn(at, e);
+  };
+  const admin = (what, after) => (send('admin', { do: what, id: live.id }), after?.());
+  function moderate(what) {
+    const [text, label] =
+      what === 'kick'
+        ? [`Kick ${live.name}? They can rejoin with the password.`, 'Kick']
+        : what === 'ban'
+          ? [`Ban ${live.name}? Nobody on their internet connection can join until you let everyone banned back in.`, 'Ban']
+          : what === 'unadmin' && live.isMe
+            ? ["Remove your own admin? You'll lose admin in this room.", 'Remove my admin']
+            : [];
+    const run = () => admin(what, what === 'kick' || what === 'ban' ? close : null);
+    if (text) ask = { text, label, run };
+    else run();
+  }
   const inviteRooms = $derived(card ? roomsFor(live) : []); // Invite to… (#547): where you may invite and they aren't
 </script>
 
@@ -78,10 +103,11 @@
         <button class="full" onclick={() => full(video)}><Icon name="maximize" /> Full screen</button>
       {/if}
       <div class="card-buttons">
-        {#if !card.isMe}<button class="primary" onclick={() => message(card)}>Message</button>{/if}
+        {#if !card.isMe}<button class="primary" onclick={() => message(card)}><Icon name="message-circle" />Message</button>{/if}
         {#if canRing}<button class="ring-btn" disabled={waiting} onclick={ring}><Icon name="bell" /> {waiting ? 'Ringing…' : 'Ring'}</button>{/if}
         {#if me()?.admin && inVoice}<button onclick={() => (send('admin', { do: 'disconnect', id: live.callId }), close())}>Disconnect from voice</button>{/if}
         {#if isBlocked(live.who)}<button onclick={() => setBlocked(live.who, live.name, false)}>Unblock</button>{/if}
+        <button class="more" title="More" aria-label="More" aria-haspopup="menu" aria-expanded={menu?.id === live.id} onclick={(e) => (menu = { id: live.id, at: e.currentTarget.getBoundingClientRect() })}><Icon name="ellipsis" /></button>
       </div>
       {#if inviteRooms.length}
         <div class="chips-row invite-to" role="group" aria-label="Invite to">
@@ -91,9 +117,37 @@
       {/if}
     </div>
   </Sheet>
+  {#if menu?.id === live.id}
+    <Sheet label={`More for ${card.name}`} at={menu.at} onclose={() => (menu = null)}>
+      {#if ui.phone}<h3>{card.name}</h3>{/if}
+      <div class="rows">
+        {#if inVoice}
+          <button aria-pressed={live.ears.muted} onclick={pick(() => send('setEars', { name: live.name, ears: { ...live.ears, muted: !live.ears.muted } }))}><Icon name="volume-x" />Mute for me{#if live.ears.muted}<Icon name="check" />{/if}</button>
+          <button onclick={pick((at) => (close(), openEars(live, { getBoundingClientRect: () => at })))}><Icon name="sliders-vertical" />Voice and instrument</button>
+        {/if}
+        {#if hasCamera}<button onclick={pick(() => full(video))}><Icon name="maximize" />Full screen</button>{/if}
+        <button onclick={pick(() => mention(live.name))}><Icon name="at-sign" />Mention</button>
+        <button onclick={pick(async () => notice((await copyText(live.name)) ? 'Copied' : "Couldn't copy.", true))}><Icon name="copy" />Copy name</button>
+      </div>
+      {#if me()?.admin && !live.ghost}
+        <h3>Moderation</h3>
+        <div class="rows">
+          <button onclick={pick(() => moderate(live.admin ? 'unadmin' : 'admin'))}><Icon name="crown" />{live.admin ? 'Remove admin' : 'Make admin'}</button>
+          {#if !live.admin && !live.isMe}
+            <button class="danger" onclick={pick(() => moderate('kick'))}><Icon name="user-x" />Kick</button>
+            <button class="danger" onclick={pick(() => moderate('ban'))}><Icon name="ban" />Ban…</button>
+          {/if}
+        </div>
+      {/if}
+    </Sheet>
+  {/if}
+  {#if ask}<Question text={ask.text} action={ask.label} onaction={() => (ask.run(), (ask = null))} oncancel={() => (ask = null)} />{/if}
 {/if}
 
 <style>
+  .card-buttons .more { flex: none; width: var(--tap); }
+  .card-buttons :global(svg) { width: 18px; height: 18px; flex: none; }
+  .card-buttons .primary { gap: var(--s-2); }
   .also-in, .invite-to { align-items: center; justify-content: center; }
   .invite-to .hint { padding: 0; }
   .person-card { position: relative; }

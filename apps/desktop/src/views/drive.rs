@@ -129,6 +129,14 @@ pub(super) async fn run(st: &Value, cx: &mut AsyncApp) -> Result<(), String> {
         "shot" => shot(st, cx).await?,
         "frames" => motion_frames(st, cx).await?,
         "fx" => fx(st, cx).await?,
+        // a share with no media peer: {"who":"Robin"} (none: yours), {"watch":false}: its Watch card
+        "share" => window(st, cx)?
+            .downcast::<Shell>()
+            .ok_or("shares show in the main window")?
+            .update(cx, |s, _, cx| {
+                s.test_share(st["who"].as_str(), st["watch"].as_bool().unwrap_or(true), cx)
+            })
+            .map_err(|e| e.to_string())??,
         other => return Err(format!("unknown step {other}")),
     }
     pause(cx, 100).await; // let what it set off land before the next step

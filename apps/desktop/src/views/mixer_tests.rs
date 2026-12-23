@@ -725,7 +725,7 @@ fn a_focused_row_of_the_device_list_never_turns_into_another_device(cx: &mut Tes
     let mixer = h.window.update(cx, |s, _, _| s.mixer_window.unwrap()).unwrap();
     let mut v = VisualTestContext::from_window(mixer.into(), cx);
     click(&mut v, "source-0");
-    v.simulate_keystrokes("down down"); // the picked one, then by name: on Three
+    v.simulate_keystrokes("down"); // from the picked one, as today, then by name: on Three
     m.apply(C::Devices(vec![mic("a", "One"), mic("b", "Two")]), &st);
     tx.send(m.vm()).unwrap();
     v.run_until_parked();

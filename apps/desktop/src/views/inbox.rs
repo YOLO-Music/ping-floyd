@@ -231,6 +231,28 @@ impl Shell {
     }
 
     /// Shows the inbox, over the call too.
+    /// Asks, then deletes a conversation's history (its × and its menu's Close conversation).
+    pub(super) fn ask_close(&mut self, k: String, who: &str, cx: &mut Context<Self>) {
+        let devices = if self.dms_synced(&k) {
+            "all your devices"
+        } else {
+            "this device"
+        };
+        let text = format!("Delete the conversation with {who}? Its history on {devices} goes.");
+        self.ask(
+            text,
+            "Delete",
+            move |s, cx| {
+                s.inbox.core.close(&k);
+                if s.inbox.open.as_deref() == Some(k.as_str()) {
+                    s.inbox.open = None;
+                }
+                cx.notify();
+            },
+            cx,
+        );
+    }
+
     pub(super) fn open_conversation(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         self.close_card(cx);
         self.inbox.core.pull();
@@ -443,11 +465,12 @@ impl Shell {
             .hover(|s| s.bg(rgb(pal().row)))
             .when(open, |r| r.bg(rgb(pal().row)))
             .when(unread > 0, |r| r.font_weight(gpui::FontWeight::BOLD))
-            .when_some(member, |r, id| {
-                r.on_mouse_down(
-                    gpui::MouseButton::Right,
-                    cx.listener(move |s, e: &gpui::MouseDownEvent, w, cx| s.dm_menu(&id, e.position, w, cx)),
-                )
+            .on_mouse_down(gpui::MouseButton::Right, {
+                let (k, who) = (k.to_owned(), name.to_owned());
+                let news = member.filter(|_| unread > 0);
+                cx.listener(move |s, e: &gpui::MouseDownEvent, w, cx| {
+                    s.dm_menu((&k, &who), news.as_ref(), e.position, w, cx);
+                })
             })
             .child(
                 focus_ring(div().id(("inbox-open", i)))
@@ -473,25 +496,7 @@ impl Shell {
                     None,
                 )
                 .on_click(cx.listener(move |s, _, _, cx| {
-                    let k = k2.clone();
-                    let devices = if s.dms_synced(&k) {
-                        "all your devices"
-                    } else {
-                        "this device"
-                    };
-                    let text = format!("Delete the conversation with {who}? Its history on {devices} goes.");
-                    s.ask(
-                        text,
-                        "Delete",
-                        move |s, cx| {
-                            s.inbox.core.close(&k);
-                            if s.inbox.open.as_deref() == Some(k.as_str()) {
-                                s.inbox.open = None;
-                            }
-                            cx.notify();
-                        },
-                        cx,
-                    );
+                    s.ask_close(k2.clone(), &who, cx);
                 })),
             )
             .into_any_element()

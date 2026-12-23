@@ -21,8 +21,8 @@ use gpui::{
     A11ySubtreeBuilder, AbsoluteLength, AnyElement, App, Background, Bounds, ContentMask, DefiniteLength,
     DispatchPhase, Div, Element, ElementId, Fill, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
     Instant, InteractiveElement, Interactivity, IntoElement, LayoutId, Length, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Refineable as _, Rgba, Stateful, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, point, px,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Refineable as _, Rgba, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, point, px,
 };
 
 pub const T_1: Duration = Duration::from_millis(120);
@@ -638,7 +638,10 @@ impl Element for Eased {
         });
         let s = state.clone();
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Capture && e.button == MouseButton::Left && hitbox.is_hovered(window) {
+            if phase == DispatchPhase::Capture && e.button != MouseButton::Left {
+                cx.set_global(Pressed(None)); // a right-click's menu opens at the pointer
+            } else if phase == DispatchPhase::Capture && hitbox.is_hovered(window) {
+                Pressed::note(e.position, hitbox.bounds, cx);
                 s.borrow_mut().pressed = true;
                 cx.notify(view);
             }
@@ -649,6 +652,22 @@ impl Element for Eased {
                 cx.notify(view);
             }
         });
+    }
+}
+
+/// The button under the last left press (the innermost one), for a menu to open under or over it.
+#[derive(Default)]
+pub struct Pressed(pub Option<(Point<Pixels>, Bounds<Pixels>)>);
+
+impl gpui::Global for Pressed {}
+
+impl Pressed {
+    fn note(press: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut App) {
+        let size = |b: Bounds<Pixels>| f32::from(b.size.width) * f32::from(b.size.height);
+        let held = cx.try_global::<Self>().and_then(|p| p.0);
+        if held.is_none_or(|(at, b)| at != press || size(bounds) < size(b)) {
+            cx.set_global(Self(Some((press, bounds))));
+        }
     }
 }
 

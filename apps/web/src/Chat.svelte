@@ -66,6 +66,14 @@
   let picking = $state(false); // the GIF picker
   let list = $state();
   let box = $state();
+  $effect(() => {
+    const name = ui.mention;
+    if (!name || !box) return;
+    ui.mention = null;
+    box.setRangeText(`@${name} `, box.selectionStart, box.selectionEnd, 'end');
+    text = box.value;
+    box.focus();
+  });
 
   // read while we look at it (and the tab is visible): the dot on ☰ and the Chat tab clears
   const reading = reader();
@@ -710,9 +718,8 @@
 {/if}
 
 {#if forwarding}
-  <Sheet label="Forward to" onclose={() => (forwarding = null)}>
-    <h2 class="sheet-title">Forward to</h2>
-    <div class="rows">
+  <Sheet label="Forward to" title="Forward to" kind="centred" onclose={() => (forwarding = null)}>
+    <div class="rows targets">
       {#each core.chat.channels.filter((c) => !c.name.startsWith('jam:')) as c (c.name)}<button onclick={() => forward('forward', { channel: c.name })}># {c.name}</button>{/each}
       {#each core.jam.songs as s (s.id)}<button onclick={() => forward('forward', { channel: `jam:${s.id}` })}>♫ {s.name}</button>{/each}
       {#each core.inbox.convs.filter((c) => c.member != null) as c (c.key)}<button onclick={() => forward('forwardDm', { to: c.member })}>@{c.name}</button>{/each}

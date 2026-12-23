@@ -1,7 +1,7 @@
 <script>
   import Slider from './ui/Slider.svelte';
-  // The screen-share bar (#978), phone first. Watching: a chip per friend who shares (a tap watches that one, full screen
-  // and the share sound's volume). Sharing: resolution and framerate chips, the share's sound and Stop share (the browser's
+  // Screen share (#978), today's dialog. Watching (when someone shares): a chip per friend (a tap watches that one, full screen
+  // and the share sound's volume). Sharing: resolution and frame rate, the share's sound, Go live or Stop share (the browser's
   // own picker chooses the screen; none on an iPhone). The mesh sends a share only to friends who watch it.
   import { core, send, share, myVoice, canShare, setShare, startShare, stopShare, watching, watch, myShare, shareOf, shareWatchers } from './core.svelte.js';
   import Sheet from './ui/Sheet.svelte';
@@ -41,19 +41,20 @@
   const FPS = ['15', '30', '60'];
 </script>
 
-<Sheet label="Screen share" title="Share your screen" {onclose}>
+<Sheet label="Screen share" title="Share your screen" kind="w-share centred" {onclose}>
   <div class="mixer share">
-    <section class="card" aria-label="Watch">
-      <h3>Watch</h3>
-      {#if sharers.length}
-        <ul class="chips" aria-label="Sharing">
-          {#each sharers as m (m.id)}
-            <li><button class="chip" aria-pressed={watched?.id === m.id} onclick={() => pick(m)}><Icon name="monitor" /> {m.name}</button></li>
-          {/each}
-        </ul>
-      {:else}
-        <p class="empty">Nobody is sharing their screen.</p>
-      {/if}
+    {#if sharers.length || !canShare}
+      <section class="card" aria-label="Watch">
+        <h3>Watch</h3>
+        {#if sharers.length}
+          <ul class="chips" aria-label="Sharing">
+            {#each sharers as m (m.id)}
+              <li><button class="chip" aria-pressed={watched?.id === m.id} onclick={() => pick(m)}><Icon name="monitor" /> {m.name}</button></li>
+            {/each}
+          </ul>
+        {:else}
+          <p class="empty">Nobody is sharing their screen.</p>
+        {/if}
       {#if watched}
         <!-- the picture only: the share's sound plays on its own element, at the volume below -->
         <video class="share-video" autoplay muted playsinline aria-label={`${watched.name}'s screen`} bind:this={video} {@attach (v) => { v.srcObject = shareOf(watched.callId) ?? null; }}></video>
@@ -67,37 +68,38 @@
         </div>
         <button onclick={() => watch(watched.callId, false)}>Stop watching</button>
       {/if}
-    </section>
+      </section>
+    {/if}
 
     {#if canShare}
-      <section class="card" aria-label="Share your screen">
-        <h3>Share your screen</h3>
-        <ul class="chips" aria-label="Resolution">
-          {#each RES as [id, text] (id)}
-            <li><button class="chip" aria-pressed={share.res === id} disabled={share.on} onclick={() => setShare({ res: id })}>{text}</button></li>
+      <div class="fields">
+        <label>Resolution
+          <select aria-label="Resolution" value={share.res} disabled={share.on} onchange={(e) => setShare({ res: e.currentTarget.value })}>
+            {#each RES as [id, text] (id)}<option value={id}>{text}</option>{/each}
+          </select>
+        </label>
+        <label>Frame rate
+          <select aria-label="Frame rate" value={share.fps} disabled={share.on} onchange={(e) => setShare({ fps: e.currentTarget.value })}>
+            {#each FPS as f (f)}<option value={f}>{f}</option>{/each}
+          </select>
+        </label>
+      </div>
+      <label class="share-sound"><input type="checkbox" checked={share.include} disabled={share.on} onchange={(e) => setShare({ include: e.currentTarget.checked })} /> Include computer sound</label>
+      <p class="hint">Go live opens your browser's own picker: a whole screen, a window or a tab. To send sound, tick <em>Share audio</em> there (Chrome and Edge offer it for a tab, and on Windows for a whole screen).</p>
+      {#if share.on}
+        <video class="share-video mine" autoplay muted playsinline aria-label="Your screen" {@attach (v) => { v.srcObject = myShare() ?? null; }}></video>
+        {#if share.include && !share.sound}<p class="empty">The browser gave no sound (pick a tab, or the whole screen, and allow it).</p>{/if}
+        <ul class="chips" aria-label="Watching you">
+          {#each watchedBy as m (m.id)}
+            <li><span class="chip"><Icon name="monitor" /> {m.name}</span></li>
+          {:else}
+            <li class="empty">Nobody is watching yet.</li>
           {/each}
         </ul>
-        <ul class="chips" aria-label="Frame rate">
-          {#each FPS as f (f)}
-            <li><button class="chip" aria-pressed={share.fps === f} disabled={share.on} onclick={() => setShare({ fps: f })}>{f} fps</button></li>
-          {/each}
-        </ul>
-        <button class="toggle" aria-pressed={share.include} disabled={share.on} onclick={() => setShare({ include: !share.include })}>Include computer sound</button>
-        {#if share.on}
-          <video class="share-video mine" autoplay muted playsinline aria-label="Your screen" {@attach (v) => { v.srcObject = myShare() ?? null; }}></video>
-          {#if share.include && !share.sound}<p class="empty">The browser gave no sound (pick a tab, or the whole screen, and allow it).</p>{/if}
-          <ul class="chips" aria-label="Watching you">
-            {#each watchedBy as m (m.id)}
-              <li><span class="chip"><Icon name="monitor" /> {m.name}</span></li>
-            {:else}
-              <li class="empty">Nobody is watching yet.</li>
-            {/each}
-          </ul>
-          <button class="stop" onclick={stopShare}><Icon name="monitor-off" /> Stop share</button>
-        {:else}
-          <button class="primary" onclick={startShare}><Icon name="monitor-up" /> Share screen</button>
-        {/if}
-      </section>
+        <div class="dialog-buttons"><button class="stop" onclick={stopShare}><Icon name="monitor-off" /> Stop share</button></div>
+      {:else}
+        <div class="dialog-buttons"><button class="secondary" onclick={onclose}>Cancel</button><button class="primary" onclick={startShare}>Go live</button></div>
+      {/if}
     {:else}
       <p class="empty">This browser can't share its screen.</p>
     {/if}

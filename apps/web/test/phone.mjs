@@ -186,6 +186,7 @@ async function page(phone, { port, browser, ctx } = chromes[0]) {
     source: `window.__oscn = 0; const O = OscillatorNode; window.OscillatorNode = class extends O { constructor(...a) { super(...a); __oscn++; } }; window.__refuse = 0; const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); navigator.mediaDevices.getUserMedia = (c) => (c?.video && __refuse > 0 && __refuse-- ? Promise.reject(new DOMException('Permission denied', 'NotAllowedError')) : gum(c)); window.__ctx = []; const AC = AudioContext; window.AudioContext = class extends AC { constructor(...a) { super(...a); __ctx.push(this); } }; window.__amber = false; new MutationObserver(() => { if (document.querySelector('.voice-bar.connecting')) __amber = true; }).observe(document, { subtree: true, attributes: true, childList: true });`
   });
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `const sp = RTCRtpSender.prototype.setParameters; RTCRtpSender.prototype.setParameters = async function (p) { if (this.__busy) throw new DOMException('a setParameters is pending', 'InvalidStateError'); this.__busy = true; try { const r = await sp.call(this, p); if (window.__slow) await new Promise((f) => setTimeout(f, __slow)); return r; } finally { this.__busy = false; } }; window.__pcs = []; window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); __pcs.push(this); } };` });
+  if (process.env.PF_CPU) await send('Emulation.setCPUThrottlingRate', { rate: +process.env.PF_CPU });
   if (phone === 'tablet') {
     await send('Emulation.setDeviceMetricsOverride', { width: 834, height: 1112, deviceScaleFactor: 1, mobile: true });
     await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
@@ -231,13 +232,17 @@ const join = (p, room, name) =>
     const [room, name, pw] = ['[placeholder="a room name"]', '[autocomplete=nickname]', '[type=password]'].map((s) => $('.join-card input' + s)); set(room, ${JSON.stringify(room)}); set(name, ${JSON.stringify(name)}); set(pw, 'pf-web-test-pw');
     $('.join-card button.primary').click()`);
 
-const click = (p, sel) => p.evaluate(`$(${JSON.stringify(sel)}).click()`);
-const clickText = (p, sel, text) => p.evaluate(`const el = $$(${JSON.stringify(sel)}).find((e) => e.textContent.includes(${JSON.stringify(text)})); if (!el) throw new Error('no ' + ${JSON.stringify(text)}); el.click()`);
-const fill = (p, sel, v) => p.evaluate(`const el = $(${JSON.stringify(sel)}); el.value = ${JSON.stringify(v)}; el.dispatchEvent(new Event('input', { bubbles: true }))`);
+// each waits for its element: a slow runner draws it a moment after what the test waited for
+const there = (find) => `let el; for (let i = 0; i < 80 && !(el = ${find}); i++) await new Promise((r) => setTimeout(r, 100));`;
+const click = (p, sel) => p.evaluate(`${there(`$(${JSON.stringify(sel)})`)} el.click()`);
+const clickText = (p, sel, text) => p.evaluate(`${there(`$$(${JSON.stringify(sel)}).find((e) => e.textContent.includes(${JSON.stringify(text)}))`)} if (!el) throw new Error('no ' + ${JSON.stringify(text)}); el.click()`);
+const fill = (p, sel, v) => p.evaluate(`${there(`$(${JSON.stringify(sel)})`)} el.value = ${JSON.stringify(v)}; el.dispatchEvent(new Event('input', { bubbles: true }))`);
 const { client } = createRequire(import.meta.url)('../../../server/test-client.js');
 // --- A take recorded in the browser (#868). No mic and no sound: the "mic" is the page's own output, delayed by 80 ms
 // inside its audio graph, so what the take must hold is known to the sample. (Through a MediaStream instead, Chrome
 // buffers each open a little differently: 0 to 9 ms of error that is the loopback's, not the app's.) ---
+// A size is measured once the entrance animations are over (a card still rising reads a hair under 44 px)
+const SETTLED = `await Promise.allSettled(document.getAnimations().filter((a) => a.playState === 'running' && a.effect.getComputedTiming().endTime !== Infinity).map((a) => a.finished));`;
 const LOOPBACK = `const connect = AudioNode.prototype.connect;
   AudioNode.prototype.connect = function (to, ...a) { if (this.context.__loop && to === this.context.destination) connect.call(this, this.context.__loop); return connect.call(this, to, ...a); };
   const on = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'onmessage');
@@ -912,7 +917,7 @@ async function songsAndNotes() {
   await r.close();
   // phones: the drawer and the pins, at 390 and 320 px, dark and light
   const ph = await page(true, chromes[2]);
-  const fits = () => ph.evaluate(`const small = [...$$('.song-tree button, .pin, .show-notes'), ...$$('dialog button')].filter((b) => { const q = b.getBoundingClientRect(); return q.width && (q.height < 44 || q.width < 44); }).map((b) => b.className + ' ' + Math.round(b.getBoundingClientRect().width) + 'x' + Math.round(b.getBoundingClientRect().height));
+  const fits = () => ph.evaluate(`${SETTLED}const small = [...$$('.song-tree button, .pin, .show-notes'), ...$$('dialog button')].filter((b) => { const q = b.getBoundingClientRect(); return q.width && (q.height < 44 || q.width < 44); }).map((b) => b.className + ' ' + Math.round(b.getBoundingClientRect().width) + 'x' + Math.round(b.getBoundingClientRect().height));
     const over = [...$$('.song-tree [role=treeitem]')].filter((e) => [...e.children].some((c) => c.getBoundingClientRect().right > e.getBoundingClientRect().right + 1)).length;
     return { small, over, wide: document.documentElement.scrollWidth - innerWidth }`);
   for (const [width, theme] of [[390, ''], [390, 'light'], [320, ''], [320, 'light']]) {
@@ -1148,7 +1153,7 @@ async function songWide() {
     await openSong(p);
     await p.until(`return $$('.track .region svg').length === 4`, 15000);
     const m = await read(p);
-    const small = await p.evaluate(`return $$('.song .bar button').map((b) => [b.getAttribute('aria-label') ?? b.textContent.trim(), b.getBoundingClientRect()]).filter(([, q]) => q.width < 43.5 || q.height < 43.5 || q.right > innerWidth).map(([n, q]) => n + ' ' + Math.round(q.width) + 'x' + Math.round(q.height))`);
+    const small = await p.evaluate(`${SETTLED}return $$('.song .bar button').map((b) => [b.getAttribute('aria-label') ?? b.textContent.trim(), b.getBoundingClientRect()]).filter(([, q]) => q.width < 43.5 || q.height < 43.5 || q.right > innerWidth).map(([n, q]) => n + ' ' + Math.round(q.width) + 'x' + Math.round(q.height))`);
     if (phone) check(`phone ${width} ${theme || 'dark'}: the name once, transport and display on one row, three rows at most, 44 px targets`, m.names === 1 && m.rows <= 3 && !small.length && m.wide <= 0 && (await p.evaluate(`const a = $('.transport .lcd').getBoundingClientRect(), b = $('.transport .primary').getBoundingClientRect(); return Math.abs(a.y + a.height / 2 - b.y - b.height / 2) < 8`)), JSON.stringify(m) + small);
     else check(`tablet ${width}×${height} ${theme || 'dark'}: two header rows at most, all 4 tracks, the panel under them`, m.names === 1 && m.rows <= 2 && !small.length && !m.scrolls && m.seen === 4 && m.side?.[2] === 'under' && m.wide <= 0, JSON.stringify(m) + small);
     await p.shot(`web-wide-${width}-4tracks-${theme || 'dark'}`);
@@ -1295,7 +1300,7 @@ async function roomLooks() {
     await ph.shot(`web-621-phone-top-${tag}`);
     await click(ph, '.menu-btn');
     await sleep(400);
-    check(`phone ${tag}: the drawer header has the name and picture, Settings still 44 px`, await ph.evaluate(`const b = $('.room-name button').getBoundingClientRect(); return $('.room-name .room-title').textContent === 'Friday crew' && !!$('.room-name .room-pic') && b.width >= 44 && b.height >= 44 && b.right <= $('.sidebar').getBoundingClientRect().right`), await ph.evaluate(`return $('.room-name').outerHTML.slice(0, 200)`));
+    check(`phone ${tag}: the drawer header has the name and picture, Settings still 44 px`, await ph.evaluate(`${SETTLED}const b = $('.room-name button').getBoundingClientRect(); return $('.room-name .room-title').textContent === 'Friday crew' && !!$('.room-name .room-pic') && b.width >= 44 && b.height >= 44 && b.right <= $('.sidebar').getBoundingClientRect().right`), await ph.evaluate(`return $('.room-name').outerHTML.slice(0, 200)`));
     await ph.shot(`web-621-phone-drawer-${tag}`);
     await ph.go(SITE);
     await ph.until(`return !!$('.join-card .rooms li')`, 15000);
@@ -1440,10 +1445,8 @@ async function accountAndDiscord(room) {
     await p.evaluate(`$('.voice-card .join-voice').click()`);
     await p.until(`return !!$('.mixer-btn')`, 15000);
     await p.evaluate(`$('.mixer-btn').click()`);
-    await p.until(`return !!$('.mixer .more')`);
-    await p.evaluate(`$('.mixer .more').click()`);
-    await p.until(`return !!$('.mixer [role=menuitem]')`);
-    await p.evaluate(`$$('.mixer [role=menuitem]').find((x) => x.textContent.trim() === 'Scenes').click()`);
+    await p.until(`return !!$('.mixer .scenes')`);
+    await p.evaluate(`$('.mixer .scenes').click()`); // a computer's Scenes is a button in the head
     await p.until(`return !!$('.mixer .chips')`);
   };
   const names = `$$('.mixer .chip.play').map((x) => x.textContent).join()`;
@@ -1500,6 +1503,7 @@ async function accountAndDiscord(room) {
   await e.key('Escape');
   await e.until(`return !$('.sheet')`);
   await click(e, '[aria-label="Settings"]');
+  await section(e, 'account');
   await e.until(`return !!$('[data-account]')`);
   check('Settings has an Account row saying who is signed in', await e.evaluate(`return $('[data-account]').textContent.includes('Signed in as ${user}')`));
   await click(e, '[data-account]');
@@ -1618,7 +1622,7 @@ async function accountAndDiscord(room) {
   );
   check('…nothing stored for them', await d.evaluate(`return !localStorage.account && !$('.tabs')`));
   await d.shot('web-not-listed');
-  const small2 = await d.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10) + ' ' + (r => Math.round(r.width) + 'x' + Math.round(r.height))(b.getBoundingClientRect()))`);
+  const small2 = await d.evaluate(`${SETTLED}return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10) + ' ' + (r => r.width.toFixed(3) + 'x' + r.height.toFixed(3))(b.getBoundingClientRect()))`);
   check('the sign-in card: every tap target 44 px or more', small2.length === 0, small2.join('; '));
   // a returning account on a device with another name: the account's settings win, the page reloads and joins the room
   await d.evaluate(`const [room, name] = ['[placeholder="a room name"]', '[autocomplete=nickname]'].map((s) => $('.join-card input' + s)); for (const [el, v] of [[room, ${JSON.stringify(nroom)}], [name, 'other']]) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); } localStorage.name = 'other';`);
@@ -1883,7 +1887,7 @@ async function inboxAcross() {
   await enter(ivy, 'depot', 'ivy');
   await click(ivy, '.room-icon.add');
   await enter(ivy, 'annex', 'ivy');
-  const say = (p, text) => p.evaluate(`const i = $('.composer textarea'); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  const say = (p, text) => p.evaluate(`${there(`$(".composer textarea")`)} const i = el; i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
   const lines = (p) => p.evaluate(`return $$('.inbox .msg .text').map((t) => t.textContent.trim()).join('|')`);
   const has = (p, words) => p.until(`return $$('.inbox .msg .text').some((t) => t.textContent.includes(${JSON.stringify(words)}))`, 20000);
   const badge = `$('.room-icon.dms .badge')?.textContent`;
@@ -2051,6 +2055,7 @@ async function inboxAcross() {
   };
   const account = async (p) => {
     await click(p, '[aria-label="Settings"]');
+    await section(p, 'account');
     await p.until(`return !!$('[data-account]')`);
     await click(p, '[data-account]');
   };
@@ -2186,8 +2191,8 @@ async function waysOut() {
 
   // kicked, with the camera on (a ban is the same way out to the page; the room won't ban an address the admin shares)
   await bob.evaluate(`$('.voice-bar .cam').click()`);
-  await bob.until(`return !!$('.sheet .card-buttons button.primary:not(:disabled)')`, 10000);
-  await bob.evaluate(`$('.sheet .card-buttons button.primary').click()`);
+  await bob.until(`return !!$('.sheet .dialog-buttons button.primary:not(:disabled)')`, 10000);
+  await bob.evaluate(`$('.sheet .dialog-buttons button.primary').click()`);
   await bob.until(`return ${live}.includes('video')`, 10000);
   const people = async () => {
     await ann.evaluate(`$('.top [aria-label="More"]').click()`);
@@ -2301,6 +2306,7 @@ async function sharedComputer() {
   await other.go(SITE);
   await other.until(`return !!$('.room-row') && !!$('.join-card [type=password]').value`, 15000);
   await click(p, '.me-row [aria-label="Settings"]');
+  await section(p, 'account');
   await p.until(`return !!$('[data-account]')`);
   await click(p, '[data-account]');
   await p.until(`return !!$$('.sheet .rows button').find((x) => x.textContent.trim() === 'Sign out')`);
@@ -2509,7 +2515,7 @@ try {
   await b.evaluate(`$('.top [aria-label="More"]').click()`);
   await b.until(`return !!$('.sheet')`);
   await b.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.trim().startsWith('Settings')).click()`);
-  await section(b, 'app');
+  await section(b, 'voice');
   check('Audio quality: Max, High and Data saver are a segment (no dropdown), Max pressed', await b.until(`const g = $('[aria-label="Audio quality"]'); return !!g && [...g.querySelectorAll('button')].map((x) => x.textContent).join() === 'Max,High,Data saver' && g.querySelector('[aria-pressed=true]').textContent === 'Max'`));
   check('Audio quality Max: speech goes out at 128 kbps', await b.until(`${bitrate} === 128000`), String(await b.evaluate(bitrate)));
   await b.evaluate(`$$('[aria-label="Audio quality"] button').find((x) => x.textContent === 'High').click()`);
@@ -2568,9 +2574,9 @@ try {
     return a.until(`return !!$('dialog.sheet[aria-label=Camera]')`);
   };
   await camDialog();
-  check('Camera: a dialog with a live preview, Front / Back as a segment, resolution as chips (720p pressed)', await a.until(`const d = $('dialog.sheet[aria-label=Camera]'); const v = d.querySelector('video'); const g = (sel) => [...d.querySelectorAll(sel + ' button')].map((x) => x.textContent + (x.ariaPressed === 'true' ? '*' : '')).join(); return !!v && v.videoWidth > 0 && g('[role=group][aria-label=Camera]') === 'Front*,Back' && g('[role=group][aria-label=Resolution]') === '360p,720p*,1080p'`, 15000), await a.evaluate(`return $('dialog.sheet[aria-label=Camera]')?.textContent ?? ''`));
-  await a.evaluate(`$$('dialog.sheet[aria-label=Camera] [aria-label=Resolution] button').find((x) => x.textContent === '360p').click()`);
-  check('Camera: a resolution chip opens the preview again at that size (kept per device)', await a.until(`const v = $('dialog.sheet[aria-label=Camera] video'); return localStorage.camRes === '360' && !!v && v.videoWidth === 640 && v.videoHeight === 360`, 15000), await a.evaluate(`const v = $('dialog.sheet[aria-label=Camera] video'); return v ? v.videoWidth + 'x' + v.videoHeight : 'none'`));
+  check('Camera: a dialog with a live preview, Front / Back as a segment, Quality a list (720p picked)', await a.until(`const d = $('dialog.sheet[aria-label=Camera]'); const v = d.querySelector('video'); const g = (sel) => [...d.querySelectorAll(sel + ' button')].map((x) => x.textContent + (x.ariaPressed === 'true' ? '*' : '')).join(); return !!v && v.videoWidth > 0 && g('[role=group][aria-label=Camera]') === 'Front*,Back' && [...d.querySelector('select[aria-label=Quality]').options].map((o) => o.text + (o.selected ? '*' : '')).join() === '360p,720p*,1080p'`, 15000), await a.evaluate(`return $('dialog.sheet[aria-label=Camera]')?.textContent ?? ''`));
+  await a.evaluate(`const s = $('dialog.sheet[aria-label=Camera] select[aria-label=Quality]'); s.value = '360'; s.dispatchEvent(new Event('change', { bubbles: true }))`);
+  check('Camera: a picked quality opens the preview again at that size (kept per device)', await a.until(`const v = $('dialog.sheet[aria-label=Camera] video'); return localStorage.camRes === '360' && !!v && v.videoWidth === 640 && v.videoHeight === 360`, 15000), await a.evaluate(`const v = $('dialog.sheet[aria-label=Camera] video'); return v ? v.videoWidth + 'x' + v.videoHeight : 'none'`));
   await a.tap('dialog.sheet[aria-label=Camera] .primary');
   check('Camera on: A shows its own preview, B receives the camera', (await a.until(`return !!$('.tile video.mine')`)) && (await b.until(`const v = $('.tile video:not(.mine)'); return !!v && v.videoWidth > 0`, 15000)));
   check('call grid: a camera fills its tile', await b.evaluate(`const v = $('.tile video:not(.mine)'), r = v.getBoundingClientRect(), t = v.closest('.tile').getBoundingClientRect(); return Math.abs(r.width - t.width) < 2 && Math.abs(r.height - t.height) < 2`));
@@ -2627,8 +2633,8 @@ try {
   check("Screen share: an iPhone can't send one (no Share screen), and says nobody is sharing", (await a.until(`return !!$('dialog.sheet[aria-label="Screen share"]')`)) && (await a.evaluate(`return !$('.share .primary') && $('.share .card .empty')?.textContent.includes('Nobody')`)));
   await a.key('Escape');
   await b.tap('.voice-bar .share-btn');
-  check('Screen share: resolution and frame rate are chips (1080p and 60 fps pressed), sound is a toggle', await b.until(`const p = (l) => $$('.share ul[aria-label="' + l + '"] [aria-pressed=true]').map((x) => x.textContent.trim()).join(); return p('Resolution') === '1080p' && p('Frame rate') === '60 fps' && $('.share .toggle').getAttribute('aria-pressed') === 'true'`));
-  await b.evaluate(`$$('.share .chip').find((x) => x.textContent.trim() === '720p').click(); $$('.share .chip').find((x) => x.textContent.trim() === '30 fps').click()`);
+  check('Screen share: resolution and frame rate are lists (1080p and 60 picked), sound is a checkbox', await b.until(`const p = (l) => $('.share select[aria-label="' + l + '"]')?.value; return p('Resolution') === '1080' && p('Frame rate') === '60' && $('.share input[type=checkbox]').checked`));
+  await b.evaluate(`for (const [l, v] of [['Resolution', '720'], ['Frame rate', '30']]) { const s = $('.share select[aria-label="' + l + '"]'); s.value = v; s.dispatchEvent(new Event('change', { bubbles: true })); }`);
   check('Screen share: the choices are kept', await b.until(`return localStorage.shareRes === '720' && localStorage.shareFps === '30'`));
   await b.tap('.share .primary');
   check('Screen share: B shares (its preview plays, the bar button is pressed, Stop share shows)', (await b.until(`const v = $('.share video.mine'); return !!v && v.videoWidth > 0 && !!$('.share .stop')`, 15000)) && (await b.evaluate(`return $('.voice-bar .share-btn').getAttribute('aria-pressed') === 'true'`)));
@@ -2889,7 +2895,7 @@ try {
   // the soundboard picker: a sound added to the board shows as a chip; a tap plays it (the core relays it; the player is muted)
   await a.tap('.voice-bar .board-btn');
   check('Soundboard: a sheet with Board and Add sounds, an empty board says so', await a.until(`return !!$('dialog.sheet[aria-label=Soundboard] .seg') && $('.board .empty')?.textContent.includes('No sounds')`));
-  check("Soundboard: the Friends' sounds switch is a toggle, on by default", await a.evaluate(`return $('.board .toggle').getAttribute('aria-pressed') === 'true'`));
+  check("Soundboard: today's foot, a volume fader for you (Friends' sounds is under Settings → Sounds)", await a.evaluate(`return $('.board .foot input[type=range]').value === '1'`));
   await a.evaluate(`$$('.board .seg button').find((x) => x.textContent === 'Add sounds').click()`);
   check('Soundboard: Add sounds has a search box', await a.until(`return !!$('.board input[type=search]')`));
   await a.key('Escape');
@@ -2934,7 +2940,7 @@ try {
   await a.tap('.top [aria-label="More"]');
   await a.until(`return !!$('.sheet')`);
   await a.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.trim().startsWith('Settings')).click()`);
-  await section(a, 'app');
+  await section(a, 'voice');
   await a.until(`return !!$('[aria-label="Microphone"] .chip:nth-child(2)')`);
   await a.evaluate(`$('[aria-label="Microphone"] .chip:nth-child(2)').click()`);
   check('picking a mic in a call swaps the sent track (replaceTrack) and the voice still flows', (await a.until(`${senderId} !== ${JSON.stringify(wasTrack)}`)) && (await flow(b)).recv > 50 && (await flow(a)).sent > 50);
@@ -2977,7 +2983,7 @@ try {
     await camDialog();
     if (then === 'refused') await a.evaluate(`window.__refuse = 1`);
     await holdMedia(a, 'getUserMedia', then === 'refused' ? 1 : 0);
-    await a.evaluate(`$('${dialog} [aria-label=Resolution] button').click()`);
+    await a.evaluate(`const s = $('${dialog} select[aria-label=Quality]'); s.value = '360'; s.dispatchEvent(new Event('change', { bubbles: true }))`);
     await opening(a);
     if (then === 'rejoin') {
       await a.key('Escape');
@@ -2998,7 +3004,7 @@ try {
     await a.tap('.top [aria-label="More"]');
     await a.until(`return !!$('.sheet')`);
     await a.evaluate(`$$('.sheet .rows button').find((x) => x.textContent.trim().startsWith('Settings')).click()`);
-    await section(a, 'app');
+    await section(a, 'voice');
     await a.until(`return !!$('[aria-label="Microphone"] .chip:nth-child(2)')`);
   };
   const pickMic = (n) => a.evaluate(`$('[aria-label="Microphone"] .chip:nth-child(${n})').click()`);
@@ -3407,7 +3413,7 @@ try {
     await sleep(600);
     await t.touch('touchEnd', x, y);
     await sleep(400);
-    check('tablet: a long press on a message opens its actions, 44 px rows', await t.evaluate(`const r = $$('dialog .rows button'); return r.length >= 3 && r.every((b) => b.getBoundingClientRect().height >= 44)`), await t.evaluate(`return $('dialog')?.textContent ?? 'no sheet'`));
+    check('tablet: a long press on a message opens its actions, 44 px rows', await t.evaluate(`${SETTLED}const r = $$('dialog .rows button'); return r.length >= 3 && r.every((b) => b.getBoundingClientRect().height >= 44)`), await t.evaluate(`return $('dialog')?.textContent ?? 'no sheet'`));
     await t.key('Escape');
     await t.until(`return !$('dialog[open]')`);
     await t.evaluate(`$$('.tools-toggle').at(-1).focus({ focusVisible: true })`);
@@ -3422,7 +3428,7 @@ try {
     const sideTab = (name) => clickText(t, '.side-tabs button', name);
     await t.shot('web-tablet-song');
     check('tablet: an open song takes the main column (no sheet, no member list), wider than a sheet', await t.evaluate(`return !$('dialog[open]') && !$('.members') && !!$('.sidebar') && $('.main .song').getBoundingClientRect().width > 450 && $('.main .song').getBoundingClientRect().right <= innerWidth && !$('.top .title') && $('.main .song h2').textContent === 'Fixture'`), await t.evaluate(`return String($('.main .song')?.getBoundingClientRect().width)`));
-    const small = `const seen = $$('.main .song :is(button, input, textarea, select, [role=slider], a[href])').filter((e) => e.getClientRects().length && !e.matches('.tools-toggle:not(:focus-visible)')); // hidden under a finger, as the channel's
+    const small = `${SETTLED}const seen = $$('.main .song :is(button, input, textarea, select, [role=slider], a[href])').filter((e) => e.getClientRects().length && !e.matches('.tools-toggle:not(:focus-visible)')); // hidden under a finger, as the channel's
       return seen.map((e) => { const r = e.getBoundingClientRect(), f = parseFloat(getComputedStyle(e).fontSize), field = e.matches('input, textarea, select');
         return r.width < 43.5 || r.height < 43.5 || (field && f < 16) ? (e.getAttribute('aria-label') ?? e.textContent.trim().slice(0, 20)) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + (field ? ' ' + f + 'px' : '') : ''; }).filter(Boolean)`;
     const read = await t.evaluate(small);
@@ -3684,9 +3690,9 @@ try {
   check('Light theme: the page repaints and the choice is kept (localStorage.theme)', await a.until(`return localStorage.theme === 'light' && document.documentElement.dataset.scheme === 'light' && getComputedStyle(document.body).backgroundColor === 'rgb(255, 255, 255)'`));
   await a.evaluate(`$('[aria-label="Accent Green"]').click()`);
   check('an accent swatch recolours buttons and is kept', await a.until(`return localStorage.accent === '#22c55e' && /^#[0-9a-f]{6}$/.test(document.documentElement.style.getPropertyValue('--accent'))`));
-  await a.evaluate(`$$('.theme-chip').find((c) => c.textContent.includes('Dark')).click(); $$('.chip').find((c) => c.textContent === "Theme's own").click()`);
+  await a.evaluate(`$$('.theme-chip').find((c) => c.textContent.includes('Dark')).click(); $('[aria-label="Accent Theme default"]').click()`);
   check('Dark again and the theme\'s own accent: the stylesheet\'s colours are back', await a.until(`return localStorage.theme === 'dark' && !localStorage.accent && document.documentElement.style.getPropertyValue('--accent') === ''`));
-  await section(a, 'account');
+  await section(a, 'profile');
   await a.evaluate(`const i = $('[aria-label="About me"]'); i.value = 'plays bass'; i.dispatchEvent(new Event('input', { bubbles: true })); i.form.requestSubmit()`);
   await a.evaluate(`$('[aria-label="Name colour green"]').click()`);
   await a.evaluate(`$$('[aria-label="Name font"] .chip').find((x) => x.textContent === 'Mono').click()`);
@@ -3700,7 +3706,7 @@ try {
   check("a friend's card for you shows About me", await b.until(`return /plays bass/.test($('.person-card .about')?.textContent ?? '')`));
   await b.evaluate(`$('.person-card [aria-label="Close"]').click()`);
   // the audio pickers
-  await section(a, 'app');
+  await section(a, 'voice');
   check('Audio: Default is pressed; the microphones are chips', await a.until(`const g = $('[aria-label="Microphone"]'); return !!g && g.querySelector('.chip[aria-pressed="true"]').textContent === 'Default'`));
   const mics = await a.evaluate(`return $$('[aria-label="Microphone"] .chip').length`);
   if (mics > 1) {
@@ -3710,7 +3716,7 @@ try {
   const sinks = await a.evaluate(`return 'setSinkId' in HTMLMediaElement.prototype`);
   check('speakers can be picked where setSinkId exists', !sinks || (await a.evaluate(`return !!$('[aria-label="Speakers"]')`)));
   // Do Not Disturb: the core holds back the notification
-  await section(a, 'account');
+  await section(a, 'profile');
   await a.evaluate(`$$('.pres button').find((x) => x.textContent === 'Do Not Disturb').click()`);
   check('Do Not Disturb is kept and friends see it (people list)', await a.until(`return localStorage.presence === 'dnd'`));
   await a.key('Escape');
@@ -3981,7 +3987,7 @@ try {
   await typeIn(b, 'hi @');
   check('mentions: @ lists everyone and the room\'s people; a pick writes @name', (await b.until(`return $$('#suggest li').length >= 2`)) && (await b.evaluate(`$$('#suggest button').find((x) => /everyone/.test(x.textContent)).click(); return true`)) && (await b.until(`return $('.composer textarea').value === 'hi @everyone '`)));
   await b.evaluate(`const i = $('.composer textarea'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer [aria-label="Emoji"]').click()`);
-  await b.until(`return !!$('.emoji-grid button')`);
+  await b.until(`return $$('.sheet .emoji-group').length > 3`); // the first group draws first, the rest a frame later
   check('emoji picker: one list with group headings, a search and ×; a pick inserts the emoji', (await b.evaluate(`return $$('.sheet .emoji-group').length > 3 && !!$('[aria-label="Close emoji"]')`)) && (await b.evaluate(`$('.emoji-grid button').click(); return true`)) && (await b.until(`return !$('.sheet') && $('.composer textarea').value.length > 0 && !/^[\\x00-\\x7f]/.test($('.composer textarea').value)`)));
   await b.evaluate(`const i = $('.composer textarea'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); const dt = new DataTransfer(); dt.setData('text/html', '<p>one <b>two</b></p><script>evil()</script><p>three</p>');
     i.focus(); i.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))`);
@@ -4212,9 +4218,18 @@ try {
   await a.evaluate(`$$('.tabs .tab')[3].click()`);
   await a.until(`return !!$('.person')`);
   await holdOn(`$$('.person').find((x) => !x.querySelector('.you-tag'))`);
-  check('phone: a long press on a person opens their menu (Profile, Message), 44 px rows', await a.evaluate(`const t = $$('.sheet .rows button').map((x) => x.textContent); return t[0] === 'Profile' && t[1] === 'Message' && ${rowsTall}`), await a.evaluate(`return $('.sheet')?.textContent ?? ''`));
+  check('phone: a long press on a person opens their menu (Profile, Message), 44 px rows', await a.evaluate(`${SETTLED}const t = $$('.sheet .rows button').map((x) => x.textContent); return t[0] === 'Profile' && t[1] === 'Message' && ${rowsTall}`), await a.evaluate(`return $('.sheet')?.textContent ?? ''`));
   await a.key('Escape');
   await a.until(`return !$('.sheet')`);
+  // the card's ⋯ (today's): Mention closes the menu and the card at once, which once went back two history entries, off the app
+  const here = await a.evaluate(`window.__stay = 1; return $$('.people .person').find((p) => !p.querySelector('.you-tag'))?.querySelector('.who').textContent`);
+  await a.evaluate(`$$('.people .person').find((p) => !p.querySelector('.you-tag')).click()`);
+  await a.until(`return !!$('.person-card .more')`);
+  await a.evaluate(`$('.person-card .more').click()`);
+  check("phone: a card's ⋯ has Mention and Copy name", await a.until(`const t = $$('.sheet .rows button').map((x) => x.textContent); return t.includes('Mention') && t.includes('Copy name')`));
+  await clickText(a, '.sheet .rows button', 'Mention');
+  check('Mention: @name in the message box, both sheets gone, still on the page', (await a.until(`return !$('.sheet') && $('.composer textarea')?.value === '@${here} '`)) && (await sleep(500), await a.evaluate(`return window.__stay === 1`)), await a.evaluate(`return [location.href, $('.composer textarea')?.value]`));
+  await a.evaluate(`const i = $('.composer textarea'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); i.blur()`);
   await a.evaluate(`$$('.tabs .tab')[0].click()`);
   await a.tap('.menu-btn');
   await a.until(`return !!$('.drawer.open')`);
@@ -4222,7 +4237,7 @@ try {
   await a.until(`return !$('.drawer.open')`);
 
   // finger-sized controls
-  const small = await a.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && !b.matches('.tools-toggle:not(:focus-visible)') && getComputedStyle(b).visibility !== 'hidden' && !b.closest('[inert]') && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10))`);
+  const small = await a.evaluate(`${SETTLED}return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && !b.matches('.tools-toggle:not(:focus-visible)') && getComputedStyle(b).visibility !== 'hidden' && !b.closest('[inert]') && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10))`);
   check('phone targets (#633): every tap target 44 px or more', small.length === 0, small.join('; '));
   const tiny = await a.evaluate(`return [...new Set($$('body *').filter((e) => e.childNodes.length && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()) && parseFloat(getComputedStyle(e).fontSize) < 12).map((e) => e.tagName + '.' + e.className + ' ' + e.textContent.trim().slice(0, 16) + ' ' + getComputedStyle(e).fontSize))]`);
   check('the smallest text is 12 px', tiny.length === 0, tiny.join('; '));
@@ -4296,7 +4311,7 @@ try {
     await sleep(600);
     await look(`${size}-call`, ins);
     check(`${size}: only the call looks picked in the sidebar, and your row ends where the call bar does`, await a.until(`const p = $$('.sidebar .chan.here'); const r = $('.me-row')?.getBoundingClientRect(), v = $('.voice-bar:not(.side)')?.getBoundingClientRect(); return !!r && !!v && p.length === 1 && p[0].matches('.voice-chan') && Math.abs(r.bottom - v.bottom) <= 1 && Math.abs(r.top - v.top) <= 1`, 8000), await a.evaluate(`return JSON.stringify([$$('.sidebar .chan.here').map((x) => x.textContent), $('.me-row')?.getBoundingClientRect(), $('.voice-bar:not(.side)')?.getBoundingClientRect(), !!$('.call')])`));
-    check(`${size}: every button is 44 px or more`, (await a.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && !b.closest('[inert]') && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10)).join('; ')`)) === '', await a.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10)).join('; ')`));
+    check(`${size}: every button is 44 px or more`, (await a.evaluate(`${SETTLED}return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && !b.closest('[inert]') && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10)).join('; ')`)) === '', await a.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10)).join('; ')`));
     await press('.sidebar .chan');
     await sleep(400);
   }

@@ -192,7 +192,6 @@ impl Shell {
                 );
                 if let Some(c) = self.confirm.as_mut() {
                     c.no = "Keep them here";
-                    c.calm = true;
                 }
             }
             AccountEvent::AskRemoveSecrets {
@@ -310,7 +309,7 @@ impl Shell {
         };
         self.ask_or(text, "I saved it", |_, _| {}, Some(Box::new(closed)), cx);
         if let Some(c) = self.confirm.as_mut() {
-            (c.no, c.calm) = ("Close", true);
+            c.no = "Close";
         }
     }
 

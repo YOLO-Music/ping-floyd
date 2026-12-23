@@ -39,8 +39,8 @@
     <button onclick={() => act((m) => navigator.clipboard?.writeText(m.text))}><Icon name="copy" />Copy text</button>
     {#if there}
       {#if !song}<button onclick={() => act((m) => navigator.clipboard?.writeText(`pf:${channel}/${m.id}`))}><Icon name="link" />Copy link</button>{/if}
-      <button onclick={() => act(unread)}><Icon name="message-square" />Mark unread</button>
-      {#if other}<button onclick={() => message(other)}><Icon name="message-square" />Message {other.name}</button>{/if}
+      <button onclick={() => act(unread)}><Icon name="mail" />Mark unread</button>
+      {#if other}<button onclick={() => message(other)}><Icon name="message-circle" />Message {other.name}</button>{/if}
       {#if onpin}<button onclick={() => act(onpin)}><Icon name="pin" />{m.pinned ? 'Unpin' : 'Pin'}</button>{/if}
       {#if onsave}<button onclick={() => act(onsave)}><Icon name="bookmark" />{saved ? 'Remove from Saved' : 'Save for later'}</button>{/if}
       {#if onedit}<button onclick={() => act(onedit)}><Icon name="pencil" />Edit</button>{/if}

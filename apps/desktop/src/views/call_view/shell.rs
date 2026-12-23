@@ -65,7 +65,7 @@ impl Shell {
         }
         match a {
             // our own channel again: only show the call
-            CallAction::JoinVoice(c) if mine.as_ref() == Some(c) => {}
+            CallAction::JoinVoice(c) if mine.as_ref() == Some(c) => self.phone.show_call(),
             // shortcut: opened by keyboard it sits at the pointer, not by the focused tile; anchor it to the element then
             CallAction::OpenEars(id) => {
                 self.voice_ui.ears_open = Some((id.clone(), at));
@@ -86,7 +86,7 @@ impl Shell {
             // shortcut: opened by keyboard it sits at the pointer too; anchor it to the row then
             CallAction::ChannelMenu(name) => self.voice_menu(name, at, window, cx),
             CallAction::PersonMenu(id) => {
-                self.person_menu(id, at, window, cx);
+                self.person_menu(id, true, at, window, cx);
                 if let (Some(l), Some(m)) = (
                     self.voice_ui.feed.links.get(self.voice_people().call_id(id)),
                     &self.menu,
@@ -215,11 +215,8 @@ impl Shell {
             notes.push(vm.devices_text.unwrap_or_else(|| "No output device".into()).into());
         }
         notes.extend(vm.output_problem.map(Into::into));
-        // above the dock: the click was inside a button, so clear its height too
-        let at = gpui::point(at.x, at.y - window.rem_size() * 1.75);
         self.open_menu("Output device", at, items, window, cx);
         if let Some(m) = &mut self.menu {
-            m.above = true;
             m.menu.update(cx, |m, _| m.notes = notes);
         }
     }
@@ -230,20 +227,31 @@ impl Shell {
             return;
         };
         let on = Self::on_action(cx);
-        let items = channel_menu(c, self.am_admin(), list.len())
-            .into_iter()
-            .map(|r| {
-                let (on, action) = (on.clone(), r.action);
-                let item = MenuItem::new(r.label, move |w, cx| on(action.clone(), w, cx));
-                if r.danger { item.danger() } else { item }
-            })
-            .collect();
+        let mut items = Vec::new();
+        let mut admin = false;
+        for r in channel_menu(c, self.am_admin(), list.len()) {
+            let icon = match r.action {
+                CallAction::LeaveVoice => "phone-off",
+                CallAction::CopyLink(_) => "link",
+                CallAction::RenameVoice(_) => "pencil",
+                CallAction::DeleteVoice(_) => "trash-2",
+                _ => "volume-2",
+            };
+            // the admin's rows come after a line
+            if !admin && matches!(r.action, CallAction::RenameVoice(_) | CallAction::DeleteVoice(_)) {
+                admin = true;
+                items.push(MenuItem::separator());
+            }
+            let (on, action) = (on.clone(), r.action);
+            let item = MenuItem::new(r.label, move |w, cx| on(action.clone(), w, cx)).icon(icon);
+            items.push(if r.danger { item.danger() } else { item });
+        }
         self.open_menu(format!("{name} voice channel"), at, items, window, cx);
     }
 
     /// Admins: Delete asks first (as today), since it takes everyone in it out of voice.
     pub(super) fn ask_delete_voice(&mut self, name: String, cx: &mut Context<Self>) {
-        let text = format!("Delete {name}? Its people leave voice.");
+        let text = format!("Delete the voice channel {name}?");
         let then = move |s: &mut Self, _: &mut Context<Self>| {
             if let Some(c) = CallAction::DeleteVoice(name).command() {
                 s.send_command(c);
@@ -415,7 +423,7 @@ impl Shell {
         let list = crate::views::call_model::voice_list(&self.room.voice_channels, &self.people, self.view_feed());
         let can_add = can_add_voice(self.am_admin(), list.len());
         let renaming = (list.iter()).find_map(|c| Some((c.name.clone(), self.renaming(true, &c.name)?.element())));
-        voice_list(&list, can_add, self.call_shown(), &on, renaming)
+        voice_list(&list, can_add, self.call_shown(), &on, renaming, &self.live_rows())
     }
 
     /// The quick popover and the ring dialog: of the window, whichever layout draws the list.

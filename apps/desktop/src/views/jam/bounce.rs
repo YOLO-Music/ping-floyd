@@ -194,6 +194,20 @@ impl JamView {
         self.mix.racks.get(stem).is_some_and(|r| r.turns > made)
     }
 
+    /// Whether "Bounce now" would do something for region `c`: a MIDI one not bounced as it now stands, which this
+    /// app can play, and not on its way.
+    pub(super) fn offers_bounce(&self, c: &super::model::Clip) -> bool {
+        let Some(job) = self.src.as_ref().filter(|_| c.midi).and_then(|s| bounce_job(s, &c.id)) else {
+            return false;
+        };
+        let plugin = self.instrument(&job.track);
+        let done = c.raw.get("blob").is_some_and(|v| !v.is_null()) && c.raw.get("stale") != Some(&Value::Bool(true));
+        let changed = matches!(plugin, Some((_, Here::Plays(k))) if self.sound_changed(&c.id, k));
+        plugin.is_none_or(|p| matches!(p.1, Here::Plays(_)))
+            && !self.bounces.running.contains(&c.id)
+            && (!done || changed || self.bounces.late.contains(&c.id) || self.bounces.failed.contains(&c.id))
+    }
+
     /// A MIDI region's bounce on the region bar: its state (not bounced, out of date, someone else's app to do it,
     /// bouncing, failed) and Bounce now, or Retry after a failure.
     pub(super) fn bounce_state(&self, c: &super::model::Clip, cx: &mut Context<Self>) -> Option<gpui::Div> {

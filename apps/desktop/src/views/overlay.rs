@@ -50,6 +50,7 @@ impl Shell {
             this.update(cx, |s, cx| s.close_menu(w, cx)).ok();
         };
         let label = label.into();
+        let (at, above) = crate::widgets::menu_place(at, items.len(), window, cx);
         let menu = cx.new(|cx| Menu::new(label, items, close, cx));
         if std::mem::take(&mut self.menu_by_key) {
             menu.update(cx, |m, _| m.light_first());
@@ -63,7 +64,7 @@ impl Shell {
         self.left_menu.clear();
         self.menu = Some(OpenMenu {
             at,
-            above: false,
+            above,
             menu,
             leaving,
             back,
@@ -114,6 +115,37 @@ impl Shell {
         cx.notify();
     }
 
+    /// Tab and Shift+Tab; inside a dialog they go round in it (today's modal `<dialog>`).
+    pub(super) fn tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // the emoji dialog lies over the status one, so it comes first
+        let emoji = self.people_ui.emoji_open.then(|| self.people_ui.emoji_focus.clone());
+        let inside = (emoji.into_iter())
+            .chain(self.modal.as_ref().map(|m| m.focus.clone()))
+            .find(|f| f.contains_focused(window, cx));
+        crate::widgets::a11y::tab(back, window, cx);
+        let Some(dialog) = inside.filter(|f| !f.contains_focused(window, cx)) else {
+            return;
+        };
+        window.focus(&dialog, cx);
+        crate::widgets::a11y::tab(false, window, cx);
+        if back {
+            // the dialog's last control: forward until the next step leaves it
+            let mut last = window.focused(cx);
+            for _ in 0..500 {
+                window.focus_next(cx);
+                let now = window.focused(cx);
+                if !dialog.contains_focused(window, cx) {
+                    break;
+                }
+                last = now;
+            }
+            if let Some(f) = last {
+                window.focus(&f, cx);
+                window.dispatch_action(Box::new(crate::widgets::a11y::Reveal), cx);
+            }
+        }
+    }
+
     /// For a body whose focused control just went away: Escape still reaches the dialog.
     pub(super) fn focus_modal(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(d) = &self.modal {
@@ -127,13 +159,14 @@ impl Shell {
         let dialog = (self.modal.clone().map(|d| (d, false)))
             .or_else(|| self.left_modal.get(cx).map(|(d, _)| (d.clone(), true)));
         if let Some((d, closing)) = dialog {
-            (self.modal_typed, self.modal_wide) = (false, None); // the body says
+            (self.modal_typed, self.modal_light, self.modal_wide, self.modal_sub) = (false, false, None, None); // the body says
             let inner = (d.body)(self, window, cx);
-            let outside = !self.modal_typed;
+            // today's `closedby="any"` dialogs alone close on a click outside, and none that would lose something typed
+            let outside = self.modal_light && !self.modal_typed;
             let close = cx.listener(|s, (): &(), w, cx| s.close_modal(w, cx));
             let width = self.modal_wide.unwrap_or(440.);
             out.push(modal(
-                d.title,
+                (d.title, self.modal_sub),
                 inner,
                 &d.focus,
                 width,
@@ -241,5 +274,79 @@ mod tests {
             }
             assert_eq!(*picked.borrow(), ["Beta"], "rest {rest}");
         }
+    }
+
+    /// today's modal dialog keeps Tab inside itself, both ways
+    #[gpui::test]
+    fn tab_goes_round_inside_a_dialog(cx: &mut gpui::TestAppContext) {
+        let h = shell("tab-trap", false, cx);
+        cx.run_until_parked();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        h.window.update(&mut v, crate::views::Shell::open_board).unwrap();
+        v.run_until_parked();
+        for back in [false, true] {
+            for n in 0..20 {
+                h.window.update(&mut v, |s, w, cx| s.tab(back, w, cx)).unwrap();
+                v.run_until_parked();
+                let inside = h
+                    .window
+                    .update(&mut v, |s, w, cx| {
+                        s.modal.as_ref().unwrap().focus.contains_focused(w, cx)
+                    })
+                    .unwrap();
+                assert!(inside, "back {back}, step {n}");
+            }
+        }
+    }
+
+    /// Today's menu keys: the arrows skip lines and headings, → flies a submenu out, ← and Escape leave it, and a
+    /// hover opens it after its wait.
+    #[gpui::test]
+    fn a_submenu_flies_out_by_keys_and_by_hover(cx: &mut gpui::TestAppContext) {
+        let h = shell("flyout-menu", false, cx);
+        cx.run_until_parked();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        let picked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let open = |v: &mut gpui::VisualTestContext| {
+            h.window
+                .update(v, |s, w, cx| {
+                    let item = |name: &'static str| {
+                        let picked = picked.clone();
+                        MenuItem::new(name, move |_, _| picked.borrow_mut().push(name))
+                    };
+                    let items = vec![
+                        item("Alpha"),
+                        MenuItem::separator(),
+                        MenuItem::heading("Group"),
+                        MenuItem::sub("More", vec![item("Gamma"), item("Delta")]),
+                    ];
+                    s.open_menu("M", gpui::point(px(200.), px(200.)), items, w, cx);
+                })
+                .unwrap();
+            v.run_until_parked();
+        };
+        open(&mut v);
+        v.simulate_keystrokes("down down right");
+        assert!(v.debug_bounds("menu-row-Gamma").is_some(), "flown out");
+        assert!(v.debug_bounds("menu-row-Alpha").is_some(), "beside, not instead");
+        v.simulate_keystrokes("left");
+        v.run_until_parked();
+        assert!(v.debug_bounds("menu-row-Gamma").is_none());
+        v.simulate_keystrokes("right escape");
+        v.run_until_parked();
+        assert!(v.debug_bounds("menu-row-Gamma").is_none() && v.debug_bounds("menu-row-Alpha").is_some());
+        v.simulate_keystrokes("right down enter");
+        assert_eq!(*picked.borrow(), ["Delta"]);
+        v.executor().advance_clock(T_OUT);
+        v.run_until_parked();
+        open(&mut v);
+        let at = v.debug_bounds("menu-row-More").unwrap().center();
+        v.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        v.executor().advance_clock(std::time::Duration::from_millis(200));
+        v.run_until_parked();
+        let inside = v.debug_bounds("menu-row-Gamma").expect("hover opened it").center();
+        // a press in the flyout is not a press outside the menu
+        v.simulate_click(inside, gpui::Modifiers::none());
+        assert_eq!(*picked.borrow(), ["Delta", "Gamma"]);
     }
 }
