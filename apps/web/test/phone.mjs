@@ -2191,8 +2191,8 @@ async function waysOut() {
 
   // kicked, with the camera on (a ban is the same way out to the page; the room won't ban an address the admin shares)
   await bob.evaluate(`$('.voice-bar .cam').click()`);
-  await bob.until(`return !!$('.sheet .card-buttons button.primary:not(:disabled)')`, 10000);
-  await bob.evaluate(`$('.sheet .card-buttons button.primary').click()`);
+  await bob.until(`return !!$('.sheet .dialog-buttons button.primary:not(:disabled)')`, 10000);
+  await bob.evaluate(`$('.sheet .dialog-buttons button.primary').click()`);
   await bob.until(`return ${live}.includes('video')`, 10000);
   const people = async () => {
     await ann.evaluate(`$('.top [aria-label="More"]').click()`);

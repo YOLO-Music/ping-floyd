@@ -112,6 +112,7 @@
   /* phones and touch screens: finger-sized rows and arrow */
   @media (max-width: 700px), (pointer: coarse) {
     .fold { width: 44px; min-height: 44px; }
+    .jam-count { font-size: 12px; } /* the phone floor */
     .chan { min-height: var(--tap); }
     .sub { padding-left: 48px; }
   }
