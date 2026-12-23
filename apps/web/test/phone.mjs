@@ -232,9 +232,11 @@ const join = (p, room, name) =>
     const [room, name, pw] = ['[placeholder="a room name"]', '[autocomplete=nickname]', '[type=password]'].map((s) => $('.join-card input' + s)); set(room, ${JSON.stringify(room)}); set(name, ${JSON.stringify(name)}); set(pw, 'pf-web-test-pw');
     $('.join-card button.primary').click()`);
 
-const click = (p, sel) => p.evaluate(`$(${JSON.stringify(sel)}).click()`);
-const clickText = (p, sel, text) => p.evaluate(`const el = $$(${JSON.stringify(sel)}).find((e) => e.textContent.includes(${JSON.stringify(text)})); if (!el) throw new Error('no ' + ${JSON.stringify(text)}); el.click()`);
-const fill = (p, sel, v) => p.evaluate(`const el = $(${JSON.stringify(sel)}); el.value = ${JSON.stringify(v)}; el.dispatchEvent(new Event('input', { bubbles: true }))`);
+// each waits for its element: a slow runner draws it a moment after what the test waited for
+const there = (find) => `let el; for (let i = 0; i < 80 && !(el = ${find}); i++) await new Promise((r) => setTimeout(r, 100));`;
+const click = (p, sel) => p.evaluate(`${there(`$(${JSON.stringify(sel)})`)} el.click()`);
+const clickText = (p, sel, text) => p.evaluate(`${there(`$$(${JSON.stringify(sel)}).find((e) => e.textContent.includes(${JSON.stringify(text)}))`)} if (!el) throw new Error('no ' + ${JSON.stringify(text)}); el.click()`);
+const fill = (p, sel, v) => p.evaluate(`${there(`$(${JSON.stringify(sel)})`)} el.value = ${JSON.stringify(v)}; el.dispatchEvent(new Event('input', { bubbles: true }))`);
 const { client } = createRequire(import.meta.url)('../../../server/test-client.js');
 // --- A take recorded in the browser (#868). No mic and no sound: the "mic" is the page's own output, delayed by 80 ms
 // inside its audio graph, so what the take must hold is known to the sample. (Through a MediaStream instead, Chrome
