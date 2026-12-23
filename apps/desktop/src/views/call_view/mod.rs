@@ -494,9 +494,14 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
     // the grid's own width, so the tiles wrap after `cols` of them
     let grid_w = cols as f32 * w + (cols - 1) as f32 * GAP;
     // a short last row starts at the left, as today's grid
-    let mut grid = div().w(px(grid_w)).flex().flex_wrap().gap_2();
+    // `px`, not `gap_2`: the fit counts GAP, and a zoomed rem gap wrapped every row early (one tile under another)
+    let mut grid = div().w(px(grid_w)).flex().flex_wrap().gap(px(GAP));
     for (t, leaving) in &tiles {
-        grid = grid.child(glide(("glide", t.id.0), tile(t, w, &mut x, on, *leaving)));
+        grid = grid.child(glide(
+            ("glide", t.id.0),
+            (width, height),
+            tile(t, w, &mut x, on, *leaving),
+        ));
     }
     let m = measured.clone();
     // a resize re-fits the tiles on the next frame (today's ResizeObserver)

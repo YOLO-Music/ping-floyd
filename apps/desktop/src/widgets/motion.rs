@@ -709,10 +709,11 @@ impl Element for Tweened {
 }
 
 /// Draws `child` gliding from where it was laid out last to where it is now (a call tile taking its new place). A first
-/// appearance, a scroll or a window resize jumps.
-pub fn glide(id: impl Into<ElementId>, child: impl IntoElement) -> Glide {
+/// appearance, a scroll or a change of `space` (the room it is laid out in) jumps.
+pub fn glide(id: impl Into<ElementId>, space: (f32, f32), child: impl IntoElement) -> Glide {
     Glide {
         id: id.into(),
+        space,
         child: child.into_any_element(),
     }
 }
@@ -720,13 +721,14 @@ pub fn glide(id: impl Into<ElementId>, child: impl IntoElement) -> Glide {
 /// See [`glide`].
 pub struct Glide {
     id: ElementId,
+    space: (f32, f32),
     child: AnyElement,
 }
 
-/// Where an element was laid out, in which window size, and the way there on each axis.
+/// Where an element was laid out, in how much room, and the way there on each axis.
 #[derive(Debug, Clone, Copy)]
 struct Place {
-    window: (f32, f32),
+    space: (f32, f32),
     x: Tween,
     y: Tween,
 }
@@ -735,13 +737,13 @@ impl Place {
     /// Takes this frame's layout position: how far from it to draw, and whether it has arrived.
     fn step(
         old: Option<Self>,
-        window: (f32, f32),
+        space: (f32, f32),
         to: (f32, f32),
         now: Instant,
         dur: Duration,
     ) -> (Self, (f32, f32), bool) {
-        let mut p = old.filter(|p| p.window == window).unwrap_or_else(|| Self {
-            window,
+        let mut p = old.filter(|p| p.space == space).unwrap_or_else(|| Self {
+            space,
             x: Tween::at(to.0, now),
             y: Tween::at(to.1, now),
         });
@@ -787,11 +789,10 @@ impl Element for Glide {
         let dur = if cx.reduce_motion() { Duration::ZERO } else { T_2 };
         // without the scroll offset, so scrolling doesn't count as a move
         let at = bounds.origin - window.element_offset();
-        let size = window.viewport_size();
+        let space = self.space;
         let off = id.map_or((0., 0.), |id| {
             let (off, done) = window.with_element_state(id, |old: Option<Place>, _| {
-                let size = (f32::from(size.width), f32::from(size.height));
-                let (place, off, done) = Place::step(old, size, (f32::from(at.x), f32::from(at.y)), now, dur);
+                let (place, off, done) = Place::step(old, space, (f32::from(at.x), f32::from(at.y)), now, dur);
                 ((off, done), place)
             });
             if !done {
@@ -865,7 +866,7 @@ mod tests {
         let (p, off, done) = Place::step(Some(p), (800., 600.), (110., 20.), now + T_2, T_2);
         assert!(off == (0., 0.) && done);
         let (_, off, done) = Place::step(Some(p), (900., 600.), (300., 20.), now + T_2, T_2);
-        assert!(off == (0., 0.) && done, "a window resize jumps");
+        assert!(off == (0., 0.) && done, "a resized area jumps");
     }
 
     #[test]
