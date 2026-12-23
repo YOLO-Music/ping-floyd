@@ -25,7 +25,7 @@
 
 <div class="ears">
   {#each channels as [label, vol, mute, i] (label)}
-    <div class="ear" role="group" aria-label={label}>
+    <div class="ear" role="group" aria-label={label} style:--fill="{(1 - toDb(friend.ears[vol]) / FLOOR) * 100}%">
       <span>{label}</span> <output>{dbText(friend.ears[vol])}</output>
       <Slider def={0} disabled={fixed} min={FLOOR} max="0" step="1" aria-label={`${friend.name}'s ${label.toLowerCase()}`} value={toDb(friend.ears[vol])} oninput={(e) => set({ [vol]: toVol(+e.currentTarget.value), [mute]: false })} />
       <button class="icon" aria-pressed={friend.ears[mute]} aria-label={i ? `Mute ${friend.name}'s instrument` : `Mute ${friend.name} for me`} onclick={() => set({ [mute]: !friend.ears[mute] })}><Icon name={friend.ears[mute] ? 'volume-x' : 'volume-2'} /></button>

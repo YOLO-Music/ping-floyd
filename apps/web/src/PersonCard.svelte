@@ -161,7 +161,12 @@
   .card-vol :global(.ear) { display: flex; }
   .card-vol :global(:is(.ear > span, .ear-meter, .ears-hint)) { display: none; }
   .card-vol :global(.ear button) { order: -1; min-height: 0; min-width: 0; padding: 2px; }
-  .card-vol :global(.ear input) { width: 120px; }
+  .card-vol :global(.ear input) { width: 120px; appearance: none; }
+  /* today's .fader-row: a thin well filled up to the value, a white knob */
+  .card-vol :global(.ear input::-webkit-slider-runnable-track) { height: 4px; border-radius: var(--r-pill); background: linear-gradient(var(--accent), var(--accent)) 0 / var(--fill) 100% no-repeat, var(--well); }
+  .card-vol :global(.ear input::-moz-range-track) { height: 4px; border-radius: var(--r-pill); background: linear-gradient(var(--accent), var(--accent)) 0 / var(--fill) 100% no-repeat, var(--well); }
+  .card-vol :global(.ear input::-webkit-slider-thumb) { appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%; background: var(--knob); box-shadow: var(--elev-1); }
+  .card-vol :global(.ear input::-moz-range-thumb) { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--knob); box-shadow: var(--elev-1); }
   @media (pointer: coarse) { .card-vol :global(.ear button) { min-width: 44px; min-height: 44px; } }
   .card-vol :global(.ear output) { order: 1; font-size: var(--fs-xs); color: var(--text-2); min-width: 40px; text-align: right; }
   .tags { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s-1); }

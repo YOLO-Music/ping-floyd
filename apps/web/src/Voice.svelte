@@ -85,7 +85,7 @@
     <ShareStage />
     <ul class="grid" {@attach fit}>
       {#each inChannel(here) as m (m.id)}
-        <li class="tile" class:ghost={m.ghost || connecting(m)} style:--tc={colorOf(m.name, m.profile?.color)} transition:fade={{ duration: 200 }}>
+        <li class="tile" class:ghost={m.ghost || connecting(m)} style:--tc={colorOf(m.name)} transition:fade={{ duration: 200 }}>
           {#if m.isMe}
             <div class="tile-body">{@render face(m)}</div>
             {#if camera.on && phoneCamera}

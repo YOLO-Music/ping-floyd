@@ -666,7 +666,7 @@
     <!-- after the message box: `.composer input` stays the message box -->
     <input type="file" hidden bind:this={picker} onchange={(e) => (e.target.files[0] && sendFile(e.target.files[0]), (e.target.value = ''))} />
     <!-- as today's composer: GIF is a word, Send is Lucide's send-horizontal (ISC) -->
-    <button type="button" class="clip-btn icon" title="Formatting" aria-label="Formatting" aria-pressed={aa} onclick={() => (aa = !aa)}><Icon name="a-large-small" /></button>
+    <button type="button" class="clip-btn icon" title="Formatting" aria-label="Formatting" aria-pressed={aa} onclick={() => (aa = !aa)}><span class="aa">Aa</span></button>
     <button type="button" class="clip-btn icon" title="Emoji" aria-label="Emoji" onclick={() => (emojis = true)}><Icon name="smile" /></button>
     <button type="button" class="gif-btn" title="Send a GIF" aria-label="Send a GIF" onclick={() => (picking = true)}>GIF</button>
     <!-- Lucide's paperclip (ISC) -->
@@ -750,6 +750,7 @@
   .composer textarea { min-width: 170px; } /* narrower than that, the buttons wrap under it */
   /* today's .composer-btn: ghost icons inside the field */
   .clip-btn, .gif-btn, .send { flex: none; min-width: 32px; min-height: 32px; height: 32px; margin: 6px 0; padding: 0 6px; display: grid; place-items: center; background: none; color: var(--muted); border-radius: var(--r-sm); }
+  .aa { font-weight: 600; letter-spacing: -0.02em; }
   .clip-btn:hover, .gif-btn:hover, .send:hover { color: var(--text); background: var(--line-2); filter: none; }
   .gif-btn { color: var(--muted-2); font-size: var(--fs-sm); font-weight: 700; letter-spacing: .5px; }
   .send { color: var(--accent-text); }
