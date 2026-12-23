@@ -639,7 +639,15 @@ impl Shell {
         let ed = self.editor(which);
         let bar = self.compose.bar.then(|| {
             let active = ed.read(cx).active();
-            format_bar("format-bar", &ed, active, false).into_any_element()
+            format_bar(
+                "format-bar",
+                &ed,
+                active,
+                ed.read(cx).block_lang(),
+                &cx.weak_entity(),
+                false,
+            )
+            .into_any_element()
         });
         let pop = (which == Which::Message).then(|| self.render_pop(cx)).flatten();
         // a quiet edge when the pointer put you there (it nearly always has the focus); the keyboard gets the ring
@@ -697,22 +705,53 @@ fn box_icon(name: &'static str, color: u32) -> gpui::Svg {
     crate::widgets::icon(name, 20., rgb(color)).group_hover("box-btn", move |s| s.text_color(rgb(text)))
 }
 
-/// The Aa bar's toggles, every mark on the surface: (mark, label, what it shows, shortcut).
-const BAR: [(Mark, &str, &str, &str); 13] = [
-    (Mark::Bold, "Bold", "B", "B"),
-    (Mark::Italic, "Italic", "I", "I"),
-    (Mark::Underline, "Underline", "U", "U"),
-    (Mark::Strike, "Strikethrough", "S", "Shift+X"),
-    (Mark::Code, "Code", "</>", "E"),
-    (Mark::Link, "Link", "Link", "K"),
+/// The Aa bar's toggles: (mark, label, icon, shortcut); the rest are in its ⋯.
+const BAR: [(Mark, &str, &str, &str); 8] = [
+    (Mark::Bold, "Bold", "bold", "B"),
+    (Mark::Italic, "Italic", "italic", "I"),
+    (Mark::Underline, "Underline", "underline", "U"),
+    (Mark::Strike, "Strikethrough", "strikethrough", "Shift+X"),
+    (Mark::Code, "Inline code", "code", "E"),
+    (Mark::Link, "Link", "link", "K"),
     (Mark::Ul, "Bulleted list", "list", "Shift+8"),
-    (Mark::Ol, "Numbered list", "1.", "Shift+7"),
-    (Mark::Block, "Code block", "{ }", "Shift+C"),
-    (Mark::Quote, "Quote", "quote", "Shift+9"),
-    (Mark::Spoiler, "Spoiler", "eye-off", ""),
-    (Mark::H1, "Heading 1", "H1", ""),
-    (Mark::H2, "Heading 2", "H2", ""),
+    (Mark::Ol, "Numbered list", "list-ordered", "Shift+7"),
 ];
+const MORE: [(Mark, &str, &str); 6] = [
+    (Mark::Block, "Code block", "Shift+C"),
+    (Mark::Quote, "Quote", "Shift+9"),
+    (Mark::Spoiler, "Spoiler", ""),
+    (Mark::H1, "Heading 1", ""),
+    (Mark::H2, "Heading 2", ""),
+    (Mark::H3, "Heading 3", ""),
+];
+/// A code block's languages: (fence word, name).
+const LANGS: [(&str, &str); 13] = [
+    ("", "Plain text"),
+    ("js", "JavaScript"),
+    ("ts", "TypeScript"),
+    ("py", "Python"),
+    ("json", "JSON"),
+    ("html", "HTML"),
+    ("css", "CSS"),
+    ("sh", "Shell"),
+    ("ps", "PowerShell"),
+    ("sql", "SQL"),
+    ("lua", "Lua"),
+    ("yaml", "YAML"),
+    ("diff", "Diff"),
+];
+
+/// Opens `items` as a menu where the press was.
+fn drop_menu(
+    this: &WeakEntity<Shell>,
+    label: &'static str,
+    at: gpui::Point<gpui::Pixels>,
+    items: Vec<MenuItem>,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    this.update(cx, |s, cx| s.open_menu(label, at, items, w, cx)).ok();
+}
 
 fn key_hint(k: &str) -> String {
     let m = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
@@ -734,6 +773,8 @@ pub(super) fn format_bar(
     id: &'static str,
     ed: &Entity<Editor>,
     active: Marks,
+    lang: Option<String>,
+    this: &WeakEntity<Shell>,
     inside: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let p = pal();
@@ -751,22 +792,62 @@ pub(super) fn format_bar(
     } else {
         bar.mb(t::S_1).bg(rgb(p.raised)).shadow(t::elev_1())
     };
-    for (mark, label, face, k) in BAR {
+    for (mark, label, icon, k) in BAR {
         let ed = ed.clone();
         bar = bar.child(
-            tool(label, label, face, active & mark.bit() != 0)
+            tool(label, label, icon, active & mark.bit() != 0)
                 .aria_keyshortcuts(key_hint(k))
                 .on_click(move |_, w, cx| format(&ed, mark, w, cx)),
+        );
+    }
+    let (menu_ed, shell) = (ed.clone(), this.clone());
+    bar = bar.child(
+        tool("more", "More formatting", "ellipsis", false).on_click(move |e, w, cx| {
+            let items = MORE.iter().map(|&(mark, label, k)| {
+                let ed = menu_ed.clone();
+                let mut item = MenuItem::new(label, move |w, cx| format(&ed, mark, w, cx));
+                item.hint = Some(key_hint(k).into()).filter(|h: &SharedString| !h.is_empty());
+                item
+            });
+            drop_menu(&shell, "More formatting", e.position(), items.collect(), w, cx);
+        }),
+    );
+    // only in a ``` block
+    if let Some(lang) = lang {
+        let name = LANGS.iter().find(|l| l.0 == lang).map_or(lang.as_str(), |l| l.1);
+        let (menu_ed, shell) = (ed.clone(), this.clone());
+        bar = bar.child(
+            face_btn("fmt-lang", "Code language", false)
+                .aria_value(name.to_owned())
+                .w_auto()
+                .h(u(32.))
+                .px(t::S_2)
+                .gap(t::S_1)
+                .text_size(t::FS_SM)
+                .child(name.to_owned())
+                .child(crate::widgets::icon("chevron-down", 14., rgb(p.muted)))
+                .on_click(move |e, w, cx| {
+                    let items = LANGS.iter().map(|&(word, name)| {
+                        let ed = menu_ed.clone();
+                        let mut item = MenuItem::new(name, move |w, cx| {
+                            ed.update(cx, |ed, cx| ed.set_lang(word, w, cx));
+                            w.focus(&ed.focus_handle(cx), cx);
+                        });
+                        item.checked = Some(word == lang);
+                        item
+                    });
+                    drop_menu(&shell, "Code language", e.position(), items.collect(), w, cx);
+                }),
         );
     }
     bar
 }
 
-/// A small toggle button: one fixed name, its pressed state on the surface. `face` is its text, or an icon's name.
-fn tool(id: &'static str, label: &'static str, face: &'static str, on: bool) -> crate::widgets::motion::Eased {
+/// A small toggle button: one fixed name, its pressed state on the surface.
+fn tool(id: &'static str, label: &'static str, icon: &'static str, on: bool) -> crate::widgets::motion::Eased {
     let p = pal();
     let tint = |alpha: u32| gpui::rgba((p.accent << 8) | alpha);
-    let b = face_btn(SharedString::from(format!("fmt-{id}")), label, on)
+    face_btn(SharedString::from(format!("fmt-{id}")), label, on)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .w_auto()
         .h(u(32.))
@@ -775,19 +856,6 @@ fn tool(id: &'static str, label: &'static str, face: &'static str, on: bool) -> 
         .border_1()
         .border_color(if on { tint(0x99) } else { gpui::rgba(0) })
         .when(on, |d| d.bg(tint(0x38)))
-        .text_color(rgb(if on { p.text } else { p.text_2 }));
-    // the letter looks like what it does
-    let b = match face {
-        "B" => b.font_weight(gpui::FontWeight::BOLD),
-        "I" => b.italic(),
-        "U" => b.underline(),
-        "S" => b.line_through(),
-        _ => b,
-    };
-    match face {
-        "list" | "quote" | "eye-off" => {
-            b.child(crate::widgets::icon(face, 18., rgb(if on { p.text } else { p.text_2 })))
-        }
-        _ => b.child(face),
-    }
+        .text_color(rgb(if on { p.text } else { p.text_2 }))
+        .child(crate::widgets::icon(icon, 18., rgb(if on { p.text } else { p.text_2 })))
 }

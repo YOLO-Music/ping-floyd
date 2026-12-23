@@ -281,6 +281,18 @@ impl Editor {
         self.apply(next, window, cx);
     }
 
+    /// The language of the code block the caret is in.
+    pub fn block_lang(&self) -> Option<String> {
+        compose::block_lang(&self.edit()).map(str::to_owned)
+    }
+
+    /// Gives that block `lang`.
+    pub fn set_lang(&mut self, lang: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(next) = compose::set_lang(&self.edit(), lang) {
+            self.apply(next, window, cx);
+        }
+    }
+
     /// Replaces the selection with `text` (the emoji picker).
     pub fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_text_in_range(None, text, window, cx);

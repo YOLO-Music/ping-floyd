@@ -330,6 +330,8 @@ pub(super) fn message_row(
                     "edit-format-bar",
                     &ctx.edit,
                     ctx.edit_marks,
+                    ctx.edit.read(cx).block_lang(),
+                    &ctx.this,
                     true,
                 )),
         );
