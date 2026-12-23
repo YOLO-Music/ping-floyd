@@ -115,6 +115,7 @@ pub(super) fn input(vm: &MixerVm, s: &StripVm) -> Option<Content> {
     };
     Some(Content {
         face: Face {
+            icon: None,
             // a warning takes the second line's place, so the button keeps its height
             lines: (top, state.as_ref().map_or_else(|| under.join(" · "), |_| String::new())),
             label: format!("Input {n} device: {full_name}{said}"),
@@ -160,6 +161,7 @@ pub(crate) fn output(vm: &MixerVm) -> Content {
     let name = on.map_or_else(|| none.clone(), |d| d.name.clone());
     Content {
         face: Face {
+            icon: None,
             lines: (top, pair.unwrap_or_default()),
             label: format!("Output: {name}"),
             tip: name,

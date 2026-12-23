@@ -10,31 +10,57 @@ use super::tokens as t;
 use super::tooltip::tip;
 use crate::palette::{Palette, current as pal};
 
-/// The track's colour, off and on (`input.ui-switch`); the knob is `--knob` on both.
-fn track_colors(p: &Palette) -> (u32, u32) {
-    (p.secondary, p.accent)
+/// Which of today's switches it is: a card's own (`input.ui-switch`), or one of User settings' bigger ones
+/// (`.us-dnd`), green while on (`.us-sw`) or red (Do Not Disturb and its like).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Look {
+    /// Accent while on, 34 x 20.
+    Card,
+    /// Green while on.
+    Set,
+    /// Red while on.
+    Stop,
 }
 
-/// today's 34 x 20 track; `v` is 0 off, 1 on, and between while the knob slides.
-fn track(v: f32) -> gpui::Div {
+/// The track's colour, off and on; the knob is `--knob` on both.
+fn track_colors(p: &Palette, look: Look) -> (u32, u32) {
+    let on = match look {
+        Look::Card => p.accent,
+        Look::Set => p.green,
+        Look::Stop => p.red,
+    };
+    (p.secondary, on)
+}
+
+/// today's track, 34 x 20 (in User settings 40 x 24); `v` is 0 off, 1 on, and between while the knob slides.
+fn track(v: f32, look: Look) -> gpui::Div {
     let p = pal();
-    let (off, on) = track_colors(&p);
+    let (off, on) = track_colors(&p, look);
+    let (w, h, knob, travel) = if look == Look::Card {
+        (34., 20., 16., 14.)
+    } else {
+        (40., 24., 18., 16.)
+    };
     div()
         .flex_none()
-        .w(t::u(34.))
-        .h(t::u(20.))
+        .w(t::u(w))
+        .h(t::u(h))
         .rounded_full()
         .bg(mix(rgb(off).into(), rgb(on).into(), v))
-        // off: a ring, so the track shows on any surface
+        // `input.ui-switch` rings its off track; User settings' own switches don't
         .border_1()
-        .border_color(mix(rgb(p.muted).into(), rgb(on).into(), v))
+        .border_color(mix(
+            rgb(if look == Look::Card { p.muted } else { off }).into(),
+            rgb(on).into(),
+            v,
+        ))
         .relative()
         .child(
             div()
                 .absolute()
-                .top(t::u(1.))
-                .left(t::u(1. + 14. * v))
-                .size(t::u(16.))
+                .top(t::u((h - knob) / 2. - 1.))
+                .left(t::u((h - knob) / 2. - 1. + travel * v))
+                .size(t::u(knob))
                 .rounded_full()
                 .bg(rgb(p.knob))
                 .shadow(t::elev_1()),
@@ -44,6 +70,18 @@ fn track(v: f32) -> gpui::Div {
 /// A setting's row (today's `uiRow`): its label and `help` (unless empty) on the left, the switch on the right. The
 /// whole row toggles it.
 pub fn switch(
+    id: impl Into<gpui::ElementId>,
+    label: &str,
+    help: &str,
+    on: bool,
+    h: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    switch_as(Look::Card, id, label, help, on, h)
+}
+
+/// [`switch`] in one of User settings' looks, whose rows' names are not bold (`.us-row`).
+pub fn switch_as(
+    look: Look,
     id: impl Into<gpui::ElementId>,
     label: &str,
     help: &str,
@@ -71,7 +109,11 @@ pub fn switch(
                 .child(
                     div()
                         .text_size(t::FS_MD)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(if look == Look::Card {
+                            gpui::FontWeight::SEMIBOLD
+                        } else {
+                            gpui::FontWeight::NORMAL
+                        })
                         .line_height(gpui::relative(t::LH_TIGHT))
                         .child(label.to_string()),
                 )
@@ -84,8 +126,8 @@ pub fn switch(
                         .child(help.to_string())
                 })),
         )
-        .child(tween("knob", if on { 1. } else { 0. }, T_2, |v| {
-            track(v).into_any_element()
+        .child(tween("knob", if on { 1. } else { 0. }, T_2, move |v| {
+            track(v, look).into_any_element()
         }))
 }
 
@@ -122,9 +164,11 @@ mod tests {
     fn the_knob_shows_on_the_track_in_every_theme() {
         for theme in Theme::ALL.into_iter().filter(|t| *t != Theme::System) {
             let p = Palette::of(theme);
-            let (off, on) = track_colors(&p);
-            for track in [off, on] {
-                assert!(contrast(track, p.knob) >= 3.0, "{theme:?}");
+            for look in [Look::Card, Look::Set, Look::Stop] {
+                let (off, on) = track_colors(&p, look);
+                for track in [off, on] {
+                    assert!(contrast(track, p.knob) >= 3.0, "{theme:?} {look:?}");
+                }
             }
         }
     }

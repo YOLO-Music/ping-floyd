@@ -2,6 +2,7 @@
 //! (today's settings-nav.ts). A setting is a row; on/off is a switch, a few choices are segments.
 mod access;
 mod app;
+mod pick;
 mod room;
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
@@ -10,6 +11,7 @@ use gpui::{
 use pf_core::Command;
 use pf_core::jam::vm::TrackSize;
 use pf_proto::{AdminReq, DriveReq, EmojiReq, Invites, MagicChange, MagicOp};
+pub(in crate::views) use pick::Pick;
 pub(in crate::views) use room::{add_row, picture_button, set_hint};
 
 use super::{Shell, pal, quiet};
@@ -22,7 +24,7 @@ use crate::widgets::meter::usage;
 use crate::widgets::motion::{Enter, Motion as _, T_3};
 use crate::widgets::picker::Picker;
 use crate::widgets::segmented::segment as choice;
-pub(super) use crate::widgets::switch::{info, switch, titled};
+pub(super) use crate::widgets::switch::{Look, info, switch, switch_as};
 use crate::widgets::tokens as t;
 use crate::widgets::{TextInput, list_picking};
 
@@ -68,6 +70,10 @@ pub struct SettingsUi {
     focused: bool,
     /// The Output setting's button and list, the mixer's own.
     output: Entity<Picker>,
+    /// The other settings' pickers, by [`Pick`].
+    pub(in crate::views) picks: [Entity<Picker>; Pick::ALL.len()],
+    /// "+ Add magic word" was pressed: its form is out.
+    magic_adding: bool,
 }
 
 impl SettingsUi {
@@ -98,6 +104,8 @@ impl SettingsUi {
             hex: cx.new(|cx| TextInput::new("Custom accent colour", "#rrggbb", cx)),
             custom: false,
             focused: false,
+            magic_adding: false,
+            picks: Pick::ALL.map(|which| which.picker(cx)),
             output: {
                 let (to, from) = (cx.weak_entity(), cx.weak_entity());
                 crate::mixer::output_picker(
@@ -150,6 +158,11 @@ pub(super) fn heading(title: &str) -> gpui::Div {
 
 /// Today's `.set-section`: a card with its heading.
 pub(super) fn card(title: &str) -> gpui::Div {
+    card_bare().child(heading(title))
+}
+
+/// [`card`] whose heading shares its line with something else.
+pub(super) fn card_bare() -> gpui::Div {
     div()
         .flex()
         .flex_col()
@@ -160,24 +173,20 @@ pub(super) fn card(title: &str) -> gpui::Div {
         .bg(rgb(pal().panel))
         .rounded(t::R_MD)
         .shadow(t::elev_1())
-        .child(heading(title))
 }
 
 /// Today's `.ui-row-label` over its line of help (`help` may be empty).
 pub(super) fn named(label: &str, help: &str) -> gpui::Div {
-    titled_row(label, help, None)
+    titled_row(label, help, None, gpui::FontWeight::SEMIBOLD)
 }
 
 /// [`named`] with today's info button after the name.
 pub(super) fn named_info(label: &str, help: &str, id: &'static str, more: &'static str) -> gpui::Div {
-    titled_row(
-        label,
-        help,
-        Some(crate::widgets::switch::info(id, more).into_any_element()),
-    )
+    let info = crate::widgets::switch::info(id, more).into_any_element();
+    titled_row(label, help, Some(info), gpui::FontWeight::SEMIBOLD)
 }
 
-fn titled_row(label: &str, help: &str, info: Option<gpui::AnyElement>) -> gpui::Div {
+fn titled_row(label: &str, help: &str, info: Option<gpui::AnyElement>, weight: gpui::FontWeight) -> gpui::Div {
     div()
         .child(
             div()
@@ -185,7 +194,7 @@ fn titled_row(label: &str, help: &str, info: Option<gpui::AnyElement>) -> gpui::
                 .items_center()
                 .gap_2()
                 .text_size(t::FS_MD)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(weight)
                 .line_height(gpui::relative(t::LH_TIGHT))
                 .child(label.to_string())
                 .children(info),
@@ -202,6 +211,12 @@ fn titled_row(label: &str, help: &str, info: Option<gpui::AnyElement>) -> gpui::
 
 /// Today's `.ui-row`: the name and help on the left, the control on the right, under it when both don't fit.
 pub(super) fn row(label: &str, help: &str, control: impl IntoElement) -> gpui::Div {
+    // today's `.us-row`: its name is not bold
+    beside(titled_row(label, help, None, gpui::FontWeight::NORMAL), control)
+}
+
+/// A row's words on the left, its control on the right (under them when both don't fit).
+pub(super) fn beside(words: gpui::Div, control: impl IntoElement) -> gpui::Div {
     div()
         .flex()
         .flex_wrap()
@@ -209,8 +224,29 @@ pub(super) fn row(label: &str, help: &str, control: impl IntoElement) -> gpui::D
         .gap_x(t::S_3)
         .gap_y(t::u(6.))
         .py(t::S_2)
-        .child(named(label, help).flex_grow(1.).flex_basis(t::u(100.)))
+        .child(words.flex_grow(1.).flex_basis(t::u(100.)))
         .child(div().flex().ml_auto().max_w_full().child(control))
+}
+
+/// [`beside`] for a picker that takes the room (today's `.ui-row-ctl:has(> .ui-picker)`): Audio quality, Output.
+pub(super) fn beside_picker(words: gpui::Div, picker: impl IntoElement) -> gpui::Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(t::S_3)
+        .gap_y(t::u(6.))
+        .py(t::S_2)
+        .child(words.flex_grow(1.).flex_basis(t::u(100.)).min_w(px(0.)))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_grow(1.)
+                .flex_basis(t::u(160.))
+                .min_w(px(0.))
+                .child(picker),
+        )
 }
 
 /// Today's `.us-row + .us-row`: rows stacked with a hairline between them.
@@ -305,9 +341,11 @@ impl Shell {
     #[allow(clippy::too_many_lines)] // one flat element tree
     pub(super) fn render_settings(&mut self, closing: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         if let Some(picker) = self.settings_ui.as_ref().map(|u| u.output.clone()) {
-            let content = crate::mixer::output_content(&self.mixer.vm.borrow());
+            let mut content = crate::mixer::output_content(&self.mixer.vm.borrow());
+            content.face.icon = Some("volume-2");
             picker.update(cx, |p, _| p.set(content));
         }
+        self.set_picks(cx);
         let this = cx.weak_entity();
         let p = pal();
         let admin = self.am_admin() && self.entered;
@@ -485,13 +523,15 @@ impl Shell {
             .id("settings-side")
             .flex_basis(px(0.))
             .flex_grow(1.)
-            .min_w(t::u(244.))
+            .min_w(t::u(254.))
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .items_end()
             .pt(t::S_6)
-            .px(t::S_2)
+            .pl(t::S_2)
+            // room for the scrollbar, so it covers neither the highlight nor the search box
+            .pr(t::u(18.))
             .pb(t::S_5)
             .bg(rgb(p.panel))
             .child(nav);
@@ -547,7 +587,7 @@ impl Shell {
             })
             .child(crate::widgets::scroll("settings-nav-bar", side))
             .child(crate::widgets::scroll("settings-bar", main))
-            .enter(Enter::FADE, T_3)
+            .enter(Enter::RISE, T_3)
             .leaving(closing)
             .into_any_element()
     }
@@ -562,6 +602,9 @@ impl Shell {
         {
             let name = self.room.name.clone().unwrap_or_default();
             u.room_name.update(cx, |t, cx| t.set_text(&name, cx));
+        }
+        if to == Section::Account {
+            self.account_opened();
         }
         if matches!(to, Section::Who | Section::Password) {
             self.access_opened();
@@ -686,6 +729,7 @@ mod escape_tests {
             .update(cx, |s, _, cx| {
                 s.entered = true;
                 s.open_settings(Section::Magic, cx);
+                s.settings_ui.as_mut().unwrap().magic_adding = true;
             })
             .unwrap();
         let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);

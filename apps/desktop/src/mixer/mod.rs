@@ -907,8 +907,8 @@ impl Render for MixerWindow {
             .flex_col()
             .bg(rgb(pal().bg))
             // the app's shortcuts work here too: Tab and Shift+Tab move here, the rest act on the main window
-            .on_action(cx.listener(|_, _: &FocusNext, w, cx| w.focus_next(cx)))
-            .on_action(cx.listener(|_, _: &FocusPrev, w, cx| w.focus_prev(cx)))
+            .on_action(cx.listener(|_, _: &FocusNext, w, cx| crate::widgets::a11y::tab(false, w, cx)))
+            .on_action(cx.listener(|_, _: &FocusPrev, w, cx| crate::widgets::a11y::tab(true, w, cx)))
             .on_action(to_main::<ZoomIn>(false))
             .on_action(to_main::<ZoomOut>(false))
             .on_action(to_main::<ZoomReset>(false))
