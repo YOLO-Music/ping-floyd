@@ -8,7 +8,7 @@ use crate::widgets::tokens as t;
 
 use gpui::{
     Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, rgb, rgba,
+    StatefulInteractiveElement, Styled, StyledImage as _, div, prelude::FluentBuilder as _, rgb, rgba,
 };
 use pf_core::{AccountCommand, Phase};
 
@@ -21,6 +21,9 @@ use crate::update::update_box;
 use crate::widgets::TextInput;
 use crate::widgets::button::ghost;
 pub(super) use account::JoinAccount;
+
+/// Today's `radial-gradient(ellipse 80% 60% at 50% 0%, rgba(88,101,242,.22), transparent 70%)`.
+const GLOW: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(200 0) scale(320 240)"><stop offset="0" stop-color="#5865f2" stop-opacity=".22"/><stop offset=".7" stop-color="#5865f2" stop-opacity="0"/></radialGradient><rect width="400" height="400" fill="url(#g)"/></svg>"##;
 
 impl Shell {
     /// A saved room typed in the Room box fills its password, unless one is typed.
@@ -90,32 +93,30 @@ impl Shell {
             .items_center()
             .text_center()
         };
-        // today's blurple glow from the top; GPUI has no radial gradient, so it fades straight down
-        let backdrop = gpui::linear_gradient(
-            180.,
-            gpui::linear_color_stop(rgb(look::mix(p.deep, 0x58_65f2, 0.22)), 0.),
-            gpui::linear_color_stop(rgb(p.deep), 0.45),
-        );
+        // today's blurple glow from the top: an ellipse 80% wide and 60% tall, drawn once and stretched
+        let glow = gpui::img(std::sync::Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::SVG,
+            GLOW.as_bytes().to_vec(),
+        )))
+        .absolute()
+        .size_full()
+        .object_fit(gpui::ObjectFit::Fill);
         // centred, and scrolled when it's taller than the window (a small window, zoom, a long Your rooms)
         let page = |card: gpui::Stateful<gpui::Div>| {
-            crate::widgets::scroll(
+            let scrolled = crate::widgets::scroll(
                 "join-bar",
-                div()
-                    .id("join-page")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .bg(backdrop)
-                    .child(
-                        div()
-                            .w_full()
-                            .min_h_full()
-                            .py_6()
-                            .flex()
-                            .justify_center()
-                            .items_center()
-                            .child(card),
-                    ),
-            )
+                div().id("join-page").size_full().overflow_y_scroll().child(
+                    div()
+                        .w_full()
+                        .min_h_full()
+                        .py_6()
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .child(card),
+                ),
+            );
+            div().size_full().relative().bg(rgb(p.deep)).child(glow).child(scrolled)
         };
 
         // the picture of the room being joined, or typed, if this device has seen it; else the app's own
@@ -357,7 +358,10 @@ impl Shell {
                 let (id, text) = if discord {
                     ("discord", "Sign in with Discord")
                 } else {
-                    ("sign-in-pw", "Sign in with a password")
+                    (
+                        "sign-in-pw",
+                        "Sign in or create an account (optional): keeps your settings on every device",
+                    )
                 };
                 let go = move |_: &gpui::ClickEvent, w: &mut gpui::Window, cx: &mut gpui::App| {
                     t.update(cx, |s, cx| {
@@ -382,6 +386,7 @@ impl Shell {
                     // today's `.account-link`
                     let way = link(id, text)
                         .self_center()
+                        .text_center()
                         .text_size(t::FS_MD)
                         .font_weight(FontWeight::SEMIBOLD);
                     card.child(way.on_click(go))
