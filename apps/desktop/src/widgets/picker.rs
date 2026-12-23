@@ -10,7 +10,7 @@ use std::rc::Rc;
 use gpui::{
     Anchor, App, AppContext as _, Bounds, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Point, Render, Role, ScrollHandle, StatefulInteractiveElement as _, Styled, Window,
-    anchored, canvas, deferred, div, prelude::FluentBuilder as _, px, rgb,
+    anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, rgb,
 };
 
 use super::a11y::{FocusRule, disclosure, focus_ring};
@@ -463,6 +463,16 @@ impl Picker {
             .pl(t::u(6.))
             .rounded(t::R_MD)
             .bg(rgb(p.row))
+            // `.ui-picker[aria-expanded="true"]`: an accent edge while open
+            .when(self.open, |d| {
+                d.shadow(vec![gpui::BoxShadow {
+                    color: rgb(p.accent).into(),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(1.),
+                    inset: false,
+                }])
+            })
             .child(
                 div()
                     .flex_none()

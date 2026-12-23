@@ -587,7 +587,7 @@ impl Shell {
             })
             .child(crate::widgets::scroll("settings-nav-bar", side))
             .child(crate::widgets::scroll("settings-bar", main))
-            .enter(Enter::FADE, T_3)
+            .enter(Enter::RISE, T_3)
             .leaving(closing)
             .into_any_element()
     }

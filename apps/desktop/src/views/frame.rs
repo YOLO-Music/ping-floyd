@@ -325,7 +325,7 @@ impl Shell {
         }
         row = row.child(
             icon_btn("user-settings", "settings", "User settings", None)
-                .on_click(cx.listener(|s, _, _, cx| s.open_settings(Section::Appearance, cx))),
+                .on_click(cx.listener(|s, _, _, cx| s.open_settings(Section::Profile, cx))),
         );
         me_panel = me_panel.child(row);
         div()

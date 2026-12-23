@@ -47,9 +47,13 @@ fn track(v: f32, look: Look) -> gpui::Div {
         .h(t::u(h))
         .rounded_full()
         .bg(mix(rgb(off).into(), rgb(on).into(), v))
-        // off: a ring, so the track shows on any surface
+        // `input.ui-switch` rings its off track; User settings' own switches don't
         .border_1()
-        .border_color(mix(rgb(p.muted).into(), rgb(on).into(), v))
+        .border_color(mix(
+            rgb(if look == Look::Card { p.muted } else { off }).into(),
+            rgb(on).into(),
+            v,
+        ))
         .relative()
         .child(
             div()
