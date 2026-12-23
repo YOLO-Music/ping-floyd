@@ -71,15 +71,10 @@ impl Shell {
             .min_h(gpui::rems(44. / 16.))
             .bg(rgb(p.bg))
             .shadow(t::hair())
-            .child(
-                icon_btn("menu", "menu", "Rooms and channels", None).on_click(cx.listener(|s, _, _, cx| {
-                    s.phone.drawer = true;
-                    cx.notify();
-                })),
-            )
+            .child(Self::menu_button(cx))
             .child(
                 div().flex_1().font_weight(gpui::FontWeight::SEMIBOLD).child(match tab {
-                    Tab::Chat => String::new(), // the chat's own header says which
+                    Tab::Chat => String::new(),
                     Tab::Voice => self
                         .me_in_voice()
                         .map_or_else(|| "Voice".into(), |c| self.voice_name(&c)),
@@ -169,11 +164,20 @@ impl Shell {
             .relative()
             .flex()
             .flex_col()
-            .child(top)
+            // the channel's own header carries ☰ (today's one top bar)
+            .children((tab != Tab::Chat || self.inbox.shown || self.pane == Pane::Jam).then_some(top))
             .child(div().flex_1().min_h(px(0.)).child(body))
             .children(me)
             .child(tabs)
             .children(drawer)
+    }
+
+    /// Today's ☰: the drawer with the rail and the sidebar.
+    pub(super) fn menu_button(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        icon_btn("menu", "menu", "Rooms and channels", None).on_click(cx.listener(|s, _, _, cx| {
+            s.phone.drawer = true;
+            cx.notify();
+        }))
     }
 
     /// Before anything is drawn: which layout this window gets, and (phone) where a move since the last draw took us.
