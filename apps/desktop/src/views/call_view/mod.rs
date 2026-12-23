@@ -817,7 +817,7 @@ pub fn voice_list(
                     .child(crate::widgets::icon("volume-2", 18., rgb(pal().muted)))
                     .child(field),
             );
-            out = out.children(voice_people(c, live, on));
+            out = out.children(people_rows(voice_people(c, live, on)));
             continue;
         }
         let (name, a) = (c.name.clone(), on.clone());
@@ -862,9 +862,14 @@ pub fn voice_list(
                 )
                 .children(c.elsewhere.then(join_here)),
         );
-        out = out.children(voice_people(c, live, on));
+        out = out.children(people_rows(voice_people(c, live, on)));
     }
     out
+}
+
+/// A channel's people, touching as today's `.voice-members li` do (the list's 1 px gap is between channels' parts).
+fn people_rows(rows: Vec<Eased>) -> Option<gpui::Div> {
+    (!rows.is_empty()).then(|| div().flex().flex_col().children(rows))
 }
 
 /// The voice UI's own state in the shell: the calls' feed and whether the main column shows the call or the chat.
