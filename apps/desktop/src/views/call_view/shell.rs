@@ -48,13 +48,24 @@ impl Shell {
         .detach();
     }
 
-    pub(super) fn voice_action(
+    pub(in crate::views) fn voice_action(
         &mut self,
         a: &CallAction,
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let CallAction::TapVoice(c) = a {
+            if self.phone.narrow {
+                self.phone.show_call();
+                if self.me_in_voice().is_none() {
+                    // a mis-tap in the drawer must not open the mic
+                    self.phone.pick(c.clone(), window, cx);
+                    return cx.notify();
+                }
+            }
+            return self.voice_action(&CallAction::JoinVoice(c.clone()), at, window, cx);
+        }
         let mine = my_channel(&self.people).map(str::to_string);
         if let Some(mic) = my_mic(&self.people, &self.voice_ui.feed) {
             let rules = self.blip_rules(mine.is_some(), cx);
@@ -143,7 +154,7 @@ impl Shell {
             return cx.notify();
         }
         let at = window.mouse_position();
-        self.voice_action(&CallAction::JoinVoice(name.to_owned()), at, window, cx);
+        self.voice_action(&CallAction::TapVoice(name.to_owned()), at, window, cx);
     }
 
     pub(in crate::views) fn on_action(cx: &mut Context<Self>) -> OnAction {
@@ -421,6 +432,8 @@ impl Shell {
 
     /// The Store's call state into the feed: our Mute and Deafen as pressed, and Mute friends' instruments.
     pub(in crate::views) fn sync_feed(&mut self) {
+        let asked = (!self.call_apart()).then(|| self.room.call.voice.clone());
+        self.voice_ui.feed.asked = asked;
         let call = &self.room.call;
         if let Some(out) = &self.voice_ui.cue_out {
             if call.deafened && self.voice_ui.feed.mic.is_none_or(|m| !m.1) {

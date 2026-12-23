@@ -367,6 +367,7 @@ impl Shell {
             s.back_to_voice(cx);
             s.voice_ui.show_chat = false;
             s.pane = Pane::Chat;
+            s.phone.show_call();
         };
         self.unless_busy(None, "Switch", then, cx);
     }

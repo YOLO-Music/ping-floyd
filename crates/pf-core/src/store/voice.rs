@@ -183,6 +183,19 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.jam_effects(fx);
     }
 
+    /// A channel deleted while we asked into it: the room ignores the join, so go back (voice.ts).
+    pub(super) fn asked_voice_kept(&mut self) {
+        let Some(asked) = self.voice.as_deref().filter(|v| !v.starts_with("jam:")) else {
+            return;
+        };
+        let there = (self.raw.iter())
+            .any(|m| Some(&m.id) == self.room.me.as_ref() && matches!(&m.voice, Voice::In(c) if c == asked));
+        if !there && !self.room.voice_channels.iter().any(|c| c == asked) {
+            self.set_voice(None);
+            self.event(Event::Notice("That voice channel was deleted.".into()));
+        }
+    }
+
     pub(super) fn leave_jam_voice(&mut self) {
         // a second Leave would drop you out of the channel you went back to
         if !self.voice.as_deref().is_some_and(|v| v.starts_with("jam:")) {

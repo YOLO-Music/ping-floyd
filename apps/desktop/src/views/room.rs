@@ -72,19 +72,28 @@ impl Shell {
         self.events_if_wanted(window, cx);
         let main = self.main_column(chat, window, cx);
         let pops = self.voice_pops(cx);
+        // today's `.reconnecting`: a pill over the top of the window, dropping in ("Connecting to …" wears it while
+        // switching rooms, so never both)
+        let joined = self.room.phase == pf_core::Phase::Joined;
+        let reconnecting =
+            (!joined && self.switching.is_none()).then(|| top_pill("reconnecting", "Reconnecting…".into()));
         if self.phone.narrow {
             let keys = cx.listener(|s, e, _, cx| s.notify_key(e, cx));
-            let phone = self.render_phone(main, window, cx).child(pops);
-            return phone.on_key_down(keys).bg(rgb(p.bg));
+            let escape = cx.listener(|s, e: &gpui::KeyDownEvent, _, cx| {
+                // a menu or a dialog over the drawer takes its own Escape first
+                if e.keystroke.key == "escape" && s.menu.is_none() && s.modal.is_none() && s.phone.escape() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            });
+            let phone = self.render_phone(main, window, cx).children(reconnecting).child(pops);
+            return phone.capture_key_down(escape).on_key_down(keys).bg(rgb(p.bg));
         }
         let sidebar = self.render_sidebar(window, cx);
         // the jam room keeps the width for the timeline (#1147)
         let members = (!self.call_shown() && (self.pane != super::Pane::Jam || self.jam_window.is_some()))
             .then(|| self.render_member_column(cx));
         let keys = cx.listener(|s, e, _, cx| s.notify_key(e, cx));
-        // today's `.reconnecting`: a pill over the top of the window, dropping in
-        let joined = self.room.phase == pf_core::Phase::Joined;
-        let reconnecting = (!joined).then(|| top_pill("reconnecting", "Reconnecting…".into()));
         div()
             .size_full()
             .relative()
@@ -135,6 +144,7 @@ impl Shell {
 pub(super) fn top_pill(id: &'static str, text: SharedString) -> gpui::Div {
     let p = pal();
     div()
+        .debug_selector(move || id.into())
         .absolute()
         .top(t::S_2)
         .left_0()

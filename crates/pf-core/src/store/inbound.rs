@@ -114,7 +114,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.room.invites = Some(invites);
             }
             ServerMsg::Channels { channels, topics } => self.set_channels(&channels, &topics),
-            ServerMsg::VoiceChannels { voice_channels } => self.room.voice_channels = voice_channels,
+            ServerMsg::VoiceChannels { voice_channels } => {
+                self.room.voice_channels = voice_channels;
+                self.asked_voice_kept();
+            }
             ServerMsg::Chat {
                 msg: ChatMessage::Stored(m),
                 nonce,

@@ -238,8 +238,14 @@ fn footer(s: &Shell, editing: bool, window: &mut Window, cx: &mut Context<Shell>
     let db = gain_db(s.prefs.sound_volume);
     let to = this;
     let set = move |db: f64, cx: &mut gpui::App| {
-        to.update(cx, |s, cx| s.set_prefs(|p| p.sound_volume = db_gain(db as f32), cx))
-            .ok();
+        to.update(cx, |s, cx| {
+            s.set_prefs(|p| p.sound_volume = db_gain(db as f32), cx);
+            // sounds already playing too (soundboard.ts)
+            if let Some(out) = &s.voice_ui.cue_out {
+                out.set_board_gain(s.prefs.sound_volume);
+            }
+        })
+        .ok();
     };
     let back = set.clone();
     let fader = slider(

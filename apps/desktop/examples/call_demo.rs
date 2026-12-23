@@ -68,7 +68,7 @@ impl Demo {
         let me = &mut self.people.members[0];
         match a {
             CallAction::SetMic { muted, deafened } => (me.muted, me.deafened) = (muted, deafened),
-            CallAction::JoinVoice(c) => me.voice = Voice::In(c),
+            CallAction::JoinVoice(c) | CallAction::TapVoice(c) => me.voice = Voice::In(c),
             CallAction::LeaveVoice => me.voice = Voice::Out,
             CallAction::OpenEars(id) => self.open = Some((id, at)),
             CallAction::CloseEars | CallAction::OpenProfile(_) => self.open = None,
