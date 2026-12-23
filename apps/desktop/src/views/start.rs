@@ -261,6 +261,7 @@ impl Shell {
             inviting: inviting::InviteUi::default(),
             current: None,
             rail_over: None,
+            phone: super::phone::Phone::default(),
             current_url: None,
             entered: false,
             returning,

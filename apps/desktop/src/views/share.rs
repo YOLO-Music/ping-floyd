@@ -358,6 +358,7 @@ impl Shell {
                 .into_any_element()
         });
         Extras {
+            now: Some(crate::widgets::motion::now(cx)),
             stage: self.stage(true, window, cx).map(IntoElement::into_any_element),
             cameras,
             live,
@@ -553,7 +554,14 @@ impl Shell {
                             .child(pop)
                             .child(danger("stop-sharing", "Stop sharing").on_click(sends(cx, ShareCommand::StopShare))),
                     )
-                    .child(div().flex_1().min_h(px(0.)).bg(rgb(0x0011_111b)).child(picture))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .bg(rgb(0x0011_111b))
+                            .rounded(crate::widgets::tokens::R_SM)
+                            .child(picture),
+                    )
                     .child(
                         div()
                             .id("watchers")
@@ -590,8 +598,10 @@ impl Shell {
             return card
                 .items_center()
                 .justify_center()
-                .bg(rgb(0x0011_111b))
-                .rounded_md()
+                .gap_3()
+                .p_4()
+                .bg(rgb(pal().panel))
+                .rounded(crate::widgets::tokens::R_SM)
                 .child(format!("{name} is sharing their screen"))
                 .child(button("watch", "Watch").on_click(watch))
                 .into_any_element();
@@ -628,7 +638,14 @@ impl Shell {
             video(&picture, "Waiting for their picture…")
         };
         card.child(bar)
-            .child(div().flex_1().min_h(px(0.)).bg(rgb(0x0011_111b)).child(shown))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .bg(rgb(0x0011_111b))
+                    .rounded(crate::widgets::tokens::R_SM)
+                    .child(shown),
+            )
             .into_any_element()
     }
 
@@ -839,6 +856,7 @@ impl Shell {
                 div()
                     .h(gpui::rems(100. / 16.))
                     .bg(rgb(0x0011_111b))
+                    .rounded(crate::widgets::tokens::R_SM)
                     .child(video(&thumb, "")),
             )
             .child(div().truncate().child(s.title.clone()))
@@ -878,7 +896,13 @@ impl Shell {
                     self.share.dialog.as_ref().map(|r| &r.first),
                     cx,
                 ))
-                .child(div().h(gpui::rems(300. / 16.)).bg(rgb(0x0011_111b)).child(preview))
+                .child(
+                    div()
+                        .h(gpui::rems(300. / 16.))
+                        .bg(rgb(0x0011_111b))
+                        .rounded(crate::widgets::tokens::R_SM)
+                        .child(preview),
+                )
                 .child(cams)
                 .child(row("Quality", res))
                 .child(div().text_size(gpui::rems(12. / 16.)).child(

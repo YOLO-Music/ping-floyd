@@ -6,6 +6,7 @@
 //! - `:hover { translate: 0 -1px }`        -> `.lift(-1.)`
 //! - `animation: pf-rise var(--t-2) var(--ease-emph)` -> `.enter(Enter::RISE, T_2)` (`FADE`, `DROP`, `POPOVER`, `Pop`)
 //! - leaving (`--t-out`)                   -> keep it in a [`Presence`], draw it with `.leaving(closing)`
+//! - an item moving to a new place in a layout    -> [`glide`]
 //! - `transition: translate` of one number (a knob, a chevron, the rail's pill) -> [`tween`]
 //!
 //! Colours, opacity, corner radius and shadows ease; they start from where they are when the state turns back. A settled
@@ -19,15 +20,30 @@ use std::time::Duration;
 use gpui::{
     A11ySubtreeBuilder, AbsoluteLength, AnyElement, App, Background, Bounds, ContentMask, DefiniteLength,
     DispatchPhase, Div, Element, ElementId, Fill, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    Instant, InteractiveElement, Interactivity, LayoutId, Length, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Refineable as _, Rgba, Stateful, StatefulInteractiveElement, StyleRefinement,
-    Styled, Window, point, px,
+    Instant, InteractiveElement, Interactivity, IntoElement, LayoutId, Length, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Refineable as _, Rgba, Stateful, StatefulInteractiveElement,
+    StyleRefinement, Styled, Window, point, px,
 };
 
 pub const T_1: Duration = Duration::from_millis(120);
 pub const T_2: Duration = Duration::from_millis(180);
 pub const T_3: Duration = Duration::from_millis(240);
 pub const T_OUT: Duration = Duration::from_millis(140);
+
+#[cfg(feature = "smoke")]
+thread_local! {
+    /// A smoke run's `frames` step holds the motion clock here (`views/drive.rs`).
+    pub(crate) static HELD: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// The motion clock: the app's, unless a smoke run holds it.
+pub fn now(cx: &App) -> Instant {
+    #[cfg(feature = "smoke")]
+    if let Some(at) = HELD.get() {
+        return at;
+    }
+    cx.background_executor().now()
+}
 
 /// A CSS `cubic-bezier(x1, y1, x2, y2)`.
 #[derive(Debug, Clone, Copy)]
@@ -125,7 +141,9 @@ impl Tween {
 pub enum Enter {
     /// Fades in from this many CSS px below (negative: above).
     Slide(f32),
-    /// pf-pop: grows from 60% (needs a set width and height, else it only fades).
+    /// pf-rise on `--ease`, not the emphasized one: an arriving message, the reply bar, the jump pill, the new bar.
+    Settle,
+    /// pf-pop: grows from 96% (needs a set width and height, else it only fades).
     Pop,
 }
 
@@ -138,7 +156,7 @@ impl Enter {
 
     fn ease(self) -> Ease {
         match self {
-            Self::Slide(0.0) => EASE,
+            Self::Slide(0.0) | Self::Settle => EASE,
             _ => EASE_EMPH,
         }
     }
@@ -164,7 +182,7 @@ impl<T> Presence<T> {
         if self.now.is_some() {
             self.left = None;
         } else if let Some(old) = old {
-            self.left = Some((old, cx.background_executor().now()));
+            self.left = Some((old, now(cx)));
         }
     }
 
@@ -199,7 +217,7 @@ impl<T> Presence<T> {
             return Some((v, false));
         }
         let (v, at) = self.left.as_ref()?;
-        let gone = cx.reduce_motion() || cx.background_executor().now().duration_since(*at) >= T_OUT;
+        let gone = cx.reduce_motion() || now(cx).duration_since(*at) >= T_OUT;
         (!gone).then_some((v, true))
     }
 }
@@ -417,7 +435,7 @@ fn scale(s: &mut StyleRefinement, k: f32, rem: Pixels) {
 impl Eased {
     /// Writes this frame's look into the element, and asks for the next frame while anything moves.
     fn step(&mut self, id: &GlobalElementId, window: &mut Window, cx: &mut App) {
-        let now = cx.background_executor().now();
+        let now = self::now(cx);
         let still = cx.reduce_motion();
         let dur = |d: Duration| if still { Duration::ZERO } else { d };
         let target = |on: bool| if on { 1. } else { 0. };
@@ -470,15 +488,20 @@ impl Eased {
         }
         self.offset = look.lift * h;
         let (inn, out) = (s.enter.value(now), s.leave.value(now));
-        match look.enter {
-            Some((Enter::Slide(y), _)) => {
+        let slide = match look.enter {
+            Some((Enter::Slide(y), _)) => Some(y),
+            Some((Enter::Settle, _)) => Some(8.),
+            _ => None,
+        };
+        match slide {
+            Some(y) => {
                 self.offset += y * (1. - inn) + y.clamp(-4., 4.) * out;
                 if inn < 1. {
                     style.opacity = Some(style.opacity.unwrap_or(1.) * inn);
                 }
             }
-            Some((Enter::Pop, _)) if inn < 1. => {
-                scale(style, 0.6 + 0.4 * inn, rem);
+            None if matches!(look.enter, Some((Enter::Pop, _))) && inn < 1. => {
+                scale(style, 0.96 + 0.04 * inn, rem);
                 style.opacity = Some(style.opacity.unwrap_or(1.) * inn);
             }
             _ => {}
@@ -656,7 +679,7 @@ impl Element for Tweened {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let now = cx.background_executor().now();
+        let now = self::now(cx);
         let (target, dur) = (self.target, if cx.reduce_motion() { Duration::ZERO } else { self.dur });
         let value = id.map_or(target, |id| {
             let (value, done) = window.with_element_state(id, |old: Option<Tween>, _| {
@@ -707,6 +730,115 @@ impl Element for Tweened {
     }
 }
 
+/// Draws `child` gliding from where it was laid out last to where it is now (a call tile taking its new place). A first
+/// appearance, a scroll or a change of `space` (the room it is laid out in) jumps.
+pub fn glide(id: impl Into<ElementId>, space: (f32, f32), child: impl IntoElement) -> Glide {
+    Glide {
+        id: id.into(),
+        space,
+        child: child.into_any_element(),
+    }
+}
+
+/// See [`glide`].
+pub struct Glide {
+    id: ElementId,
+    space: (f32, f32),
+    child: AnyElement,
+}
+
+/// Where an element was laid out, in how much room, and the way there on each axis.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    space: (f32, f32),
+    x: Tween,
+    y: Tween,
+}
+
+impl Place {
+    /// Takes this frame's layout position: how far from it to draw, and whether it has arrived.
+    fn step(
+        old: Option<Self>,
+        space: (f32, f32),
+        to: (f32, f32),
+        now: Instant,
+        dur: Duration,
+    ) -> (Self, (f32, f32), bool) {
+        let mut p = old.filter(|p| p.space == space).unwrap_or_else(|| Self {
+            space,
+            x: Tween::at(to.0, now),
+            y: Tween::at(to.1, now),
+        });
+        p.x.go(to.0, now, dur, EASE);
+        p.y.go(to.1, now, dur, EASE);
+        let off = (p.x.value(now) - to.0, p.y.value(now) - to.1);
+        (p, off, p.x.done(now) && p.y.done(now))
+    }
+}
+
+impl Element for Glide {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let now = now(cx);
+        let dur = if cx.reduce_motion() { Duration::ZERO } else { T_2 };
+        // without the scroll offset, so scrolling doesn't count as a move
+        let at = bounds.origin - window.element_offset();
+        let space = self.space;
+        let off = id.map_or((0., 0.), |id| {
+            let (off, done) = window.with_element_state(id, |old: Option<Place>, _| {
+                let (place, off, done) = Place::step(old, space, (f32::from(at.x), f32::from(at.y)), now, dur);
+                ((off, done), place)
+            });
+            if !done {
+                window.request_animation_frame();
+            }
+            off
+        });
+        window.with_element_offset(point(px(off.0), px(off.1)), |w| self.child.prepaint(w, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -744,6 +876,19 @@ mod tests {
         );
         cx.executor().advance_clock(T_OUT);
         assert!(cx.read(|cx| p.get(cx).is_none()));
+    }
+
+    #[test]
+    fn a_tile_that_moved_starts_where_it_was_and_arrives() {
+        let now = Instant::now();
+        let (p, off, done) = Place::step(None, (800., 600.), (10., 20.), now, T_2);
+        assert!(off == (0., 0.) && done, "it appears in place");
+        let (p, off, done) = Place::step(Some(p), (800., 600.), (110., 20.), now, T_2);
+        assert!(off == (-100., 0.) && !done);
+        let (p, off, done) = Place::step(Some(p), (800., 600.), (110., 20.), now + T_2, T_2);
+        assert!(off == (0., 0.) && done);
+        let (_, off, done) = Place::step(Some(p), (900., 600.), (300., 20.), now + T_2, T_2);
+        assert!(off == (0., 0.) && done, "a resized area jumps");
     }
 
     #[test]

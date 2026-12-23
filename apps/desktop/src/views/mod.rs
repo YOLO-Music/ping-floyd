@@ -14,6 +14,8 @@ mod frame;
 #[cfg(test)]
 pub(crate) mod harness;
 mod host;
+#[cfg(test)]
+mod idle_tests;
 mod inbox;
 mod inviting;
 pub mod jam;
@@ -23,6 +25,7 @@ mod lite;
 mod mixer_tests;
 mod overlay;
 mod phase;
+mod phone;
 mod rail;
 mod render;
 mod room;
@@ -295,6 +298,7 @@ pub struct Shell {
     current: Option<String>,
     /// The rail icon under the pointer (`usize::MAX`: the +), for its corner and pill.
     rail_over: Option<usize>,
+    phone: phone::Phone,
     current_url: Option<String>,
     /// Set once the room accepted this join: until then a retrying launch join stays on the join screen.
     entered: bool,
@@ -556,7 +560,7 @@ impl Shell {
             self.open_channel(i, cx);
             return;
         }
-        self.relayout(true);
+        self.relayout(true, cx);
         self.mark_read();
         cx.notify();
     }

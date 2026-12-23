@@ -550,7 +550,9 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
         .h(u(32.))
         .w(u(200.))
         .flex_shrink_1()
-        .min_w(u(40.));
+        .min_w(u(40.))
+        // `.riff-wave`: a narrow column squeezes the bars rather than pushing the time out
+        .overflow_hidden();
     // the unplayed part: --muted at 55% (45% of a darker grey on light)
     let unplayed = if pal().light() { 0x5c5e_6673 } else { 0x949b_a48c };
     for (i, p) in r.peaks.iter().enumerate() {
@@ -561,6 +563,7 @@ pub(super) fn riff_card(r: &RiffVm, now: &RiffNow, key: &str, this: &WeakEntity<
                 .id(SharedString::from(format!("riff-{key}-{i}")))
                 .cursor_pointer()
                 .flex_1()
+                .min_w(gpui::px(0.))
                 .h_full()
                 .flex()
                 .items_center()
@@ -728,8 +731,6 @@ fn tiles(s: &Shell, this: &WeakEntity<Shell>, in_voice: bool) -> AnyElement {
                 .tab_stop(true)
                 .cursor_pointer()
                 .flex_1()
-                .min_w(t::u(116.))
-                .max_w(t::u(170.))
                 .h(t::u(64.))
                 .px(t::u(10.))
                 .py(t::u(6.))
@@ -784,15 +785,30 @@ fn tiles(s: &Shell, this: &WeakEntity<Shell>, in_voice: bool) -> AnyElement {
                     }),
             );
         }
-        // a playing tile pulses (its ring stays lit with reduced motion)
-        grid = if lit && !reduced_motion() {
-            let pulse = Animation::new(Duration::from_millis(900))
+        // today's `sb-pulse`: the ring around a playing tile breathes (still with reduced motion, as there)
+        let ring = (lit && !reduced_motion()).then(|| {
+            let breathe = Animation::new(Duration::from_secs(1))
                 .repeat()
-                .with_easing(pulsating_between(0.6, 1.));
-            grid.child(tile.with_animation(("sound-pulse", i), pulse, Styled::opacity))
-        } else {
-            grid.child(tile)
-        };
+                .with_easing(pulsating_between(0., 1.));
+            let halo = div()
+                .absolute()
+                .inset(t::u(-6.))
+                .rounded(t::R_LG)
+                .border_4()
+                .border_color(c.opacity(0.4));
+            halo.with_animation(("sound-pulse", i), breathe, Styled::opacity)
+        });
+        let tile = if lit { tile } else { tile.lift(-1.) };
+        grid = grid.child(
+            div()
+                .relative()
+                .flex()
+                .flex_1()
+                .min_w(t::u(116.))
+                .max_w(t::u(170.))
+                .child(tile)
+                .children(ring),
+        );
     }
     grid.into_any_element()
 }

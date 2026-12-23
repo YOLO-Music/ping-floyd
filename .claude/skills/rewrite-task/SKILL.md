@@ -58,6 +58,7 @@ You are a builder on the Rust rewrite. The lead gave you one feature area: one o
 | `key` | `key`: `"enter"`, `"cmd-z"`, ...; fails when nothing takes it, unless `ignored: true` |
 | `wait` | `label`; `value`, `on: true`, `disabled: true` or `gone: true` |
 | `shot` | `path` (a PNG of the window) |
+| `frames` | `path`, `at: [0, 40, 80]`: the step before it runs with the motion clock held, then one picture per ms (`{path}-{ms}.png`), locked screen or not. Then the clock runs and it prints how many frames the window still asks for 1 s later. GPUI's own `with_animation` (typing dots, shimmer) isn't held |
 | `quit` | ends the run, exit code 0 |
 
 - **A target** is an accessible label. A wrong one fails and lists every label in the window. Several with the same one: `nth`, from 0, in drawing order. `offset: [x, y]` from its top left, for canvases and the timeline.

@@ -229,6 +229,7 @@ mod tests {
                 changed: 1.0,
                 tracks: 2,
                 news: true,
+                recording: Vec::new(),
                 kept: false,
             }],
             ..JamVm::default()

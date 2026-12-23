@@ -12,7 +12,7 @@ use gpui::{
     Styled, StyledImage, Window, canvas, div, img, px, rgb, rgba,
 };
 
-use crate::widgets::motion::{self, Eased, T_3, T_OUT};
+use crate::widgets::motion::{self, Eased, T_3, T_OUT, glide};
 use crate::widgets::tokens::{FS_2XL, FS_MD, FS_SM, FS_UI, FS_XS, R_LG, R_MD, R_SM, R_XS, u};
 use crate::widgets::{Enter, Motion as _};
 use pf_core::jam::state::JamCmd;
@@ -117,6 +117,8 @@ fn bars(id: SharedString, level: u8, text: &str, colors: [u32; 3]) -> gpui::Stat
 /// What screen share and camera (#1002) add to the call view.
 #[derive(Default)]
 pub struct Extras {
+    /// The motion clock, when the shell has it (a smoke run can hold it).
+    pub now: Option<Instant>,
     /// The shares: they fill the area and the tiles become a strip under them.
     pub stage: Option<AnyElement>,
     /// Each camera that's on, drawn in its person's tile (yours mirrored).
@@ -470,7 +472,7 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
         .bg(rgb(pal().well))
         .text_color(rgb(pal().text))
         .child(head);
-    let tiles = left.merge(&s.channel, &s.tiles, Instant::now());
+    let tiles = left.merge(&s.channel, &s.tiles, x.now.unwrap_or_else(Instant::now));
     if let Some(stage) = x.stage.take() {
         let mut strip = div()
             .id("call-strip")
@@ -494,9 +496,14 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
     // the grid's own width, so the tiles wrap after `cols` of them
     let grid_w = cols as f32 * w + (cols - 1) as f32 * GAP;
     // a short last row starts at the left, as today's grid
-    let mut grid = div().w(px(grid_w)).flex().flex_wrap().gap_2();
+    // `px`, not `gap_2`: the fit counts GAP, and a zoomed rem gap wrapped every row early (one tile under another)
+    let mut grid = div().w(px(grid_w)).flex().flex_wrap().gap(px(GAP));
     for (t, leaving) in &tiles {
-        grid = grid.child(tile(t, w, &mut x, on, *leaving));
+        grid = grid.child(glide(
+            ("glide", t.id.0),
+            (width, height),
+            tile(t, w, &mut x, on, *leaving),
+        ));
     }
     let m = measured.clone();
     // a resize re-fits the tiles on the next frame (today's ResizeObserver)

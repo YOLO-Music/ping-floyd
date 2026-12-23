@@ -328,7 +328,7 @@ impl Shell {
         self.people_ui.presence_after = st.presence_until.is_none().then_some(ClearAfter::Never);
         self.people_ui.custom_after = st.status_until.is_none().then_some(ClearAfter::Never);
         self.people_ui.pending = Some(Pending::Status);
-        self.open_modal("Your status", |s, _, cx| s.status_body(cx), w, cx);
+        self.open_modal("Your status", Self::status_body, w, cx);
     }
 
     /// Our dialogs save when they close (×, Escape, a click outside), whichever way that was.
@@ -604,7 +604,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn status_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn status_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let st = self.people_ui.me.me.status.clone();
         let presences = [
             (None, "Online"),
@@ -655,7 +655,7 @@ impl Shell {
                 people::STATUS_MAX
             )))
             .child(self.people_ui.status_text.clone())
-            .child(self.status_emoji_picker(cx))
+            .child(self.status_emoji_picker(window, cx))
             .child(section("Clear after"))
             .child(custom_clear)
             .child(
@@ -669,28 +669,20 @@ impl Shell {
     }
 
     /// The custom status's emoji: None or one picked from a searchable grid (never typed text).
-    fn status_emoji_picker(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn status_emoji_picker(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let pick = self.people_ui.emoji_pick.clone();
         let none =
             segment("status-emoji-none".into(), "No emoji", pick.is_empty()).on_click(cx.listener(|s, _, _, cx| {
                 s.people_ui.emoji_pick.clear();
                 cx.notify();
             }));
-        let (tabbed, chosen) = (cx.weak_entity(), cx.weak_entity());
+        let chosen = cx.weak_entity();
         // a status's emoji is one of Unicode's, so no room ones
+        let typed = self.people_ui.emoji_search.read(cx).text().to_owned();
         let grid = EmojiGrid {
-            search: self.people_ui.emoji_search.read(cx).text(),
+            search: &typed,
             room: &[],
-            tab: self.people_ui.emoji_tab,
             picked: &pick,
-            on_tab: Rc::new(move |i, _, cx| {
-                tabbed
-                    .update(cx, |s, cx| {
-                        s.people_ui.emoji_tab = i;
-                        cx.notify();
-                    })
-                    .ok();
-            }),
             on_pick: Rc::new(move |e, _, cx| {
                 chosen
                     .update(cx, |s, cx| {
@@ -700,7 +692,7 @@ impl Shell {
                     .ok();
             }),
         };
-        let grid = emoji_grid(&grid, |_| None);
+        let grid = emoji_grid(&grid, Rc::new(|_, _| None), window, cx);
         div()
             .flex()
             .flex_col()
