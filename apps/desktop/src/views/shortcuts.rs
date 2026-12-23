@@ -116,8 +116,33 @@ enum Recording {
 }
 
 /// A section's title in the shortcuts list.
-fn heading(text: &'static str) -> gpui::Div {
-    div().pt_3().child(crate::views::settings::heading(text))
+/// One of today's `.set-section` cards: its rows sit where the list's own spacing puts them.
+fn section(title: &str) -> gpui::Div {
+    crate::views::settings::card_bare()
+        .gap_0()
+        .child(div().mb(t::S_2).child(crate::views::settings::heading(title)))
+}
+
+/// Today's `kbd` in its column of the list.
+fn key_chip(text: String) -> gpui::Div {
+    div().w(t::u(73.)).flex_none().flex().child(
+        div()
+            .px(t::u(6.))
+            .py(t::u(1.))
+            .rounded(t::R_XS)
+            .bg(rgb(pal().input))
+            .child(text),
+    )
+}
+
+/// Today's `.set-section .hint`.
+fn hint(text: &'static str) -> gpui::Div {
+    div()
+        .mt(t::u(6.))
+        .text_size(t::FS_SM)
+        .line_height(gpui::relative(t::LH))
+        .text_color(rgb(pal().muted))
+        .child(text)
 }
 
 /// The open Keyboard shortcuts dialog.
@@ -577,10 +602,14 @@ impl Shell {
             })
             .ok();
         });
+        // today's `.set-list li`: the name, the key's button and the × (its place kept while there is nothing to clear)
+        let set = set.h(t::u(29.)).px(t::u(10.)).text_size(t::FS_MD);
         let mut row = div()
+            .min_h(t::u(36.))
             .flex()
-            .gap_2()
-            .child(div().w(gpui::rems(160. / 16.)).child(label.to_string()))
+            .items_center()
+            .gap(t::u(6.))
+            .child(div().flex_1().min_w_0().truncate().child(label.to_string()))
             .child(set);
         if let Some(clear) = on_clear {
             let t = cx.weak_entity();
@@ -592,7 +621,11 @@ impl Shell {
                     .focusable()
                     .tab_stop(true)
                     .focus_visible(|s| s.border_2().border_color(rgb(pal().focus)))
-                    .px_2()
+                    .size(t::u(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .child(crate::widgets::icon("x", 14., gpui::rgb(super::pal().muted)))
                     .on_click(move |_, _, cx| {
                         t.update(cx, |s, cx| {
@@ -613,6 +646,8 @@ impl Shell {
                         .ok();
                     }),
             );
+        } else {
+            row = row.child(div().size(t::u(28.)).flex_none());
         }
         row
     }
@@ -626,7 +661,8 @@ impl Shell {
             .on_click(move |_, _, cx| {
                 t.update(cx, Self::close_dialog).ok();
             });
-        let mut body = card(520.)
+        let mut body = card(480.)
+            .pt(t::u(20.))
             .id("shortcuts")
             .role(Role::Dialog)
             .aria_label("Keyboard shortcuts")
@@ -635,12 +671,12 @@ impl Shell {
             // the MIDI pedal rows made it taller than 480 px: scroll inside the window, never spill out of the panel
             .max_h(gpui::relative(0.85))
             .overflow_y_scroll()
-            .gap_1()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .mb(t::u(16.))
                     .child(
                         div()
                             .text_size(t::FS_XL)
@@ -649,34 +685,32 @@ impl Shell {
                     )
                     .child(close),
             );
+        let mut list = div().flex().flex_col().gap(t::u(6.));
         for (acc, what) in SHORTCUTS {
-            body = body.child(
+            list = list.child(
                 div()
                     .flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(gpui::rems(160. / 16.))
-                            .child(combo_text(Some(acc), MAC)),
-                    )
+                    .items_center()
+                    .child(key_chip(combo_text(Some(acc), MAC)))
                     .child(div().flex_1().min_w_0().child(what)),
             );
         }
         let t = cx.weak_entity();
-        body = body.child(
+        list = list.child(
             div()
                 .flex()
-                .gap_2()
-                .child(div().flex_none().w(gpui::rems(160. / 16.)).child("In a song"))
+                .items_center()
+                .child(key_chip("Space".into()))
+                .child(div().flex_1().min_w_0().child("In a song: play or stop"))
                 .child(
                     small(quiet("jam-room-keys", "Jam room keys…")).on_click(move |_, w, cx| {
                         t.update(cx, |s, cx| s.open_jam_keys(w, cx)).ok();
                     }),
                 ),
         );
-        body = body.child(heading("Global hotkeys (work in every app; none until you set one)"));
+        body = body.child(section("In the app").child(list));
         let status_of = self.keys.status(MAC);
+        let mut hot = section("Global hotkeys");
         for (action, label) in HOTKEYS {
             let acc = self.keys.global.get(action).map(String::as_str);
             let clear = acc.map(|_| Recording::Global(action));
@@ -691,19 +725,24 @@ impl Shell {
             if let Some(why) = status_of.get(action).filter(|w| !w.is_empty()) {
                 row = row.child(div().text_color(rgb(pal().error)).child(*why));
             }
-            body = body.child(row);
+            hot = hot.child(row);
         }
+        body = body.child(hot.child(hint("They work in every app; none until you set one.")));
         let ptt = self.keys.ptt.as_deref();
         let text = ptt.map_or_else(|| "Set key".to_string(), |a| combo_text(Some(a), MAC));
-        body = body.child(self.key_row(
+        let row = self.key_row(
             "ptt",
             "Hold to talk",
             text,
             Recording::Ptt,
             ptt.map(|_| Recording::Ptt),
             cx,
-        ));
-        body = self.midi_rows(body, cx);
+        );
+        body = body.child(section("Push-to-talk").child(row).child(hint(
+            "Push-to-talk works while Ping Floyd is focused (also the mixer's and the song's windows): mute yourself, then hold the key to talk.",
+        )));
+        let pedal = self.midi_rows(section("MIDI pedal"), cx);
+        body = body.child(pedal.child(hint("Works with the app in the background.")));
         if let Some((rec, acc, text)) = taking {
             let (yes, no) = (cx.weak_entity(), cx.weak_entity());
             body = body.child(keybind::ask(

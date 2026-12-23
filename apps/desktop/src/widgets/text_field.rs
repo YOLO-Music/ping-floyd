@@ -79,6 +79,7 @@ pub struct TextInput {
     tall: bool,
     compact: bool,
     search: bool,
+    labelled: bool,
     /// The focus ring touches the box.
     flush: bool,
     /// A secret field's focus, blur and window-activation listeners, made on its first render (they need the window).
@@ -107,6 +108,7 @@ impl TextInput {
             tall: false,
             compact: false,
             search: false,
+            labelled: false,
             flush: false,
             secure_watch: Vec::new(),
             secure_on: false,
@@ -147,6 +149,13 @@ impl TextInput {
     #[must_use]
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    /// A field inside a small-capitals label (today's `.event-form`, `#room-form`): it takes the label's small semibold.
+    #[must_use]
+    pub fn labelled(mut self) -> Self {
+        self.labelled = true;
         self
     }
 
@@ -891,6 +900,10 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .line_height(gpui::rems(22. / 16.))
             .text_size(gpui::rems(15. / 16.))
+            .when(self.labelled, |d| {
+                d.text_size(crate::widgets::tokens::FS_SM)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+            })
             .child(
                 div()
                     .relative()
@@ -899,7 +912,15 @@ impl Render for TextInput {
                         div()
                             // rems: the text scales with the zoom, so must its box (#1194)
                             // today's `input`: 10 px around one line
-                            .h(gpui::rems(if self.compact { 37. } else { 41. } / 16.))
+                            .h(gpui::rems(
+                                if self.labelled {
+                                    36.
+                                } else if self.compact {
+                                    37.
+                                } else {
+                                    41.
+                                } / 16.,
+                            ))
                             .rounded(gpui::rems(if self.tall { 8. } else { 4. } / 16.))
                             .w_full()
                             .px(gpui::rems(if self.tall { 10. } else { 8. } / 16.))
