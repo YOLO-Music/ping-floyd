@@ -473,6 +473,7 @@ impl Rich {
             false,
         )
         .size(u(28.))
+        .focus_visible(crate::widgets::a11y::inside)
         .child(crate::widgets::icon(
             if copied { "check" } else { "copy" },
             16.,

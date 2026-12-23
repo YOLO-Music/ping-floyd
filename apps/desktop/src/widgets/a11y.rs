@@ -95,6 +95,12 @@ pub fn focused(s: gpui::StyleRefinement) -> gpui::StyleRefinement {
     s.text_bg(FOCUSED)
 }
 
+/// The ring inside the control, for the few today's page keeps inside (`outline-offset: -2px`): replaces
+/// [`focus_ring`]'s through `.focus_visible`.
+pub fn inside(s: gpui::StyleRefinement) -> gpui::StyleRefinement {
+    s.border_2().border_color(rgb(pal().focus))
+}
+
 /// Draws the focus ring (keyboard focus only) on a focusable element, as today's `:focus-visible`: 2 px, 2 px off it,
 /// taking no room. Inside instead where that would be cut off. Every focusable control uses it. It also tells [`tab`]
 /// where the control is. Round controls set their `rounded_full()` before the call: the ring takes the radius it has

@@ -876,7 +876,7 @@ fn tool(id: &'static str, label: &'static str, icon: &'static str, on: bool) -> 
         .border_1()
         .border_color(if on { tint(0x99) } else { gpui::rgba(0) })
         // inside the button, as today's: the bar's scroll would cut a ring outside it
-        .focus_visible(move |s| s.border_2().border_color(rgb(p.focus)))
+        .focus_visible(crate::widgets::a11y::inside)
         .when(on, |d| d.bg(tint(0x38)))
         .text_color(rgb(if on { p.text } else { p.text_2 }))
         .group("fmt-tool")
