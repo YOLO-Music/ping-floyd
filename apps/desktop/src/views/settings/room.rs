@@ -589,75 +589,80 @@ impl Shell {
             .child(styles)
             .child(ui.magic_emoji.clone())
             .child(sounds)
+            // today's `.dialog-buttons`: Preview on the left, Cancel and Add on the right
             .child(
-                quiet("magic-cancel", "Cancel")
-                    .self_start()
-                    .on_click(click(this, |s, cx| {
-                        if let Some(u) = &mut s.settings_ui {
-                            (u.magic_adding, u.magic_was) = (false, None);
-                            u.magic_word.update(cx, |t, cx| t.set_text("", cx));
-                            u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(
-                quiet("magic-preview", "Preview")
-                    .self_start()
-                    .aria_label("Preview this magic word")
-                    .debug_selector(|| "magic-preview".into())
-                    .on_click(click(this, |s, cx| {
-                        let Some(u) = &s.settings_ui else { return };
-                        let emoji = typed_emoji(u, cx);
-                        if emoji.is_empty() {
-                            s.notice = Some("Pick an emoji first.".into());
-                            return cx.notify();
-                        }
-                        let (style, sound) = (MAGIC_STYLES[u.magic_style].0, MAGIC_SOUNDS[u.magic_sound].0);
-                        s.preview_magic(&json!({ "style": style, "emoji": emoji, "sound": sound }), cx);
-                    })),
-            )
-            .child(
-                quiet("magic-add", if editing { "Save" } else { "Add" })
-                    .aria_label(if editing { "Save magic word" } else { "Add magic word" })
-                    .self_start()
-                    .on_click(click(this, |s, cx| {
-                        let Some(u) = &s.settings_ui else { return };
-                        let word = u
-                            .magic_word
-                            .read(cx)
-                            .text()
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                            .to_lowercase();
-                        let emoji = typed_emoji(u, cx);
-                        if word.chars().count() < 2 {
-                            s.notice = Some("A magic word is 2–40 letters, numbers and spaces.".into());
-                            return;
-                        }
-                        if emoji.is_empty() || emoji.len() > 3 {
-                            s.notice = Some("Pick one to three emoji, with spaces between them.".into());
-                            return;
-                        }
-                        s.notice = None;
-                        let (style, sound) = (MAGIC_STYLES[u.magic_style].0, MAGIC_SOUNDS[u.magic_sound].0);
-                        s.admin(AdminReq::Magic(MagicChange {
-                            op: MagicOp::Save,
-                            id: None,
-                            word: Some(word),
-                            on: None,
-                            was: u.magic_was.clone(),
-                            style: Some(style.into()),
-                            emoji: Some(emoji),
-                            sound: Some(sound.into()),
-                        }));
-                        if let Some(u) = &mut s.settings_ui {
-                            (u.magic_adding, u.magic_was) = (false, None);
-                            u.magic_word.update(cx, |t, cx| t.set_text("", cx));
-                            u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
-                        }
-                    })),
+                (div().flex().items_center().gap_2())
+                    .child(
+                        quiet("magic-preview", "Preview")
+                            .self_start()
+                            .aria_label("Preview this magic word")
+                            .debug_selector(|| "magic-preview".into())
+                            .on_click(click(this, |s, cx| {
+                                let Some(u) = &s.settings_ui else { return };
+                                let emoji = typed_emoji(u, cx);
+                                if emoji.is_empty() {
+                                    s.notice = Some("Pick an emoji first.".into());
+                                    return cx.notify();
+                                }
+                                let (style, sound) = (MAGIC_STYLES[u.magic_style].0, MAGIC_SOUNDS[u.magic_sound].0);
+                                s.preview_magic(&json!({ "style": style, "emoji": emoji, "sound": sound }), cx);
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        quiet("magic-cancel", "Cancel")
+                            .self_start()
+                            .on_click(click(this, |s, cx| {
+                                if let Some(u) = &mut s.settings_ui {
+                                    (u.magic_adding, u.magic_was) = (false, None);
+                                    u.magic_word.update(cx, |t, cx| t.set_text("", cx));
+                                    u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        quiet("magic-add", if editing { "Save" } else { "Add" })
+                            .aria_label(if editing { "Save magic word" } else { "Add magic word" })
+                            .self_start()
+                            .on_click(click(this, |s, cx| {
+                                let Some(u) = &s.settings_ui else { return };
+                                let word = u
+                                    .magic_word
+                                    .read(cx)
+                                    .text()
+                                    .split_whitespace()
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                                    .to_lowercase();
+                                let emoji = typed_emoji(u, cx);
+                                if word.chars().count() < 2 {
+                                    s.notice = Some("A magic word is 2–40 letters, numbers and spaces.".into());
+                                    return;
+                                }
+                                if emoji.is_empty() || emoji.len() > 3 {
+                                    s.notice = Some("Pick one to three emoji, with spaces between them.".into());
+                                    return;
+                                }
+                                s.notice = None;
+                                let (style, sound) = (MAGIC_STYLES[u.magic_style].0, MAGIC_SOUNDS[u.magic_sound].0);
+                                s.admin(AdminReq::Magic(MagicChange {
+                                    op: MagicOp::Save,
+                                    id: None,
+                                    word: Some(word),
+                                    on: None,
+                                    was: u.magic_was.clone(),
+                                    style: Some(style.into()),
+                                    emoji: Some(emoji),
+                                    sound: Some(sound.into()),
+                                }));
+                                if let Some(u) = &mut s.settings_ui {
+                                    (u.magic_adding, u.magic_was) = (false, None);
+                                    u.magic_word.update(cx, |t, cx| t.set_text("", cx));
+                                    u.magic_emoji.update(cx, |t, cx| t.set_text("", cx));
+                                }
+                            })),
+                    ),
             );
         let mut built = div().flex().flex_col().child(heading("Built in"));
         for (i, (id, words)) in MAGIC_DEFS.iter().enumerate() {

@@ -78,6 +78,8 @@ pub struct TextInput {
     secret: bool,
     tall: bool,
     search: bool,
+    /// The focus ring touches the box.
+    flush: bool,
     /// A secret field's focus, blur and window-activation listeners, made on its first render (they need the window).
     secure_watch: Vec<Subscription>,
     /// Whether this field turned on macOS secure keyboard entry.
@@ -103,6 +105,7 @@ impl TextInput {
             secret: false,
             tall: false,
             search: false,
+            flush: false,
             secure_watch: Vec::new(),
             secure_on: false,
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -142,6 +145,13 @@ impl TextInput {
     #[must_use]
     pub fn search(mut self) -> Self {
         self.search = true;
+        self
+    }
+
+    /// Draws the focus ring against the box, not 2 px off it: today's `.acct-form input` and `.acct-in input`.
+    #[must_use]
+    pub fn flush(mut self) -> Self {
+        self.flush = true;
         self
     }
 
@@ -792,6 +802,7 @@ impl Render for TextInput {
             ];
             self.sync_secure_input(window); // it may have had focus before these listeners existed
         }
+        let p = crate::palette::current();
         div()
             .flex()
             .id(ElementId::NamedChild(
@@ -838,41 +849,57 @@ impl Render for TextInput {
             .text_size(gpui::rems(15. / 16.))
             .child(
                 div()
-                    // rems: the text scales with the zoom, so must its box (#1194)
-                    .h(gpui::rems(if self.tall { 40. } else { 34. } / 16.))
-                    .rounded(gpui::rems(if self.tall { 8. } else { 4. } / 16.))
+                    .relative()
                     .w_full()
-                    .px(gpui::rems(if self.tall { 10. } else { 8. } / 16.))
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    // today's `input`: the deepest surface, no edge until it has the focus
-                    .border_2()
-                    .border_color(if self.focus_handle.is_focused(window) {
-                        rgb(crate::palette::current().focus).into()
-                    } else {
-                        // High contrast: an edge all the time, in its line colour (the fields are black on black)
-                        let p = crate::palette::current();
-                        if p.theme == crate::palette::Theme::Contrast {
-                            gpui::rgba(p.line).into()
-                        } else {
-                            gpui::transparent_black()
-                        }
-                    })
-                    .bg(rgb(crate::palette::current().deep))
-                    .when(self.search, |d| {
-                        d.relative()
-                            .h(gpui::rems(40. / 16.))
-                            .rounded(crate::widgets::tokens::R_MD)
-                            .pl(gpui::rems(34. / 16.)) // today's 36, less the 2px border
-                            .child(
-                                crate::widgets::icon("search", 16., rgb(crate::palette::current().muted))
-                                    .absolute()
-                                    .left(gpui::rems(10. / 16.))
-                                    .top(gpui::rems(10. / 16.)),
-                            )
-                    })
-                    .child(TextElement { input: cx.entity() }),
+                    .child(
+                        div()
+                            // rems: the text scales with the zoom, so must its box (#1194)
+                            .h(gpui::rems(if self.tall { 40. } else { 34. } / 16.))
+                            .rounded(gpui::rems(if self.tall { 8. } else { 4. } / 16.))
+                            .w_full()
+                            .px(gpui::rems(if self.tall { 10. } else { 8. } / 16.))
+                            .flex()
+                            .items_center()
+                            .overflow_hidden()
+                            // today's `input`: the deepest surface, no edge (High contrast: its line, the fields being black
+                            // on black). The focus ring is outside, below.
+                            .border_2()
+                            .border_color(if p.theme == crate::palette::Theme::Contrast {
+                                gpui::rgba(p.line)
+                            } else {
+                                gpui::rgba(0)
+                            })
+                            .bg(rgb(p.deep))
+                            .when(self.search, |d| {
+                                d.relative()
+                                    .h(gpui::rems(40. / 16.))
+                                    .rounded(crate::widgets::tokens::R_MD)
+                                    .pl(gpui::rems(34. / 16.)) // today's 36, less the 2px border
+                                    .child(
+                                        crate::widgets::icon("search", 16., rgb(crate::palette::current().muted))
+                                            .absolute()
+                                            .left(gpui::rems(10. / 16.))
+                                            .top(gpui::rems(10. / 16.)),
+                                    )
+                            })
+                            .child(TextElement { input: cx.entity() }),
+                    )
+                    // `:focus-visible` (a text field has it however it was focused): 2 px, 2 px off the box
+                    .children(self.focus_handle.is_focused(window).then(|| {
+                        let off = if self.flush { 2. } else { 4. };
+                        let radius = if self.search || self.tall { 8. } else { 4. };
+                        let out = gpui::rems(-off / 16.);
+                        div()
+                            .debug_selector(|| "field-ring".into())
+                            .absolute()
+                            .top(out)
+                            .left(out)
+                            .right(out)
+                            .bottom(out)
+                            .rounded(gpui::rems((radius + off) / 16.))
+                            .border_2()
+                            .border_color(rgb(p.focus))
+                    })),
             )
     }
 }
@@ -930,6 +957,27 @@ mod press_tests {
                 cx.simulate_click(point(x, y), Modifiers::default());
                 assert_eq!(field.read_with(cx, |f, _| f.selected_range.start), at);
             }
+        }
+    }
+
+    #[gpui::test]
+    fn the_focus_ring_stands_off_the_box_unless_flush(cx: &mut TestAppContext) {
+        for (flush, off) in [(false, px(4.)), (true, px(2.))] {
+            let (field, cx) = cx.add_window_view(|_, cx| {
+                let f = TextInput::new("Name", "", cx);
+                if flush { f.flush() } else { f }
+            });
+            cx.update(|w, cx| {
+                let focus = field.read(cx).focus_handle.clone();
+                w.focus(&focus, cx);
+            });
+            cx.run_until_parked();
+            let (text, ring) = (
+                field.read_with(cx, |f, _| f.last_bounds.unwrap()),
+                cx.debug_bounds("field-ring").unwrap(),
+            );
+            // the words sit 8 px of padding and a 2 px edge inside the box
+            assert_eq!(text.left() - ring.left(), px(10.) + off, "flush: {flush}");
         }
     }
 

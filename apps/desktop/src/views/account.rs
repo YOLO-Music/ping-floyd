@@ -55,17 +55,26 @@ impl AccountUi {
         };
         Self {
             mode: Mode::default(),
-            user: cx.new(|cx| TextInput::new("Username", "3 to 32 of a-z 0-9 _ . -", cx)),
+            user: cx.new(|cx| TextInput::new("Username", "3 to 32 of a-z 0-9 _ . -", cx).flush()),
             pass: cx.new(|cx| {
                 TextInput::new("Password", "10 to 256 characters", cx)
+                    .flush()
                     .secret()
                     .on_submit(submit)
             }),
-            code: cx.new(|cx| TextInput::new("Recovery code", "the code you saved", cx)),
-            current: cx.new(|cx| TextInput::new("Current password", "your password", cx).secret()),
-            next: cx.new(|cx| TextInput::new("New password", "10 to 256 characters", cx).secret()),
-            phrase: cx.new(|cx| TextInput::new("Account password or passphrase", "10 characters or more", cx).secret()),
-            add: cx.new(|cx| TextInput::new("Add a Discord username", "their Discord username", cx)),
+            code: cx.new(|cx| TextInput::new("Recovery code", "the code you saved", cx).flush()),
+            current: cx.new(|cx| TextInput::new("Current password", "your password", cx).flush().secret()),
+            next: cx.new(|cx| {
+                TextInput::new("New password", "10 to 256 characters", cx)
+                    .flush()
+                    .secret()
+            }),
+            phrase: cx.new(|cx| {
+                TextInput::new("Account password or passphrase", "10 characters or more", cx)
+                    .flush()
+                    .secret()
+            }),
+            add: cx.new(|cx| TextInput::new("Add a Discord username", "their Discord username", cx).flush()),
         }
     }
 }
