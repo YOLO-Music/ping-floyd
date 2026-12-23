@@ -10,6 +10,8 @@ use super::settings::{Handler, switch};
 use super::{Shell, button, pal, quiet};
 use crate::host::{Busy, Host, local_ips, share_addresses};
 use crate::widgets::TextInput;
+use crate::widgets::button::link;
+use crate::widgets::tokens as t;
 
 /// The dialog's state.
 pub(super) struct HostUi {
@@ -151,6 +153,38 @@ impl Shell {
         self.password.update(cx, |t, cx| t.set_text(&pw, cx));
         self.close_modal(w, cx);
         self.join_another(cx);
+    }
+
+    /// Today's `.host-info` atop the channels: while this computer hosts the room we're in, what friends type.
+    pub(super) fn host_box(&self) -> Option<gpui::Div> {
+        let port = self.host_ui.host.port()?;
+        if self.current.as_deref() != Some(&format!("127.0.0.1:{port}")) {
+            return None;
+        }
+        let p = pal();
+        let ip = (self.host_ui.addrs.first()).map_or_else(|| "no network found".to_owned(), Clone::clone);
+        let copied = ip.clone();
+        Some(
+            div()
+                .m(t::S_2)
+                .p(t::S_2)
+                .flex()
+                .flex_col()
+                .items_start()
+                .rounded(t::R_SM)
+                .bg(rgb(p.panel_2))
+                .text_size(t::FS_MD)
+                .text_color(rgb(p.muted))
+                .child("Friends join with")
+                .child(div().text_size(t::FS_BASE).text_color(rgb(p.text)).child(ip))
+                .child(link("copy-ip", "Copy").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                }))
+                // the host serves ws://
+                .child(div().mt(t::u(6.)).child(
+                    "Friends on the same Wi-Fi could read the room's traffic: use Tailscale for friends outside your home.",
+                )),
+        )
     }
 
     fn host_body(&mut self, cx: &mut Context<Self>) -> AnyElement {

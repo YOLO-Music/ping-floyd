@@ -26,7 +26,7 @@ impl Shell {
             .min_h(gpui::rems(46. / 16.))
             .bg(rgb(p.bg))
             .shadow(t::hair())
-            .children(self.phone.narrow.then(|| Self::menu_button(cx)))
+            .children(self.phone.narrow.then(|| self.menu_button(cx)))
             .child(
                 div()
                     .min_w(px(0.))

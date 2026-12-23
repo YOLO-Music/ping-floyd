@@ -1,4 +1,4 @@
-//! The voice panel's row of Camera, Share screen and Soundboard.
+//! The voice panel's row of Camera, Share screen, Soundboard and More.
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Toggled, div,
     rgb,
@@ -69,11 +69,21 @@ impl Shell {
         ));
         let sound = tile("soundboard", false, "Soundboard", "audio-lines")
             .on_click(cx.listener(|s, _, w, cx| s.open_board(w, cx)));
+        // today's chip while the click runs, then ⋯ More
+        let click = (self.voice_ui.feed.click).map(|bpm| {
+            crate::views::call_view::click_chip(bpm, true, &Self::on_action(cx))
+                .h(gpui::rems(2.))
+                .flex_1()
+        });
+        let more = tile("voice-more", false, "More", "ellipsis")
+            .on_click(cx.listener(|s, e: &gpui::ClickEvent, w, cx| s.more_menu(e.position(), w, cx)));
         div()
             .flex()
             .gap(gpui::rems(6. / 16.))
             .child(cam)
             .child(share)
             .child(sound)
+            .children(click)
+            .child(more)
     }
 }

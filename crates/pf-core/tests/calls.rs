@@ -152,6 +152,21 @@ async fn mute_deafen_ears_and_quality_reach_the_calls() {
         }
     );
 
+    // their share's own volume and mute (the stage's chip) reach the calls' gains
+    for (share_volume, share_muted, heard) in [(0.25, false, 0.25), (0.25, true, 0.0)] {
+        let ears = Ears {
+            share_volume,
+            share_muted,
+            ..ears
+        };
+        let set = Command::SetEars {
+            name: "bob".into(),
+            ears,
+        };
+        core.commands.send(set).unwrap();
+        assert!((gains(&mut core).await.share - heard).abs() < f32::EPSILON);
+    }
+
     // Deafen silences them and stops us sending
     core.commands
         .send(Command::SetMic {

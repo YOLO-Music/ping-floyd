@@ -157,6 +157,11 @@ impl JamView {
         })
     }
 
+    /// Any song's chat has news (today's `.jam-chat-dot`).
+    pub fn song_chat_news(&self) -> bool {
+        self.vm.songs.iter().any(|r| self.song_chat_look(&r.id).0 > 0)
+    }
+
     /// Mark as read on a song (today's song menu): its chat.
     pub(super) fn song_read(&mut self, id: &str) {
         self.sc.held = None;
