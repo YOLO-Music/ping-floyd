@@ -647,7 +647,7 @@ impl Element for Area {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
-    use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, Window, size};
     use pf_core::{ChannelVm, Delivery, MessageVm};
     use pf_proto::{Ms, MsgId};
 
@@ -857,5 +857,57 @@ mod tests {
         assert_eq!(at(20., -5.), Some((0, Side::Start)));
         assert_eq!(at(20., 500.), Some((3, Side::End)));
         assert_eq!(pick(&[], point(px(0.), px(0.))), None);
+    }
+
+    #[gpui::test]
+    fn held_past_the_top_it_scrolls_and_keeps_selecting(cx: &mut TestAppContext) {
+        let h = shell("select-scroll", false, cx);
+        let chat = ChatVm {
+            channels: vec![ChannelVm {
+                name: "general".into(),
+                messages: (0..100).map(|i| message(i, "Jo", &format!("line {i}"))).collect(),
+                unread: 0,
+                was: None,
+                topic: String::new(),
+                read: Ms(0),
+                mentions: 0,
+                typing: Vec::new(),
+                pins: Vec::new(),
+            }],
+            ..ChatVm::default()
+        };
+        h.room.send_modify(|r| r.phase = pf_core::Phase::Joined);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.entered = true;
+                s.set_chat(&chat, cx);
+                cx.notify();
+            })
+            .unwrap();
+        let mut v = VisualTestContext::from_window(h.window.into(), cx);
+        v.simulate_resize(size(px(1200.), px(800.)));
+        v.run_until_parked();
+        let view = h.window.update(&mut v, |s, _, _| s.list.viewport_bounds()).unwrap();
+        let start = point(view.center().x, view.bottom() - px(30.));
+        v.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        let above = point(view.left() + px(80.), view.top() - px(40.));
+        v.simulate_mouse_move(above, MouseButton::Left, Modifiers::default());
+        for _ in 0..200 {
+            v.update(Window::simulate_next_frame);
+            v.run_until_parked();
+        }
+        v.simulate_mouse_up(above, MouseButton::Left, Modifiers::default());
+        v.simulate_keystrokes("secondary-c");
+        let got = v.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+        assert!(got.contains("line 10\n") && got.contains("line 98"), "{got:?}");
+        // the frame it had asked for, then none
+        v.update(Window::simulate_next_frame);
+        v.run_until_parked();
+        assert_eq!(
+            v.update(Window::simulate_next_frame),
+            0,
+            "let go, it asks for no frames"
+        );
     }
 }
