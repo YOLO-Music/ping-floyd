@@ -248,9 +248,9 @@ fn base(art: &Art, px: u32, window: &mut Window, cx: &mut App) -> Option<Base> {
                 let (dx, dy) = (x / 2.0 - w / 2.0, y / 2.0 - h / 2.0);
                 // turning 11° clockwise leans its foot to the left
                 let (u, v) = (dx * cos + dy * sin, -dx * sin + dy * cos);
-                // 2 px across (half a pixel of soft edge at the raster's twice the size)
-                let cover =
-                    ((1.0 - u.abs()) * 2.0 + 0.5).clamp(0.0, 1.0) * (tall / 2.0 - v.abs() + 0.5).clamp(0.0, 1.0);
+                // 2 px across with round ends (half a pixel of soft edge at the raster's twice the size)
+                let off = u.hypot((v.abs() - (tall / 2.0 - 1.0)).max(0.0));
+                let cover = ((1.0 - off) * 2.0 + 0.5).clamp(0.0, 1.0);
                 (rgb(0xa9_d4ff), (v / tall + 0.5).clamp(0.0, 1.0) * cover)
             });
             square(bmp)
@@ -570,21 +570,20 @@ fn is_emoji(word: &str) -> bool {
 
 /// A banner's words in lines at most `most` em wide, as CSS wraps them: as many on each as fit.
 pub(super) fn lines(text: &str, most: f32, window: &mut Window) -> Vec<String> {
-    let mut lines = vec![String::new()];
+    let mut lines: Vec<String> = Vec::new();
     let mut x = 0.0;
     for word in text.split_whitespace() {
         let w = if is_emoji(word) { 1.0 } else { wide(word, window) };
-        let line = lines.last_mut().expect("never empty");
-        if line.is_empty() {
-            x = w;
-            line.push_str(word);
-        } else if x + SPACE + w > most {
-            x = w;
-            lines.push(word.to_owned());
-        } else {
-            x += SPACE + w;
-            line.push(' ');
-            line.push_str(word);
+        match lines.last_mut() {
+            Some(line) if x + SPACE + w <= most => {
+                x += SPACE + w;
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => {
+                x = w;
+                lines.push(word.to_owned());
+            }
         }
     }
     lines
