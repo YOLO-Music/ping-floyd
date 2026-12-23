@@ -267,6 +267,9 @@ impl Picker {
         self.unfolded.clear();
         // focus moves on the next draw, when the list (and its search box) is there
         if self.open {
+            if !self.bare {
+                self.by = Some(super::ByButton::of(self.button.clone()));
+            }
             self.query.update(cx, |t, cx| t.set_text("", cx));
             self.focus.opening(window, cx);
         } else {
@@ -511,7 +514,7 @@ impl Picker {
                             .font_weight(gpui::FontWeight::SEMIBOLD),
                     )
                     .when(!f.lines.1.is_empty(), |d| {
-                        d.child(line(&f.lines.1).text_size(t::FS_XS).text_color(rgb(p.muted)))
+                        d.child(line(&f.lines.1).text_size(t::FS_XS).text_color(rgb(p.text_2)))
                     }),
             )
             .child(icon("chevrons-up-down", 14., rgb(p.muted)))
@@ -568,6 +571,7 @@ impl Picker {
                 div()
                     .flex_1()
                     .min_w(px(0.))
+                    .line_height(gpui::relative(t::LH_TIGHT))
                     // one line each, as today's `.ui-txt`
                     .child(div().truncate().child(r.name.clone()))
                     .when(!r.note.is_empty(), |d| d.child(muted(r.note.clone()).truncate()))
@@ -775,7 +779,7 @@ impl Render for Picker {
         let leaving = !self.open && self.left.get(cx).is_some();
         let list = (self.open || leaving).then(|| {
             let panel = self.panel(window, cx);
-            // from the button's foot, over whatever is under it, and in the window
+            // off its button, over whatever is under it, and in the window
             // over a panel that is itself deferred (Song settings)
             let list = match by {
                 Some(by) => by.hang(panel).into_any_element(),
