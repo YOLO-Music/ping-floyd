@@ -14,7 +14,7 @@ mod saved;
 mod scenes;
 mod song;
 pub(crate) use song::plays_for_picker;
-mod born;
+pub(crate) mod born;
 mod console;
 mod header;
 mod open;
@@ -138,6 +138,8 @@ pub struct MixerWindow {
     /// The strip whose settings are open, or were just shut.
     shut: Presence<u32>,
     born: Born,
+    /// A strip just let go: which, how far the pointer was from its place, and when.
+    landing: Option<(u32, gpui::Pixels, Instant)>,
     commands: mpsc::UnboundedSender<MixerCommand>,
     pub(crate) vm: MixerVm,
     engine: Arc<Engine>,
@@ -329,6 +331,7 @@ impl MixerWindow {
             daw_app: None,
             shut: Presence::default(),
             born: Born::default(),
+            landing: None,
             friends_view: pf_core::Storage::get(&w.saved, friends::VIEW).as_deref() == Some("friends"),
             friends: friends::Friends::default(),
             friend_meters: BTreeMap::new(),
@@ -709,6 +712,11 @@ impl Render for MixerWindow {
         };
         self.shut.set(settings, cx);
         self.born.see(self.vm.strips.iter().map(|s| s.id.0), cx);
+        if (self.landing).is_some_and(|l| born::still_to_go(l.2, cx).is_none()) {
+            self.landing = None;
+        } else if self.landing.is_some() {
+            window.request_animation_frame();
+        }
         // on open, or when what had the focus is no longer drawn (a removed strip)
         if !std::mem::take(&mut self.new_field) && !self.root.contains_focused(window, cx) {
             window.focus(&self.root, cx);
@@ -822,7 +830,7 @@ impl Render for MixerWindow {
             .min_h(px(0.))
             .flex()
             .flex_col()
-            .bg(rgb(pal().deep))
+            .bg(rgb(pal().bg))
             .text_color(rgb(pal().text))
             .line_height(gpui::relative(crate::widgets::tokens::LH))
             .text_size(gpui::rems(12. / 16.))
@@ -897,7 +905,7 @@ impl Render for MixerWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(pal().deep))
+            .bg(rgb(pal().bg))
             // the app's shortcuts work here too: Tab and Shift+Tab move here, the rest act on the main window
             .on_action(cx.listener(|_, _: &FocusNext, w, cx| w.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, w, cx| w.focus_prev(cx)))

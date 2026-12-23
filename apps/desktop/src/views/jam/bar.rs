@@ -1,7 +1,7 @@
 //! The control bar over the timeline: transport, LCD and the room's tools.
 use super::keymap::Do;
 use super::model::{Song, clock};
-use super::{CYCLE, FOLD_W, GREEN, HEAD_W, JamView, MONO, inspector, keymap, lcd, lcd_bg, lcd_text, model, u, un};
+use super::{CYCLE, FOLD_W, GREEN, HEAD_W, JamView, LCD_BG, LCD_TEXT, MONO, inspector, keymap, lcd, model, u, un};
 use crate::mixer::look::{light, line, shadow, tint, well_color};
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
@@ -87,8 +87,8 @@ impl JamView {
                 .tab_stop(true)
                 .px(u(3.))
                 .text_size(u(14.))
-                .text_color(tint(lcd_text(), 0.55))
-                .hover(|d| d.text_color(rgb(lcd_text())))
+                .text_color(tint(LCD_TEXT, 0.55))
+                .hover(|d| d.text_color(rgb(LCD_TEXT)))
                 .when(self.read_only() || self.song_off().is_some(), |d| d.opacity(0.4))
                 .child(label)
                 .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
@@ -107,18 +107,18 @@ impl JamView {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_size(u(20.))
                         .line_height(u(22.))
-                        .text_color(rgb(lcd_text()))
+                        .text_color(rgb(LCD_TEXT))
                         .child(value),
                 )
                 .child(
                     div()
                         .text_size(u(9.))
                         .line_height(u(10.))
-                        .text_color(tint(lcd_text(), 0.5))
+                        .text_color(tint(LCD_TEXT, 0.5))
                         .child(label),
                 )
         };
-        let hair = || div().w(u(1.)).h(u(28.)).bg(tint(lcd_text(), 0.14));
+        let hair = || div().w(u(1.)).h(u(28.)).bg(tint(LCD_TEXT, 0.14));
         let lcd = div()
             .id("jam-lcd")
             .role(Role::Status)
@@ -129,15 +129,15 @@ impl JamView {
             .h(u(42.))
             .px(u(4.))
             .rounded(u(9.))
-            .bg(rgb(lcd_bg()))
+            // a dark teal well in every theme (jam-design.md)
+            .bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(rgb(crate::mixer::look::mix(LCD_BG, 0, 0.3)), 0.),
+                gpui::linear_color_stop(rgb(LCD_BG), 1.),
+            ))
             .border_1()
-            .border_color(gpui::rgba(crate::palette::pal().line_2))
-            .shadow(vec![shadow(
-                1.,
-                4.,
-                if crate::mixer::look::light() { 0.15 } else { 0.6 },
-                true,
-            )])
+            .border_color(tint(0x00_0000, 0.5))
+            .shadow(vec![shadow(1., 4., 0.6, true)])
             .child(field(
                 format!("{bar}.{beat}.{sub}"),
                 if self.counting_in() { "COUNT-IN" } else { "BAR · BEAT" },
@@ -364,7 +364,7 @@ impl JamView {
                 ("XL", TrackSize::Xl),
             ]
             .map(|(label, z)| {
-                crate::widgets::lamp::choice(
+                crate::widgets::lamp::lamp(
                     ("jam-height", z as usize),
                     format!(
                         "Every track {label}: {} px (Alt + wheel; {})",

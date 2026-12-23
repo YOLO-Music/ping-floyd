@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use gpui::{App, Instant};
 
-use crate::widgets::motion::T_3;
+use crate::widgets::motion::{EASE, T_1, T_3};
 
 /// When each strip first showed: one added while the window is open rises in (today's `.strip.new`).
 #[derive(Default)]
@@ -27,6 +27,12 @@ impl Born {
     }
 }
 
+/// How much of a dragged thing's landing is left, 1 to 0 over today's `--t-1`; `None` once it's there.
+pub(crate) fn still_to_go(since: Instant, cx: &App) -> Option<f32> {
+    let x = cx.background_executor().now().duration_since(since).as_secs_f32() / T_1.as_secs_f32();
+    (x < 1. && !cx.reduce_motion()).then(|| 1. - EASE.at(x))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -41,5 +47,14 @@ mod tests {
         });
         cx.executor().advance_clock(T_3);
         cx.update(|cx| assert!(!born.rising(2, cx), "it settles"));
+    }
+
+    #[gpui::test]
+    fn a_landing_runs_down_to_nothing(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let at = cx.update(|cx| cx.background_executor().now());
+        assert_eq!(cx.update(|cx| still_to_go(at, cx)), Some(1.));
+        cx.executor().advance_clock(T_1);
+        assert_eq!(cx.update(|cx| still_to_go(at, cx)), None);
     }
 }

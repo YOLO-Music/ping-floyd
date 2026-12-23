@@ -17,7 +17,7 @@ use crate::views::jam::keys::{
 use crate::views::jam::{JamView, btn, u, un};
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::tool_text;
-use crate::widgets::lamp::choice;
+use crate::widgets::lamp::lamp;
 
 /// A switch or one of a set of choices, lit as the jam bar lights its own (S M L XL, Follow).
 fn lit(
@@ -27,7 +27,7 @@ fn lit(
     on: bool,
     w: f32,
 ) -> crate::widgets::motion::Eased {
-    choice(id, tip, text, on, pal().accent).flex_none().w(u(w)).h(u(22.))
+    lamp(id, tip, text, on, pal().accent).flex_none().w(u(w)).h(u(22.))
 }
 
 fn words(text: impl Into<SharedString>) -> gpui::Div {

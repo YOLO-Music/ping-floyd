@@ -18,6 +18,10 @@ use pf_core::{JamStripVm, MixerCommand, SlotAt};
 use serde_json::Value;
 use std::time::Instant;
 
+/// The least the Console is squeezed to, and a strip's height before it scrolls instead.
+const LEAST: f32 = 90.;
+const STRIP_MIN: f32 = 284.;
+
 /// The Console's height.
 pub(super) fn console_h(window: &Window) -> f32 {
     (f32::from(window.viewport_size().height) / crate::mixer::zoom(window) * 0.5).clamp(300., 470.)
@@ -67,9 +71,10 @@ impl JamView {
             .gap(crate::widgets::tokens::u(6.))
             .p_2()
             .h(crate::widgets::tokens::u(tall))
-            .flex_none()
-            .overflow_x_scroll()
-            .bg(rgb(pal().deep))
+            // a zoomed or short window: the console gives way to two tracks, and scrolls
+            .min_h(crate::widgets::tokens::u(LEAST))
+            .overflow_scroll()
+            .bg(rgb(look::mix(pal().panel, 0x00_0000, 0.12)))
             .border_t_1()
             .border_color(rgb(look::line()));
         if self.mix.racks.is_empty() {
@@ -154,6 +159,7 @@ impl JamView {
         let id = track.id.clone();
         let mut col = frame(("jam-strip", n), color)
             .h_full()
+            .when(!insp, |d| d.min_h(crate::widgets::tokens::u(STRIP_MIN)))
             .child(div().flex().child(head_name(div()).child(name.clone())))
             // Re-amp and the rack share the room over the pan, so the inspector's two faders line up
             .child(
@@ -183,7 +189,6 @@ impl JamView {
                 self.hold_id("jam-mix-pan", n),
                 &format!("{name} pan for everyone (centre is 0)"),
                 t.pan,
-                color_of(&track),
                 move |v, _, cx| {
                     me.update(cx, |s, _| {
                         if !s.read_only() {
@@ -206,6 +211,7 @@ impl JamView {
                 TOP_DB,
                 &text,
                 None,
+                color,
                 move |v, _, cx| {
                     me.update(cx, |s, _| {
                         if !s.read_only() {

@@ -41,12 +41,11 @@ fn angle(v: f64) -> f32 {
 }
 
 /// A knob named `label` at `value` (-1 to 1); `on_change` gets each new value.
-#[allow(clippy::too_many_lines, clippy::many_single_char_names, clippy::too_many_arguments)] // one control: arc, face, keys, drag
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)] // one control: arc, face, keys, drag
 pub fn knob(
     id: impl Into<ElementId>,
     label: &str,
     value: f64,
-    color: u32,
     on_change: impl Fn(f64, &mut Window, &mut App) + 'static,
     wheel_turns: bool,
     window: &mut Window,
@@ -94,7 +93,12 @@ pub fn knob(
         cb.clone(),
         cb.clone(),
     );
-    let (track, ring, thumb) = (look::line(), color, pal().text);
+    let (track, ring, thumb) = (look::line(), pal().accent, pal().text);
+    let (face_top, face_bottom) = if look::light() {
+        (0xff_ffff, 0xd5_d8dd)
+    } else {
+        (0x4a_4c_52, 0x2c_2e_33)
+    };
     let (l_up, l_down, l_keys, l_wheel) = (last.clone(), last.clone(), last.clone(), last);
     let (press_drag, move_drag) = (drag.clone(), drag.clone());
     div()
@@ -223,10 +227,14 @@ pub fn knob(
                 .left(crate::widgets::tokens::u(5.))
                 .size(crate::widgets::tokens::u(SIZE - 10.))
                 .rounded_full()
-                // today's .k-body
-                .bg(rgb(pal().raised))
+                .bg(gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(rgb(face_top), 0.),
+                    gpui::linear_color_stop(rgb(face_bottom), 1.),
+                ))
                 .border_1()
-                .border_color(gpui::rgba(pal().line_2)),
+                .border_color(rgb(track))
+                .shadow(vec![look::shadow(2., 4., 0.4, false)]),
         )
         .child(
             canvas(

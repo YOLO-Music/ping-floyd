@@ -39,6 +39,23 @@ pub(super) fn slots(rows: &[Row], lifted: Option<(usize, f32, f32)>) -> Vec<f32>
     out
 }
 
+impl JamView {
+    /// Each row's y as drawn: a header just let go still on its way to its place.
+    pub(super) fn tops(&self, rows: &[Row]) -> Vec<f32> {
+        let mut tops = slots(rows, self.lifted());
+        if let (Some((id, from, _)), Some(s)) = (&self.landing, &self.song)
+            && let Some(i) = s
+                .tracks
+                .iter()
+                .position(|t| t.id.as_u64().is_some_and(|n| id.parse() == Ok(n)))
+            && let Some(top) = tops.get_mut(i)
+        {
+            *top += (from - *top) * self.glide;
+        }
+        tops
+    }
+}
+
 /// The number beside a volume fader in the track heads.
 pub(super) fn db_value(db: f64) -> gpui::Div {
     div()
@@ -109,7 +126,7 @@ impl JamView {
             format!("Solo {} (only you hear it)", t.name),
             s_text,
             self.solo.contains(&key),
-            crate::mixer::look::LED_GREEN,
+            pal().accent,
         )
         .on_click(cx.listener(move |s, _, _, cx| {
             if !s.solo.remove(&key) {
@@ -137,7 +154,7 @@ impl JamView {
         let ro = self.read_only();
         // a lifted header follows the pointer while the others slide into the places they would take
         let lifted = self.lifted().filter(|(f, ..)| *f < rows.len());
-        let slots = slots(rows, lifted);
+        let slots = self.tops(rows);
         // the lifted one is added last, so it paints over the rows it passes
         let order = (0..s.tracks.len().min(rows.len())).filter(|k| Some(*k) != lifted.map(|l| l.0));
         for i in order.chain(lifted.map(|l| l.0)) {
@@ -154,8 +171,8 @@ impl JamView {
                 continue;
             }
             let (mute, solo) = self.track_lamps(t, ("jam-mute", "jam-solo"), ("M", "S"), i, cx);
-            let mute = mute.flex_none().w(u(30.)).h(u(22.));
-            let solo = solo.flex_none().w(u(30.)).h(u(22.));
+            let mute = mute.flex_none().w(u(24.)).h(u(22.));
+            let solo = solo.flex_none().w(u(24.)).h(u(22.));
             let db = volume_db(t);
             let me = cx.weak_entity();
             let track = t.clone();
@@ -191,7 +208,6 @@ impl JamView {
                     self.hold_id("jam-pan", &t.id),
                     &format!("{} pan for everyone (centre is 0)", t.name),
                     t.pan,
-                    color_of(t),
                     move |v, _, cx| {
                         me.update(cx, |s, _| {
                             if !s.read_only() {
@@ -330,7 +346,7 @@ impl JamView {
                 .child(mute)
                 .child(solo)
                 // an instrument or read-only track has no R: its place stays
-                .child(r_lamp.unwrap_or_else(|| div().flex_none().w(u(30.)).into_any_element()))
+                .child(r_lamp.unwrap_or_else(|| div().flex_none().w(u(24.)).into_any_element()))
                 .child(self.track_stereo(t, i, cx));
             let body = if big {
                 div()

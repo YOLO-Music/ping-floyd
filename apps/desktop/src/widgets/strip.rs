@@ -8,14 +8,16 @@ use crate::mixer::look;
 use crate::mixer::meter::{Meter, Readout};
 use crate::palette::{AMBER, RED, current as pal};
 use crate::widgets::motion::{Eased, Motion as _};
-use crate::widgets::tokens::{R_MD, elev_1, u};
+use crate::widgets::tokens::u;
 
 /// Every channel strip's width at 100%, whatever it holds, so their faders line up in even steps. The narrowest that
 /// takes "Instrument track" with DRY and In 1 + 2, In 1, In 2 on one line.
 pub const WIDTH: f32 = 132.0;
 
-/// A strip's body (today's `.strip`): the card, its colour a bar on top; a brighter ring under the pointer.
+/// A strip's body in its colour (mixer-design.md): a rounded card with its border and shadow and the glowing colour
+/// bar; a brighter ring under the pointer (today's).
 pub fn frame(id: impl Into<gpui::ElementId>, color: u32) -> Eased {
+    let drop = look::shadow(2., 6., if look::light() { 0.12 } else { 0.18 }, false);
     let ring = gpui::BoxShadow {
         color: rgba(pal().line_2).into(),
         offset: gpui::point(px(0.), px(0.)),
@@ -23,7 +25,7 @@ pub fn frame(id: impl Into<gpui::ElementId>, color: u32) -> Eased {
         spread_radius: px(1.),
         inset: false,
     };
-    let lit: Vec<_> = std::iter::once(ring).chain(elev_1()).collect();
+    let lit = vec![ring, drop.clone()];
     div()
         .id(id)
         .w(u(WIDTH))
@@ -32,21 +34,38 @@ pub fn frame(id: impl Into<gpui::ElementId>, color: u32) -> Eased {
         .flex_col()
         .gap_1()
         .p_1()
-        .rounded(R_MD)
-        .bg(rgb(pal().panel))
-        .shadow(elev_1())
-        .child(top_bar(rgb(color)).mt(u(-4.)).mx(u(-4.)).mb(px(1.)))
+        .rounded(u(10.))
+        .bg(card_fill())
+        .border_1()
+        .border_color(rgb(look::line()))
+        .shadow(vec![drop])
+        .child(
+            top_bar(rgb(color))
+                .mt(u(-4.))
+                .mx(u(-4.))
+                .mb(px(1.))
+                .shadow(vec![look::glow(color, 12., 0.55)]),
+        )
         .hover_ease(|s| s.shadow(lit))
 }
 
-/// The 3 px bar along a strip's top: the top of a rounded slab, so its corners follow the strip's and don't stick
-/// out (a 3 px element can't round that far itself).
+/// The strips' surface: the panel, a little darker toward the foot.
+pub fn card_fill() -> gpui::Background {
+    gpui::linear_gradient(
+        180.,
+        gpui::linear_color_stop(rgb(pal().panel), 0.),
+        gpui::linear_color_stop(rgb(look::mix(pal().panel, 0x00_0000, 0.08)), 1.),
+    )
+}
+
+/// The 4 px bar along a strip's top: the top of a rounded slab, so its corners follow the strip's and don't stick
+/// out (a 4 px element can't round that far itself).
 pub fn top_bar(fill: impl Into<gpui::Fill>) -> gpui::Div {
     div()
-        .h(u(3.))
+        .h(u(4.))
         .flex_none()
         .overflow_hidden()
-        .child(div().h(u(20.)).rounded(R_MD).bg(fill))
+        .child(div().h(u(20.)).rounded(u(9.)).bg(fill))
 }
 
 /// The name in a strip's head: one line, ending in … when it doesn't fit.

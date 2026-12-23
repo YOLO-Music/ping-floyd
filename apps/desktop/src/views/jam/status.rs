@@ -29,7 +29,7 @@ impl JamView {
     /// Move N takes to Google Drive (with its progress and Cancel), and the takes the room won't take: Retry, Save to a
     /// file, Discard (#1007).
     #[allow(clippy::too_many_lines)] // one flat element tree
-    pub(super) fn render_transfers(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+    pub(super) fn render_transfers(&self, cx: &mut Context<Self>) -> Option<crate::widgets::motion::Eased> {
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         if let Some(m) = self.vm.moving {
             let line = if m.cancel {
@@ -183,6 +183,7 @@ impl JamView {
         (!rows.is_empty()).then(|| {
             div()
                 .id("jam-transfers")
+                .enter(Enter::RISE, T_3)
                 .role(Role::Group)
                 .aria_label("Transfers")
                 .flex()

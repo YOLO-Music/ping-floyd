@@ -113,7 +113,7 @@ impl JamView {
         let armed = members.iter().any(|t| self.armed_here(&t.id).is_some());
         let m = {
             let id = gid.clone();
-            small(crate::widgets::lamp::choice(
+            small(crate::widgets::lamp::lamp(
                 ("jam-group-mute", k),
                 format!("Mute group {} for everyone", g.name),
                 "M",
@@ -124,18 +124,18 @@ impl JamView {
         };
         let so = {
             let id = gid.clone();
-            small(crate::widgets::lamp::choice(
+            small(crate::widgets::lamp::lamp(
                 ("jam-group-solo", k),
                 format!("Solo group {} (only you hear it)", g.name),
                 "S",
                 solo,
-                crate::mixer::look::LED_GREEN,
+                pal().accent,
             ))
             .on_click(cx.listener(move |s, _, _, cx| s.group_solo(&id, cx)))
         };
         let r = {
             let id = gid.clone();
-            small(crate::widgets::lamp::choice(
+            small(crate::widgets::lamp::lamp(
                 ("jam-group-arm", k),
                 format!("Record on group {}", g.name),
                 "R",

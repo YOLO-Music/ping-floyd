@@ -318,12 +318,13 @@ impl JamView {
             REC,
         )
         .flex_none()
-        .w(u(30.))
+        .w(u(24.))
         .h(h) // as tall as the M and S beside it
         .map(|r| match pulse {
             Some((lit, p)) => r
                 .selected_ease(true, move |s| {
                     s.bg(rgb(mix(pal().panel, REC, 0.2 + 0.25 * p)))
+                        .shadow(vec![crate::mixer::look::glow(REC, 12., 0.4)])
                         .border_color(rgb(REC))
                         .text_color(rgb(pal().led_red_text))
                 })

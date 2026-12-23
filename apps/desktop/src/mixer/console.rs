@@ -41,9 +41,16 @@ pub(super) fn pinned(id: &'static str, title: &'static str, bar: (u32, u32)) -> 
         .px_2()
         .pt_2()
         .pb_1() // the strips' bottom padding, so the foot rows line up
-        .rounded(crate::widgets::tokens::R_MD)
-        .bg(rgb(pal().panel))
-        .shadow(crate::widgets::tokens::elev_1())
+        .rounded(crate::widgets::tokens::u(10.))
+        .bg(crate::widgets::strip::card_fill())
+        .border_1()
+        .border_color(rgb(look::line()))
+        .shadow(vec![look::shadow(
+            4.,
+            12.,
+            if look::light() { 0.2 } else { 0.35 },
+            false,
+        )])
         .child(
             crate::widgets::strip::top_bar(gpui::linear_gradient(
                 90.,
@@ -271,7 +278,6 @@ impl MixerWindow {
                             look::LED_GREEN,
                         )
                         .flex_none()
-                        .map(|d| super::strip::quiet_default(d, m.protect, look::LED_GREEN))
                         .when(compact, |d| d.h(crate::widgets::tokens::u(look::TAG_H))) // two full lamps spill past a compact foot
                         .on_click(sends(this, MixerCommand::Protect(!m.protect))),
                     ),

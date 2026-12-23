@@ -304,6 +304,7 @@ impl JamView {
             f64::from(SONG_MAX_DB),
             &text,
             None,
+            pal().accent,
             move |v, _, cx| {
                 #[allow(clippy::cast_possible_truncation)] // dB
                 me.update(cx, |s, _| s.player.mixer(MixerCommand::SongVolume(v as f32)))

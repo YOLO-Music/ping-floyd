@@ -4,10 +4,10 @@ use super::groups::paint_groups;
 use super::model::{CYCLE_H, Clip, Geo, LANE_H, MARK_H, NAME_H, PUNCH_H, RULER_H, Row, Song, peak_span, ticks};
 use super::others::Other;
 use super::xfer::Ghost;
-use super::{CYCLE, INK, alpha, color_of, u, un};
-use crate::mixer::look::{LED_RED, mix};
+use super::{CYCLE, HEAD, INK, alpha, color_of, u, un};
+use crate::mixer::look::{light, mix};
 use crate::palette::pal;
-use gpui::{Bounds, Pixels, Rgba, Window, fill, point, px, rgb, rgba, size};
+use gpui::{Bounds, Pixels, Rgba, Window, fill, point, px, rgb, size};
 use serde_json::Value;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -47,8 +47,8 @@ pub(super) struct Paint {
     /// New regions on their way in, and waveforms fading in (0..1 by region key).
     pub(super) rise: HashMap<String, f32>,
     pub(super) drawn: HashMap<String, f32>,
-    /// A take is running: the playhead is red.
-    pub(super) recording: bool,
+    /// Take folders just opened, fading in.
+    pub(super) opening: HashMap<String, f32>,
 }
 
 /// A rectangle in the canvas: from its origin, in pixels.
@@ -93,30 +93,30 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
         };
         window.paint_quad(pq.corner_radii(u(rad)));
     };
-    q(a.r(0., 0., w, h), rgb(pal().deep));
+    q(a.r(0., 0., w, h), rgb(if light() { pal().bg } else { pal().deep }));
     q(a.r(0., 0., w, CYCLE_H + PUNCH_H), rgb(pal().panel));
     q(
         a.r(0., CYCLE_H + PUNCH_H, w, RULER_H - CYCLE_H - PUNCH_H),
-        rgb(pal().well),
+        rgb(pal().panel),
     );
-    q(a.r(0., RULER_H - 1., w, 1.), rgba(pal().line_2));
+    q(a.r(0., RULER_H - 1., w, 1.), rgb(pal().row));
     // the grid: bars across the tracks, beats in the ruler
     for (s, label, on_bar) in ticks(&p.song, &g) {
         let x = g.x(s) as f32;
         if on_bar {
             // every 4th bar a step stronger
             let k = if label.is_some_and(|n| (n - 1) % 4 == 0) {
-                pal().wash_2
+                1.0
             } else {
-                pal().wash_1
+                0.55
             };
-            q(a.r(x, RULER_H, 1., h - RULER_H), rgba(k));
+            q(a.r(x, RULER_H, 1., h - RULER_H), alpha(pal().row, k));
             q(
                 a.r(x, CYCLE_H + PUNCH_H, 1., RULER_H - MARK_H - CYCLE_H - PUNCH_H),
                 rgb(pal().muted),
             );
         } else {
-            q(a.r(x, RULER_H - MARK_H - 6., 1., 6.), rgba(pal().line_2));
+            q(a.r(x, RULER_H - MARK_H - 6., 1., 6.), rgb(pal().row));
         }
     }
     // a note over a range with no lane: shaded across the tracks (a lane's own is drawn over its regions, below)
@@ -127,8 +127,8 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
     if let Some((p0, p1)) = p.punch {
         // Punch's own brace under the cycle's, and its span tinted red across the tracks (Logic's)
         let (xa, xb) = (g.x(p0) as f32, g.x(p1) as f32);
-        q(a.r(xa, CYCLE_H + 1., xb - xa, PUNCH_H - 2.), rgb(LED_RED));
-        q(a.r(xa, RULER_H, xb - xa, h - RULER_H), alpha(LED_RED, 0.07));
+        q(a.r(xa, CYCLE_H + 1., xb - xa, PUNCH_H - 2.), rgb(pal().error));
+        q(a.r(xa, RULER_H, xb - xa, h - RULER_H), alpha(pal().error, 0.07));
     }
     if let Some((c0, c1)) = p.cycle {
         let (xa, xb) = (g.x(c0) as f32, g.x(c1) as f32);
@@ -170,7 +170,7 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
         if r.h <= 0. || top + r.h < RULER_H || top > h {
             continue;
         }
-        q(a.r(0., top + r.h - 1., w, 1.), rgb(pal().well));
+        q(a.r(0., top + r.h - 1., w, 1.), rgb(pal().row));
         let hue = color_of(t);
         let tab = if t.mute { mix(hue, 0x0080_8080, 0.5) } else { hue };
         for (ci, c) in t.clips.iter().enumerate() {
@@ -181,18 +181,23 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             let span = (x0.max(0.0) as f32, x1.min(g.width) as f32);
             let (l, rr) = span;
             let bh = r.base - 3.;
-            // today's .jam-clip: the track colour over the panel, its name strip solid, a darker edge
+            // rounded like Logic's: the gradient's end colour as the base, the gradient between the corners, a rounded tab
             let rad = REGION_R.min((rr - l) / 2.);
-            let sel = p.sel.contains(&c.key);
             let rising = p.rise.get(&c.key).copied().unwrap_or(1.);
             fade.set((rising, 8. * (1. - rising)));
             st.set((rad, 0.));
-            q(a.r(l, top + 1., rr - l, bh), rgb(region_base(hue, sel, t.mute)));
+            q(a.r(l, top + 1., rr - l, bh), rgb(region_base(hue, t.mute)));
             q(a.r(l, top + 1., rr - l, NAME_H), rgb(tab));
             st.set((0., 0.));
+            region_fill(
+                &mut q,
+                a.r(l, top + 1. + NAME_H / 2., rr - l, bh - NAME_H / 2. - rad),
+                hue,
+                t.mute,
+            );
             q(a.r(l, top + 1. + NAME_H / 2., rr - l, NAME_H / 2.), rgb(tab));
             st.set((rad, 1.));
-            q(a.r(l, top + 1., rr - l, bh), rgb(mix(tab, 0x0000_0000, 0.3)));
+            q(a.r(l, top + 1., rr - l, bh), alpha(hue, 0.85));
             st.set((0., 0.));
             let body = (top + 1. + NAME_H, bh - NAME_H);
             let drawn = p.drawn.get(&c.key).copied().unwrap_or(1.);
@@ -200,12 +205,9 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             wave(&mut q, a, p, c, None, span, body);
             fade.set((rising, 8. * (1. - rising)));
             fades(&mut q, a, &g, c, span, body);
-            if sel {
-                // a ring with a dark line inside it, so it shows on a bright region too
-                st.set((rad + 2., 2.));
-                q(a.r(l - 2., top - 1., rr - l + 4., bh + 4.), rgb(pal().hi_line));
-                st.set((rad, 1.));
-                q(a.r(l, top + 1., rr - l, bh), alpha(0, 0.75));
+            if p.sel.contains(&c.key) {
+                st.set((rad, 2.));
+                q(a.r(l, top + 1., rr - l, bh), rgb(pal().text)); // white on dark, ink on light
                 st.set((0., 0.));
             }
             fade.set((1., 0.));
@@ -215,15 +217,16 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
                 let x = l - bw + (rr - l + bw) * p.phase;
                 let (xa, xb) = (x.max(l), (x + bw).min(rr));
                 if xb > xa {
-                    q(a.r(xa, y, xb - xa, bh - NAME_H), alpha(pal().knob, 0.16));
+                    q(a.r(xa, y, xb - xa, bh - NAME_H), alpha(0x00ff_ffff, 0.16));
                 }
                 if let Some(d) = done {
-                    q(a.r(l, top + bh - 3., (rr - l) * d, 3.), rgb(mix(hue, pal().knob, 0.25)));
+                    q(a.r(l, top + bh - 3., (rr - l) * d, 3.), alpha(0x00ff_ffff, 0.7));
                 }
             }
             if !p.folders.contains(&c.key) || c.lanes.len() < 2 {
                 continue;
             }
+            fade.set((p.opening.get(&c.key).copied().unwrap_or(1.), 0.));
             for (row, k) in (0..c.lanes.len()).rev().enumerate() {
                 let ly = top + r.base + row as f32 * LANE_H;
                 q(a.r(l, ly, rr - l, LANE_H - 1.), rgb(pal().panel));
@@ -241,6 +244,7 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
                     q(a.r(xa, ly, xb - xa, LANE_H - 1.), alpha(pal().accent, 0.35));
                 }
             }
+            fade.set((1., 0.));
         }
         for &(n0, n1, _) in p.bands.iter().filter(|b| b.2 == Some(ti)) {
             let (xa, xb) = (g.x(n0) as f32, g.x(n1) as f32);
@@ -298,15 +302,14 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
     floor.set(Pixels::MIN);
     let x = (g.x(p.head) as f32).round();
     if (0.0..=w).contains(&x) {
-        // a soft glow, the line, and its head sitting on the ruler (12×9, pointing down)
-        let head = if p.recording { LED_RED } else { pal().hi_line };
-        q(a.r(x - 3., 0., 7., h), alpha(head, 0.1));
-        q(a.r(x - 0.5, 0., 2., h), alpha(head, 0.85));
+        // a soft glow, the 1 px line, and its head sitting on the ruler (12×9, pointing down)
+        q(a.r(x - 3., 0., 7., h), alpha(HEAD, 0.1));
+        q(a.r(x, 0., 1., h), rgb(HEAD));
         for i in 0..9 {
             let hw = 12. - i as f32 * 1.25;
             q(
                 a.r(x + 0.5 - hw / 2., RULER_H - MARK_H - 9. + i as f32, hw, 1.),
-                rgb(head),
+                rgb(HEAD),
             );
         }
     }
@@ -315,13 +318,32 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
 /// The corner radius of a region (design pixels).
 pub(super) const REGION_R: f32 = 5.;
 
-/// A region's body: its track colour over the panel (today's 64%, 78% selected); a muted one greyed and faint.
-pub(super) fn region_base(hue: u32, selected: bool, muted: bool) -> u32 {
-    let body = mix(pal().deep, hue, if selected { 0.78 } else { 0.64 });
-    if muted {
-        mix(pal().deep, mix(body, 0x0080_8080, 0.85), 0.45)
+/// The gradient's bottom colour: what a region's rounded base is filled with.
+pub(super) fn region_base(hue: u32, muted: bool) -> u32 {
+    let hue = if muted { mix(hue, 0x0080_8080, 0.6) } else { hue };
+    if light() {
+        mix(hue, 0x00ff_ffff, 0.7)
     } else {
-        body
+        mix(hue, 0x0000_0000, 0.58)
+    }
+}
+
+/// A region's body: a vertical gradient of its track colour (toward black in the dark themes, white in the light
+/// ones), drawn as 2 px bands; a muted track's at 40% of its colour.
+pub(super) fn region_fill(q: &mut impl FnMut(Bounds<Pixels>, Rgba), r: Bounds<Pixels>, hue: u32, muted: bool) {
+    let hue = if muted { mix(hue, 0x0080_8080, 0.6) } else { hue };
+    let (to, k0, k1) = if light() {
+        (0x00ff_ffff, 0.55, 0.7)
+    } else {
+        (0x0000_0000, 0.3, 0.58)
+    };
+    let (top, h) = (f32::from(r.origin.y), f32::from(r.size.height));
+    let bands = (h / 2.).ceil().max(1.) as i32;
+    for i in 0..bands {
+        let y = i as f32 * 2.;
+        let c = mix(hue, to, k0 + (k1 - k0) * (y / h.max(1.)));
+        let band = Bounds::new(point(r.origin.x, px(top + y)), size(r.size.width, px((h - y).min(2.))));
+        q(band, rgb(c));
     }
 }
 

@@ -328,7 +328,7 @@ impl JamView {
             let lifted = self.lifted();
             self.reorder = None;
             self.reorder_tick = None;
-            let Some((f, py, _)) = lifted else {
+            let Some((f, py, g)) = lifted else {
                 return cx.notify(); // deleted under the pointer
             };
             if !self.moved {
@@ -336,6 +336,9 @@ impl JamView {
             } else if let Some(s) = self.song.clone() {
                 let rows = rows(&s, self.size(), self.own_heights(), &self.folders);
                 let to = drop_index(&rows, f, py);
+                if let Some(t) = s.tracks.get(f).filter(|_| !cx.reduce_motion()) {
+                    self.landing = Some((t.id.to_string(), py - g, cx.background_executor().now()));
+                }
                 self.drop_track(&rows, f, to, py);
             }
             cx.notify();

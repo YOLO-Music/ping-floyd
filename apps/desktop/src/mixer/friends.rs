@@ -221,6 +221,7 @@ impl MixerWindow {
                         travel,
                         &f.value,
                         None,
+                        color,
                         move |db, _, cx| {
                             let ears = with_db(ears, track, db as f32);
                             this.update(cx, |m, _| {

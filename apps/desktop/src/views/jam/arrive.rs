@@ -1,6 +1,6 @@
 //! When each thing on the timeline first showed, for today's one-off animations: a region rises in as it lands and its
 //! waveform fades in once drawn (the canvas has no element of its own to hang `Enter` on).
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui::Instant;
@@ -31,6 +31,12 @@ impl Arrivals {
             self.at.clear();
         }
         let mut moving = HashMap::new();
+        // what left the screen arrives anew
+        let shown: Vec<&str> = shown.collect();
+        if self.at.len() > shown.len() {
+            let here: HashSet<&str> = shown.iter().copied().collect();
+            self.at.retain(|k, _| here.contains(k.as_str()));
+        }
         for key in shown {
             // no allocation for one seen before: this runs on every frame of playback
             let born = if let Some(born) = self.at.get(key) {
@@ -69,6 +75,12 @@ mod tests {
         assert!(
             a.step("two", ["c"].into_iter(), true, t, dur).is_empty(),
             "another song opens still"
+        );
+        assert!(a.step("two", [].into_iter(), true, t, dur).is_empty());
+        assert_eq!(
+            a.step("two", ["c"].into_iter(), true, t, dur).len(),
+            1,
+            "gone and back, it rises again"
         );
         assert_eq!(
             a.step("three", ["w"].into_iter(), false, t, dur).len(),

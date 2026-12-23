@@ -285,6 +285,7 @@ impl MixerWindow {
                 travel,
                 &text,
                 None,
+                GREEN,
                 move |v, _, cx| {
                     t.update(cx, |m, cx| {
                         if let Some(s) = m.song.saved.as_mut() {

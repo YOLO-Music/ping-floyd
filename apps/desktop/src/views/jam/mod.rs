@@ -105,20 +105,12 @@ const HEAD_W: f32 = 260.;
 const FOLD_W: f32 = 600.;
 /// Text on a lit lamp and the waveforms' shade: dark on the light lamp and track colours in every theme.
 const INK: u32 = 0x001e_1f22;
-const CYCLE: u32 = 0x00f2_c94c;
+const CYCLE: u32 = 0x00f5_c542;
+const HEAD: u32 = 0x00ff_6b81;
 const GREEN: u32 = 0x0043_d17a;
 /// The LCD stays dark in every theme (a display, like the mixer's meter wells).
-/// The transport readout's ink and ground: today's `.jam-lcd` (plain text in a light theme).
-fn lcd_text() -> u32 {
-    if crate::mixer::look::light() {
-        crate::palette::pal().text
-    } else {
-        crate::palette::pal().lcd_text
-    }
-}
-fn lcd_bg() -> u32 {
-    crate::palette::pal().well
-}
+const LCD_TEXT: u32 = 0x00df_f3ff;
+const LCD_BG: u32 = 0x000b_1a22;
 const MONO: &str = if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" };
 /// Track colors (today's `JAM_COLORS`): a track's own `color`, else its maker's name colour.
 const COLORS: [u32; 12] = [
@@ -261,7 +253,10 @@ pub struct JamView {
     geo: Geo,
     y0: f32,
     /// Regions and waveforms still on their way in (today's `.jam-clipw.new` and `canvas.drawn`).
-    arrivals: (arrive::Arrivals, arrive::Arrivals),
+    arrivals: (arrive::Arrivals, arrive::Arrivals, arrive::Arrivals),
+    /// A track header just let go: its id, the top it was let go at, and when; then how much of the glide is left.
+    landing: Option<(String, f32, gpui::Instant)>,
+    glide: f32,
     sel: BTreeSet<String>,
     /// The last of the core's id moves followed (`ids`).
     ids_seen: u64,
@@ -451,6 +446,8 @@ impl JamView {
             geo: Geo::default(),
             y0: 0.,
             arrivals: Default::default(),
+            landing: None,
+            glide: 0.,
             sel: BTreeSet::new(),
             ids_seen: 0,
             since: 0,

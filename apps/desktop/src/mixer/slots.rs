@@ -199,7 +199,8 @@ impl MixerWindow {
                     div()
                         .size(crate::widgets::tokens::u(6.))
                         .rounded_full()
-                        .bg(rgb(if slot.bypass { pal().led_off } else { look::LED_GREEN })),
+                        .bg(rgb(if slot.bypass { pal().muted } else { look::LED_GREEN }))
+                        .when(!slot.bypass, |d| d.shadow(vec![look::glow(look::LED_GREEN, 6., 0.8)])),
                 )
                 .on_click(sends(this, C::Bypass { at, on: !slot.bypass })),
         )

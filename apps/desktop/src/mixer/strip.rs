@@ -49,19 +49,6 @@ pub(super) fn compact(window: &Window) -> bool {
     f32::from(window.viewport_size().height) / zoom(window) < COMPACT_BELOW
 }
 
-/// A lamp whose default is on (Send, Protect): an outline in its colour and no fill; off is dashed (today's `.lamp.send`).
-pub(super) fn quiet_default(lamp: Eased, on: bool, color: u32) -> Eased {
-    if on {
-        lamp.selected_ease(true, move |s| {
-            s.bg(gpui::transparent_black())
-                .border_color(look::tint(color, 0.45))
-                .text_color(rgb(look::lamp_text(color)))
-        })
-    } else {
-        lamp.border_dashed()
-    }
-}
-
 /// A small state lamp of a compact strip: it says what the hidden rows would.
 fn tag(id: (&'static str, u32), label: String, text: &'static str, color: u32) -> gpui::Stateful<gpui::Div> {
     div()
@@ -198,6 +185,11 @@ impl MixerWindow {
             );
         }
 
+        // its settings open beside it, over the console: the strip doesn't move, and its level stays in sight
+        let at = window
+            .use_keyed_state(("strip-at", id.0), cx, |_, _| Rc::new(Cell::new(Bounds::default())))
+            .read(cx)
+            .clone();
         let mut col = frame(("strip", id.0), hex(&s.color))
             .role(Role::Group)
             .aria_label(format!("Input {n}: {}", s.name))
@@ -213,7 +205,14 @@ impl MixerWindow {
                         .w(crate::widgets::tokens::u(WIDTH + 32.)) // padding, not margin: the strip keeps the pointer under it
                 }
             })
-            .on_drop(cx.listener(move |m, d: &DragStrip, _, cx| m.move_strip(d.0, i, cx)))
+            .on_drop(cx.listener({
+                let at = at.clone();
+                move |m, d: &DragStrip, w, cx| {
+                    let from = w.mouse_position().x - at.get().center().x;
+                    m.landing = Some((d.0.0, from, cx.background_executor().now()));
+                    m.move_strip(d.0, i, cx);
+                }
+            }))
             .child(head);
         // the rows take what's left: the pan, fader and foot under them sit at the same height on every strip
         let upper = div().flex_1().flex().flex_col().child(self.rows(&s, i, rows, this, cx));
@@ -258,6 +257,7 @@ impl MixerWindow {
                             f64::from(s.fader_max_db),
                             &s.fader_text,
                             None,
+                            hex(&s.color),
                             move |db, _, cx| {
                                 t.update(cx, |m, _| {
                                     m.send(C::Fader {
@@ -286,9 +286,8 @@ impl MixerWindow {
             format!("Input {n} send to call"),
             "Send",
             s.send,
-            pal().accent,
+            look::LED_GREEN,
         )
-        .map(|d| quiet_default(d, s.send, pal().accent))
         .on_click(sends(this, C::Send { strip: id, on: !s.send }));
         // a lone plain input's Mute is the call's
         let call = &self.friends.call;
@@ -332,14 +331,8 @@ impl MixerWindow {
                 on: !s.listen,
             },
         ));
-        let solo = lamp(
-            ("solo", id.0),
-            format!("Input {n} solo"),
-            "Solo",
-            s.solo,
-            look::LED_GREEN,
-        )
-        .on_click(sends(this, C::Solo { strip: id, on: !s.solo }));
+        let solo = lamp(("solo", id.0), format!("Input {n} solo"), "Solo", s.solo, pal().accent)
+            .on_click(sends(this, C::Solo { strip: id, on: !s.solo }));
         let row = |a: Eased, b: Eased| div().flex().gap_1().child(a).child(b);
         let mut foot = foot(full)
             .debug_selector(move || format!("foot-{}", id.0))
@@ -411,12 +404,12 @@ impl MixerWindow {
         if self.born.rising(id.0, cx) {
             col = col.enter(Enter::RISE, T_3);
         }
-        // its settings open beside it, over the console: the strip doesn't move, and its level stays in sight
-        let at = window
-            .use_keyed_state(("strip-at", id.0), cx, |_, _| Rc::new(Cell::new(Bounds::default())))
-            .read(cx)
-            .clone();
         col = col.relative().child(mark(at.clone(), open));
+        if let Some((_, from, since)) = self.landing.filter(|l| l.0 == id.0)
+            && let Some(left) = super::born::still_to_go(since, cx)
+        {
+            col = col.left(from * left);
+        }
         // open, or just shut and fading out (today's popovers)
         let closing = (self.shut.get(cx)).and_then(|(shut, closing)| (*shut == id.0).then_some(closing));
         if let Some(closing) = closing {
@@ -439,7 +432,6 @@ impl MixerWindow {
                 ("pan", id.0),
                 &format!("Input {n} pan"),
                 f64::from(s.pan),
-                hex(&s.color),
                 move |v, _, cx| {
                     t.update(cx, |m, _| {
                         m.send(C::Pan {

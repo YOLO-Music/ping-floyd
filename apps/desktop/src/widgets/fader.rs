@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use crate::mixer::look;
-use crate::widgets::tokens::{R_2XS, R_XS, u};
+use crate::widgets::tokens::u;
 
 /// The fader's bottom: −∞ (fader.ts `FLOOR`).
 pub const FLOOR_DB: f64 = -60.0;
@@ -21,9 +21,7 @@ pub const FADER_W: f32 = 34.0;
 /// and the meter beside it each fill that row).
 pub const FADER_H: f32 = 240.0;
 /// The cap, and the well it rides in (fader.css `--fader-cap-*`, `--fader-well`).
-const CAP_W: f32 = 30.0;
-const CAP_H: f32 = 14.0;
-const WELL: f32 = 4.0;
+const WELL: f32 = 6.0;
 /// The least it shrinks to, so the mixer fits a 640 × 440 window without scrolling.
 pub const FADER_MIN: f32 = 60.0;
 /// The dB scale's width.
@@ -97,6 +95,7 @@ pub fn fader(
     travel: impl Into<Travel>,
     text: &str,
     inside: Option<AnyElement>,
+    lit: u32,
     on_change: impl Fn(f64, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
@@ -129,6 +128,7 @@ pub fn fader(
     let (up, down, set, keys, reset) = (cb.clone(), cb.clone(), cb.clone(), cb.clone(), cb.clone());
     let frac = fraction(value, top) as f32;
     let zero = 1.0 - fraction(0.0, top) as f32;
+    let held = dragging.get();
     div()
         .id(id)
         .key_context("Slider")
@@ -200,7 +200,7 @@ pub fn fader(
             .absolute(),
         )
         .children(inside)
-        // the well, as today's: no fill
+        // the rail, lit in the strip's colour up to the cap
         .child(
             div()
                 .absolute()
@@ -208,10 +208,21 @@ pub fn fader(
                 .bottom_0()
                 .left(u((FADER_W - WELL) / 2.))
                 .w(u(WELL))
-                .rounded(R_2XS)
+                .rounded(u(3.))
                 .bg(rgb(look::well_color()))
                 .border_1()
-                .border_color(rgb(look::line())),
+                .border_color(rgb(look::line()))
+                .shadow(vec![look::shadow(1., 2., 0.35, true)])
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(gpui::relative(frac))
+                        .rounded(u(3.))
+                        .bg(look::tint(lit, 0.85)),
+                ),
         )
         // the 0 dB line, and the cap at the value
         .child(
@@ -223,32 +234,69 @@ pub fn fader(
                 .h(px(1.))
                 .bg(rgb(crate::palette::pal().text_2)),
         )
-        .child(cap(frac))
+        .child(cap(frac, held))
 }
 
-/// The cap (today's fader.css): flat, a centre line on the value, the focus ring round it. Light themes take a dark
-/// cap with a light line, so it shows on a light strip.
-fn cap(frac: f32) -> impl IntoElement {
-    let p = crate::palette::pal();
-    let (face, line) = if p.light() {
-        (p.secondary, p.knob)
+/// The cap's metal face: rim, gradient and shadow (grown and brighter while `lift`).
+fn metal(lift: bool) -> gpui::Div {
+    let light = look::light();
+    let (top, bottom) = if light {
+        (0xff_ffff, 0xd5_d8dd)
     } else {
-        (0xe3_e5e8, 0x2b_2d31)
+        (0xe9_ebee, 0x9a_a0a8)
+    };
+    let rim = if light { 0x8a_9099 } else { 0x2a_2c30 };
+    let (top, bottom) = if lift {
+        (look::mix(top, 0xff_ffff, 0.1), look::mix(bottom, 0xff_ffff, 0.1))
+    } else {
+        (top, bottom)
     };
     div()
+        .rounded(u(5.))
+        .border_1()
+        .border_color(rgb(rim))
+        .bg(gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(rgb(top), 0.),
+            gpui::linear_color_stop(rgb(bottom), 1.),
+        ))
+        .shadow(vec![if lift {
+            look::shadow(6., 12., if light { 0.3 } else { 0.5 }, false)
+        } else {
+            look::shadow(4., 8., if light { 0.25 } else { 0.45 }, false)
+        }])
+}
+
+/// The cap: 34 × 22, a metal gradient with a grip texture and a dark reading line on the value. Held, its shadow grows
+/// and it brightens (not when motion is reduced).
+fn cap(frac: f32, held: bool) -> impl IntoElement {
+    let mut c = metal(held && !look::calm())
         .absolute()
-        .left(u((FADER_W - CAP_W) / 2.))
+        .left_0()
         .bottom(gpui::relative(frac))
-        .mb(u(-CAP_H / 2.))
-        .w(u(CAP_W))
-        .h(u(CAP_H))
-        .rounded(R_XS)
-        .bg(rgb(face))
-        .shadow(vec![look::shadow(2., 6., 0.5, false)])
-        .flex()
-        .flex_col()
-        .justify_center()
-        .child(div().h(u(2.)).bg(rgb(line)))
+        .mb(u(-11.))
+        .w(u(FADER_W))
+        .h(u(22.));
+    for y in [3.0, 6.0, 9.0] {
+        c = c.child(
+            div()
+                .absolute()
+                .top(u(y))
+                .left(u(4.))
+                .right(u(4.))
+                .h(px(1.))
+                .bg(look::tint(0x00_0000, 0.18)),
+        );
+    }
+    c.child(
+        div()
+            .absolute()
+            .top(u(9.))
+            .left(u(2.))
+            .right(u(2.))
+            .h(u(2.))
+            .bg(rgb(0x1b_1d20)),
+    )
 }
 
 /// The room between two labels of the scale: about an empty line.

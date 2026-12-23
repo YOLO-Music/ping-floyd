@@ -1,6 +1,5 @@
 //! What is written over the timeline: the ruler's and the regions' words and the lanes' controls.
 use super::dragging::ghost_row;
-use super::heads::slots;
 use super::keys::{BackBar, FwdBar};
 use super::model::{CYCLE_H, LANE_H, NAME_H, PUNCH_H, RATE, RULER_H, Row, Song, dellane_op, lane_mine, ticks};
 use super::status::pct;
@@ -108,7 +107,7 @@ impl JamView {
                     .into_any_element(),
             );
         }
-        let slots = slots(rows, self.lifted());
+        let slots = self.tops(rows);
         for (ti, ((t, r), y)) in s.tracks.iter().zip(rows).zip(slots).enumerate() {
             let top = RULER_H + y - self.y0;
             if r.h <= 0. || top + r.h < RULER_H || top > view_h {

@@ -10,7 +10,7 @@ use pf_core::jam::roll::{Id, Note, PPQ};
 use super::geo::{Geo, KEYS_W, ROW, RULER_H, VEL_H, black};
 use crate::mixer::look::{light, mix};
 use crate::palette::pal;
-use crate::views::jam::{alpha, u, un};
+use crate::views::jam::{HEAD, alpha, u, un};
 
 pub(super) struct Paint {
     pub(super) geo: Geo,
@@ -118,7 +118,7 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
     }
     let head = g.x(p.head);
     if head >= KEYS_W && p.head <= p.length {
-        q(head, 0., 1.5, h, rgb(crate::palette::pal().hi_line));
+        q(head, 0., 1.5, h, rgb(HEAD));
     }
     // the ruler
     q(0., 0., w, RULER_H - 1., rgb(pal().panel));
@@ -131,7 +131,7 @@ pub(super) fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
         t += p.bar;
     }
     if head >= KEYS_W && p.head <= p.length {
-        q(head - 2., 0., 5., 6., rgb(crate::palette::pal().hi_line));
+        q(head - 2., 0., 5., 6., rgb(HEAD));
     }
     // the keyboard
     q(0., RULER_H, KEYS_W, grid_h, rgb(0x00e8_e8ea));

@@ -114,7 +114,9 @@ pub fn record_key(id: &'static str, tip: &str, on: bool, lit: bool, red: u32) ->
         .tab_stop(true);
     lamp_look(key, on, red)
         .selected_ease(on, move |s| {
-            s.bg(rgb(p.red_pressed)).border_color(gpui::transparent_black())
+            s.bg(rgb(p.red_pressed))
+                .border_color(gpui::transparent_black())
+                .shadow(vec![look::glow(red, 12., 0.4)])
         })
         .flex_none()
         .w(gpui::rems(30. / 16.))

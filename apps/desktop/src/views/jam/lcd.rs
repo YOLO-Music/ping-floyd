@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use super::model::{self, Song, fade_ops, gain_ops};
-use super::{JamView, lcd_text, u, un};
+use super::{JamView, LCD_TEXT, u, un};
 use crate::mixer::look::tint;
 use crate::widgets::TextInput;
 
@@ -205,7 +205,7 @@ impl JamView {
             }))
             .cursor(CursorStyle::ResizeUpDown)
             .rounded(u(4.))
-            .hover(|d| d.bg(tint(lcd_text(), 0.08)))
+            .hover(|d| d.bg(tint(LCD_TEXT, 0.08)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, _, cx| {
