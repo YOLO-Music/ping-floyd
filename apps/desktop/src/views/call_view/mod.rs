@@ -136,9 +136,9 @@ fn mark(id: String, glyph: &'static str, label: &'static str) -> gpui::AnyElemen
 
 /// The marks after a name: you, their mic, Mute for me, Connecting… (tiles only), their delay and bars.
 fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
-    // tiles are dark in every theme; the sidebar's rows are the theme's
+    // a tile's chip is dark in a dark theme; a light theme's chip and the sidebar's rows are the theme's
     let tile = key == "tile";
-    let (colors, muted) = if tile {
+    let (colors, muted) = if tile && !pal().light() {
         ([RED, AMBER, GREEN], ON_TILE_MUTED)
     } else {
         ([pal().error, pal().caution, pal().positive], pal().muted)
@@ -262,8 +262,9 @@ fn tile(t: &TileVm, w: f32, extras: &mut Extras, on: &OnAction, leaving: bool) -
         .py(u(2.))
         .rounded(R_SM)
         .overflow_hidden()
-        .bg(rgba(0x0000_00a6))
-        .text_color(rgb(0x00ff_ffff))
+        // today: a dark chip, a light one in a light theme
+        .bg(rgba(if pal().light() { 0xffff_ffeb } else { 0x0000_00a6 }))
+        .text_color(rgb(if pal().light() { pal().text } else { 0x00ff_ffff }))
         .text_size(FS_SM)
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(
