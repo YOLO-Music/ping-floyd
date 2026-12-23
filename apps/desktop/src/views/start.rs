@@ -22,7 +22,7 @@ impl Shell {
                 .on_submit(submit(t1, Self::join_another))
         });
         let address = cx.new(|cx| {
-            TextInput::new("Room", "a room name, invite link or host's IP", cx)
+            TextInput::new("Room", "your room name, an invite link, or a host's IP address", cx)
                 .tall()
                 .on_submit(submit(t2, Self::join_another))
                 .on_change(move |text, _, cx| {
@@ -69,10 +69,10 @@ impl Shell {
         }
         let demo = std::mem::take(&mut w.demo);
         let admin_in = AdminInputs {
-            text: cx.new(|cx| TextInput::new("New text channel", "channel name", cx)),
-            voice: cx.new(|cx| TextInput::new("New voice channel", "voice channel name", cx)),
-            pw: cx.new(|cx| TextInput::new("New room password", "new password", cx).secret()),
-            pw2: cx.new(|cx| TextInput::new("Confirm the password", "type it again", cx).secret()),
+            text: cx.new(|cx| TextInput::new("New text channel name", "new-channel", cx)),
+            voice: cx.new(|cx| TextInput::new("New voice channel name", "new-voice-channel", cx)),
+            pw: cx.new(|cx| TextInput::new("New password", "New password", cx).secret()),
+            pw2: cx.new(|cx| TextInput::new("Confirm new password", "Type it again", cx).secret()),
         };
         // User settings shows the mixer's Output setting
         let mut outputs = w.mixer.vm.clone();

@@ -171,6 +171,7 @@ mod tests {
     use gpui::{InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, div, px};
 
     use super::super::harness::shell;
+    use crate::widgets::MenuItem;
     use crate::widgets::motion::T_OUT;
 
     /// A closed dialog stays for `--t-out`, takes no clicks meanwhile, and is then gone.
@@ -206,5 +207,39 @@ mod tests {
         h.window
             .update(&mut v, |s, _, cx| assert!(s.left_modal.get(cx).is_none()))
             .unwrap();
+    }
+
+    /// A click made while the menu is still coming in (4 px off its place) is the row's it is aimed at, not the
+    /// next one's: at the row as drawn, and at where it will rest.
+    #[gpui::test]
+    fn a_fast_click_on_an_entering_menu_lands_on_its_row(cx: &mut gpui::TestAppContext) {
+        let h = shell("entering-menu", false, cx);
+        cx.update(|cx| cx.set_reduce_motion(false)); // the test clock stands still: the menu stays mid-way
+        cx.run_until_parked();
+        let mut v = gpui::VisualTestContext::from_window(h.window.into(), cx);
+        for rest in [0., 4.] {
+            let picked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            h.window
+                .update(&mut v, |s, w, cx| {
+                    let items = ["Alpha", "Beta", "Gamma"].map(|name| {
+                        let picked = picked.clone();
+                        MenuItem::new(name, move |_, _| picked.borrow_mut().push(name))
+                    });
+                    s.open_menu("M", gpui::point(px(200.), px(200.)), items.into(), w, cx);
+                })
+                .unwrap();
+            v.run_until_parked();
+            let row = v.debug_bounds("menu-row-Beta").unwrap();
+            // the edge that is nearest a neighbour, both ways
+            for y in [row.top() + px(1.), row.bottom() - px(1.)] {
+                let at = gpui::point(row.center().x, y - px(rest));
+                if at.y > row.top() && at.y < row.bottom() {
+                    v.simulate_click(at, gpui::Modifiers::none());
+                    v.run_until_parked();
+                    break;
+                }
+            }
+            assert_eq!(*picked.borrow(), ["Beta"], "rest {rest}");
+        }
     }
 }
