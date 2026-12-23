@@ -368,6 +368,8 @@ pub(crate) fn byline(
     name: &str,
     key: &str,
     this: gpui::WeakEntity<Shell>,
+    // where the picture's top sits against the name's line, CSS px
+    top: f32,
 ) -> gpui::Stateful<gpui::Div> {
     let who = who_is(people, from, name);
     let by = div()
@@ -380,9 +382,9 @@ pub(crate) fn byline(
             avatar(name, who.and_then(|p| p.pic.as_deref()), None, 40.)
                 .absolute()
                 .left(gpui::rems(-56. / 16.))
-                .top(gpui::rems(2. / 16.)),
+                .top(gpui::rems(top / 16.)),
         )
-        .child(styled_name(name, who.and_then(|p| p.profile.as_ref())).font_weight(gpui::FontWeight::BOLD));
+        .child(styled_name(name, who.and_then(|p| p.profile.as_ref())).font_weight(gpui::FontWeight::SEMIBOLD));
     // someone still here opens their card, by mouse or keyboard; a name from history is just a name
     let Some(id) = who.map(|p| p.id.clone()) else { return by };
     focus_ring(

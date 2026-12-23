@@ -1,6 +1,7 @@
 //! The suggestion list over the message box while typing `@` someone, `#` a channel, `:` an emoji or a `/` command:
 //! ↑ ↓ move, Tab or Enter picks, Escape hides it (admin.ts `showSuggest`).
 use gpui::prelude::FluentBuilder as _;
+use gpui::rgba;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled,
     Window, div, rgb,
@@ -10,6 +11,9 @@ use pf_core::chat::{slash, suggest};
 use super::super::{FocusNext, Shell};
 use crate::palette::pal;
 use crate::widgets::editor;
+use crate::widgets::motion::T_2;
+use crate::widgets::tokens::{self as t, u};
+use crate::widgets::{Enter, Motion as _};
 
 /// Today's list shows this many at most.
 const SHOWN: usize = 8;
@@ -173,14 +177,23 @@ impl Shell {
                 .aria_selected(on)
                 .aria_position_in_set(i + 1)
                 .aria_size_of_set(n)
+                .cursor_pointer()
                 .flex()
-                .gap_2()
-                .px_2()
-                .py_1()
+                .items_baseline()
+                .gap(u(10.))
+                .px(u(10.))
+                .py(t::S_2)
+                .rounded(t::R_XS)
                 .whitespace_nowrap()
-                .when(on, |d| d.bg(rgb(pal().row)))
-                .child(it.label.clone())
-                .child(div().text_color(rgb(pal().muted)).child(it.help.clone()))
+                .when(on, |d| d.bg(rgba(pal().wash_2)))
+                .when(!on, |d| d.hover(|s| s.bg(rgba(pal().wash_1))))
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(it.label.clone()))
+                .child(
+                    div()
+                        .text_size(t::FS_MD)
+                        .text_color(rgb(pal().muted))
+                        .child(it.help.clone()),
+                )
                 .on_click(cx.listener(move |s, _, w, cx| s.pick(i, w, cx)))
         });
         Some(
@@ -191,13 +204,15 @@ impl Shell {
                 .absolute()
                 .bottom_full()
                 .left_0()
-                .min_w_full()
+                .right_0()
+                .mb(u(6.))
+                .p(t::S_1)
                 .occlude()
-                .rounded(gpui::rems(6. / 16.))
-                .border_1()
-                .border_color(rgb(pal().row))
-                .bg(rgb(pal().panel))
+                .rounded(t::R_MD)
+                .bg(rgb(pal().float))
+                .shadow(t::elev_2())
                 .children(rows)
+                .enter(Enter::RISE, T_2)
                 .into_any_element(),
         )
     }

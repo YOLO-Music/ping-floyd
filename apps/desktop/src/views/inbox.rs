@@ -22,6 +22,7 @@ use crate::palette::pal;
 use crate::rooms::{room_id, room_url};
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::button::{icon_btn, quiet};
+use crate::widgets::tokens::{self as t, u};
 
 /// How long a refused message waits: past the room's own ration.
 const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
@@ -602,21 +603,19 @@ impl Shell {
         let mut body = div()
             .flex()
             .flex_col()
+            .flex_1()
             .min_w(px(0.))
             .when(l.waiting, |b| b.opacity(0.6));
         if !cont {
             body = body.child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(styled_name(name, who.and_then(|p| p.profile.as_ref())).font_weight(gpui::FontWeight::BOLD))
+                    .items_baseline()
+                    .gap(t::S_2)
                     .child(
-                        div()
-                            .text_size(gpui::rems(12. / 16.))
-                            .text_color(rgb(pal().muted))
-                            .child(when),
-                    ),
+                        styled_name(name, who.and_then(|p| p.profile.as_ref())).font_weight(gpui::FontWeight::SEMIBOLD),
+                    )
+                    .child(div().text_size(t::FS_SM).text_color(rgb(pal().muted)).child(when)),
             );
         }
         // the words as a channel's message has them: markdown, links, a GIF's picture
@@ -638,7 +637,8 @@ impl Shell {
         } else {
             avatar(name, pic, None, 40.).into_any_element()
         };
-        (div().when(!cont, Styled::mt_4)).child(div().flex().gap_4().child(pic).child(body))
+        // spaced as a channel's rows: 16 px between groups
+        (div().py(u(2.)).when(!cont, Styled::mt_4)).child(div().flex().gap_4().child(pic).child(body))
     }
 }
 

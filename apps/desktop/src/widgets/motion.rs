@@ -41,6 +41,12 @@ pub const EASE_EMPH: Ease = Ease(0.05, 0.7, 0.1, 1.);
 pub const EASE_OUT: Ease = Ease(0.3, 0., 0.8, 0.15);
 
 impl Ease {
+    /// A curve of a rule's own.
+    #[must_use]
+    pub const fn css(x1: f32, y1: f32, x2: f32, y2: f32) -> Self {
+        Self(x1, y1, x2, y2)
+    }
+
     /// The curve's height at time `x` (0..1).
     #[must_use]
     pub fn at(self, x: f32) -> f32 {
@@ -166,6 +172,11 @@ impl<T> Presence<T> {
     #[must_use]
     pub fn open(&self) -> Option<&T> {
         self.now.as_ref()
+    }
+
+    /// The open one, to change.
+    pub fn open_mut(&mut self) -> Option<&mut T> {
+        self.now.as_mut()
     }
 
     /// What to draw, and whether it is on its way out. While it is, the owner must render again after [`T_OUT`]; the

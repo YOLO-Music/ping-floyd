@@ -38,6 +38,11 @@ pub(crate) fn full(ts: &Ms) -> String {
     zoned(ts).map_or_else(String::new, |z| z.strftime("%A, %B %-d, %Y at %-I:%M %p").to_string())
 }
 
+/// A short date and time (a poll's closing).
+pub(crate) fn short(ts: &Ms) -> String {
+    zoned(ts).map_or_else(String::new, |z| z.strftime("%-m/%-d/%y, %-I:%M %p").to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

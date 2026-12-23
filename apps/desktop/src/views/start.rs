@@ -281,6 +281,7 @@ impl Shell {
             new_since: None,
             unread_held: None,
             below: 0,
+            chat_fx: chat::ChatFx::default(),
             offset_ms: time::offset_ms(),
             hovered: None,
             reply: None,
