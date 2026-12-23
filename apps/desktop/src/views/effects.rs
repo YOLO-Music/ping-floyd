@@ -377,13 +377,17 @@ impl RoomFx {
             accent: p.accent,
             muted: p.muted,
             wash: 0xffff_ff17,
+            mini: K,
         };
-        // over, or not drawn since it ran out: again
-        let mut draws = self.frame(&view, Instant::now()).or_else(|| {
+        if self.playing.is_empty() {
             self.magic(marker, false, None); // the sound it names isn't played
             self.shakes.clear(); // a tile doesn't shake the window
-            self.frame(&view, Instant::now())
-        })?;
+            for p in &mut self.playing {
+                p.life = f32::INFINITY; // until the tiles are stopped
+                p.layer.bits.truncate(8); // today's mini: eight of each
+            }
+        }
+        let mut draws = self.frame(&view, Instant::now())?;
         window.request_animation_frame();
         let z = f32::from(window.rem_size()) / 16.0 / K;
         for d in &mut draws {
@@ -419,6 +423,7 @@ impl RoomFx {
             muted: p.muted,
             // today's --wash-2
             wash: if light { 0x0000_000f } else { 0xffff_ff17 },
+            mini: 0.0,
         };
         #[cfg(feature = "smoke")]
         if self.stage.is_some() {
@@ -637,6 +642,7 @@ mod tests {
         accent: 0x58_65f2,
         muted: 0x94_9ba4,
         wash: 0xffff_ff17,
+        mini: 0.0,
     };
 
     fn word(fx: &mut RoomFx, marker: &str) -> Option<FxSound> {

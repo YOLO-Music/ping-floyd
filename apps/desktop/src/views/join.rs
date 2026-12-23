@@ -24,7 +24,7 @@ pub(super) use account::JoinAccount;
 /// Today's `radial-gradient(ellipse 80% 60% at 50% 0%, rgba(88,101,242,.22), transparent 70%)`.
 const GLOW: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(200 0) scale(320 240)"><stop offset="0" stop-color="#5865f2" stop-opacity=".22"/><stop offset=".7" stop-color="#5865f2" stop-opacity="0"/></radialGradient><rect width="400" height="400" fill="url(#g)"/></svg>"##;
 
-pub(super) const ROOM_HINT: &str = "your room name, an invite link, or a host's IP address";
+pub(super) const ROOM_HINT: &str = "your room name, an invite link, or a host's IP";
 
 impl Shell {
     /// A saved room typed in the Room box fills its password, unless one is typed.
@@ -414,7 +414,10 @@ impl Shell {
     fn name_row(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let (t1, t2) = (cx.weak_entity(), cx.weak_entity());
         let pic = self.people_ui.me.me.pic.clone();
-        let face = super::people::avatar(self.name.read(cx).text(), pic.as_deref(), None, 38.);
+        // today's `|| '?'`: no name yet is the blurple "?"
+        let name = self.name.read(cx).text().trim();
+        let name = if name.is_empty() { "?" } else { name };
+        let face = super::people::avatar(name, pic.as_deref(), None, 38.);
         let button = crate::widgets::a11y::focus_ring(div().id("join-pic").flex_none().rounded_full())
             .role(Role::Button)
             .aria_label("Choose a profile picture")

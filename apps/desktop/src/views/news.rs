@@ -129,7 +129,7 @@ fn notes(releases: &[&Release]) -> AnyElement {
                     .gap(t::u(8.))
                     .child(
                         div()
-                            .text_size(t::FS_LG)
+                            .text_size(t::u(17.55)) // an h3's own 1.17em
                             .font_weight(FontWeight::BOLD)
                             .child(r.version.clone()),
                     )
@@ -149,7 +149,15 @@ fn notes(releases: &[&Release]) -> AnyElement {
                     div()
                         .flex()
                         .when(n > 0, |d| d.mt(t::S_1))
-                        .child(div().w(t::u(20.)).flex_none().pl(t::S_2).child("•"))
+                        // a disc, in the list's 20 px indent
+                        .child(
+                            div()
+                                .w(t::u(20.))
+                                .flex_none()
+                                .pt(t::u(8.))
+                                .pl(t::u(2.))
+                                .child(div().size(t::u(6.)).rounded_full().bg(rgb(p.text))),
+                        )
                         .child(div().flex_1().min_w(gpui::px(0.)).child(item.clone()))
                 });
                 div()

@@ -264,9 +264,18 @@ impl Shell {
             let (title, sub) = self.acct_ui.mode.head();
             (title, Some(sub.into()), self.account_form(&this, cx.reduce_motion()))
         };
-        (self.modal_title, self.modal_sub) = (Some(title.into()), sub);
+        self.modal_title = Some(title.into());
         self.modal_light = true; // today's `closedby="any"`; a recovery code still asks first
-        body.into_any_element()
+        // today's `.acct-sub`: the dialog's full width, not the header's `.dialog-sub`
+        let sub = sub.map(|s: gpui::SharedString| {
+            div()
+                .mt(t::u(-6.)) // the close button makes the header taller than its title
+                .mb(t::u(20.))
+                .text_size(t::FS_MD)
+                .text_color(rgb(pal().text_2))
+                .child(s)
+        });
+        div().flex().flex_col().children(sub).child(body).into_any_element()
     }
 
     /// The signed-out form: Sign in, Create an account, or Reset your password.

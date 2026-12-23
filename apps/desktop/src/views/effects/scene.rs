@@ -88,6 +88,9 @@ pub(super) struct View {
     pub muted: u32,
     /// `--wash-2`, as `0xRRGGBBAA`.
     pub wash: u32,
+    /// A style tile's preview (`.mw-mini`): every bit goes round again, at the tile's own sizes. 0 in the window,
+    /// else how much bigger than the tile it is drawn.
+    pub mini: f32,
 }
 
 /// A picture to draw (`art.rs` makes and keeps them).
@@ -313,7 +316,7 @@ pub(super) fn draw(layer: &Layer, t: f32, v: &View, out: &mut Vec<Draw>) {
         Kind::Wash(tone) => wash(tone, layer.still, t, v, out),
         Kind::Flash => {
             let o = kf(
-                t / 1.6,
+                if v.mini > 0.0 { t % 1.6 / 1.6 } else { t / 1.6 },
                 EASE,
                 &[
                     (0.0, 0.0),
@@ -340,10 +343,20 @@ pub(super) fn draw(layer: &Layer, t: f32, v: &View, out: &mut Vec<Draw>) {
                 if layer.still {
                     still(layer.kind, i, b, t, v, out);
                 } else {
+                    let t = if v.mini > 0.0 { again(layer.kind, b, t) } else { t };
                     moving(layer.kind, i, b, t, v, fade, out);
                 }
             }
         }
+    }
+}
+
+/// A mini's bit goes round again after its delay (`animation-iteration-count: infinite`).
+fn again(kind: Kind, b: &Bit, t: f32) -> f32 {
+    match kind {
+        Kind::Stamp => t % 2.8,
+        _ if t > b.d => b.d + (t - b.d) % b.t.max(0.01),
+        _ => t,
     }
 }
 
@@ -402,7 +415,12 @@ fn em(kind: Kind, b: &Bit) -> f32 {
 fn moving(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, fade: f32, out: &mut Vec<Draw>) {
     let (w, h) = (v.w, v.h);
     let vmin = w.min(h) / 100.0;
-    let f = em(kind, b);
+    // a mini's sizes are its own (`.mw-mini .mw i`: 15 px, the walkers 22)
+    let f = match kind {
+        Kind::Walk if v.mini > 0.0 => 22.0 * v.mini,
+        _ if v.mini > 0.0 => 15.0 * b.s * v.mini,
+        _ => em(kind, b),
+    };
     let p = progress(b, t);
     let emoji = || Art::Emoji(b.p.clone());
     let mut push = |a: Art, x: f32, y: f32, size: f32, rot: f32, o: f32| {
@@ -547,7 +565,11 @@ fn moving(kind: Kind, i: usize, b: &Bit, t: f32, v: &View, fade: f32, out: &mut 
             );
             let rot = kf(q, EASE, &[(0.0, -12.0), (0.14, -6.0)]);
             let o = kf(q, EASE, &[(0.0, 0.0), (0.14, 1.0), (0.82, 1.0), (1.0, 0.0)]);
-            let size = (w * 0.26).min(160.0);
+            let size = if v.mini > 0.0 {
+                26.0 * v.mini
+            } else {
+                (w * 0.26).min(160.0)
+            };
             push(Art::Stamp(b.p.clone()), w / 2.0, h * 0.45, size * scale, rot, o);
         }
         Kind::Pop => {
