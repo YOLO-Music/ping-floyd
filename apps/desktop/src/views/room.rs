@@ -64,11 +64,15 @@ impl Shell {
         self.read_dm_if_seen(window);
         self.events_if_wanted(window, cx);
         let main = self.main_column(chat, window, cx);
-        // today's phone breakpoint: the people list goes under 700 px of zoomed window, and never shows in the call
-        let narrow = window.viewport_size().width < window.rem_size() * (700. / 16.);
+        let pops = self.voice_pops(cx);
+        if self.phone.narrow {
+            let keys = cx.listener(|s, e, _, cx| s.notify_key(e, cx));
+            let phone = self.render_phone(main, window, cx).child(pops);
+            return phone.on_key_down(keys).bg(rgb(p.bg));
+        }
         let sidebar = self.render_sidebar(window, cx);
         // the jam room keeps the width for the timeline (#1147)
-        let members = (!narrow && !self.call_shown() && (self.pane != super::Pane::Jam || self.jam_window.is_some()))
+        let members = (!self.call_shown() && (self.pane != super::Pane::Jam || self.jam_window.is_some()))
             .then(|| self.render_member_column(cx));
         let keys = cx.listener(|s, e, _, cx| s.notify_key(e, cx));
         // today's `.reconnecting`: a pill over the top of the window, dropping in
@@ -107,6 +111,7 @@ impl Shell {
             .child(div().flex_1().min_w(px(0.)).h_full().child(main))
             .children(members)
             .children(reconnecting)
+            .child(pops)
     }
 
     /// What the middle column shows: the chat, a DM, the call or the jam room. The message box draws the riff bar;
