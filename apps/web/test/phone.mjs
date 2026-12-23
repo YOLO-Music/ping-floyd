@@ -1763,6 +1763,26 @@ async function cameraPair(room, first = 'ann', second = 'bob', onFirst = async (
   return { a, b, camera, live };
 }
 
+// --- Both cameras on at the same moment, so the offers cross: both still hear each other (the one that takes its offer
+// back went silent for the rest of the call, #1622) ---
+async function crossedOffers() {
+  const { a, b, camera, live } = await cameraPair('crossed');
+  const hears = `const e = async () => { let n = 0; (await __pcs.at(-1).getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') n += r.totalAudioEnergy; }); return n; };
+    const was = await e(); await new Promise((r) => setTimeout(r, 2500)); return (await e()) > was`; // the fake mic beeps once a second
+  const before = [await a.until(hears, 20000), await b.until(hears, 20000)];
+  for (const p of [a, b])
+    await p.evaluate(`window.__send = WebSocket.prototype.send; window.__held = []; WebSocket.prototype.send = function (d) { if (/"t":"signal"/.test(d)) __held.push([this, d]); else __send.call(this, d); }`);
+  for (const p of [a, b]) await camera('.primary', p);
+  let crossed = true;
+  for (const p of [a, b]) crossed = (await p.until(`return __held.some(([, d]) => /"type":"offer"/.test(d))`, 10000)) && crossed;
+  for (const p of [a, b]) await p.evaluate(`WebSocket.prototype.send = __send; for (const [ws, d] of __held) __send.call(ws, d)`);
+  check('crossed offers: both cameras arrive', crossed && (await a.until(live, 20000)) && (await b.until(live, 20000)));
+  const after = [await a.evaluate(hears), await b.evaluate(hears)];
+  check('crossed offers: both still hear each other', [...before, ...after].every(Boolean), JSON.stringify({ before, after }));
+  await a.close();
+  await b.close();
+}
+
 // --- A camera off and on again while the friend's answers are very late (#1589): the offer goes again after 10 s, so
 // two answers come for it, and the second must not be taken for the next offer's ---
 async function lateAnswer() {
@@ -2368,7 +2388,7 @@ try {
   await join(b, room, 'bob');
   await b.until(`return !!$('.top')`, 15000);
   const aside = accountAndDiscord(room);
-  const takesDone = recording().then(songsAndNotes).then(songWide).then(pictureKeys).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(pianoRoll).then(alsoIn).then(inviteByWho).then(waysOut).then(inboxAcross).then(lateAnswer).then(stoppedSlot).then(lostOffer); // their own rooms, in the third Chrome
+  const takesDone = recording().then(songsAndNotes).then(songWide).then(pictureKeys).then(roomLooks).then(channelAdmin).then(invites).then(accessPage).then(pianoRoll).then(alsoIn).then(inviteByWho).then(waysOut).then(inboxAcross).then(crossedOffers).then(lateAnswer).then(stoppedSlot).then(lostOffer); // their own rooms, in the third Chrome
   takesDone.catch(() => {});
   aside.catch(() => {}); // awaited below: a failure shows there
 
