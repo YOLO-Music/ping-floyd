@@ -499,7 +499,7 @@ impl Picker {
                     .justify_center()
                     .rounded(t::R_SM)
                     .bg(look::tint(p.accent, 0.16))
-                    .child(icon(name, 15., rgb(f.tint.unwrap_or(p.accent)))),
+                    .child(icon(name, 15., rgb(f.tint.unwrap_or(p.accent_text)))),
             )
             .child(
                 div()

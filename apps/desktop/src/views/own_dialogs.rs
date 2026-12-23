@@ -218,12 +218,17 @@ impl Shell {
             .child(emoji)
             .child(div().flex_1().min_w(px(0.)).child(self.people_ui.status_text.clone()))
             .child(clear);
-        let edit = link("status-profile", "Edit profile").on_click(cx.listener(|s, _, w, cx| {
-            s.save_custom(cx);
-            s.people_ui.pending = None;
-            s.close_modal(w, cx);
-            s.open_profile(w, cx);
-        }));
+        // today's `button.link`: the dialog's own type, 4 px at the sides
+        let edit = link("status-profile", "Edit profile")
+            .px_1()
+            .text_size(t::FS_BASE)
+            .font_weight(gpui::FontWeight::NORMAL)
+            .on_click(cx.listener(|s, _, w, cx| {
+                s.save_custom(cx);
+                s.people_ui.pending = None;
+                s.close_modal(w, cx);
+                s.open_profile(w, cx);
+            }));
         let popup = self.emoji_popup(Self::status_emoji_chosen, window, cx);
         div()
             .flex()
@@ -236,7 +241,7 @@ impl Shell {
                     .child(line)
                     .child(row("Clear after", custom)),
             )
-            .child(div().flex().justify_end().mt(t::u(12.)).child(edit))
+            .child(div().flex().justify_end().mt(t::u(20.)).child(edit))
             .children(popup)
             .into_any_element()
     }
