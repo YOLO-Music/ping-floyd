@@ -86,7 +86,7 @@ impl Shell {
             // shortcut: opened by keyboard it sits at the pointer too; anchor it to the row then
             CallAction::ChannelMenu(name) => self.voice_menu(name, at, window, cx),
             CallAction::PersonMenu(id) => {
-                self.person_menu(id, at, window, cx);
+                self.person_menu(id, true, at, window, cx);
                 if let (Some(l), Some(m)) = (
                     self.voice_ui.feed.links.get(self.voice_people().call_id(id)),
                     &self.menu,
@@ -230,14 +230,25 @@ impl Shell {
             return;
         };
         let on = Self::on_action(cx);
-        let items = channel_menu(c, self.am_admin(), list.len())
-            .into_iter()
-            .map(|r| {
-                let (on, action) = (on.clone(), r.action);
-                let item = MenuItem::new(r.label, move |w, cx| on(action.clone(), w, cx));
-                if r.danger { item.danger() } else { item }
-            })
-            .collect();
+        let mut items = Vec::new();
+        let mut admin = false;
+        for r in channel_menu(c, self.am_admin(), list.len()) {
+            let icon = match r.action {
+                CallAction::LeaveVoice => "phone-off",
+                CallAction::CopyLink(_) => "link",
+                CallAction::RenameVoice(_) => "pencil",
+                CallAction::DeleteVoice(_) => "trash-2",
+                _ => "volume-2",
+            };
+            // the admin's rows come after a line
+            if !admin && matches!(r.action, CallAction::RenameVoice(_) | CallAction::DeleteVoice(_)) {
+                admin = true;
+                items.push(MenuItem::separator());
+            }
+            let (on, action) = (on.clone(), r.action);
+            let item = MenuItem::new(r.label, move |w, cx| on(action.clone(), w, cx)).icon(icon);
+            items.push(if r.danger { item.danger() } else { item });
+        }
         self.open_menu(format!("{name} voice channel"), at, items, window, cx);
     }
 

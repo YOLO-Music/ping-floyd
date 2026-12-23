@@ -223,7 +223,7 @@ impl JamView {
             })
             .collect();
         let first = of[0];
-        focus_ring(div().id(format!("jam-pin-n{first}")))
+        focus_ring(div().id(format!("jam-pin-n{first}")).rounded_full())
             .debug_selector(move || format!("jam-pin-n{first}"))
             .role(Role::Button)
             .aria_label(SharedString::from(label))

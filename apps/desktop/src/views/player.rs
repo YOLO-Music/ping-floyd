@@ -562,7 +562,7 @@ pub(super) fn round_play(id: String, label: SharedString, glyph: &'static str) -
         .rounded_full()
         .bg(rgb(on.accent))
         .child(crate::widgets::icon(glyph, 16., rgb(on.on_accent)))
-        .hover_ease(move |s| s.bg(rgb(on.accent_hover)))
+        .hover_ease(move |s| s.bg(rgb(crate::palette::brightness(on.accent, 1.1))))
 }
 
 /// Today's `.riff-wave` (riff.ts `paint`): a bar a peak, as tall as it is of the loudest (1 to 32 px), played ones in

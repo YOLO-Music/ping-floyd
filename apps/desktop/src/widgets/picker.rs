@@ -50,6 +50,10 @@ pub struct Choice {
     pub picked: bool,
     /// Why it can't be picked.
     pub disabled: Option<String>,
+    /// Today's `.ui-ic` before its name (`icons.rs`).
+    pub icon: Option<&'static str>,
+    /// `icon` in this colour (0xRRGGBB), also on the lit row.
+    pub tint: Option<u32>,
     /// Shown under the picked row.
     pub chips: Vec<Chip>,
 }
@@ -84,6 +88,8 @@ pub struct Face {
     pub small: bool,
     /// Today's `.ui-picker` with this icon in a tinted tile: the settings' own pickers. None: the mixer's small well.
     pub icon: Option<&'static str>,
+    /// `icon` in this colour (0xRRGGBB) instead of the accent's.
+    pub tint: Option<u32>,
 }
 
 /// The button and its list.
@@ -249,7 +255,11 @@ impl Picker {
 
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = !self.open && self.content.face.locked.is_none();
-        self.at = None;
+        // the keys start on the one in use, as today's
+        self.at = (self.content.sections.iter())
+            .flat_map(|g| &g.rows)
+            .find(|r| r.picked && r.disabled.is_none())
+            .map(|r| format!("row {}", r.key));
         self.unfolded.clear();
         // focus moves on the next draw, when the list (and its search box) is there
         if self.open {
@@ -482,7 +492,7 @@ impl Picker {
                     .justify_center()
                     .rounded(t::R_SM)
                     .bg(look::tint(p.accent, 0.16))
-                    .child(icon(name, 15., rgb(p.accent))),
+                    .child(icon(name, 15., rgb(f.tint.unwrap_or(p.accent)))),
             )
             .child(
                 div()
@@ -514,13 +524,14 @@ impl Picker {
 
     fn row(&self, i: usize, r: &Choice, cx: &mut Context<Self>) -> gpui::Div {
         let (key, picked, label) = (r.key.clone(), r.picked, r.label.clone());
+        let off = r.disabled.is_some();
         let named = label.clone();
-        let muted = |text: String| {
-            div()
-                .text_size(gpui::rems(10. / 16.))
-                .text_color(rgb(pal().muted))
-                .child(text)
-        };
+        let on = pal();
+        let lit = self.lit("row ", &r.key);
+        let quiet = rgb(if lit { on.on_accent } else { on.muted });
+        let muted = |text: String| div().text_size(t::FS_SM).text_color(quiet).child(text);
+        let over = r.key.clone();
+        // today's `.ui-opt`: the icon, the name over its note, and the check on the right
         let mut row = div()
             .id(("choice", i))
             .debug_selector(move || named)
@@ -532,18 +543,20 @@ impl Picker {
             .map(focus_ring)
             .flex()
             .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .rounded(t::R_XS)
-            .when(picked, |d| d.bg(look::tint(pal().accent, 0.3)))
-            .when(self.lit("row ", &r.key), |d| d.bg(rgb(pal().row)))
-            .child(
-                div()
-                    .w(gpui::rems(14. / 16.))
-                    .flex_none()
-                    .when(picked, |d| d.child(icon("check", 14., rgb(pal().text)))),
-            )
+            .gap(t::u(10.))
+            .min_h(t::u(if r.note.is_empty() && r.disabled.is_none() {
+                32.
+            } else {
+                44.
+            }))
+            .py(t::u(6.))
+            .px(t::u(10.))
+            .rounded(t::R_SM)
+            .when(lit, |d| d.bg(rgb(on.accent)).text_color(rgb(on.on_accent)))
+            .children((r.icon).map(|n| {
+                let own = if lit { on.on_accent } else { on.text_2 };
+                icon(n, 16., rgb(r.tint.unwrap_or(own)))
+            }))
             .child(
                 div()
                     .flex_1()
@@ -551,8 +564,17 @@ impl Picker {
                     .child(div().child(r.name.clone()))
                     .when(!r.note.is_empty(), |d| d.child(muted(r.note.clone())))
                     .children(r.disabled.clone().map(muted)),
-            );
-        let off = r.disabled.is_some();
+            )
+            .child(div().w(t::u(16.)).flex_none().when(picked, |d| {
+                d.child(icon("check", 16., rgb(if lit { on.on_accent } else { on.accent_text })))
+            }))
+            // the pointer's row is where the keys are
+            .on_hover(cx.listener(move |p, over_it: &bool, _, cx| {
+                if *over_it && !off {
+                    p.at = Some(format!("row {over}"));
+                    cx.notify();
+                }
+            }));
         row = if off {
             row.opacity(0.5).aria_disabled(true)
         } else {
@@ -576,7 +598,6 @@ impl Picker {
                 .on_click(cx.listener(move |p, _, w, cx| (p.on_pick)(Picked::Chip(k), w, cx)))
         });
         let chips: Vec<_> = chips.collect();
-        let row = row.hover_ease(move |s| if off { s } else { s.bg(rgb(pal().row)) });
         div().child(row).when(!chips.is_empty(), |d| {
             d.child(
                 div()
@@ -604,9 +625,14 @@ impl Picker {
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         for (i, l) in lines(&c.sections, &query, &self.unfolded).into_iter().enumerate() {
             rows.push(match l {
-                Line::Heading(h) => note(h.to_owned())
-                    .pt_1()
-                    .font_weight(gpui::FontWeight::BOLD)
+                Line::Heading(h) => div()
+                    .px(t::S_2)
+                    .pt(t::S_2)
+                    .pb(t::S_1)
+                    .text_size(t::FS_XS)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(pal().muted))
+                    .child(h.to_owned())
                     .into_any_element(),
                 Line::Row(r) => self.row(i, r, cx).into_any_element(),
                 Line::Fold(h, count) => {
@@ -623,10 +649,10 @@ impl Picker {
                         .map(focus_ring)
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .rounded(t::R_XS)
+                        .gap(t::u(10.))
+                        .min_h(t::u(32.))
+                        .px(t::u(10.))
+                        .rounded(t::R_SM)
                         .when(self.lit("fold ", h), |d| d.bg(rgb(pal().row)))
                         .hover_ease(|s| s.bg(rgb(pal().row)))
                         .child(icon("chevron-right", 14., rgb(pal().muted)))
@@ -666,7 +692,14 @@ impl Picker {
             .key_context("Menu") // a view's own Escape, Enter and arrows stay out of it
             .track_focus(&self.focus.first)
             .occlude()
-            .w(gpui::rems(272. / 16.))
+            // today's list is as wide as its words, at least its button; the mixer's keeps its own width
+            .map(|d| {
+                if c.face.icon.is_some() {
+                    d.min_w(self.button.get().size.width).max_w(gpui::rems(360. / 16.))
+                } else {
+                    d.w(gpui::rems(272. / 16.))
+                }
+            })
             .max_h(window.viewport_size().height - px(16.))
             .flex()
             .flex_col()
@@ -678,7 +711,7 @@ impl Picker {
             .enter(Enter::POPOVER, T_2)
             .leaving(!self.open)
             .text_color(rgb(pal().text))
-            .text_size(gpui::rems(12. / 16.))
+            .text_size(t::FS_MD)
             .on_key_down(cx.listener(move |p, e: &gpui::KeyDownEvent, w, cx| {
                 match e.keystroke.key.as_str() {
                     "down" => p.step(true, cx),

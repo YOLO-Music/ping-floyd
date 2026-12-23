@@ -111,7 +111,7 @@ impl Shell {
 
 fn tab_button(id: &'static str, label: &'static str, tab: Tab, on: bool, cx: &mut Context<Shell>) -> impl IntoElement {
     let p = pal();
-    let b = focus_ring(div().id(id))
+    let b = focus_ring(div().id(id).rounded(t::R_SM))
         .role(Role::Tab)
         .aria_label(label)
         .aria_selected(on)
@@ -308,6 +308,7 @@ fn tile(s: &Shell, i: usize, snd: &Sound, wide: f32, in_voice: bool, this: &Weak
     let mut face = focus_ring(
         div()
             .id(("sound", i))
+            .rounded(t::R_MD)
             .role(Role::Button)
             .aria_label(SharedString::from(format!("Play {}", snd.name)))
             .focusable()
@@ -382,7 +383,7 @@ fn remove_button(i: usize, snd: &Sound, this: &WeakEntity<Shell>) -> impl IntoEl
     let p = pal();
     let (to, name, url) = (this.clone(), snd.name.clone(), snd.url.clone());
     let label = format!("Remove {name} from the board");
-    focus_ring(div().id(("sound-x", i)))
+    focus_ring(div().id(("sound-x", i)).rounded_full())
         .role(Role::Button)
         .aria_label(label.clone())
         .focusable()
@@ -462,7 +463,7 @@ fn result(s: &Shell, i: usize, snd: &Sound, cx: &mut Context<Shell>) -> gpui::St
     let previewing = s.player.preview.as_ref().is_some_and(|(u, _)| *u == snd.url);
     let added = s.room.board.iter().any(|b| b.url == snd.url);
     let url = snd.url.clone();
-    let preview = focus_ring(div().id(("preview", i)))
+    let preview = focus_ring(div().id(("preview", i)).rounded_full())
         .role(Role::Button)
         .aria_label(SharedString::from(format!("Preview {} (only you hear it)", snd.name)))
         .focusable()

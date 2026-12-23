@@ -113,7 +113,7 @@ impl Shell {
             }
         })
         .detach();
-        cx.subscribe(&jam, |s, _, _: &jam::side::SongBell, cx| s.song_bell(cx))
+        cx.subscribe(&jam, |s, _, e: &jam::side::SongBell, cx| s.song_bell(e.0, cx))
             .detach();
         cx.subscribe(&jam, |s, _, e: &jam::mix::Rescan, _| {
             let m = s.mixer.clone();

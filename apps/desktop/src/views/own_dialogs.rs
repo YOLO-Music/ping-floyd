@@ -9,6 +9,7 @@ use pf_proto::{Ms, Presence};
 
 use super::Shell;
 use super::people::{NAME_COLORS_LIGHT, avatar, next_midnight, now_ms, styled_name};
+use super::profile::{ST_DND, ST_IDLE, ST_INVISIBLE, ST_ONLINE};
 use super::settings::{beside_picker, card, named, ruled};
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
@@ -19,11 +20,17 @@ use crate::widgets::tooltip::tip;
 use crate::widgets::{EmojiGrid, MenuItem, emoji_grid, icon, tokens as t};
 
 /// Today's `STATUS_OPTS`: key, what it says, the line under it, its symbol.
-const STATUSES: [(&str, &str, &str, &str); 4] = [
-    ("online", "Online", "", "st-online"),
-    ("idle", "Idle", "Shown as away", "st-idle"),
-    ("dnd", "Do Not Disturb", "No sounds or pop-ups", "st-dnd"),
-    ("invisible", "Invisible", "Shown as offline", "st-invisible"),
+const STATUSES: [(&str, &str, &str, &str, u32); 4] = [
+    ("online", "Online", "", "st-online", ST_ONLINE),
+    ("idle", "Idle", "Shown as away", "st-idle", ST_IDLE),
+    ("dnd", "Do Not Disturb", "No sounds or pop-ups", "st-dnd", ST_DND),
+    (
+        "invisible",
+        "Invisible",
+        "Shown as offline",
+        "st-invisible",
+        ST_INVISIBLE,
+    ),
 ];
 
 fn presence_of_key(key: &str) -> Option<Presence> {
@@ -72,8 +79,9 @@ fn clear_content(title: &str, until: Option<u64>, picked: Option<ClearAfter>) ->
 /// A settings-like picker over `rows` of (key, name, line under it, in use).
 fn picker_content(title: &str, mut face: &'static str, rows: Vec<(String, String, String, bool)>) -> Content {
     let (name, note) = (rows.iter().find(|r| r.3)).map_or_else(Default::default, |r| (r.1.clone(), r.2.clone()));
-    if let Some((.., symbol)) = STATUSES.iter().find(|s| s.1 == name) {
-        face = symbol;
+    let mut tint = None;
+    if let Some(&(.., symbol, color)) = STATUSES.iter().find(|s| s.1 == name) {
+        (face, tint) = (symbol, Some(color));
     }
     Content {
         face: Face {
@@ -82,6 +90,7 @@ fn picker_content(title: &str, mut face: &'static str, rows: Vec<(String, String
             lines: (name, note),
             selector: format!("pick-{}", title.to_lowercase().replace(' ', "-")),
             icon: Some(face),
+            tint,
             ..Face::default()
         },
         title: title.into(),
@@ -89,6 +98,8 @@ fn picker_content(title: &str, mut face: &'static str, rows: Vec<(String, String
             rows: rows
                 .into_iter()
                 .map(|(key, name, note, picked)| Choice {
+                    icon: STATUSES.iter().find(|s| s.1 == name).map(|s| s.3),
+                    tint: STATUSES.iter().find(|s| s.1 == name).map(|s| s.4),
                     label: format!("{title}: {name}"),
                     key,
                     name,
@@ -159,7 +170,7 @@ impl Shell {
         self.modal_wide = Some(400.);
         let st = self.people_ui.me.me.status.clone();
         let now = key_of_presence(st.presence.as_ref());
-        let rows = STATUSES.map(|(key, name, note, _)| (key.into(), name.into(), note.into(), key == now));
+        let rows = STATUSES.map(|(key, name, note, ..)| (key.into(), name.into(), note.into(), key == now));
         let (status, presence, custom) = (
             self.people_ui.status_pick.clone(),
             self.people_ui.presence_clear.clone(),
@@ -308,7 +319,7 @@ impl Shell {
                         .left(t::u(-2.)),
                 ),
         };
-        focus_ring(div().id(SharedString::from(format!("color-{name}"))))
+        focus_ring(div().id(SharedString::from(format!("color-{name}"))).rounded_full())
             .role(Role::RadioButton)
             .aria_label(name.clone())
             .aria_selected(on)
@@ -349,7 +360,7 @@ impl Shell {
             ("Name font", "name-font")
         };
         let shown = font_label(now.as_deref());
-        focus_ring(div().id(id))
+        focus_ring(div().id(id).rounded(t::R_XS))
             .role(Role::Button)
             .aria_label(format!("{title}: {shown}"))
             .focusable()
@@ -408,7 +419,7 @@ impl Shell {
                 .child(icon("camera", 20., rgb(0x00ff_ffff)))
                 .into_any_element()
         });
-        focus_ring(div().id("profile-pic"))
+        focus_ring(div().id("profile-pic").rounded_full())
             .role(Role::Button)
             .aria_label("Change your profile picture")
             .track_focus(&self.people_ui.pic_button)
@@ -544,6 +555,35 @@ mod tests {
                 assert_eq!(s.people_ui.me.me.status.presence_until, None);
             })
             .unwrap();
+    }
+
+    /// The emoji dialog is over the status one: Tab goes round in it, not into what is behind.
+    #[gpui::test]
+    fn tab_stays_in_the_emoji_dialog_over_the_status_one(cx: &mut TestAppContext) {
+        let h = shell("status-emoji-tab", false, cx);
+        h.window.update(cx, Shell::open_status_dialog).unwrap();
+        let mut v = VisualTestContext::from_window(h.window.into(), cx);
+        v.run_until_parked();
+        h.window
+            .update(&mut v, |s, w, cx| {
+                s.people_ui.emoji_open = true;
+                w.focus(&s.people_ui.emoji_search.focus_handle(cx), cx);
+                cx.notify();
+            })
+            .unwrap();
+        v.run_until_parked();
+        // back first: the search box is near the top
+        for back in [true, false] {
+            for n in 0..30 {
+                h.window.update(&mut v, |s, w, cx| s.tab(back, w, cx)).unwrap();
+                v.run_until_parked();
+                let inside = h
+                    .window
+                    .update(&mut v, |s, w, cx| s.people_ui.emoji_focus.contains_focused(w, cx))
+                    .unwrap();
+                assert!(inside, "back {back}, step {n}");
+            }
+        }
     }
 
     /// Escape closes the emoji picker first (focus back on its button), then the dialog.

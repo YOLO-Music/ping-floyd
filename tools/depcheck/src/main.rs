@@ -112,7 +112,6 @@ const OWN_CONTROLS: &[(&str, usize)] = &[
     ("apps/desktop/src/views/jam/status.rs", 1),
     ("apps/desktop/src/views/jam/track.rs", 2),
     ("apps/desktop/src/views/join.rs", 3),
-    ("apps/desktop/src/views/notify/mod.rs", 2),
     ("apps/desktop/src/views/own_dialogs.rs", 3), // a name colour, the font field, the picture button
     ("apps/desktop/src/views/people.rs", 5),
     ("apps/desktop/src/views/player.rs", 3),

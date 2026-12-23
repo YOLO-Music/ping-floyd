@@ -66,7 +66,7 @@ impl Shell {
         let own = Palette::of(self.prefs.theme().resolve(true)).accent;
         let picked = self.prefs.accent_rgb();
         let swatch = |id: gpui::ElementId, name: &'static str, on: bool, fill: u32| {
-            let s = focus_ring(div().id(id))
+            let s = focus_ring(div().id(id).rounded_full())
                 .role(Role::RadioButton)
                 .aria_label(name)
                 .aria_selected(on)

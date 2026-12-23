@@ -47,13 +47,16 @@ impl JamView {
 
     /// What + Track lists.
     pub(super) fn track_list(&self) -> Content {
-        let row = |key: String, name: String| Choice {
+        // today's + Track icons: audio, an input's mic, the built-ins' metronome and notes
+        let row = |icon: &'static str, key: String, name: String| Choice {
             label: format!("Add a track: {name}"),
             key,
             name,
+            icon: Some(icon),
             ..Choice::default()
         };
-        let inputs = (self.player.strips().into_iter()).map(|(k, n)| row(format!("{INPUT}{k}"), format!("Record {n}")));
+        let inputs =
+            (self.player.strips().into_iter()).map(|(k, n)| row("mic", format!("{INPUT}{k}"), format!("Record {n}")));
         let section = |heading: &str, rows| Section {
             heading: heading.into(),
             rows,
@@ -62,14 +65,17 @@ impl JamView {
         let mut sections = vec![
             section(
                 "Audio",
-                std::iter::once(row(AUDIO.into(), "Audio track".into()))
+                std::iter::once(row("audio-lines", AUDIO.into(), "Audio track".into()))
                     .chain(inputs)
                     .collect(),
             ),
             section(
                 "Built-in instruments",
                 SOUNDS
-                    .map(|(kind, name)| row(format!("{SOUND}{kind}"), name.into()))
+                    .map(|(kind, name)| {
+                        let icon = if kind == "drums" { "metronome" } else { "music" };
+                        row(icon, format!("{SOUND}{kind}"), name.into())
+                    })
                     .into(),
             ),
         ];

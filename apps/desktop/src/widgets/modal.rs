@@ -124,7 +124,11 @@ pub fn modal(
                                 .child(s)
                         })),
                 )
-                .child(icon_btn("dialog-x", "x", "Close", None).on_click(move |_, w, cx| x(w, cx))),
+                .child(
+                    icon_btn("dialog-x", "x", "Close", None)
+                        .focus_visible(crate::widgets::a11y::inside)
+                        .on_click(move |_, w, cx| x(w, cx)),
+                ),
         )
         .child(crate::widgets::scroll(
             "dialog-bar",

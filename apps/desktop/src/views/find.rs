@@ -309,6 +309,7 @@ impl Shell {
         let names: Vec<&str> = self.people.members.iter().map(|p| p.name.as_str()).collect();
         let me = (self.people.members.iter().find(|p| p.is_me)).map_or("", |p| p.name.as_str());
         let bc = super::rich::BodyCtx {
+            at: None,
             chat: &self.chat,
             names: pf_core::chat::Names { me, members: &names },
         };
