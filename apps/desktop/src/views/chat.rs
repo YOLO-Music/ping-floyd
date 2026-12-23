@@ -4,7 +4,7 @@
 mod row;
 pub(in crate::views) mod select;
 use row::render_row;
-pub(super) use row::{channel_start, message_head, poll_card, rainbow};
+pub(super) use row::{card_parts, channel_start, message_head, poll_card, rainbow};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;

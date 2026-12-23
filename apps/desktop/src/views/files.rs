@@ -28,7 +28,7 @@ use pf_rtc::{Data, Dest, FileInput, Shared};
 use super::stickers::SendInto;
 use super::{Shell, pal};
 use crate::files::{FilesView, Status, safe_name};
-use crate::widgets::button::icon_btn;
+use crate::widgets::button::icon_btn_sized;
 
 #[path = "clip.rs"]
 mod clip;

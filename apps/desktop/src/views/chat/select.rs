@@ -97,8 +97,8 @@ pub(in crate::views) fn copied(from: Spot, to: Spot, mut parts: impl FnMut(usize
                 out.push_str(if first { "\n" } else { p.glue });
             }
             first = false;
-            // inline code's padding is drawing, not text
-            out.extend(piece.chars().filter(|c| *c != '\u{202f}'));
+            // inline code's padding and an emoji's hole are drawing, not text
+            out.extend(piece.chars().filter(|c| !matches!(c, '\u{202f}' | '\u{2007}')));
         }
     }
     out
@@ -368,6 +368,16 @@ impl At {
         self.sel.dragged()
     }
 
+    /// The bytes of segment `seg`, `len` long, that are selected.
+    pub(in crate::views) fn selected(&self, seg: u32, len: usize) -> Option<Range<usize>> {
+        let (from, to) = self.sel.0.borrow().range()?;
+        let (start, end) = ((self.ix, seg, 0), (self.ix, seg, len));
+        (from < end && to > start).then(|| {
+            let a = if from > start { from.2 } else { 0 };
+            a..if to < end { to.2 } else { len }
+        })
+    }
+
     /// `child` draws `layout`'s text, which is segment `seg` from byte `base` on.
     pub(in crate::views) fn mark(&self, seg: u32, base: usize, layout: TextLayout, child: AnyElement) -> AnyElement {
         gpui::Element::into_any(Mark {
@@ -460,8 +470,8 @@ impl Element for Mark {
         window: &mut Window,
         cx: &mut App,
     ) {
-        // a reply's line and a poll's options are buttons: the pointing hand stays
-        if self.seg != seg::REPLY && self.seg != seg::REPLY + 1 && !(seg::POLL..seg::REACT).contains(&self.seg) {
+        // a reply's line, a poll's options and the reactions are buttons: the pointing hand stays
+        if self.seg != seg::REPLY && self.seg != seg::REPLY + 1 && self.seg < seg::POLL {
             window.set_cursor_style(CursorStyle::IBeam, hit);
         }
         let len = self.layout.as_ref().map_or(self.len, TextLayout::len);
@@ -864,6 +874,68 @@ mod tests {
         assert_eq!(at(20., -5.), Some((0, Side::Start)));
         assert_eq!(at(20., 500.), Some((3, Side::End)));
         assert_eq!(pick(&[], point(px(0.), px(0.))), None);
+    }
+
+    #[gpui::test]
+    fn a_room_emoji_stays_in_its_line_and_is_copied_as_its_name(cx: &mut TestAppContext) {
+        let h = shell("select-emoji", false, cx);
+        let chat = ChatVm {
+            channels: vec![ChannelVm {
+                name: "general".into(),
+                messages: vec![message(
+                    1,
+                    "Jo",
+                    "a long enough line of words before :blob: and after it",
+                )],
+                unread: 0,
+                was: None,
+                topic: String::new(),
+                read: Ms(0),
+                mentions: 0,
+                typing: Vec::new(),
+                pins: Vec::new(),
+            }],
+            emoji: vec![pf_proto::Emoji {
+                name: "blob".into(),
+                pic: "data:image/png;base64,AA".into(),
+            }],
+            ..ChatVm::default()
+        };
+        h.room.send_modify(|r| r.phase = pf_core::Phase::Joined);
+        cx.run_until_parked();
+        h.window
+            .update(cx, |s, _, cx| {
+                s.entered = true;
+                s.set_chat(&chat, cx);
+                cx.notify();
+            })
+            .unwrap();
+        let mut v = VisualTestContext::from_window(h.window.into(), cx);
+        v.simulate_resize(size(px(1200.), px(800.)));
+        v.run_until_parked();
+        let body = h
+            .window
+            .update(&mut v, |s, _, _| {
+                let st = s.chat_fx.select.0.borrow();
+                let mut body = st.frags.iter().filter(|f| f.spot.1 == seg::BODY);
+                let one = body.next().unwrap().layout.clone().unwrap();
+                assert!(body.next().is_none(), "one text, not a piece each side of the picture");
+                one
+            })
+            .unwrap();
+        let (at, lh) = (body.bounds().origin + point(px(3.), px(5.)), body.line_height());
+        assert_eq!(body.bounds().size.height, lh, "it all fits on one line");
+        v.simulate_event(MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: 3,
+            modifiers: Modifiers::default(),
+            first_mouse: false,
+        });
+        v.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        v.simulate_keystrokes("secondary-c");
+        let got = v.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+        assert_eq!(got, "a long enough line of words before :blob: and after it");
     }
 
     #[gpui::test]

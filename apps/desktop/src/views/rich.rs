@@ -30,7 +30,7 @@ use gpui::{Animation, AnimationExt as _, prelude::FluentBuilder as _};
 mod copy;
 mod parts;
 use copy::{Counter, says_text};
-use parts::{Chips, caption, off, shimmer, token_style};
+use parts::{Chips, Inline, caption, off, shimmer, token_style};
 
 /// A picture alone fits in this box; 2+ make a grid of squares.
 const ONE: (f32, f32) = (320., 260.);
@@ -112,6 +112,20 @@ impl Rich {
         size: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        Some(
+            super::anim::picture(self.emoji_image(key, emoji, cx)?, ObjectFit::Contain, u(0.))
+                .w(u(size))
+                .h(u(size))
+                .into_any_element(),
+        )
+    }
+
+    fn emoji_image(
+        &mut self,
+        key: &str,
+        emoji: &[pf_proto::Emoji],
+        cx: &mut Context<Self>,
+    ) -> Option<std::sync::Arc<gpui::RenderImage>> {
         let name = key.strip_prefix(':')?.strip_suffix(':')?;
         let e = emoji.iter().find(|e| e.name == name)?;
         // a picture from other people: only an image data: URL, never a link we'd fetch
@@ -119,15 +133,10 @@ impl Rich {
             return None;
         }
         self.want(&e.pic, cx);
-        let Some(Load::Ready(image)) = self.images.get(&e.pic) else {
-            return None;
-        };
-        Some(
-            super::anim::picture(image.clone(), ObjectFit::Contain, u(0.))
-                .w(u(size))
-                .h(u(size))
-                .into_any_element(),
-        )
+        match self.images.get(&e.pic) {
+            Some(Load::Ready(image)) => Some(image.clone()),
+            _ => None,
+        }
     }
 
     /// A picture from a link (a GIF result's preview) in a `w` x `h` px box, loading it first; `None` while it loads.
@@ -299,8 +308,7 @@ impl Rich {
         }
     }
 
-    /// Inline spans as text: styled runs, monospace code, clickable links and spoilers; a room emoji's picture
-    /// splits the text around it.
+    /// Inline spans as text: styled runs, monospace code, clickable links, spoilers and room emoji, one flow.
     fn text(
         &mut self,
         spans: &[Span],
@@ -315,32 +323,18 @@ impl Rich {
         let shown = |i: usize| self.revealed.contains(&(key.to_string(), i));
         let select = ctx.at.as_ref().map(|a| (a, n.next_seg()));
         let hidden: Vec<(Range<usize>, usize)> = f.spoilers.iter().filter(|(_, i)| !shown(*i)).cloned().collect();
-        if f.emoji.is_empty() {
-            return Self::piece(f, hidden, key, n, select.map(|(a, s)| (a, s, 0)), this);
-        }
-        // the text between pictures, each piece its own text element
-        let mut cuts: Vec<(usize, Option<String>)> = f.emoji.iter().map(|(at, k)| (*at, Some(k.clone()))).collect();
-        cuts.push((f.text.len(), None));
-        let (mut from, mut row) = (0, Vec::new());
-        for (at, emoji) in cuts {
-            if at > from {
-                let part = f.slice(from..at);
-                let hid = shift(&hidden, from..at);
-                row.push(Self::piece(part, hid, key, n, select.map(|(a, s)| (a, s, from)), this));
-            }
-            if let Some(k) = emoji {
-                row.push(if k == VOICE_ICON {
-                    crate::widgets::icon("volume-2", 14., gpui::rgb(super::pal().muted))
-                        .mr_1()
-                        .into_any_element()
+        // the room emoji's pictures, painted in the holes left for them; one still loading is a gap
+        let pics = (f.emoji.iter())
+            .filter_map(|(at, k)| {
+                let pic = if k == VOICE_ICON {
+                    Inline::Voice
                 } else {
-                    self.emoji(&k, &chat.emoji, 22., cx)
-                        .unwrap_or_else(|| div().child(k).into_any_element())
-                });
-            }
-            from = at;
-        }
-        div().flex().flex_wrap().items_center().children(row).into_any_element()
+                    Inline::Room(self.emoji_image(k, &chat.emoji, cx)?)
+                };
+                Some((*at, pic))
+            })
+            .collect();
+        Self::piece(f, hidden, key, n, select, pics, this)
     }
 
     /// One text element of flattened spans: its links and hidden spoilers are clickable.
@@ -349,8 +343,9 @@ impl Rich {
         hidden: Vec<(Range<usize>, usize)>,
         key: &str,
         n: &mut Counter,
-        // the selection's handle, its segment and where in it this piece starts
-        select: Option<(&At, u32, usize)>,
+        // the selection's handle and this text's segment
+        select: Option<(&At, u32)>,
+        pics: Vec<(usize, Inline)>,
         this: &WeakEntity<Self>,
     ) -> AnyElement {
         let text_id = n.next_text();
@@ -361,6 +356,23 @@ impl Rich {
                 let pad = if f.mono.contains(r) { PAD.len() } else { 0 };
                 chips.push((r.start - pad..r.end + pad, color));
             }
+        }
+        // a selected piece of a hidden spoiler shows its letters, as the browser paints them over the bar
+        if let Some(sel) = select.and_then(|(at, seg)| at.selected(seg, f.text.len())) {
+            let shown = hidden.iter().filter_map(|(r, _)| {
+                let r = r.start.max(sel.start)..r.end.min(sel.end);
+                let color = Some(gpui::black());
+                (!r.is_empty()).then(|| {
+                    (
+                        r,
+                        HighlightStyle {
+                            color,
+                            ..HighlightStyle::default()
+                        },
+                    )
+                })
+            });
+            runs = gpui::combine_highlights(runs, shown).collect();
         }
         let styled = StyledText::new(f.text.clone())
             .with_highlights(runs)
@@ -390,10 +402,10 @@ impl Rich {
             })
             .into_any_element();
         let text = match select {
-            Some((at, seg, base)) => at.mark(seg, base, layout.clone(), text),
+            Some((at, seg)) => at.mark(seg, 0, layout.clone(), text),
             None => text,
         };
-        if chips.is_empty() {
+        if chips.is_empty() && pics.is_empty() {
             return text;
         }
         // GPUI makes any Element an IntoElement only through this
@@ -401,6 +413,8 @@ impl Rich {
             text,
             layout,
             spans: chips,
+            pics,
+            drawn: Vec::new(),
         })
     }
 
@@ -708,6 +722,8 @@ struct Look {
 const VOICE_ICON: &str = "icon:volume-2";
 /// What pads inline code (see [`Flat::push`]).
 const PAD: &str = "\u{202f}";
+/// A room emoji's place in the text: about 1.375 em of spaces no line breaks in. Copying drops them.
+const HOLE: &str = "\u{2007}\u{2007}\u{202f}";
 
 #[derive(Default)]
 struct Flat {
@@ -739,26 +755,6 @@ impl Flat {
         self.text.push_str(pad);
         r
     }
-
-    /// The part of the text in `r`, its runs and links cut to it and moved to start at 0.
-    fn slice(&self, r: Range<usize>) -> Flat {
-        let cut = |x: &Range<usize>| {
-            let (a, b) = (x.start.max(r.start), x.end.min(r.end));
-            (a < b).then(|| a - r.start..b - r.start)
-        };
-        Flat {
-            text: self.text[r.clone()].to_string(),
-            runs: self.runs.iter().filter_map(|(x, s)| Some((cut(x)?, *s))).collect(),
-            mono: self.mono.iter().filter_map(cut).collect(),
-            links: self
-                .links
-                .iter()
-                .filter_map(|(x, t)| Some((cut(x)?, t.clone())))
-                .collect(),
-            spoilers: Vec::new(),
-            emoji: Vec::new(),
-        }
-    }
 }
 
 /// Links outside hidden spoilers: a click that reveals one must not also open what it hides (GPUI calls every range
@@ -767,17 +763,6 @@ fn visible_links(links: Vec<(Range<usize>, Target)>, hidden: &[(Range<usize>, us
     links
         .into_iter()
         .filter(|(r, _)| !hidden.iter().any(|(h, _)| h.start < r.end && r.start < h.end))
-        .collect()
-}
-
-/// Spoilers inside `r`, moved to start at 0.
-fn shift(hidden: &[(Range<usize>, usize)], r: Range<usize>) -> Vec<(Range<usize>, usize)> {
-    hidden
-        .iter()
-        .filter_map(|(x, i)| {
-            let (a, b) = (x.start.max(r.start), x.end.min(r.end));
-            (a < b).then(|| (a - r.start..b - r.start, *i))
-        })
         .collect()
 }
 
@@ -936,11 +921,13 @@ fn flatten(spans: &[Span], look: Look, f: &mut Flat, spoilers: &mut usize, env: 
             }
             Span::Channel { name, voice: true } => {
                 f.emoji.push((f.text.len(), VOICE_ICON.into())); // drawn as a Lucide icon
+                f.text.push_str(HOLE);
                 let r = f.push(&pf_core::people::voice_title(name), Look { link: true, ..look });
                 f.links.push((r, Target::Voice(name.clone())));
             }
             Span::Emoji(name) if !look.hidden && (env.emoji)(name) => {
                 f.emoji.push((f.text.len(), format!(":{name}:")));
+                f.text.push_str(HOLE);
             }
             // an unknown :name: and a jam song's link (the jam room's, #1000): the text as written
             Span::Jam { song, bar } => {
@@ -1029,25 +1016,23 @@ mod tests {
     }
 
     #[test]
-    fn pf_links_quote_and_room_emoji_split_the_text() {
+    fn pf_links_quote_and_room_emoji_leave_a_hole() {
         let f = flat_of("see pf:general/7 and pf:random :blob: :nope: ok", &|_| false);
-        assert_eq!(f.text, "see # general › a message and # random  :nope: ok");
+        assert_eq!(
+            f.text,
+            format!("see # general › a message and # random {HOLE} :nope: ok"),
+            "a hole for the picture, in the flow"
+        );
         assert_eq!(f.links[0].1, Target::Message("general".into(), 7));
         assert_eq!(f.links[1].1, Target::Channel("random".into()));
-        let at = f.text.find(" :nope:").unwrap();
+        let at = f.text.find(HOLE).unwrap();
         assert_eq!(f.emoji, vec![(at, ":blob:".to_string())]);
-        let tail = f.slice(at..f.text.len());
-        assert_eq!(tail.text, " :nope: ok");
-        assert!(tail.links.is_empty() && tail.runs.is_empty());
-        let head = f.slice(0..at);
-        assert_eq!(head.links.len(), 2, "both links before the picture");
-        assert_eq!(shift(&[(2..8, 0)], 4..10), vec![(0..4, 0)]);
         let v = flat_of("join pf:voice:band_room", &|_| false);
-        assert_eq!(v.text, "join Band room");
+        assert_eq!(v.text, format!("join {HOLE}Band room"));
         assert_eq!(v.emoji, vec![(5, VOICE_ICON.to_string())], "the speaker is an icon");
         assert_eq!(
             v.links,
-            vec![(5..v.text.len(), Target::Voice("band_room".into()))],
+            vec![(5 + HOLE.len()..v.text.len(), Target::Voice("band_room".into()))],
             "a voice link joins"
         );
     }
