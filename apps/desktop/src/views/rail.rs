@@ -482,7 +482,11 @@ impl Shell {
             // a rounded square while pointed at or open; the corner eases there, the picture's with it
             let square = if current || over { 1. } else { 0. };
             // today's `button:hover { filter: brightness(1.1) }` (a room picture stays as it is)
-            let fill = if over { crate::palette::brightness(color, 1.1) } else { color };
+            let fill = if over {
+                crate::palette::brightness(color, 1.1)
+            } else {
+                color
+            };
             let icon_btn = motion::tween(("rail-shape", i), square, motion::T_1, move |v| {
                 let round = t::u(24. - 8. * v);
                 div()

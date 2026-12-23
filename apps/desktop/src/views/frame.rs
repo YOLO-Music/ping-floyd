@@ -257,11 +257,9 @@ impl Shell {
             .text_color(rgb(if jam_on || songs_new { p.text } else { p.channel_name() }))
             .when(songs_new && !jam_on, |d| {
                 // today's song rows: bold and bright with the pill at the sidebar's edge
-                d.relative().font_weight(gpui::FontWeight::BOLD).child(
-                    edge_pill(8., 4.)
-                        .left(gpui::rems(-8. / 16.))
-                        .top(gpui::rems(12. / 16.)),
-                )
+                d.relative()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(edge_pill(8., 4.).left(gpui::rems(-8. / 16.)).top(gpui::rems(12. / 16.)))
             })
             .child(icon(if jam_on { "arrow-left" } else { "guitar" }, 18., rgb(p.muted)))
             .child(div().flex_1().child(if jam_on { "Back to chat" } else { "Jam room" }))

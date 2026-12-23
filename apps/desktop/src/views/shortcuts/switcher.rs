@@ -142,6 +142,7 @@ impl Shell {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // one panel's look: its field, its rows and its hint
     pub(super) fn render_switcher(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let found = self.found(cx);
         let labels: Vec<SharedString> = found

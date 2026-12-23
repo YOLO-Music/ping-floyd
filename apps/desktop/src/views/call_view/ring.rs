@@ -70,6 +70,7 @@ fn dialog(vm: &RingVm, on: &OnAction, first: &gpui::FocusHandle) -> gpui::Statef
                 .flex()
                 .justify_end()
                 .gap_2()
+                .mt_2() // the card's gap and this: today's 20 px over `.dialog-buttons`
                 .child(button("ring-decline", "Decline", false).on_click(move |_, w, cx| {
                     decline(CallAction::RingDecline, w, cx);
                 }))

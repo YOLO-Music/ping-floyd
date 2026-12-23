@@ -4,8 +4,8 @@ use crate::widgets::button::face_btn;
 use crate::widgets::motion::{Eased, Motion as _};
 
 impl Shell {
-    /// The channel list: each row bold and bright with a pill when unread, its @mention count, dimmed with a bell-off
-    /// when muted; a click opens it, a right-click (or Shift+F10) opens its menu, ↑ ↓ move.
+    /// The channel list: each row bold and bright with a pill when unread, its @mention count,
+    /// dimmed when muted (as today, with no mark of its own); a click opens it, a right-click (or Shift+F10) opens its menu, ↑ ↓ move.
     #[allow(clippy::too_many_lines)] // one row's look, its menu and the list's keys
     pub(in crate::views) fn render_channels(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let vm = self.notify_ui.core.vm(now_ms());
@@ -66,7 +66,6 @@ impl Shell {
                 .child(icon("hash", 18., rgb(pal().muted)))
                 .child(div().flex_1().min_w(px(0.)).truncate().child(c.name.clone()))
                 .when(draft, |d| d.child(icon("pencil", 14., rgb(pal().muted))))
-                .when(muted, |d| d.child(icon("bell-off", 14., rgb(pal().muted))))
                 .when(mentions > 0, |d| d.child(crate::views::frame::badge(mentions)))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.show_channel(i, cx);

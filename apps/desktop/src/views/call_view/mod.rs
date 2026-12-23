@@ -621,7 +621,7 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
             .role(Role::Group)
             .aria_label("People in the call")
             .flex_none()
-            .max_w_full()
+            .w_full() // today's `justify-content: start`: the tiles from the left
             .flex()
             .gap_2()
             .overflow_x_scroll();
@@ -679,11 +679,12 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
     if tiles.is_empty() {
         middle = middle.child(div().text_color(rgb(pal().muted)).child("Joining…"));
     }
-    if s.alone {
-        let words = div().text_size(FS_MD).text_color(rgb(pal().muted));
-        middle = middle.child(words.child("Waiting for friends to join…"));
-    }
-    area.child(middle).child(dock)
+    // today's `.call::after`: under the grid's whole area, just over the dock
+    let waiting = s.alone.then(|| {
+        let words = div().self_center().text_size(FS_MD).text_color(rgb(pal().muted));
+        words.child("Waiting for friends to join…")
+    });
+    area.child(middle).children(waiting).child(dock)
 }
 
 /// Who is in a voice channel (or a song's jam voice), a row each under it.

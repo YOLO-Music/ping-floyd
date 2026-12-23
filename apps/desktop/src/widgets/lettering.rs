@@ -50,9 +50,11 @@ impl Element for Spaced {
         let (gap, height) = (em * self.em, window.line_height());
         #[allow(clippy::cast_precision_loss)] // a heading's letters
         let letters = self.text.chars().count() as f32;
-        let mut style = Style::default();
-        style.size = size((line.width() + gap * letters).into(), height.into());
-        style.flex_shrink = 0.;
+        let style = Style {
+            size: size((line.width() + gap * letters).into(), height.into()),
+            flex_shrink: 0.,
+            ..Style::default()
+        };
         (window.request_layout(style, [], cx), (line, gap, height))
     }
 
