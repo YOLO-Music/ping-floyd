@@ -33,7 +33,7 @@
 @keyframes pf-fade { from { opacity: 0; } }
 @keyframes pf-rise { from { opacity: 0; translate: 0 var(--rise); } }
 @keyframes pf-drop { from { opacity: 0; translate: 0 calc(-1 * var(--rise)); } }
-@keyframes pf-pop { from { opacity: 0; scale: .6; } }
+@keyframes pf-pop { from { opacity: 0; scale: .96; } } /* today's later pf-pop (style.css) wins over its first */
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after, ::backdrop { animation: none !important; transition-duration: 0s !important; transition-delay: 0s !important; scroll-behavior: auto !important; }
 }
