@@ -20,9 +20,8 @@ use pf_engine::{Kind, Sound};
 use pf_proto::{BoardReq, MemberId};
 
 use super::{Shell, pal};
-use crate::widgets::Motion as _;
 use crate::widgets::button::icon_btn;
-use crate::widgets::tokens::{self as t, u};
+use crate::widgets::tokens::u;
 use crate::widgets::{
     TextInput,
     a11y::{focus_ring, reduced_motion},
