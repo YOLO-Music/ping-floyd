@@ -76,6 +76,7 @@
           onclick={() => openSong(s.id, false)}
         >
           <span class="song-title">{s.name}</span>
+          <span class="jam-count" aria-hidden="true">{core.jam.songs.find((x) => x.id === s.id)?.tracks}</span>
           {#if !s.expanded}
             {#if s.voice.length}<span class="in-count"><Icon name="volume-2" /> {s.voice.length}</span>{/if}
             {#if s.mentions}<span class="badge">{s.mentions}</span>{:else if s.unread}<i class="song-dot"></i>{/if}
@@ -105,6 +106,7 @@
   .sub { padding-left: 36px; }
   .song-people { padding-left: 24px; }
   .in-count { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; font-size: 12px; font-weight: 400; color: var(--muted); flex: none; }
+  .jam-count { margin-left: auto; order: 1; flex: none; padding: 0 6px; border-radius: var(--r-md); background: var(--bg-3); color: var(--muted); font-size: var(--fs-xs); font-weight: 400; font-variant-numeric: tabular-nums; }
   .song-dot { margin-left: auto; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--fg); }
   .in-count + .song-dot, .in-count + .badge { margin-left: 0; }
   /* phones and touch screens: finger-sized rows and arrow */

@@ -19,6 +19,7 @@ export const ui = $state({
   songChat: '', // a song whose chat was asked for: it scrolls there once open
   ears: null, // the quick popover: { id, at: the clicked element's rect }
   card: null, // the person whose card is open
+  mention: null, // a name the message box takes at its caret (the card's Mention)
   rung: {}, // id -> when you last rang them
   typing: false, // the message box has the focus on a phone: tabs and voice bar hide for the keyboard
   whatsNew: false, // Settings asked for the release notes
@@ -121,6 +122,15 @@ export function showInbox(key = null) {
   ui.dm = key ?? ui.dm;
   ui.tab = 'chat';
   ui.drawer = false;
+}
+
+// today's mention: @name into the conversation's message box (from a song, the call or the inbox, back to the channel)
+export function mention(name) {
+  ui.card = null;
+  if (ui.view.kind === 'dm') ui.view = { kind: 'channel', name: ui.view.from ?? '' };
+  ui.call = ui.jam = ui.drawer = false;
+  ui.tab = 'chat';
+  ui.mention = name;
 }
 
 export function message(p) {
