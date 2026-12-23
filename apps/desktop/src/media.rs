@@ -218,6 +218,19 @@ impl CallMedia {
         });
     }
 
+    /// Smoke only: `from`'s share as if its video had come, so the stage's controls work with no media peer.
+    #[cfg(feature = "smoke")]
+    pub(crate) fn test_share(&self, from: MemberId, picture: Arc<RenderImage>, watch: bool) {
+        self.remote.send_modify(|r| {
+            let key = (from.clone(), VideoKind::Screen);
+            r.live.insert(key.clone(), 1);
+            if watch {
+                r.pictures.insert(key, picture);
+                r.watched.insert(from);
+            }
+        });
+    }
+
     fn signal(&self, to: &MemberId, watch: bool) {
         let _ = self.commands.send(Command::Signal {
             to: to.clone(),

@@ -315,7 +315,7 @@ impl Shell {
             .rounded(t::R_SM)
             .text_size(t::FS_SM)
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .hover_ease(|s| s.bg(rgb(pal().raised)).text_color(rgb(pal().text)))
+            .hover_ease(|s| s.bg(rgba(pal().line_2)).text_color(rgb(pal().text)))
             .on_click(cx.listener(|s, _, _, cx| s.new_song(cx)))
             .child(icon("plus", 14., rgb(p.muted)))
             .child("New song");
@@ -325,8 +325,8 @@ impl Shell {
             .justify_between()
             .gap(t::S_2)
             .min_h(t::u(32.))
-            .pl(t::S_4)
-            .pr(t::S_2)
+            // today's 16 and 8 from the sidebar's edge, which already pads 8: the song rows' name and count columns
+            .pl(t::S_2)
             .text_size(t::FS_MD)
             .text_color(rgb(p.muted))
             .child("No songs yet.")

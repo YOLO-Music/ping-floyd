@@ -45,10 +45,8 @@ pub(super) struct ShareView {
     /// The picker's thumbnails, by source.
     thumbs: Vec<(SourceId, Arc<RenderImage>)>,
     popout: Option<WindowHandle<PopOut>>,
-    /// A friend's share in a window of its own (a pop-out or full screen), and whose it is.
-    friend_win: Option<(MemberId, VideoKind, WindowHandle<FriendWin>)>,
-    /// Your next pop-out opens full screen (a click on your picture).
-    full_next: bool,
+    /// A picture in a window of its own (a friend's pop-out, or anyone's full screen), and whose (`None`: yours).
+    friend_win: Option<(Option<MemberId>, VideoKind, WindowHandle<FriendWin>)>,
     /// The pop-out window is on its way (opening is async).
     opening: bool,
     /// Friends' shares and cameras, and who watches ours.
@@ -114,7 +112,6 @@ impl ShareView {
             popout: None,
             friend_win: None,
             opening: false,
-            full_next: false,
             media: previews.media,
             remote: Remote::default(),
             dialog: None,
@@ -270,6 +267,9 @@ impl Shell {
             }
             _ => {}
         }
+        if v.screen.is_none() && matches!(self.share.friend_win, Some((None, ..))) {
+            self.close_friend_win(cx);
+        }
         (self.voice_ui.feed.sharing, self.voice_ui.feed.camera) = (v.screen.is_some(), v.camera.is_some());
         self.share.vm = v;
         cx.notify();
@@ -283,7 +283,7 @@ impl Shell {
             }
         }
         self.share.remote = r;
-        if let Some((who, kind, h)) = &self.share.friend_win {
+        if let Some((Some(who), kind, h)) = &self.share.friend_win {
             let key = (who.clone(), *kind);
             // a share shows while we watch it; a camera while it is on
             let watching = (*kind != VideoKind::Screen || self.share.remote.watched.contains(who))
@@ -368,6 +368,13 @@ impl Shell {
             })
             .ok();
         }
+        if !camera && let Some((None, _, h)) = &self.share.friend_win {
+            h.update(cx, |w, _, cx| {
+                w.picture.clone_from(&self.share.screen);
+                cx.notify();
+            })
+            .ok();
+        }
         // a frame is drawn once: free the one before from every window's atlas (both windows now hold the new one)
         if let Some(old) = old {
             cx.drop_image(old, None);
@@ -381,11 +388,7 @@ impl Shell {
         let bounds = gpui::Bounds::centered(None, size(px(960.), px(540.)), cx);
         let title: SharedString = format!("Your share: {}", title.unwrap_or_default()).into();
         let opts = WindowOptions {
-            window_bounds: Some(if std::mem::take(&mut self.share.full_next) {
-                WindowBounds::Fullscreen(bounds)
-            } else {
-                WindowBounds::Windowed(bounds)
-            }),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(crate::widgets::title_bar::options(title.clone())),
             ..Default::default()
         };
@@ -428,12 +431,16 @@ impl Shell {
         on.then(|| button("card-full-screen", "Full screen").on_click(open_friend(id, VideoKind::Camera, true, cx)))
     }
 
-    /// Opens a friend's share or camera in a window of its own, or full screen.
-    fn open_friend_win(&mut self, who: MemberId, kind: VideoKind, full: bool, cx: &mut Context<Self>) {
+    /// Opens a friend's share or camera in a window of its own, or full screen (yours too: `who` is `None`).
+    fn open_friend_win(&mut self, who: Option<MemberId>, kind: VideoKind, full: bool, cx: &mut Context<Self>) {
         self.close_friend_win(cx);
-        let picture = self.share.remote.pictures.get(&(who.clone(), kind)).cloned();
+        let picture = match &who {
+            Some(who) => self.share.remote.pictures.get(&(who.clone(), kind)).cloned(),
+            None => self.share.screen.clone(),
+        };
         let what = if kind == VideoKind::Screen { "share" } else { "camera" };
-        let title: SharedString = format!("{}'s {what}", self.name_of(&who)).into();
+        let whose = (who.as_ref()).map_or_else(|| "Your".into(), |w| format!("{}'s", self.name_of(w)));
+        let title: SharedString = format!("{whose} {what}").into();
         let bounds = gpui::Bounds::centered(None, size(px(960.), px(540.)), cx);
         let opts = WindowOptions {
             window_bounds: Some(if full {
@@ -456,10 +463,14 @@ impl Shell {
                 .ok();
                 true
             });
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
             cx.new(|_| FriendWin {
                 picture,
                 title,
                 shell: this,
+                focus,
+                only_full: full,
             })
         });
         cx.spawn(async move |this, cx| {
@@ -475,7 +486,10 @@ impl Shell {
 
     fn close_friend_win(&mut self, cx: &mut Context<Self>) {
         if let Some((.., h)) = self.share.friend_win.take() {
-            h.update(cx, |_, w, _| w.remove_window()).ok();
+            // once this update is done: the ask may come from that window itself (its Put back, Escape)
+            cx.defer(move |cx| {
+                h.update(cx, |_, w, _| w.remove_window()).ok();
+            });
         }
         cx.notify();
     }
@@ -510,12 +524,7 @@ impl Shell {
             let people = self.voice_people();
             let friend = people.members.iter().find(|m| m.name == name).ok_or("no such friend")?;
             let id = people.call_id(&friend.id).clone();
-            let key = (id.clone(), VideoKind::Screen);
-            self.share.remote.live.insert(key.clone(), 1);
-            if watch {
-                self.share.remote.pictures.insert(key, picture);
-                self.share.remote.watched.insert(id);
-            }
+            self.share.media.test_share(id, picture, watch);
         } else {
             self.share.vm.screen = Some(pf_core::LiveShareVm {
                 title: "Screen 1".into(),
@@ -846,7 +855,7 @@ mod shell_tests {
                 r.live.insert((bob.clone(), VideoKind::Camera), 1);
                 s.set_remote(r, cx);
                 assert!(s.camera_full_screen(&bob, cx).is_some());
-                s.open_friend_win(bob.clone(), VideoKind::Camera, true, cx);
+                s.open_friend_win(Some(bob.clone()), VideoKind::Camera, true, cx);
             })
             .unwrap();
         cx.run_until_parked();

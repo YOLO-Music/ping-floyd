@@ -259,7 +259,8 @@ fn tile(t: &TileVm, w: f32, strip: bool, extras: &mut Extras, on: &OnAction, lea
             .size_full()
             .object_fit(ObjectFit::Cover)
             .into_any_element(),
-        None => avatar(t, (w * 0.3).clamp(40.0, 72.0), base, true).into_any_element(),
+        // today's 30 % of the tile, 40 to 72 CSS px: `w` is already zoomed, `avatar` zooms again
+        None => avatar(t, (w / extras.zoom * 0.3).clamp(40.0, 72.0), base, true).into_any_element(),
     };
     let live = extras.live.contains(&t.id).then(|| {
         div()
