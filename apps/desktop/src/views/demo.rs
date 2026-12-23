@@ -299,6 +299,7 @@ fn is_input(st: &serde_json::Value) -> bool {
                 | "wait"
                 | "shot"
                 | "frames"
+                | "hold"
                 | "fx"
                 | "share"
                 | "speak"

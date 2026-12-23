@@ -23,7 +23,7 @@ const FAKE_SHARE = `const el = (t, c, ...k) => { const e = document.createElemen
     el('div', 'watch-card', el('p', '', 'Robin is sharing their screen'), el('button', '', 'Watch')));
   $('#stage').append(tile); $('#stage').hidden = false; $('#call').hidden = false; $('#call').classList.add('sharing');
   document.body.dataset.view = 'call';
-  for (const b of $$('.voice-members li .live-pill')) b.hidden = false;`;
+  setInterval(() => { for (const b of $$('.voice-members li .live-pill')) b.hidden = false; }, 50);`; // the 2 s poll hides it again
 
 export default {
   async room({ robin, sam }, sleep, say) {
@@ -67,6 +67,9 @@ export default {
     await page.run(FAKE_SHARE);
     await sleep(700);
     await page.shot('share');
+    await page.run(`$('#stage .tile').classList.remove('unwatched')`);
+    await sleep(700);
+    await page.shot('watched');
     ring(robin, sleep, true);
   },
   next: [
@@ -97,6 +100,9 @@ export default {
     { do: 'wait', label: 'Call controls', at: 2500 },
     { do: 'share', who: 'Robin', watch: false },
     { do: 'wait', label: 'Call controls', at: 3500 },
-    { do: 'shot', path: 'SHOT/share.png' }
+    { do: 'shot', path: 'SHOT/share.png' },
+    { do: 'share', who: 'Robin', watch: true },
+    { do: 'wait', label: 'Call controls', at: 1500 },
+    { do: 'shot', path: 'SHOT/watched.png' }
   ]
 };

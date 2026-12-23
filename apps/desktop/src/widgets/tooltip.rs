@@ -69,7 +69,8 @@ impl Render for Tip {
             .text_color(rgb(pal().text))
             .text_size(t::FS_SM)
             .child(self.0.clone())
-            .enter(Enter::RISE, T_2)
+            // the dock's rises 4 px on `--ease` (`.call-btn::after`)
+            .enter(if self.1 { Enter::Slide(4.) } else { Enter::RISE }, T_2)
             .into_any_element()
     }
 }

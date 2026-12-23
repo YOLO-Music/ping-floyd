@@ -82,6 +82,7 @@ pub(super) fn channel_row(id: impl Into<gpui::ElementId>, on: bool) -> Eased {
         .py(t::u(6.))
         .rounded(t::R_SM)
         .cursor_pointer()
+        .group("channel-row") // its icon and badge brighten with it (`row_icon`)
         .when(touch(), |d| d.min_h(t::u(44.)))
         .when(on, |d| d.bg(rgb(p.row)))
         // today's `button:hover { filter: brightness(1.1) }` on top of `.channel:hover`
@@ -89,6 +90,11 @@ pub(super) fn channel_row(id: impl Into<gpui::ElementId>, on: bool) -> Eased {
             let bg = brightness(if on { p.row } else { p.raised }, 1.1);
             s.bg(rgb(bg)).text_color(rgb(brightness(p.text, 1.1)))
         })
+}
+
+/// An icon in a [`channel_row`]: today's filter on the hovered row brightens it too.
+pub(super) fn row_icon(name: &'static str, px: f32, color: u32) -> gpui::Svg {
+    icon(name, px, rgb(color)).group_hover("channel-row", move |s| s.text_color(rgb(brightness(color, 1.1))))
 }
 
 /// A pill `h` tall on a panel's left edge, its right corners `r` round (today's 4 px wide ones: GPUI caps a corner at
@@ -112,6 +118,10 @@ pub(super) fn badge(n: u32) -> gpui::Div {
         .justify_center()
         .bg(rgb(RED))
         .text_color(rgb(pal().on_accent))
+        .group_hover("channel-row", |s| {
+            s.bg(rgb(brightness(RED, 1.1)))
+                .text_color(rgb(brightness(pal().on_accent, 1.1)))
+        })
         .text_size(t::FS_XS)
         .font_weight(gpui::FontWeight::BOLD)
         .child(n.to_string())
@@ -261,7 +271,7 @@ impl Shell {
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(edge_pill(8., 4.).left(gpui::rems(-8. / 16.)).top(gpui::rems(12. / 16.)))
             })
-            .child(icon(if jam_on { "arrow-left" } else { "guitar" }, 18., rgb(p.muted)))
+            .child(row_icon(if jam_on { "arrow-left" } else { "guitar" }, 18., p.muted))
             .child(div().flex_1().child(if jam_on { "Back to chat" } else { "Jam room" }))
             .when(song_mentions > 0 && !jam_on, |d| d.child(badge(song_mentions)))
             .on_click(cx.listener(|s, _, window, cx| {

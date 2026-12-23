@@ -14,8 +14,9 @@ use gpui::{
 };
 
 use crate::mixer::look::{LED_AMBER, LED_GREEN, LED_RED, tint as look_tint};
+use crate::views::frame::row_icon;
 use crate::widgets::a11y::reduced_motion;
-use crate::widgets::motion::{self, Eased, T_3, T_OUT, glide};
+use crate::widgets::motion::{self, Eased, T_3, T_OUT};
 use crate::widgets::tokens::{FS_2XL, FS_MD, FS_SM, FS_UI, FS_XS, R_LG, R_MD, R_SM, R_XS, u};
 use crate::widgets::{Enter, Motion as _};
 use pf_core::jam::state::JamCmd;
@@ -124,7 +125,7 @@ pub struct Extras {
     pub stage: Option<AnyElement>,
     /// Each camera that's on, drawn in its person's tile (yours mirrored).
     pub cameras: BTreeMap<MemberId, Arc<RenderImage>>,
-    /// Who is sharing their screen: LIVE on their tile.
+    /// Who is sharing their screen: LIVE on their voice row.
     pub live: BTreeSet<MemberId>,
     /// Flip, on your own tile while your camera is on.
     pub flip: Option<AnyElement>,
@@ -190,6 +191,10 @@ fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
     if t.connecting && tile {
         out.push(soft("Connecting…".into()).into_any_element());
     }
+    // today's `.latency` sits in every voice row, empty until there is a delay, and its margins push the marks in
+    if key == "row" && (t.delay.is_none() || t.bars.is_none() || t.tip.is_none()) {
+        out.push(div().flex_none().w(u(14.)).into_any_element());
+    }
     if let (Some(d), Some(level), Some(text)) = (&t.delay, t.bars, &t.tip)
         && key != "strip"
     {
@@ -198,6 +203,7 @@ fn marks(t: &TileVm, key: &str) -> Vec<gpui::AnyElement> {
                 .id(SharedString::from(format!("{key}-ms-{}", t.id.0)))
                 .tooltip(tip(text.clone()))
                 .text_size(FS_XS)
+                .when(!tile, |d| d.ml(u(6.)).mr_2())
                 .into_any_element(),
         );
         out.push(bars(format!("{key}-bars-{}", t.id.0).into(), level, text).into_any_element());
@@ -254,6 +260,12 @@ fn ring(t: &TileVm) -> impl IntoElement {
     })
 }
 
+/// Today's `.connecting { opacity: .55 }` fades the tile or row as one; GPUI fades each shape by itself (an initial
+/// showed through its circle), so what is under it is laid back over at .45: the same pixels.
+fn veil(under: u32) -> gpui::Div {
+    div().absolute().inset_0().bg(rgba((under << 8) | 0x73))
+}
+
 /// `strip`: under a share, small: no delay, a smaller name.
 fn tile(t: &TileVm, w: f32, strip: bool, extras: &mut Extras, on: &OnAction, stay: Stay) -> Eased {
     let h = w / extras.aspect();
@@ -269,19 +281,6 @@ fn tile(t: &TileVm, w: f32, strip: bool, extras: &mut Extras, on: &OnAction, sta
         // today's 30 % of the tile, 40 to 72 CSS px: `w` is already zoomed, `avatar` zooms again
         None => avatar(t, (w / extras.zoom * 0.3).clamp(40.0, 72.0), base, true).into_any_element(),
     };
-    let live = extras.live.contains(&t.id).then(|| {
-        div()
-            .absolute()
-            .top(px(8.))
-            .left(px(8.))
-            .px_1()
-            .rounded(R_XS)
-            .bg(rgb(RED))
-            .text_color(rgb(0x00ff_ffff))
-            .text_size(FS_XS)
-            .font_weight(gpui::FontWeight::BOLD)
-            .child("LIVE")
-    });
     let flip = if t.you { extras.flip.take() } else { None };
     let caption = div()
         .absolute()
@@ -315,12 +314,10 @@ fn tile(t: &TileVm, w: f32, strip: bool, extras: &mut Extras, on: &OnAction, sta
         .rounded(R_MD)
         .overflow_hidden()
         .bg(rgb(base))
-        .opacity(if t.connecting { 0.55 } else { 1.0 })
         .flex()
         .items_center()
         .justify_center()
         .child(face)
-        .children(live)
         .children(flip.map(|f| div().absolute().top(px(6.)).right(px(6.)).child(f)))
         .child(caption)
         // today's `.ptile::before`: a 4% white wash over everything, video too
@@ -332,10 +329,11 @@ fn tile(t: &TileVm, w: f32, strip: bool, extras: &mut Extras, on: &OnAction, sta
                 .rounded(R_MD)
                 .hover_ease(|s| s.bg(rgba(0xffff_ff0a)))
         }))
-        .child(ring(t));
+        .child(ring(t))
+        .children(t.connecting.then(|| veil(pal().well).rounded(R_MD)));
     let el = opens_ears(el, t, on).leaving(stay == Stay::Leaving);
     if stay == Stay::New {
-        el.enter(Enter::Pop, T_3)
+        el.enter(Enter::Arrive, T_3)
     } else {
         el
     }
@@ -565,7 +563,7 @@ pub(in crate::views) fn call_dock(s: &CallScreen, small: bool, on: &OnAction) ->
             .on_click(move |e, w, cx| arrow(CallAction::OutputMenu(e.position()), w, cx));
         vec![button.into_any_element(), arrow.into_any_element()]
     }))
-    .enter(Enter::RISE, T_3)
+    .enter(Enter::Settle, T_3) // today's pf-dock: on --ease
 }
 
 /// Today's `#voice-bar` on a phone: the controls' row on the panel, under a line.
@@ -624,6 +622,7 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
             .w_full() // today's `justify-content: start`: the tiles from the left
             .flex()
             .gap_2()
+            .px_2() // today's `.call` padding: the strip starts where the stage does
             .overflow_x_scroll();
         for (t, stay) in &tiles {
             let w = x.zoom * if x.phone { PHONE_STRIP_W } else { STRIP_W };
@@ -642,11 +641,7 @@ pub fn call_area(s: &CallScreen, mut x: Extras, measured: &Measured, left: &mut 
     // `px`, not `gap_2`: the fit counts GAP, and a zoomed rem gap wrapped every row early (one tile under another)
     let mut grid = div().w(px(grid_w)).flex().flex_wrap().gap(px(GAP));
     for (t, stay) in &tiles {
-        grid = grid.child(glide(
-            ("glide", t.id.0),
-            (width, height),
-            tile(t, w, false, &mut x, on, *stay),
-        ));
+        grid = grid.child(tile(t, w, false, &mut x, on, *stay)); // today's grid re-lays out at once
     }
     let m = measured.clone();
     // a resize re-fits the tiles on the next frame (today's ResizeObserver)
@@ -717,7 +712,7 @@ pub(super) fn voice_people(c: &VoiceChannelVm, live: &BTreeSet<MemberId>, on: &O
                 .overflow_hidden()
                 .text_size(FS_UI)
                 .text_color(rgb(if p.speaking { pal().text } else { pal().muted }))
-                .opacity(if p.connecting { 0.55 } else { 1.0 })
+                .relative()
                 // today: presence, name style and marks only in the call we are in; other channels are plain rows
                 .child(avatar(p, 24.0, pal().panel, c.here).children(speaking))
                 .child(
@@ -732,12 +727,13 @@ pub(super) fn voice_people(c: &VoiceChannelVm, live: &BTreeSet<MemberId>, on: &O
                     .truncate(),
                 )
                 .children(c.here.then(|| marks(p, "row")).into_iter().flatten())
-                .children((c.here && live.contains(&p.id)).then(|| live_pill(p, &c.name, on)));
+                .children((c.here && live.contains(&p.id)).then(|| live_pill(p, &c.name, on)))
+                .children(p.connecting.then(|| veil(pal().panel).rounded(R_XS)));
             // today's other channels are plain rows: no hover, nothing to open
             if !c.here {
                 return row.eased();
             }
-            let row = opens_ears(row.relative(), p, on).eased();
+            let row = opens_ears(row, p, on).eased();
             if p.you {
                 row
             } else {
@@ -821,7 +817,7 @@ pub fn voice_list(
                     .child(crate::widgets::icon("volume-2", 18., rgb(pal().muted)))
                     .child(field),
             );
-            out = out.children(voice_people(c, live, on));
+            out = out.children(people_rows(voice_people(c, live, on)));
             continue;
         }
         let (name, a) = (c.name.clone(), on.clone());
@@ -853,10 +849,10 @@ pub fn voice_list(
                         cx.stop_propagation();
                     }
                 })
-                .child(crate::widgets::icon(
+                .child(row_icon(
                     "volume-2",
                     18.,
-                    rgb(if c.here { pal().green } else { pal().muted }),
+                    if c.here { pal().green } else { pal().muted },
                 ))
                 .child(
                     div()
@@ -866,9 +862,14 @@ pub fn voice_list(
                 )
                 .children(c.elsewhere.then(join_here)),
         );
-        out = out.children(voice_people(c, live, on));
+        out = out.children(people_rows(voice_people(c, live, on)));
     }
     out
+}
+
+/// A channel's people, touching as today's `.voice-members li` do (the list's 1 px gap is between channels' parts).
+fn people_rows(rows: Vec<Eased>) -> Option<gpui::Div> {
+    (!rows.is_empty()).then(|| div().flex().flex_col().children(rows))
 }
 
 /// The voice UI's own state in the shell: the calls' feed and whether the main column shows the call or the chat.

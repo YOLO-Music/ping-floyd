@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels,
     Point, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div,
-    point, prelude::FluentBuilder as _, px, rgb,
+    point, px, rgb,
 };
 
 use pf_proto::MemberId;
@@ -23,7 +23,7 @@ use crate::widgets::a11y::{FocusRule, focus_ring};
 use crate::widgets::button::{icon_btn, link};
 use crate::widgets::lamp::lamp;
 use crate::widgets::tokens::R_LG;
-use crate::widgets::tokens::{FS_MD, FS_SM, FS_XL, u};
+use crate::widgets::tokens::{FS_BASE, FS_MD, FS_SM, FS_XL, u};
 use crate::widgets::tooltip::tip;
 use crate::widgets::{Slider, icon, slider};
 
@@ -147,16 +147,16 @@ pub fn fader_row(
                     .child(f.value.clone()),
             ),
         )
-        // the hairline meter: what they send, before our fader (the card has none)
-        .when(level_db.is_some(), |d| {
-            d.child(
-                div()
-                    .w(u(120.))
-                    .h(u(2.))
-                    .bg(rgb(pal().row))
-                    .child(div().h_full().w(gpui::relative(level)).bg(rgb(GREEN))),
-            )
-        })
+        // today's `.ears-pop .ear-meter`: what they send, before our fader; the well shows even while silent
+        .child(
+            div()
+                .w(u(120.))
+                .h(u(2.))
+                .rounded(px(1.))
+                .overflow_hidden()
+                .bg(rgb(pal().well))
+                .child(div().h_full().w(gpui::relative(level)).bg(rgb(GREEN))),
+        )
 }
 
 /// The graph's line through `points` (0…1 across and up) in `bb`, `pad` px off its top and bottom.
@@ -378,6 +378,9 @@ fn ears_popover(
         )
         .child(
             link("ears-profile", "View profile")
+                // today's `button.link` keeps the dialog's own type
+                .text_size(FS_BASE)
+                .font_weight(gpui::FontWeight::NORMAL)
                 .aria_label(format!("{}'s profile", vm.name))
                 .on_click(move |_, w, cx| profile(CallAction::OpenProfile(id.clone()), w, cx))
                 .track_focus(first),

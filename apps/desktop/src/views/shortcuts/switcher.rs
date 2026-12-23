@@ -1,6 +1,5 @@
 //! The quick switcher: every place, found by typing.
 use super::*;
-use crate::widgets::motion::{Enter, Motion as _, T_3};
 use crate::widgets::tokens as t;
 
 impl Shell {
@@ -219,7 +218,6 @@ impl Shell {
                         .ok();
                     })
             }));
-        let closing = !self.dialog_open();
         Some(
             div()
                 .id("switcher")
@@ -244,8 +242,6 @@ impl Shell {
                         .text_color(rgb(pal().muted))
                         .child("↑ ↓ to pick, Enter to go, Esc to close"),
                 )
-                .enter(Enter::RISE, T_3)
-                .leaving(closing)
                 .into_any_element(),
         )
     }
