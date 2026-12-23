@@ -3,15 +3,18 @@
 //! (fit to 800%); a drag pans; a right-click opens a linked one in the browser. A click beside it, × or Esc closes.
 
 use gpui::{
-    AnyElement, App, ClipboardItem, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    AnyElement, App, ClipboardItem, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Role, ScrollEvent, Size,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, img, point, px, rgb, rgba,
+    StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div, img, point, px, rgb, rgba,
 };
+
+use std::time::Duration;
 
 use super::rich::{Rich, open_link};
 use crate::images::{Load, size_of};
 use crate::palette::pal;
 use crate::widgets::a11y::focus_ring;
+use crate::widgets::motion::tween;
 use crate::widgets::tokens::{FS_SM, u};
 
 /// The open picture and how it's zoomed.
@@ -27,9 +30,29 @@ pub(crate) struct Viewer {
     moved: bool,
     /// What had the keyboard before it opened: it gets it back on close.
     back: Option<FocusHandle>,
+    /// `.viewer-zoom`: the scale it last said, whether it still shows, and the second it shows for.
+    chip: (f32, bool, Option<Task<()>>),
 }
 
 impl Viewer {
+    /// Shows the zoom chip for a second when `scale` is news.
+    fn say(&mut self, scale: f32, cx: &mut Context<Rich>) {
+        if self.chip.0.to_bits() == scale.to_bits() {
+            return;
+        }
+        let off = cx.spawn(async move |r, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            r.update(cx, |r, cx| {
+                if let Some(v) = r.viewer.as_mut() {
+                    v.chip.1 = false;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.chip = (scale, true, Some(off));
+    }
+
     pub(crate) fn new(src: String, link: String, back: Option<FocusHandle>) -> Self {
         Self {
             src,
@@ -39,6 +62,7 @@ impl Viewer {
             offset: point(0., 0.),
             down: None,
             moved: false,
+            chip: (0., false, None),
         }
     }
 }
@@ -148,8 +172,13 @@ fn close(r: &mut Rich, window: &mut Window, cx: &mut App) {
 
 /// The viewer over the window, or `None` when no picture is open.
 #[allow(clippy::many_single_char_names)] // r, v, f, p: the viewer, its frame, a point
-pub(crate) fn overlay(r: &Rich, this: &WeakEntity<Rich>, window: &mut Window) -> Option<AnyElement> {
-    let v = r.viewer.as_ref()?;
+pub(crate) fn overlay(
+    r: &mut Rich,
+    this: &WeakEntity<Rich>,
+    window: &mut Window,
+    cx: &mut Context<Rich>,
+) -> Option<AnyElement> {
+    let v = r.viewer.as_mut()?;
     let vp = window.viewport_size();
     let view = Size {
         width: f32::from(vp.width),
@@ -166,6 +195,10 @@ pub(crate) fn overlay(r: &Rich, this: &WeakEntity<Rich>, window: &mut Window) ->
     let inside =
         move |p: Point<f32>| p.x >= at.x && p.x <= at.x + size.width && p.y >= at.y && p.y <= at.y + size.height;
     let link = v.link.clone();
+    if picture.is_some() {
+        v.say(scale, cx);
+    }
+    let chip = zoom_chip(scale, v.chip.1);
     let (t1, t2, t3, t4, t5) = (this.clone(), this.clone(), this.clone(), this.clone(), this.clone());
 
     let mut root = div()
@@ -234,7 +267,12 @@ pub(crate) fn overlay(r: &Rich, this: &WeakEntity<Rich>, window: &mut Window) ->
     if let Some((image, _)) = picture {
         root = root.child(shown(image, at, size, link.clone()));
     }
-    Some(root.child(bar(&link, scale)).child(close_x(this)).into_any_element())
+    Some(
+        root.child(chip)
+            .child(bar(&link))
+            .child(close_x(this))
+            .into_any_element(),
+    )
 }
 
 /// The picture at its place and size; a right-click opens its link (a sent picture, data:, has none).
@@ -256,8 +294,32 @@ fn shown(image: std::sync::Arc<gpui::RenderImage>, at: Point<f32>, size: Size<f3
         })
 }
 
-/// The bottom bar: the link (Copy link), the zoom, ×.
-fn bar(link: &str, scale: f32) -> impl IntoElement {
+/// The zoom, top middle: it shows for a second after a change and fades (`.viewer-zoom`).
+fn zoom_chip(scale: f32, on: bool) -> impl IntoElement {
+    let says = format!("{}%", (scale * 100.).round());
+    let fade = tween(
+        "viewer-zoom",
+        if on { 1. } else { 0. },
+        Duration::from_millis(200),
+        move |a| {
+            div()
+                .px(u(10.))
+                .py(u(4.))
+                .rounded(u(8.))
+                .bg(rgba(0x0000_0099))
+                .text_size(FS_SM)
+                .text_color(rgb(0x00ff_ffff))
+                .opacity(a)
+                .child(says)
+                .into_any_element()
+        },
+    );
+    let top = div().absolute().top(u(12.)).left_0().w_full();
+    top.flex().justify_center().child(fade)
+}
+
+/// The bottom bar: the link and Copy link.
+fn bar(link: &str) -> impl IntoElement {
     let copy = link.to_string();
     let button = |id: &'static str, label: &'static str| {
         focus_ring(div().id(id))
@@ -279,17 +341,7 @@ fn bar(link: &str, scale: f32) -> impl IntoElement {
         .flex()
         .justify_center()
         .items_center()
-        .gap_2()
-        .child(
-            div()
-                .px(u(10.))
-                .py(u(4.))
-                .rounded(u(8.))
-                .bg(rgba(0x0000_0099))
-                .text_size(FS_SM)
-                .text_color(rgb(0x00ff_ffff))
-                .child(format!("{}%", (scale * 100.).round())),
-        );
+        .gap_2();
     if !link.is_empty() {
         row = row
             .child(

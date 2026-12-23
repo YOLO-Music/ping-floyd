@@ -916,7 +916,7 @@ fn flatten(spans: &[Span], look: Look, f: &mut Flat, spoilers: &mut usize, env: 
 /// The viewer over the window, when a picture is open.
 pub(crate) fn viewer_overlay(rich: &Entity<Rich>, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let weak = rich.downgrade();
-    rich.update(cx, |r, _| super::viewer::overlay(r, &weak, window))
+    rich.update(cx, |r, cx| super::viewer::overlay(r, &weak, window, cx))
 }
 
 impl Shell {
