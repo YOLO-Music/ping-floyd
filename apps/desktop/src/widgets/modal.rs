@@ -11,6 +11,7 @@ use gpui::{
 use super::button::{danger, icon_btn, quiet};
 use super::motion::{Enter, Motion as _, T_3};
 use super::tokens as t;
+use super::tooltip::Covers;
 use crate::palette::current as pal;
 
 /// The dim layer behind a dialog: the card sits in its middle and the room under it takes no input.
@@ -23,6 +24,7 @@ pub fn scrim() -> gpui::Div {
         .items_center()
         .justify_center()
         .bg(dim()) // dialog::backdrop
+        .child(Covers)
 }
 
 fn dim() -> gpui::Rgba {
@@ -48,6 +50,7 @@ pub fn fading_scrim(id: &'static str, closing: bool) -> gpui::Stateful<gpui::Div
         .items_center()
         .justify_center()
         .child(dimmer)
+        .child(Covers)
 }
 
 /// A dialog's card, `width` pixels at 100% zoom: add its rows as children.

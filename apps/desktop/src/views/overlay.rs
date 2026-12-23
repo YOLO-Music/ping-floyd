@@ -29,6 +29,8 @@ pub(crate) struct OpenMenu {
     at: Point<Pixels>,
     /// Opens upwards from `at`, so it never covers the row of buttons it was opened from.
     pub(super) above: bool,
+    /// The button it was clicked open from: it hangs off that instead.
+    by: Option<crate::widgets::ByButton>,
     pub(super) menu: Entity<Menu>,
     /// Set as it closes: the menu draws itself fading.
     leaving: Rc<Cell<bool>>,
@@ -50,7 +52,7 @@ impl Shell {
             this.update(cx, |s, cx| s.close_menu(w, cx)).ok();
         };
         let label = label.into();
-        let (at, above) = crate::widgets::menu_place(at, items.len(), window, cx);
+        let by = crate::widgets::by_button_at(at, cx);
         let menu = cx.new(|cx| Menu::new(label, items, close, cx));
         if std::mem::take(&mut self.menu_by_key) {
             menu.update(cx, |m, _| m.light_first());
@@ -64,7 +66,8 @@ impl Shell {
         self.left_menu.clear();
         self.menu = Some(OpenMenu {
             at,
-            above,
+            above: false,
+            by,
             menu,
             leaving,
             back,
@@ -186,16 +189,16 @@ impl Shell {
         }
         let menu = self.menu.as_ref().or_else(|| self.left_menu.get(cx).map(|(m, _)| m));
         if let Some(m) = menu {
-            out.push(
-                deferred(
-                    anchored()
-                        .anchor(if m.above { Anchor::BottomLeft } else { Anchor::TopLeft })
-                        .position(m.at)
-                        .child(m.menu.clone()),
-                )
-                .with_priority(1)
-                .into_any_element(),
-            );
+            let menu = m.menu.clone();
+            let placed = match &m.by {
+                Some(by) => by.hang(menu).into_any_element(),
+                None => anchored()
+                    .anchor(if m.above { Anchor::BottomLeft } else { Anchor::TopLeft })
+                    .position(m.at)
+                    .child(menu)
+                    .into_any_element(),
+            };
+            out.push(deferred(placed).with_priority(1).into_any_element());
         } else {
             self.left_menu.clear();
         }

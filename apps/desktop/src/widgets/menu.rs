@@ -9,13 +9,12 @@ use std::time::Duration;
 
 use super::Slider;
 
-use super::motion::{Eased, Enter, Motion as _, Pressed, T_2};
+use super::motion::{Eased, Enter, Motion as _, T_2};
 use super::tokens as t;
 
 use gpui::{
-    App, Bounds, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
-    Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder as _,
-    px, rgb,
+    App, Bounds, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, rgb,
 };
 
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -226,32 +225,6 @@ impl Segments {
 
 /// What a change of a menu's volume runs.
 type SetTo = Rc<dyn Fn(f64, &mut Window, &mut App)>;
-
-/// Where a menu of `rows` asked for at `at` goes, and whether it grows upwards. A click on a button puts it under the
-/// button (over it when there's no room below), left edges together, 4 px off, as today's `uiPopover`; anything else
-/// stays at the pointer.
-pub fn place(at: Point<Pixels>, rows: usize, window: &Window, cx: &App) -> (Point<Pixels>, bool) {
-    let rem = f32::from(window.rem_size()) / 16.;
-    let (gap, near) = (px(4. * rem), px(1.));
-    let button = cx.try_global::<Pressed>().and_then(|p| p.0).map(|p| p.1);
-    let Some(b) = button.filter(|b| b.dilate(near).contains(&at)) else {
-        return (at, false);
-    };
-    // shortcut: the height is guessed from the row count (32 px each), not measured
-    #[allow(clippy::cast_precision_loss)] // a menu's rows
-    let tall = px((rows as f32 * 32. + 12.) * rem);
-    by_button(b, tall, window.viewport_size().height, gap)
-}
-
-/// Under button `b` for a menu `tall` high in a view `view` high; over it when only that side has the room.
-fn by_button(b: Bounds<Pixels>, tall: Pixels, view: Pixels, gap: Pixels) -> (Point<Pixels>, bool) {
-    let under = view - b.bottom();
-    if under < tall + gap && b.top() > under {
-        (point(b.left(), b.top() - gap), true)
-    } else {
-        (point(b.left(), b.bottom() + gap), false)
-    }
-}
 
 /// Today's `.menu-fader`: a volume inside a menu, 0 to 100 in steps of 5.
 #[derive(Clone)]
@@ -993,15 +966,6 @@ mod tests {
         assert_eq!(key_of("enter", None, 3), Key::Nothing);
         assert_eq!(key_of("escape", None, 0), Key::Close);
         assert_eq!(key_of("left", Some(1), 3), Key::Back);
-    }
-
-    #[test]
-    fn a_buttons_menu_opens_under_it_or_over_it_at_the_foot() {
-        use gpui::{bounds, point, px, size};
-        let at = |y: f32| bounds(point(px(10.), px(y)), size(px(32.), px(32.)));
-        let place = |y| super::by_button(at(y), px(200.), px(600.), px(4.));
-        assert_eq!(place(40.), (point(px(10.), px(76.)), false));
-        assert_eq!(place(550.), (point(px(10.), px(546.)), true));
     }
 
     #[test]
