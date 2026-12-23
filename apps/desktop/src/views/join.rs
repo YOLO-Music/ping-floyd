@@ -460,7 +460,7 @@ impl Shell {
     fn your_rooms(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let p = pal();
-        let titles: Vec<String> = self.saved.rooms.iter().map(|r| self.saved.title(&r.address)).collect();
+        let addresses: Vec<String> = self.saved.rooms.iter().map(|r| r.address.clone()).collect();
         let mut list = div()
             .id("recent")
             .role(Role::List)
@@ -474,7 +474,7 @@ impl Shell {
             .border_1()
             .border_color(rgb(look::line()))
             .bg(rgb(p.bg));
-        for (i, (r, icon)) in self.saved.rooms.iter().zip(rail_icons(&titles)).enumerate() {
+        for (i, (r, icon)) in self.saved.rooms.iter().zip(rail_icons(&addresses)).enumerate() {
             let color = pf_core::people::color_of(&room_id(&r.address));
             let title = self.saved.title_at(&r.address);
             let (t1, t2, room, addr) = (this.clone(), this.clone(), r.clone(), r.address.clone());

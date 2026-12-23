@@ -65,6 +65,7 @@ pub struct SongRowVm {
     pub by: String,
     pub changed: f64,
     pub tracks: u32,
+    pub bpm: u32,
     /// Changed since you last closed it here (a song never opened counts, as today).
     pub news: bool,
     /// Who holds a record lock in it: their names, ours as "You".

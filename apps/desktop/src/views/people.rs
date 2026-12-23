@@ -827,16 +827,13 @@ impl Shell {
             Some(&my.status.text),
             self.people_ui.daw.filter(|_| my.status.show_daw),
         );
-        let line = if line.is_empty()
-            && shown == Shown::Online
-            && let Some(c) = &self.room.call.voice
-        {
-            format!("In {}", people::voice_title(c)) // today's #me-status
-        } else if line.is_empty() && shown != Shown::Online {
-            shown.label().to_string()
-        } else {
-            line
-        };
+        // today's paintMe: your status line, then the voice channel you're in
+        let voice = (self.room.call.voice.as_deref()).map(|c| format!("In {}", people::voice_title(c)));
+        let line: Vec<String> = [Some(line).filter(|l| !l.is_empty()), voice]
+            .into_iter()
+            .flatten()
+            .collect();
+        let line = line.join(" · ");
         let t = cx.weak_entity();
         let at = self.people_ui.me_at.clone();
         let pic = focus_ring(
@@ -878,6 +875,14 @@ impl Shell {
             focus_ring(
                 div()
                     .id("me-name")
+                    // today's `.me-name`: padded, washed under the pointer
+                    .self_start()
+                    .max_w_full()
+                    .px(t::S_1)
+                    .py(t::u(2.))
+                    .rounded(t::R_SM)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(gpui::rgba(pal().wash_1)))
                     .role(Role::Button)
                     .aria_label(format!("{name}: change your name"))
                     .focusable()

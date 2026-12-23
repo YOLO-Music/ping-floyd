@@ -136,8 +136,8 @@ pub struct CallFeed {
     /// Our share and our camera are live (#1002): the dock's Share and Camera say Stop.
     pub sharing: bool,
     pub camera: bool,
-    /// Click for everyone is running: the dock's Click is lit.
-    pub click: bool,
+    /// Click for everyone is running, at this tempo: the dock's Click is a chip with it.
+    pub click: Option<u32>,
 }
 
 /// Adds each connected friend's delay to their graph, at most once a second (each friend's stats land apart),
@@ -240,6 +240,8 @@ pub struct CallScreen {
     /// No friend here: the call says "Waiting for friends to join…".
     pub alone: bool,
     pub dock: Vec<DockButton>,
+    /// The running click's tempo.
+    pub click: Option<u32>,
 }
 
 /// A voice channel in the sidebar and who is in it.
@@ -504,7 +506,8 @@ pub fn call_screen(people: &PeopleVm, feed: &CallFeed) -> Option<CallScreen> {
         },
         alone: tiles.iter().all(|t| t.you),
         tiles,
-        dock: dock(mic, (feed.sharing, feed.camera, feed.click)),
+        dock: dock(mic, (feed.sharing, feed.camera, feed.click.is_some())),
+        click: feed.click,
     })
 }
 
@@ -820,7 +823,7 @@ pub(super) mod tests {
         let live = CallFeed {
             sharing: true,
             camera: true,
-            click: true,
+            click: Some(120),
             ..CallFeed::default()
         };
         let d = call_screen(&r, &live).unwrap().dock;

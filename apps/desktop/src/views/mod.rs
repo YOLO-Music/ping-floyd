@@ -71,7 +71,7 @@ use std::time::Instant;
 
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, ListState,
-    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb,
+    ParentElement, Render, Styled, Window, div, prelude::*, px, rgb,
 };
 use pf_core::chat::look::Row;
 use pf_core::jam::state::{JamCmd, JamEvent};
@@ -667,7 +667,8 @@ impl Shell {
             Event::Jam(e) => {
                 // the dock's Click is lit while the shared metronome runs
                 if let JamEvent::Together(pf_core::jam::together::TogetherEvent::Click(g)) = &e {
-                    self.voice_ui.feed.click = g.is_some();
+                    // today's chip shows the number: 20 to 300
+                    self.voice_ui.feed.click = g.map(|g| g.bpm.round() as u32);
                 }
                 self.jam.update(cx, |j, cx| j.event(e, cx));
             }

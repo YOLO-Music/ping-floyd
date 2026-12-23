@@ -1,5 +1,6 @@
 //! The room view, as today's app lays it out: the rooms rail, the sidebar, the main column (the open channel, or the call
 //! while we're in voice and haven't picked a text channel), and the member list.
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
     div, px, rgb,
@@ -45,6 +46,10 @@ impl Shell {
                     .text_size(gpui::rems(13. / 16.))
                     .text_color(rgb(p.muted))
                     .aria_label(SharedString::from(format!("Topic: {topic}")))
+                    // today's `title`: the whole line, however much of it fits
+                    .when(!topic.is_empty(), |d| {
+                        d.tooltip(crate::widgets::tooltip::tip(topic.clone()))
+                    })
                     .child(topic),
             )
             .child(self.render_header_tools(cx));
@@ -54,7 +59,8 @@ impl Shell {
             .flex()
             .flex_col()
             .child(header)
-            .children(self.render_stage(window, cx))
+            // today's computer chat view has no stage (LIVE on their row leads to it); the phone's chat tab does
+            .children(self.phone.narrow.then(|| self.render_stage(window, cx)).flatten())
             .child(div().flex_1().min_h(px(0.)).flex().flex_col().child(messages));
         chat = chat.child(
             div()
@@ -78,30 +84,7 @@ impl Shell {
         let keys = cx.listener(|s, e, _, cx| s.notify_key(e, cx));
         // today's `.reconnecting`: a pill over the top of the window, dropping in
         let joined = self.room.phase == pf_core::Phase::Joined;
-        let reconnecting = (!joined).then(|| {
-            div()
-                .absolute()
-                .top(t::S_2)
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .id("reconnecting")
-                        .px(t::S_4)
-                        .py(t::u(6.))
-                        .rounded_full()
-                        .bg(rgb(p.raised))
-                        .shadow(t::elev_2())
-                        .text_size(t::FS_MD)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .role(gpui::Role::Status)
-                        .aria_label("Reconnecting…")
-                        .child("Reconnecting…")
-                        .enter(Enter::DROP, T_2),
-                )
-        });
+        let reconnecting = (!joined).then(|| top_pill("reconnecting", "Reconnecting…".into()));
         div()
             .size_full()
             .relative()
@@ -146,4 +129,32 @@ impl Shell {
             None => main,
         }
     }
+}
+
+/// Today's `.reconnecting`: a pill over the top of the window, dropping in ("Connecting to …" wears it too).
+pub(super) fn top_pill(id: &'static str, text: SharedString) -> gpui::Div {
+    let p = pal();
+    div()
+        .absolute()
+        .top(t::S_2)
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .id(id)
+                .px(t::S_4)
+                .py(t::u(6.))
+                .rounded_full()
+                .bg(rgb(p.raised))
+                .text_color(rgb(p.text))
+                .shadow(t::elev_2())
+                .text_size(t::FS_MD)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .role(gpui::Role::Status)
+                .aria_label(text.clone())
+                .child(text)
+                .enter(Enter::DROP, T_2),
+        )
 }
