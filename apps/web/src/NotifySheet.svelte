@@ -17,7 +17,7 @@
   const channel = $derived(ui.view.kind === 'channel' ? ui.view.name : null);
   const chan = $derived(channel ? vm.channels[channel] : null);
   // only what a browser can do: Desktop notifications (here, browser ones) and the unread badge
-  const switches = $derived(vm.switches.filter((s) => s.key === 'notifyToast' || s.key === 'notifyBadge' || s.key === 'soundJoin'));
+  const switches = $derived(vm.switches.filter((s) => s.key === 'notifyToast' || s.key === 'notifyBadge' || (!embedded && s.key === 'soundJoin'))); // Settings has its sounds under Sounds
   const words = { notifyToast: 'Notifications when this tab is in the background', notifyBadge: 'Unread count on the tab and app icon', soundJoin: 'Knock and door when someone joins or leaves voice' };
 
   let dnd = $state(presence() === 'dnd');
@@ -67,9 +67,11 @@
       <span>{words[s.key] ?? s.label}</span>
     </Switch>
   {/each}
-  <Switch on={cues.blips} onclick={() => setBlips(!cues.blips)}>
-    <span>Blips for mute, deafen and leaving voice</span>
-  </Switch>
+  {#if !embedded}
+    <Switch on={cues.blips} onclick={() => setBlips(!cues.blips)}>
+      <span>Blips for mute, deafen and leaving voice</span>
+    </Switch>
+  {/if}
   {#if permission.v === 'denied'}
     <p class="hint">Your browser blocks notifications for this site. Allow them in its site settings to get them in the background.</p>
   {:else if permission.v === 'unsupported'}

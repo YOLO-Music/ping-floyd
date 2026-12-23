@@ -370,7 +370,41 @@ li.offline:not(:has(.person)) { padding: 5px var(--s-2); }
 
 /* ---------- switches and sliders ---------- */
 .mixer { display: grid; gap: var(--s-3); padding: var(--s-1); }
-.mixer-head { display: flex; align-items: center; justify-content: space-between; }
+.mixer-head { display: flex; align-items: center; gap: var(--s-2); }
+.mixer-head .sheet-title { padding: 0; }
+.mixer-head .close { margin-left: auto; }
+.mixer .mixer-head .seg { background: none; padding: 0; }
+.mixer .scenes { order: 1; margin-left: auto; border: 1px solid var(--line); }
+.mixer .mixer-head .scenes + .close { order: 2; margin-left: 0; }
+.mixer .device { width: 100%; min-width: 0; min-height: var(--tap); padding: 0 var(--s-2); background: var(--bg-3); color: var(--text); border: 0; border-radius: var(--r-xs); }
+.mixer .fader { display: grid; gap: var(--s-2); }
+.mixer [aria-label=Voice] h3::before { content: "1"; display: inline-grid; place-items: center; width: 18px; height: 18px; margin-right: var(--s-2); border-radius: 50%; background: var(--strip); color: var(--on-accent); font-size: var(--fs-xs); }
+.mixer .actions .chip[aria-controls] { flex-basis: 100%; order: -1; }
+@media (max-width: 700px) {
+  .sheet.w-mixer { height: 100dvh; max-height: none; border-radius: 0; }
+  .sheet.w-mixer .grip { display: none; }
+  .mixer .mixer-head .seg button { padding-inline: var(--s-3); }
+  .mixer .actions .chip { flex: 1 1 0; }
+  .mixer .actions .chip[aria-controls] { flex-basis: 100%; }
+}
+/* a computer's mixer is today's window: channel strips in a lane, To call pinned right, upright faders */
+@media (min-width: 701px) {
+  .sheet.w-mixer { width: min(820px, 92vw); }
+  .strips { display: flex; justify-content: space-between; align-items: stretch; gap: var(--s-3); }
+  .strips .card { width: 208px; align-content: start; }
+  .strips .card[aria-label="To call"] { display: flex; flex-direction: column; }
+  .strips .fader { grid-template-columns: auto 1fr; justify-content: center; }
+  .strips .fader .meter, .strips [aria-label="To call"] .meter { width: 12px; height: 170px; display: flex; flex-direction: column-reverse; }
+  .strips [aria-label="To call"] .meter { align-self: center; flex: none; }
+  .strips .meter i { width: 100%; height: var(--l); flex: none; }
+  .strips .meter .tick { top: auto; bottom: var(--t); left: 0; right: 0; width: auto; height: 2px; }
+  .strips .trim { flex-direction: column; }
+  .mixer .strips .trim input[type='range'] { writing-mode: vertical-lr; direction: rtl; flex: none; width: var(--tap); height: 150px; }
+  .strips .trim output { min-width: 0; text-align: center; }
+  .strips .clip-warning { grid-column: 1 / -1; order: 1; }
+  .strips .fader .meter { align-self: center; justify-self: end; }
+  .strips .actions .chip { flex-basis: 100%; }
+}
 .mixer .row.hot input[type='range'] { accent-color: var(--led-amber); }
 .mixer .row.hot output { color: var(--led-amber-text); }
 .mixer .seg { display: grid; grid-auto-flow: column; gap: 2px; background: var(--panel); border-radius: var(--r-md); padding: var(--s-1); }
@@ -387,12 +421,12 @@ li.offline:not(:has(.person)) { padding: 5px var(--s-2); }
 .mixer .row input[type='range'] { flex: 1; min-height: var(--tap); }
 .mixer .row output { min-width: 72px; text-align: right; font-variant-numeric: tabular-nums; }
 .mixer .meter { position: relative; height: 12px; background: var(--well); border-radius: var(--r-pill); overflow: hidden; }
-.mixer .meter .tick { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); }
+.mixer .meter .tick { position: absolute; top: 0; bottom: 0; left: var(--t); width: 2px; background: var(--text); }
 .mixer .gr { height: 6px; background: var(--well); border-radius: var(--r-pill); overflow: hidden; }
 .mixer .gr i { display: block; height: 100%; background: var(--led-amber); }
 .mixer .row label svg { width: 16px; height: 16px; vertical-align: -3px; }
 .mixer .hint { margin: 0; }
-.mixer .meter i { display: block; height: 100%; background: var(--led-green); }
+.mixer .meter i { display: block; width: var(--l); height: 100%; background: var(--led-green); }
 .mixer .meter.clip i { background: var(--led-red); }
 .mixer .peak { min-height: var(--tap); flex: 1; text-align: left; background: none; color: var(--text); }
 .mixer .peak.hot { color: var(--danger-text); }
@@ -509,7 +543,7 @@ li.offline:not(:has(.person)) { padding: 5px var(--s-2); }
   .members, .people { padding-inline: var(--s-4); }
   .person { font-size: var(--fs-input); }
   /* menus are bottom sheets */
-  .sheet { margin: auto 0 0; width: 100%; max-width: 100%; max-height: 85dvh; border-radius: var(--r-lg) var(--r-lg) 0 0; --from: 16px; }
+  .sheet { margin: auto 0 0; width: 100%; max-width: 100%; max-height: 85dvh; border-radius: var(--r-lg) var(--r-lg) 0 0; --from: 24px; }
   .sheet-body { padding: var(--s-1) var(--s-4) calc(var(--s-4) + env(safe-area-inset-bottom)); padding-left: max(var(--s-4), env(safe-area-inset-left)); padding-right: max(var(--s-4), env(safe-area-inset-right)); }
   .grip { display: block; width: 36px; height: 4px; border-radius: var(--r-2xs); background: var(--secondary); margin: 6px auto var(--s-3); }
   .person-card { margin-top: 0; }
@@ -634,3 +668,33 @@ button.live-tag { position: relative; padding: 0 6px; min-height: 0; min-width: 
 .sheet-head > div { flex: 1; min-width: 0; }
 .sheet-head p { margin: 0; }
 .sheet-head .icon { flex: none; }
+
+/* today's card dialogs (.dlg): labelled fields in a row, then Cancel and the action bottom right */
+.fields { display: flex; gap: var(--s-3); margin: 16px 0 12px; }
+.fields > * { flex: 1; min-width: 0; display: grid; gap: 6px; align-content: start; font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
+.fields select { width: 100%; padding: 10px; background: var(--bg-3); color: var(--text); border: 0; border-radius: var(--r-xs); }
+.share-sound { display: flex; align-items: center; gap: var(--s-2); font-size: var(--fs-ui); }
+.share-sound input { width: auto; margin: 0; }
+.share.mixer .hint { padding: 0; }
+.dialog-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-2); margin-top: 20px; }
+.dialog-buttons .secondary { background: var(--secondary); }
+.dialog-buttons .stop { background: var(--red); color: var(--on-accent); }
+@media (pointer: coarse), (max-width: 700px) {
+  .fields select, .share-sound, .dialog-buttons button { min-height: var(--tap); }
+}
+@media (min-width: 701px) {
+  .sheet.w-share { width: min(900px, 90vw); }
+  .sheet.w-camera { width: min(560px, 94vw); }
+  .sheet.w-sound { width: min(520px, 94vw); }
+  .sheet.w-share, .sheet.w-camera, .sheet.w-sound { max-height: calc(100dvh - 32px); } /* today's dialogs */
+}
+/* camera and share stay centred cards on a phone, as today's */
+@media (max-width: 700px) {
+  .sheet.centred { margin: auto; width: calc(100% - 32px); max-height: calc(100dvh - 32px); border-radius: var(--r-lg); --from: var(--rise); }
+  .sheet.centred .grip { display: none; }
+  .sheet.centred .sheet-body { padding-block: var(--s-4); }
+}
+/* today's forward dialog: each target a filled row */
+.rows.targets { margin-top: var(--s-3); }
+.rows.targets button { background: var(--surface); }
+.rows.targets button:hover { background: var(--accent); }

@@ -17,6 +17,12 @@
     ...groups.map(([g, all]) => [g, all.map(([e, name]) => ({ e, name, pic: null }))])
   ]);
   const found = $derived(q.trim() ? JSON.parse(emojiFind(q, room)) : null);
+  // ~1,900 buttons take a slow machine a while: the first screenful is drawn, the rest after it shows
+  let all = $state(false);
+  $effect(() => {
+    const frame = requestAnimationFrame(() => setTimeout(() => (all = true)));
+    return () => cancelAnimationFrame(frame);
+  });
 </script>
 
 <Sheet label="Emoji" {onclose}>
@@ -37,7 +43,7 @@
     {#if found}
       {#each found as x (x.e + x.name)}{@render pick(x)}{/each}
     {:else}
-      {#each list as [g, items] (g)}
+      {#each all ? list : list.slice(0, mine.length ? 2 : 1) as [g, items] (g)}
         <h3 class="emoji-group">{g}</h3>
         {#each items as x (x.e + x.name)}{@render pick(x)}{/each}
       {/each}
