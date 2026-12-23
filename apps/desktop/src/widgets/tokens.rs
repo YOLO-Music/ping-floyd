@@ -28,8 +28,9 @@ pub const LH: f32 = 1.4;
 pub const LH_READ: f32 = 1.45;
 /// The caps headings' letter-spacing, in em.
 pub const LS_CAPS: f32 = 0.04;
-/// CSS 500. GPUI's own 500 matches the Mac's Regular face: its Medium sits just above.
-pub const MEDIUM: gpui::FontWeight = gpui::FontWeight(510.);
+/// CSS 500. GPUI's own 500 matches the Mac's Regular face: its Medium sits just above. Segoe UI has no 500, and Chrome
+/// takes its Regular.
+pub const MEDIUM: gpui::FontWeight = gpui::FontWeight(if cfg!(windows) { 400. } else { 510. });
 // --r-* (--r-pill is `.rounded_full()`)
 pub const R_2XS: Rems = u(2.);
 pub const R_XS: Rems = u(4.);

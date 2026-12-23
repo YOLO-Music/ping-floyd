@@ -10,7 +10,7 @@
 // Every today-<name>.png has a today-<name>.json: where each text, icon and picture is, for measure.py.
 // Motion: page.frames(name, [0, 80], act) and, after the step that starts it, {"do":"frames","path":"SHOT/<name>","at":[0,80]}.
 // before: { today(page, sleep), next: [steps] } looks at the join screen first, before anyone types in it.
-import{ spawn, execFileSync } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -176,7 +176,7 @@ await cdp('Page.reload');
 await sleep(500);
 await page.until(`return document.readyState === 'complete' && !!$('#connect-form')`);
 if (scene.before?.today) await scene.before.today(page, sleep);
-await page.run(`$('#name').value = 'Alex';$('#address').value = '${room}'; $('#password').value = 'pw-side'; $('#connect-form').requestSubmit();`);
+await page.run(`$('#name').value = 'Alex'; $('#address').value = '${room}'; $('#password').value = 'pw-side'; $('#connect-form').requestSubmit();`);
 await page.until(`return $$('#messages li[data-id]').length > 0`);
 await sleep(700);
 if (scene.today) await scene.today(page, sleep, bots);
