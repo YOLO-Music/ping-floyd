@@ -1,5 +1,7 @@
 //! Settings for this app: appearance, and how it behaves on this computer.
 use super::*;
+use crate::widgets::a11y::focus_ring;
+use crate::widgets::segmented::seg_track;
 
 impl Shell {
     #[allow(clippy::too_many_lines)] // one card each: theme, accent, zoom, jam height
@@ -10,68 +12,91 @@ impl Shell {
         cx: &gpui::App,
     ) -> gpui::AnyElement {
         let p = pal();
-        let mut gallery = div().flex().flex_wrap().gap_2();
-        for (i, t) in Theme::ALL.into_iter().enumerate() {
-            let on = self.prefs.theme() == t;
-            let mini = Palette::of(t.resolve(true));
-            gallery = gallery.child(
-                div()
-                    .id(("theme", i))
-                    .role(Role::RadioButton)
-                    .aria_label(t.label())
-                    .aria_selected(on)
-                    .focusable()
-                    .tab_stop(true)
-                    .w(gpui::rems(120. / 16.))
-                    .p_1()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .bg(rgb(if on { p.accent } else { p.row }))
-                    .text_color(rgb(if on { p.on_accent } else { p.text }))
-                    .on_click(click(this, move |s, cx| {
-                        s.set_prefs(|p| p.theme = t.key().into(), cx);
-                    }))
-                    // a mini preview: the theme's background, a panel and its button
-                    .child(
-                        div()
-                            .h(gpui::rems(48. / 16.))
-                            .flex()
-                            .bg(rgb(mini.bg))
-                            .child(div().w(gpui::rems(30. / 16.)).h_full().bg(rgb(mini.panel)))
-                            .child(
-                                div()
-                                    .m_2()
-                                    .w(gpui::rems(40. / 16.))
-                                    .h(gpui::rems(10. / 16.))
-                                    .bg(rgb(mini.accent)),
-                            ),
-                    )
-                    .child(t.label()),
-            );
+        // today's gallery order (me.ts)
+        let themes = [
+            Theme::Dark,
+            Theme::Slate,
+            Theme::Blurple,
+            Theme::Midnight,
+            Theme::Aubergine,
+            Theme::Light,
+            Theme::Contrast,
+            Theme::System,
+        ];
+        let mut gallery = div().flex().flex_wrap().gap(t::S_3).py(t::S_2);
+        for (i, theme) in themes.into_iter().enumerate() {
+            let on = self.prefs.theme() == theme;
+            // Follow system: Dark's list beside Light's chat (today splits it on a slant)
+            let (side, chat) = match theme {
+                Theme::System => (Palette::of(Theme::Dark), Palette::of(Theme::Light)),
+                of => (Palette::of(of).side(), Palette::of(of)),
+            };
+            let mut ring = t::elev_1();
+            if on {
+                ring = vec![spread(2., p.accent)];
+            }
+            let card = focus_ring(div().id(("theme", i)))
+                .role(Role::RadioButton)
+                .aria_label(theme.label())
+                .aria_selected(on)
+                .focusable()
+                .tab_stop(true)
+                .cursor_pointer()
+                .w(t::u(132.))
+                .p(t::u(6.))
+                .flex()
+                .flex_col()
+                .gap(t::u(6.))
+                .rounded(t::R_MD)
+                .bg(rgb(p.panel))
+                .shadow(ring)
+                .text_size(t::FS_SM)
+                .text_color(rgb(if on { p.text } else { p.text_2 }))
+                .hover_ease(move |s| s.text_color(rgb(p.text)))
+                .on_click(click(this, move |s, cx| {
+                    s.set_prefs(|p| p.theme = theme.key().into(), cx);
+                }))
+                .child(theme_mini(&side, &chat))
+                .child(theme.label());
+            gallery = gallery.child(if on {
+                card.font_weight(gpui::FontWeight::SEMIBOLD)
+            } else {
+                card
+            });
         }
-        let mut swatches = div().flex().flex_wrap().gap_2();
+        // the theme's own accent first, then the presets
+        let own = Palette::of(self.prefs.theme().resolve(true)).accent;
+        let picked = self.prefs.accent_rgb();
+        let swatch = |id: gpui::ElementId, name: &'static str, on: bool, fill: u32| {
+            let s = focus_ring(div().id(id))
+                .role(Role::RadioButton)
+                .aria_label(name)
+                .aria_selected(on)
+                .focusable()
+                .tab_stop(true)
+                .cursor_pointer()
+                .size(t::u(28.))
+                .rounded_full()
+                .bg(rgb(fill));
+            // a ring in the text colour, 2 px off it
+            if on {
+                s.shadow(vec![spread(4., p.text), spread(2., p.panel)])
+            } else {
+                s
+            }
+        };
+        let mut swatches = div().flex().flex_wrap().gap(t::S_2).py(t::S_2).px(t::u(4.)).child(
+            swatch("accent-default".into(), "Theme default", picked.is_none(), own)
+                .on_click(click(this, |s, cx| s.set_prefs(|p| p.accent = None, cx))),
+        );
         for (i, (name, rgbv)) in ACCENTS.into_iter().enumerate() {
-            let on = self.prefs.accent_rgb() == Some(rgbv);
             swatches = swatches.child(
-                div()
-                    .id(("accent", i))
-                    .role(Role::RadioButton)
-                    .aria_label(name)
-                    .aria_selected(on)
-                    .focusable()
-                    .tab_stop(true)
-                    .size(gpui::rems(28. / 16.))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(rgb(if on { p.text } else { p.panel }))
-                    .bg(rgb(rgbv))
-                    .on_click(click(this, move |s, cx| {
-                        s.set_prefs(|p| p.accent = Some(format!("#{rgbv:06x}")), cx);
-                    })),
+                swatch(("accent", i).into(), name, picked == Some(rgbv), rgbv).on_click(click(this, move |s, cx| {
+                    s.set_prefs(|p| p.accent = Some(format!("#{rgbv:06x}")), cx);
+                })),
             );
         }
-        let mut zooms = div().flex().flex_wrap().gap_1();
+        let mut zooms = seg_track();
         for (i, z) in ZOOMS.into_iter().enumerate() {
             zooms = zooms.child(choice(
                 ("zoom", i),
@@ -80,7 +105,7 @@ impl Shell {
                 click(this, move |s, cx| s.set_prefs(|p| p.zoom = z, cx)),
             ));
         }
-        let mut heights = div().flex().flex_wrap().gap_1();
+        let mut heights = seg_track();
         let height = self.jam.read(cx).default_size();
         for (i, z) in [TrackSize::S, TrackSize::M, TrackSize::L, TrackSize::Xl]
             .into_iter()
@@ -106,26 +131,31 @@ impl Shell {
                 cx.notify();
             }
         }));
-        let default = quiet("accent-default", "Theme default").on_click(click(this, |s, cx| {
-            s.set_prefs(|p| p.accent = None, cx);
-        }));
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(card("Theme").child(gallery))
             .child(
-                card("Accent colour")
+                card("Appearance")
+                    .child(named("Theme", "Applies at once, on every device you sign in on"))
+                    .child(gallery)
+                    .child(named("Accent colour", "Buttons, links and focus rings"))
                     .child(swatches)
-                    .child(hex.clone())
-                    .child(div().flex().gap_2().child(custom).child(default)),
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().w(t::u(200.)).child(hex.clone()))
+                            .child(custom),
+                    )
+                    .child(row("Zoom", "Also Ctrl/⌘ + = − 0", zooms)),
             )
-            .child(card("Zoom").child(zooms).child("Ctrl or ⌘ with =, - or 0 also zooms."))
-            .child(
-                card("Jam room track height")
-                    .child(heights)
-                    .child("For songs you haven't sized on this device."),
-            )
+            .child(card("Jam room").child(row(
+                "Default track height",
+                "For songs you haven't sized on this device",
+                heights,
+            )))
             .into_any_element()
     }
 
@@ -181,7 +211,7 @@ impl Shell {
         }
         let call = &self.room.call;
         let off = call.instruments_off;
-        let mut quality = div().flex().flex_wrap().gap_1();
+        let mut quality = seg_track();
         for (i, (label, q)) in [
             ("Max", pf_core::AudioQuality::Max),
             ("High", pf_core::AudioQuality::High),
@@ -201,7 +231,7 @@ impl Shell {
             ));
         }
         let max_all = call.max_all;
-        let mut buffer = div().flex().flex_wrap().gap_1();
+        let mut buffer = seg_track();
         for (i, (label, b)) in [
             ("Lowest latency", pf_core::VoiceBuffer::Lowest),
             ("Smoothest", pf_core::VoiceBuffer::Smoothest),
@@ -270,7 +300,7 @@ impl Shell {
             ));
         if pr.overlay {
             let here = crate::ingame::Corner::from_key(&pr.overlay_corner);
-            let mut corners = div().flex().flex_wrap().gap_1();
+            let mut corners = seg_track();
             for (i, c) in crate::ingame::Corner::ALL.into_iter().enumerate() {
                 corners = corners.child(choice(
                     ("overlay-corner", i),
@@ -281,7 +311,7 @@ impl Shell {
                     }),
                 ));
             }
-            voice = voice.child("Overlay corner").child(corners);
+            voice = voice.child(row("Overlay corner", "", corners));
         }
         let t = this.clone();
         let updates = card("Updates").child(self.version_text()).child(
@@ -316,4 +346,68 @@ impl Shell {
         self.mixer_window = None;
         self.toggle_mixer(cx);
     }
+}
+
+/// A spread ring of `color`, `by` CSS px out.
+fn spread(by: f32, color: u32) -> gpui::BoxShadow {
+    gpui::BoxShadow {
+        color: rgb(color).into(),
+        offset: gpui::point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(by),
+        inset: false,
+    }
+}
+
+/// Today's `.theme-mini`: a small app drawn in that theme's tokens.
+fn theme_mini(side: &Palette, chat: &Palette) -> gpui::Div {
+    let bar = |w: f32, c: u32| div().h(t::u(4.)).w(gpui::relative(w)).rounded_full().bg(rgb(c));
+    div()
+        .h(t::u(60.))
+        .flex()
+        .rounded(t::R_SM)
+        .shadow(vec![gpui::BoxShadow {
+            color: rgba(0x8080_8040).into(),
+            ..spread(1., 0)
+        }])
+        .child(
+            div()
+                .w(gpui::relative(0.34))
+                .h_full()
+                .px(t::u(6.))
+                .py(t::S_2)
+                .flex()
+                .flex_col()
+                .gap(t::u(5.))
+                .rounded_l(t::R_SM)
+                .bg(rgb(side.panel))
+                .child(bar(0.7, side.text))
+                .child(bar(1., side.muted))
+                .child(bar(1., side.muted)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .p(t::S_2)
+                .flex()
+                .flex_col()
+                .justify_between()
+                .rounded_r(t::R_SM)
+                .bg(rgb(chat.bg))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t::u(6.))
+                        .child(div().size(t::u(14.)).flex_none().rounded_full().bg(rgb(chat.accent)))
+                        .child(div().flex_1().h(t::u(10.)).rounded(t::R_XS).bg(rgb(chat.input))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .child(div().w(t::u(26.)).h(t::u(10.)).rounded(t::R_XS).bg(rgb(chat.accent))),
+                ),
+        )
 }

@@ -108,6 +108,56 @@ pub fn tool_text(id: impl Into<gpui::ElementId>, text: &'static str, label: &str
         .child(text)
 }
 
+/// A quiet text link that is a button for the keyboard and screen readers.
+pub fn link(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
+    crate::widgets::a11y::focus_ring(
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(text)
+            .focusable()
+            .tab_stop(true)
+            .text_color(rgb(pal().link))
+            .cursor_pointer()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .hover(gpui::Styled::underline)
+            .child(text),
+    )
+}
+
+/// One entry of the section list (`.set-items button`).
+pub fn nav_item(id: impl Into<gpui::ElementId>, label: &'static str, on: bool) -> crate::widgets::motion::Eased {
+    let p = pal();
+    let item = focus_ring(div().id(id))
+        .role(Role::Button)
+        .aria_label(label)
+        .aria_selected(on)
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .flex()
+        .flex_none()
+        .items_center()
+        .min_h(t::CTL_MD)
+        .px(t::S_2)
+        .rounded(t::R_SM)
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(rgb(p.text_2))
+        .child(label)
+        .hover_ease(move |s| {
+            if on {
+                s
+            } else {
+                s.bg(rgba(p.wash_1)).text_color(rgb(p.text))
+            }
+        });
+    if on {
+        item.bg(rgba(p.wash_2)).text_color(rgb(p.text))
+    } else {
+        item
+    }
+}
+
 /// The icon buttons' face: bare until hovered, filled while `on`. Add what it shows as a child.
 pub fn face_btn(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, on: bool) -> Eased {
     let p = pal();

@@ -34,6 +34,7 @@ pub fn seg_track() -> gpui::Div {
     div()
         .flex()
         .flex_wrap()
+        .self_start() // `inline-flex`: as wide as its choices
         .gap(t::u(2.))
         .p(t::u(2.))
         .rounded(t::R_SM)
@@ -42,7 +43,7 @@ pub fn seg_track() -> gpui::Div {
         .border_color(gpui::rgba(p.line))
 }
 
-fn face(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, on: bool) -> Eased {
+pub(crate) fn face(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, on: bool) -> Eased {
     let p = pal();
     let label = label.into();
     focus_ring(

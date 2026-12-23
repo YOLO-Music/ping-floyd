@@ -94,7 +94,10 @@ impl Render for Shell {
                 }
             }
         }
-        let settings = self.settings_ui.is_some().then(|| self.render_settings(cx));
+        let settings = match self.settings_ui {
+            Some(_) => Some(self.render_settings(false, cx)),
+            None => self.render_left_settings(cx),
+        };
         let confirm = (!self.confirm_in_song())
             .then(|| self.render_confirm(window, cx))
             .flatten();
