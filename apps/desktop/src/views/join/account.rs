@@ -479,8 +479,6 @@ impl Shell {
                 .child(button("acct-discord", "Sign in with Discord").on_click(move |_, _, cx| {
                     t.update(cx, Shell::sign_in_here).ok();
                 }));
-        } else {
-            col = col.child(div().text_color(rgb(p.muted)).child("You're a guest on this device."));
         }
         if !vm.discord_waiting {
             col = col.child(self.account_more(this));

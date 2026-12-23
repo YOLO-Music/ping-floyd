@@ -1,4 +1,4 @@
-//! An on/off setting, and the "?" that holds its longer help.
+//! An on/off setting, and the info button that holds its longer help.
 use gpui::{
     ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Toggled, Window, div, rgb,
@@ -89,12 +89,12 @@ pub fn switch(
         }))
 }
 
-/// A setting's name with a "?" holding its longer help (on hover, and as its description).
+/// A setting's name with an info button holding its longer help (on hover, and as its description).
 pub fn titled(id: &'static str, name: &'static str, help: &'static str) -> gpui::Div {
     div().flex().gap_2().items_center().child(name).child(info(id, help))
 }
 
-/// The "?" itself: `help` on hover and as its description.
+/// The info button itself: `help` on hover and as its description.
 pub fn info(id: &'static str, help: &'static str) -> impl IntoElement {
     let p = pal();
     focus_ring(div().id(id))
@@ -106,12 +106,10 @@ pub fn info(id: &'static str, help: &'static str) -> impl IntoElement {
         .flex_none()
         .size(gpui::rems(1.))
         .rounded_full()
-        .bg(rgb(p.row))
         .flex()
         .items_center()
         .justify_center()
-        .text_size(gpui::rems(11. / 16.))
-        .child("?")
+        .child(super::icons::icon("info", 14., rgb(p.muted)))
         .tooltip(tip(help))
 }
 

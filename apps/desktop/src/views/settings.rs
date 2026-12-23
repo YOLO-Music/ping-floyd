@@ -165,13 +165,30 @@ pub(super) fn card(title: &str) -> gpui::Div {
 
 /// Today's `.ui-row-label` over its line of help (`help` may be empty).
 pub(super) fn named(label: &str, help: &str) -> gpui::Div {
+    titled_row(label, help, None)
+}
+
+/// [`named`] with today's info button after the name.
+pub(super) fn named_info(label: &str, help: &str, id: &'static str, more: &'static str) -> gpui::Div {
+    titled_row(
+        label,
+        help,
+        Some(crate::widgets::switch::info(id, more).into_any_element()),
+    )
+}
+
+fn titled_row(label: &str, help: &str, info: Option<gpui::AnyElement>) -> gpui::Div {
     div()
         .child(
             div()
+                .flex()
+                .items_center()
+                .gap_2()
                 .text_size(t::FS_MD)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .line_height(gpui::relative(t::LH_TIGHT))
-                .child(label.to_string()),
+                .child(label.to_string())
+                .children(info),
         )
         .children((!help.is_empty()).then(|| {
             div()

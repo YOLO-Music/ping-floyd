@@ -1,6 +1,7 @@
 //! The account dialog's job, in Settings › Account (account-dialog.ts, accounts.md): sign in, create an account or
 //! reset with the recovery code beside Sign in with Discord; signed in, Link or Unlink Discord, the passphrase for the
 //! synced secrets, the password and recovery code, the devices and Server access. The account task does the work.
+use crate::widgets::tokens as t;
 use gpui::{
     AppContext as _, Context, Entity, FontWeight, ParentElement, StatefulInteractiveElement, Styled, WeakEntity,
     Window, div, prelude::FluentBuilder as _, rgb,
@@ -178,7 +179,19 @@ impl Shell {
                 ))
             })
             .when(mode == Mode::Reset, |d| d.child(field("Recovery code", &u.code)))
-            .child(field(if mode == Mode::SignIn { "Password" } else { "New password" }, &u.pass))
+            // today's sign-in form: "Forgot your password?" beside the password's label
+            .when(mode == Mode::SignIn, |d| {
+                let forgot = link("account-forgot", "Forgot your password?").on_click(move |_, _, cx| {
+                    t4.update(cx, |s, cx| s.account_mode(Mode::Reset, cx)).ok();
+                });
+                d.child(
+                    div()
+                        .relative()
+                        .child(field("Password", &u.pass))
+                        .child(forgot.absolute().top_0().right_0().text_size(t::FS_SM)),
+                )
+            })
+            .when(mode != Mode::SignIn, |d| d.child(field("New password", &u.pass)))
             .child(
                 button("account-go", mode.go())
                     .flex()
@@ -187,25 +200,33 @@ impl Shell {
                         t1.update(cx, Shell::account_go).ok();
                     }),
             )
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .flex_wrap()
-                    .when(mode != Mode::SignIn, |d| {
-                        d.child(link("account-back", "Back to sign in").on_click(move |_, _, cx| {
-                            t2.update(cx, |s, cx| s.account_mode(Mode::SignIn, cx)).ok();
-                        }))
-                    })
-                    .when(mode == Mode::SignIn, |d| {
-                        d.child(link("account-new", "Create an account").on_click(move |_, _, cx| {
+            .when(mode != Mode::SignIn, |d| {
+                d.child(div().flex().child(link("account-back", "Back to sign in").on_click(move |_, _, cx| {
+                    t2.update(cx, |s, cx| s.account_mode(Mode::SignIn, cx)).ok();
+                })))
+            })
+            .when(mode == Mode::SignIn, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .justify_center()
+                        .gap_1()
+                        .child("New to Ping Floyd?")
+                        .child(link("account-new", "Create an account").on_click(move |_, _, cx| {
                             t3.update(cx, |s, cx| s.account_mode(Mode::Create, cx)).ok();
-                        }))
-                        .child(link("account-forgot", "Forgot your password?").on_click(move |_, _, cx| {
-                            t4.update(cx, |s, cx| s.account_mode(Mode::Reset, cx)).ok();
-                        }))
-                    }),
-            )
+                        })),
+                )
+                .child(
+                    div()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(gpui::rgba(p.line))
+                        .text_center()
+                        .text_size(t::FS_SM)
+                        .text_color(rgb(p.muted))
+                        .child("No account needed to join rooms. Close this to carry on as a guest."),
+                )
+            })
             .when(self.acct.vm.busy, |d| d.child(div().text_color(rgb(p.muted)).child("Working…")))
     }
 

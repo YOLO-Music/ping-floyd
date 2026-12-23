@@ -75,7 +75,9 @@ impl Shell {
                 .cursor_pointer()
                 .size(t::u(28.))
                 .rounded_full()
-                .bg(rgb(fill));
+                .bg(rgb(fill))
+                // outside the dot: an inset ring is lost on a coloured (or the rainbow) fill
+                .focus_visible(move |s| s.shadow(vec![spread(4., p.focus), spread(2., p.panel)]));
             // a ring in the text colour, 2 px off it
             if on {
                 s.shadow(vec![spread(4., p.text), spread(2., p.panel)])
@@ -135,9 +137,19 @@ impl Shell {
             .gap_3()
             .child(
                 card("Appearance")
-                    .child(named("Theme", "Applies at once, on every device you sign in on"))
+                    .child(named_info(
+                        "Theme",
+                        "Applies at once, on every device you sign in on",
+                        "theme-info",
+                        "Follow system switches between Dark and Light with your computer.",
+                    ))
                     .child(gallery)
-                    .child(named("Accent colour", "Buttons, links and focus rings"))
+                    .child(named_info(
+                        "Accent colour",
+                        "Buttons, links and focus rings",
+                        "accent-info",
+                        "A colour too light or too dark for the theme is adjusted, so text on it and links stay readable.",
+                    ))
                     .child(swatches)
                     .children(custom_out.then(|| {
                         div()

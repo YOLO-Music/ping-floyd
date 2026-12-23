@@ -358,10 +358,7 @@ impl Shell {
                 let (id, text) = if discord {
                     ("discord", "Sign in with Discord")
                 } else {
-                    (
-                        "sign-in-pw",
-                        "Sign in or create an account (optional): keeps your settings on every device",
-                    )
+                    ("sign-in-pw", "Sign in · optional, keeps your settings on every device")
                 };
                 let go = move |_: &gpui::ClickEvent, w: &mut gpui::Window, cx: &mut gpui::App| {
                     t.update(cx, |s, cx| {
