@@ -58,7 +58,7 @@ Nothing else is added. Today's UI layout and theme carry over everywhere else.
   - **Link scheme:** `pingfloyd-next://`.
   - **Updates:** a Velopack feed on GitHub Releases, tags `next-v0.N.M`, marked as pre-releases.
   - **Installed beside today's app:** both run at once and join the same rooms.
-- **The web build** of Next is served by a second Worker on its own subdomain, binding the main Worker's Room and Accounts Durable Objects with `script_name`. Spike M0e (ADR-090) proves that works on the free plan first. If it doesn't, the web build is served from a path on the main Worker.
+- **The web build** of Next is served by a second Worker on its own subdomain, with its own Room and Accounts Durable Objects and its own Discord application (`next-test-site.md`, #1599), so new server work is tried there without touching the live site. Until 2026-12 it bound the main Worker's Accounts with `script_name` (spike M0e).
 
 **Why.** The owner wants real side-by-side comparisons of the two binaries, on the same machine, on the same day, in the same room.
 

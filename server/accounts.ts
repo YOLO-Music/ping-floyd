@@ -237,8 +237,7 @@ const checkOf = (k) => CHECK[k] ?? CHECK[SYNC_PREFIXES.find((p) => k.startsWith(
 // never sees the proof. Never a redirect to 127.0.0.1 (#529: Chrome flags a public page sending a secret there). discord/finish
 // then finds, makes or links the account and makes the session token (never stored but as its hash). Secrets DISCORD_CLIENT_ID/SECRET; tests point DISCORD_AUTH,
 // DISCORD_API and DISCORD_REDIRECT at a fake (scripts/fake-discord.js).
-// ACCOUNTS_WORKER: the Accounts object is another Worker's (wrangler.next.toml's script_name), which holds the keys
-const discordOn = (env) => !!((env.DISCORD_CLIENT_ID && env.DISCORD_CLIENT_SECRET) || env.ACCOUNTS_WORKER);
+const discordOn = (env) => !!(env.DISCORD_CLIENT_ID && env.DISCORD_CLIENT_SECRET);
 // New flows' redirect_uri: it must be registered with Discord (OAuth2 > Redirects), or Discord refuses the sign-in page.
 // The callback serves /auth/discord and /oauth/discord either way. Check a new one before switching: open discord/start's
 // url with this redirect_uri in a browser signed in to Discord ("Invalid OAuth2 redirect_uri" = not registered; Discord's
@@ -246,8 +245,8 @@ const discordOn = (env) => !!((env.DISCORD_CLIENT_ID && env.DISCORD_CLIENT_SECRE
 const DISCORD_REDIRECT = (env) => env.DISCORD_REDIRECT ?? 'https://ping.shittydev.com/auth/discord'; // registered 2026-12-15
 // The cookie that carries the web proof from the callback to discord/finish (never in a URL: Chrome flagged the callback, #556)
 const PROOF_COOKIE = (proof, age) => `pf_discord=${proof}; Path=/account/discord/finish; Max-Age=${age}; HttpOnly; Secure; SameSite=Lax`;
-// Which room server a Worker is: the test site's rooms use this same Accounts object (wrangler.next.toml), and an invite
-// left on one (#548) must never show on the other, where the same name is another room.
+// Which room server a Worker is: an invite left on one (#548) must never show on another, where the same name is another
+// room.
 export const siteOf = (env) => new URL(DISCORD_REDIRECT(env)).host;
 const WAITING = 20, // invites waiting for an account (#548)
   WAITING_MS = 30 * 864e5;
@@ -437,12 +436,6 @@ export async function accountHttp(req, env) {
   if (what === 'invites') body.site = siteOf(env); // ours to say, never the app's
   try {
     const { status = 200, ...res } = await accounts(env).act(what, body, lockoutKey(req.headers.get('CF-Connecting-IP') ?? 'local'));
-    // Discord sends the browser back to this Worker's callback (the same address unless the Accounts object is another Worker's)
-    if (what === 'discord/start' && typeof res.url === 'string') {
-      const u = new URL(res.url);
-      u.searchParams.set('redirect_uri', DISCORD_REDIRECT(env));
-      res.url = u.href;
-    }
     return out(status, res, cookie ? { 'Set-Cookie': PROOF_COOKIE('', 0) } : {});
   } catch (e) {
     console.error('account', what, e?.message); // the message only: bodies hold passwords

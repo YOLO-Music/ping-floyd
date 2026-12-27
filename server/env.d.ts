@@ -17,7 +17,6 @@ declare namespace Cloudflare {
     ALLOWED_DISCORD?: string; // a private server: allowed Discord usernames, comma-separated (accounts.ts isPrivate)
     // vars: tests and fakes point these elsewhere or shrink the limits
     ACCOUNT_CALLS?: string;
-    ACCOUNTS_WORKER?: string; // the Worker whose Accounts object this uses (wrangler.next.toml): Discord sign-in on without keys here
     ACCOUNTS_TEST?: string;
     ADDR_WRITES?: string;
     RENAME_ROWS?: string; // tests: the room's rows a day that renames may rewrite (#667)

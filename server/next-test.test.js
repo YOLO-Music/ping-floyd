@@ -1,16 +1,14 @@
-// The Next test site's Worker (wrangler.next.toml): its own rooms, the real Worker's Accounts object through script_name,
-// private always. Both Workers run in one local `wrangler dev` (two configs: the only way its RPC reaches another Worker's
-// object locally), the real one standing in under another name with a fake Discord. Checks: Sign in with Discord through
-// the test site with no keys there (Discord sends the browser to the test site's own callback, and the token exchange
-// uses that same redirect_uri), a listed Discord name joins its rooms, an unlisted one is refused, and with no list at all
-// nobody gets in.
+// The Next test site's Worker (wrangler.next.toml): its own rooms and accounts, private always. It runs in a local
+// `wrangler dev` with a fake Discord. Checks: Sign in with Discord through the test site's own callback (the token
+// exchange uses that same redirect_uri), a listed Discord name joins its rooms, an unlisted one is refused, and with no
+// list at all nobody gets in. And next-test.yml's deploy step: no deploy with a secret missing, no secrets file left.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const net = require('net');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const fakeDiscord = require('../scripts/fake-discord.js');
 const { client } = require('./test-client');
 
@@ -23,32 +21,22 @@ const freePort = () =>
     });
   });
 
-// the two Workers on one wrangler dev; allowed: the real Worker's ALLOWED_DISCORD (undefined: none); older: its Accounts
-// object is from before invites that wait (#548), as the live one is until its next deploy
-async function start(dc, allowed, older) {
+// the test site on wrangler dev; allowed: its ALLOWED_DISCORD (undefined: none)
+async function start(dc, allowed) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-next-'));
-  const main = slash(path.join(__dirname, 'worker.ts')),
-    assets = slash(path.join(__dirname, '../out/renderer')); // in git (.assetsignore): no web build needed
-  const next = fs
-    .readFileSync(path.join(__dirname, 'wrangler.next.toml'), 'utf8')
-    .replace('main = "worker.ts"', `main = "${main}"`)
-    .replace('directory = "../apps/web/dist"', `directory = "${assets}"`)
-    .replaceAll('"ping-floyd"', '"pf-next-accounts"');
-  const real = fs
-    .readFileSync(path.join(__dirname, 'wrangler.toml'), 'utf8')
-    .replace('name = "ping-floyd"', 'name = "pf-next-accounts"')
-    .replace('main = "worker.ts"', `main = "${older ? slash(path.join(dir, 'older.ts')) : main}"`)
-    .replace(/^directory = .*$/m, `directory = "${assets}"`)
-    .replace(/^routes = .*$/m, '');
   const vars = { DISCORD_CLIENT_ID: 'dcid', DISCORD_CLIENT_SECRET: 'dsecret', DISCORD_AUTH: `${dc.url}/oauth2/authorize`, DISCORD_API: `${dc.url}/api`, ...(allowed && { ALLOWED_DISCORD: allowed }) };
-  if (older) fs.writeFileSync(path.join(dir, 'older.ts'), `import { Accounts } from '${main}';\ndelete Accounts.prototype.leaveInvite;\nexport * from '${main}';\nexport { default } from '${main}';\n`);
-  fs.writeFileSync(path.join(dir, 'next.toml'), next);
-  fs.writeFileSync(
-    path.join(dir, 'real.toml'),
-    `${real}\n[vars]\n${Object.entries(vars)
-      .map(([k, v]) => `${k} = ${JSON.stringify(v)}`)
-      .join('\n')}\n`
-  );
+  const toml = fs
+    .readFileSync(path.join(__dirname, 'wrangler.next.toml'), 'utf8')
+    .replace('main = "worker.ts"', `main = "${slash(path.join(__dirname, 'worker.ts'))}"`)
+    .replace('directory = "../apps/web/dist"', `directory = "${slash(path.join(__dirname, '../out/renderer'))}"`) // in git (.assetsignore): no web build needed
+    .replace(
+      '[vars]\n',
+      () =>
+        `[vars]\n${Object.entries(vars)
+          .map(([k, v]) => `${k} = ${JSON.stringify(v)}\n`)
+          .join('')}`
+    );
+  fs.writeFileSync(path.join(dir, 'next.toml'), toml);
   const port = await freePort(),
     inspector = await freePort();
   const p = spawn(
@@ -58,8 +46,6 @@ async function start(dc, allowed, older) {
       'dev',
       '-c',
       path.join(dir, 'next.toml'),
-      '-c',
-      path.join(dir, 'real.toml'),
       '--ip',
       '127.0.0.1',
       '--port',
@@ -121,18 +107,52 @@ test.before(async () => {
 });
 test.after(() => dc?.server.close());
 
-test('wrangler.next.toml: its own Worker and rooms, the real Worker only for accounts, private, free-plan bindings only', () => {
+test('wrangler.next.toml: its own Worker, rooms and accounts, private, free-plan bindings only', () => {
   const toml = fs.readFileSync(path.join(__dirname, 'wrangler.next.toml'), 'utf8');
   assert.match(toml, /^name = "ping-floyd-next"$/m);
   assert.match(toml, /^routes = \[\{ pattern = "next\.shittydev\.com", custom_domain = true \}\]$/m);
   assert.match(toml, /^PRIVATE_SERVER = "1"$/m);
-  assert.match(toml, /name = "ACCOUNTS"\nclass_name = "Accounts"\nscript_name = "ping-floyd"/);
-  assert.match(toml, /name = "ROOMS"\nclass_name = "Room"\n\n/); // its own rooms: no script_name
+  assert.doesNotMatch(toml, /^script_name|^ACCOUNTS_WORKER/m); // nothing of the real Worker's
   assert.match(toml, /new_sqlite_classes = \["Room"\]/); // SQLite Durable Objects: the free plan's kind
+  assert.match(toml, /^tag = "v2"\nnew_sqlite_classes = \["Accounts"\]$/m);
   assert.doesNotMatch(toml, /queues|new_classes|\[\[(kv_namespaces|r2_buckets|d1_databases|analytics_engine|vectorize|hyperdrive|browser|ai)\b|\[(ai|browser|placement|limits)\]/);
 });
 
-test('the test site: Discord sign-in through it with no keys there; a listed name joins its rooms, others are refused', async () => {
+// next-test.yml's deploy step, run as GitHub runs it (bash -e) with npm and npx stubbed: nothing leaves this computer
+test('next-test.yml: a missing secret stops the deploy by name; the secrets file goes even when the deploy fails', { skip: process.platform === 'win32' }, () => {
+  const yml = fs.readFileSync(path.join(__dirname, '../.github/workflows/next-test.yml'), 'utf8');
+  const script = yml
+    .split('- name: Deploy ping-floyd-next')[1]
+    .match(/run: \|\n((?: {10}.*\n)+)/)[1]
+    .replace(/^ {10}/gm, '');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-next-ci-'));
+  fs.writeFileSync(path.join(dir, 'npm'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'npx'), '#!/bin/sh\ncp "$RUNNER_TEMP/secrets.json" "$RUNNER_TEMP/seen.json"\nexit 1\n', { mode: 0o755 }); // a deploy that fails
+  const all = { DISCORD_CLIENT_ID: 'id-value', DISCORD_CLIENT_SECRET: 'secret-value', ALLOWED_DISCORD: 'name-value' };
+  const run = (env) =>
+    spawnSync('bash', ['-e', '-c', script], { cwd: __dirname, env: { PATH: `${dir}:${path.dirname(process.execPath)}:${process.env.PATH}`, RUNNER_TEMP: dir, ...env }, encoding: 'utf8' });
+  const seen = path.join(dir, 'seen.json');
+  try {
+    for (const [name, secret] of [
+      ['DISCORD_CLIENT_ID', 'NEXT_DISCORD_CLIENT_ID'],
+      ['DISCORD_CLIENT_SECRET', 'NEXT_DISCORD_CLIENT_SECRET'],
+      ['ALLOWED_DISCORD', 'ALLOWED_DISCORD']
+    ]) {
+      const r = run({ ...all, [name]: '' });
+      assert.equal(r.status, 1);
+      assert.match(r.stdout, new RegExp(`::error::The ${secret} repo secret is empty`));
+      assert.doesNotMatch(r.stdout + r.stderr, /-value/);
+      assert.ok(!fs.existsSync(seen), 'deployed');
+    }
+    assert.equal(run(all).status, 1);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(seen, 'utf8')), all);
+    assert.ok(!fs.existsSync(path.join(dir, 'secrets.json')));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the test site: Discord sign-in through it with its own keys and accounts; a listed name joins its rooms, others are refused', async () => {
   const s = await start(dc, 'dev.one');
   try {
     assert.deepStrictEqual(await (await fetch(`${s.base}/account/discord`)).json(), { on: true, private: true });
@@ -152,7 +172,7 @@ test('the test site: Discord sign-in through it with no keys there; a listed nam
   }
 });
 
-test("an invite waiting for someone away (#548) goes through the shared Accounts object as the test site's own", async () => {
+test("an invite waiting for someone away (#548) is kept as the test site's own", async () => {
   const s = await start(dc, 'dev.one dev.two');
   try {
     const one = await s.signIn('7000000000000011', 'dev.one', '10.7.2.1');
@@ -165,35 +185,26 @@ test("an invite waiting for someone away (#548) goes through the shared Accounts
     assert.deepStrictEqual(await c.next('grant'), { t: 'grant', who: `a:${sub}` });
     // the site is the Worker's to say, whatever the app sends
     const got = await s.call('invites', { token: two.token, site: 'ping.shittydev.com' }, '10.7.2.2');
-    assert.deepStrictEqual(got.invites.map((i) => i.room), ['next-band'], JSON.stringify(got));
+    assert.deepStrictEqual(
+      got.invites.map((i) => i.room),
+      ['next-band'],
+      JSON.stringify(got)
+    );
   } finally {
     await s.stop();
   }
 });
 
-test("with an account server from before #548, an invite says it couldn't be left, and the access stands", async () => {
-  const s = await start(dc, 'dev.one', true);
-  try {
-    const one = await s.signIn('7000000000000011', 'dev.one', '10.7.4.1');
-    assert.equal((await s.join('next-old', one.token, '10.7.4.1')).t, 'welcome');
-    const c = s.last();
-    await c.send({ t: 'grant', who: 'a:someone-away', later: true });
-    assert.match((await c.next('grant', 10000)).error, /have access now, but your invite couldn't be left/);
-    await c.send({ t: 'admin', do: 'access' });
-    assert.ok((await c.next('access', 10000)).grants.some((g) => g.who === 'a:someone-away'));
-  } finally {
-    await s.stop();
-  }
-});
-
-test('the test site with no list: nobody joins, even a signed-in account', async () => {
-  const s = await start(dc);
-  try {
-    const any = await s.signIn('7000000000000003', 'anyone', '10.7.0.3'); // the real site is open here: an account is made
-    assert.ok(any.token);
-    const e = await s.join('next-room', any.token, '10.7.1.3');
-    assert.deepStrictEqual([e.t, e.code], ['error', 'privateServer']);
-  } finally {
-    await s.stop();
+test('the test site with no list (unset, or "," as deploy.yml writes an empty one): nobody gets an account or a room', async () => {
+  for (const allowed of [undefined, ',']) {
+    const s = await start(dc, allowed);
+    try {
+      const any = await s.signIn('7000000000000003', 'anyone', '10.7.0.3');
+      assert.deepStrictEqual([any.token, any.code], [undefined, 'privateServer']);
+      const e = await s.join('next-room', undefined, '10.7.1.3');
+      assert.deepStrictEqual([e.t, e.code], ['error', 'privateServer']);
+    } finally {
+      await s.stop();
+    }
   }
 });
